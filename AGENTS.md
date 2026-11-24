@@ -802,10 +802,11 @@ the door deciding on the parse it hands over, and a browser login commits throug
 `host` and `cli` call `runtime`, the layer that owns sessions, and `agent`; `runtime` calls `agent`,
 which calls `tools`, which calls `provider` and `mcp`, which call `store`. A tool that needs the
 layer above it calls a port defined beside the tools and implemented there: `agent_spawn` and
-`agent_followup` start and resume a worker through `tools::subagent::ChildSessions`, which `runtime`
-implements. `mcp` publishes its tools and never names a registry; `tools/mcp_adapter.rs` is where
-they become `Tool`s. `render` is reached only from `host`, `cli` and the frontend implementations;
-`streams` is the leaf that writes stderr for everyone.
+`agent_followup` start and resume a worker through `meka_tools::subagent::ChildSessions`, which
+`runtime` implements. `mcp` publishes its tools and never names a registry;
+`crates/meka-tools/src/mcp_adapter.rs` is where they become `Tool`s. `render` is reached only from
+`host`, `cli` and the frontend implementations; `streams` is the leaf that writes stderr for
+everyone.
 
 Between crates the compiler holds the direction: a crate cannot name one above it, and may name
 anything in one below it. Inside a crate `tests/layering.rs` does: it ranks every top-level module
