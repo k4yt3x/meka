@@ -443,7 +443,7 @@ pub(super) fn bound_checkpoint_result(
 
 /// Why `messages` cannot be compacted, when it cannot: what every door that compacts refuses
 /// before it announces a compaction, and what the compaction itself refuses.
-pub(crate) fn compaction_refusal(messages: &Conversation) -> Option<MekaError> {
+pub fn compaction_refusal(messages: &Conversation) -> Option<MekaError> {
     messages
         .is_empty()
         .then(|| MekaError::Config("no messages to compact".to_string()))
@@ -456,7 +456,7 @@ impl Agent {
     /// the agent summarizing itself, which is what lets it persist to memory on the way past;
     /// [`Self::summarize_via_provider`] is a standalone call that knows nothing but the transcript.
     /// Everything after the summary text is chosen is common to both.
-    pub(crate) async fn compact_session(
+    pub async fn compact_session(
         &self,
         messages: &mut Conversation,
         request: CompactRequest,
@@ -474,11 +474,11 @@ impl Agent {
     /// [`TurnSource::Compaction`](meka_base::turn::TurnSource::Compaction) that its boundary names
     /// and its spend closes, so the session's turns account for everything it spent. One run inside
     /// a turn is that turn's, and its spend goes on that turn's row.
-    pub(crate) async fn compact_session_under(
+    pub async fn compact_session_under(
         &self,
         messages: &mut Conversation,
         request: CompactRequest,
-        cancellation: &crate::agent::TurnCancellation,
+        cancellation: &crate::TurnCancellation,
         id: uuid::Uuid,
     ) -> Result<CompactionRecord> {
         self.compact(
@@ -498,7 +498,7 @@ impl Agent {
         messages: &mut Conversation,
         request: CompactRequest,
         cancellation: CancellationToken,
-        stopped_by: Option<&crate::agent::TurnCancellation>,
+        stopped_by: Option<&crate::TurnCancellation>,
         id: uuid::Uuid,
     ) -> Result<CompactionRecord> {
         let Some(session_id) = self.cells.session_id.get() else {
@@ -534,7 +534,7 @@ impl Agent {
             }
         }
         if own_turn {
-            let reason = stopped_by.and_then(crate::agent::TurnCancellation::reason);
+            let reason = stopped_by.and_then(crate::TurnCancellation::reason);
             self.close_compaction_turn(session_id, id, &outcome, reason)
                 .await;
         }

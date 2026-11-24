@@ -279,8 +279,8 @@ pub(crate) trait HostHooks: crate::scheduler::ResidentPermissions {
 
     /// The stop signal an out-of-band turn runs under. `serve` derives it from shutdown so a
     /// stopping server ends the turn, and the turn then says it was the server.
-    fn cancellation(&self) -> crate::agent::TurnCancellation {
-        crate::agent::TurnCancellation::new()
+    fn cancellation(&self) -> meka_agent::TurnCancellation {
+        meka_agent::TurnCancellation::new()
     }
 
     /// An out-of-band turn is about to run under `turn_id`. `serve` opens it on the session feed;
@@ -295,8 +295,8 @@ pub(crate) trait HostHooks: crate::scheduler::ResidentPermissions {
         _entry: &Self::Entry,
         _turn_id: uuid::Uuid,
         _origin: &TurnStarter,
-        _outcome: &Result<crate::agent::TurnOutcome, MekaError>,
-        _cancellation: &crate::agent::TurnCancellation,
+        _outcome: &Result<meka_agent::TurnOutcome, MekaError>,
+        _cancellation: &meka_agent::TurnCancellation,
     ) {
     }
 
@@ -625,7 +625,7 @@ where
         let _published = entry
             .cancel
             .publish_turn(cancellation.clone(), busy.admission, turn_id);
-        let input = crate::agent::TurnInput::outcomes(ready).identified(turn_id);
+        let input = meka_agent::TurnInput::outcomes(ready).identified(turn_id);
         hooks.begin_turn(&entry, turn_id, TurnStarter::Background);
         let outcome = entry
             .agent
@@ -815,8 +815,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
         let _published = entry
             .cancel
             .publish_turn(cancellation.clone(), busy.admission, turn_id);
-        let Ok(input) =
-            crate::agent::TurnInput::inbox(items).map(|input| input.identified(turn_id))
+        let Ok(input) = meka_agent::TurnInput::inbox(items).map(|input| input.identified(turn_id))
         else {
             // Unreachable while the door refuses an empty message; left due, the sweeper would
             // ask again at once.
@@ -837,7 +836,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
                 outcomes = riding.len()
             );
         }
-        let opened_on = crate::agent::OpenedOn::default();
+        let opened_on = meka_agent::OpenedOn::default();
         let input = input.riding(riding).telling(opened_on.clone());
         hooks.begin_turn(&entry, turn_id, origin.clone());
         let outcome = entry
@@ -878,7 +877,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
                 Ok(mut waiting) => {
                     waiting.retain(|item| {
                         if opened.is_empty() {
-                            crate::agent::stands_for_any(item, &offered)
+                            meka_agent::stands_for_any(item, &offered)
                         } else {
                             opened.contains(&item.id)
                         }
@@ -1047,7 +1046,7 @@ async fn give_up_inbox_item<H: HostHooks>(
 /// [`meka_store::background::BackgroundStore::mark_background_tasks_delivered`] to render the
 /// batch as a turn of its own and would otherwise claim it again on every tick. A turn's own round
 /// boundary claims without asking: it is running, so it can carry them.
-pub(crate) async fn a_turn_can_carry_them(agent: &crate::agent::Agent) -> bool {
+pub(crate) async fn a_turn_can_carry_them(agent: &meka_agent::Agent) -> bool {
     if !agent.background_enabled() {
         return false;
     }

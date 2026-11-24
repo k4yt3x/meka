@@ -74,7 +74,7 @@ struct TurnReport {
 /// emitted, one per turn today; the sum keeps the report right should that become one per round.
 fn assemble_report(
     events: Vec<meka_base::frontend::FrontendEvent>,
-    outcome: Option<crate::agent::TurnOutcome>,
+    outcome: Option<meka_agent::TurnOutcome>,
     session_id: Option<uuid::Uuid>,
     profile: String,
 ) -> TurnReport {
@@ -201,7 +201,7 @@ pub(crate) async fn run_oneshot(
     // Ahead of everything with a side effect: a run refused for an empty prompt must not have
     // created a session row, taken a lock or swept anything on the way to saying so. The outcomes
     // it carries ride on it once the session is known.
-    let input = crate::agent::TurnInput::sent(vec![opening], Vec::new())?;
+    let input = meka_agent::TurnInput::sent(vec![opening], Vec::new())?;
     // `--format json` records the turn instead of rendering it: stdout carries one object at the
     // end and nothing before it, so `meka -p … --format json | jq` sees only the object.
     let json_frontend = matches!(

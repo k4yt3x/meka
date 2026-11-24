@@ -120,7 +120,7 @@ pub(super) async fn decode_acp_image(
 /// so one followed by words is prose for the model, as `/usage looks wrong, why?` is.
 pub(super) async fn try_local_command(
     prompt_text: &str,
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     conversation_len: usize,
     permission: &meka_base::permission::SharedPermission,
     shared: &crate::host::SharedDeps,
@@ -146,7 +146,7 @@ pub(super) fn local_command(prompt_text: &str) -> Option<&'static str> {
 /// Plain-text `/usage` output for ACP clients, reusing the shared `render::format_account_usage`.
 /// A failure is worded by `acp_error_for`, the one mapping for what this wire may carry.
 pub(super) async fn build_usage_text(
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     relay_provider_errors: bool,
 ) -> String {
     match agent.fetch_usage().await {
@@ -161,7 +161,7 @@ pub(super) async fn build_usage_text(
 /// Plain-text `/status` output: the block the screen prints, from [`crate::host::format_status`],
 /// under a heading and after the permission level, which an ACP client may not otherwise surface.
 pub(super) async fn build_status_text(
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     conversation_len: usize,
     permission: &meka_base::permission::SharedPermission,
     shared: &crate::host::SharedDeps,
@@ -463,7 +463,7 @@ pub(super) async fn run_prompt_turn(
             "`/{command}` takes no image; send it without one"
         )));
     }
-    let input = match crate::agent::TurnInput::sent(parts.clone(), images) {
+    let input = match meka_agent::TurnInput::sent(parts.clone(), images) {
         Ok(input) => input,
         Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
     };
@@ -538,7 +538,7 @@ pub(super) async fn run_prompt_turn(
     // Install a fresh cancellation token inside the locked scope so the cancel handler (which reads
     // the sibling cell) always sees the token for the turn currently using the runtime. The guard
     // lives to the end of this function, which is the end of the turn.
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     // Admitted when the prompt was dispatched, so a `session/cancel` sent straight after it stops
     // this turn rather than the next one the user submits. A turn no dispatcher admitted (a
     // scheduled fire, a resumed one) is admitted here, with no window to close.

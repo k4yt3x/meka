@@ -293,8 +293,8 @@ impl HostHooks for MeanwhileHooks {
         _entry: &HeldSession,
         _turn_id: uuid::Uuid,
         _origin: &TurnStarter,
-        outcome: &Result<crate::agent::TurnOutcome, MekaError>,
-        _cancellation: &crate::agent::TurnCancellation,
+        outcome: &Result<meka_agent::TurnOutcome, MekaError>,
+        _cancellation: &meka_agent::TurnCancellation,
     ) {
         meka_base::sync::lock(&self.closed).push(
             outcome

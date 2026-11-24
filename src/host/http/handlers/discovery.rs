@@ -49,7 +49,7 @@ pub(crate) struct ReadyResponse {
 /// Whether any MCP server that gates turns has failed to connect.
 ///
 /// Only a `required` server counts, matching the turn gate
-/// (`crate::agent::gate_on_required_servers`). A failed optional server doesn't stop turns, so
+/// (`meka_agent::gate_on_required_servers`). A failed optional server doesn't stop turns, so
 /// reporting 503 for one would pull a perfectly serviceable deployment out of rotation over a
 /// capability it was explicitly told it could run without: exactly the container-missing-the-binary
 /// case `required` exists to allow. `Pending` doesn't count either, since it resolves on its own

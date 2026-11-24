@@ -128,6 +128,7 @@ futures = { workspace = true }
 hmac = { workspace = true }
 humantime-serde = { workspace = true }
 image = { workspace = true }
+meka-agent = { path = "crates/meka-agent" }
 meka-base = { path = "crates/meka-base" }
 meka-mcp = { path = "crates/meka-mcp" }
 meka-provider = { path = "crates/meka-provider" }
@@ -169,6 +170,7 @@ libc = { workspace = true }
 winres = { workspace = true }
 
 [dev-dependencies]
+meka-agent = { path = "crates/meka-agent", features = ["testing"] }
 meka-base = { path = "crates/meka-base", features = ["testing"] }
 meka-mcp = { path = "crates/meka-mcp", features = ["testing"] }
 meka-provider = { path = "crates/meka-provider", features = ["testing"] }

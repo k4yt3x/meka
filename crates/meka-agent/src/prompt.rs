@@ -33,16 +33,16 @@ pub(crate) type ToolCatalogEntry = (String, String, Permission, bool);
 
 /// The tools a prompt may recommend, including deferred tools whose schemas can be loaded.
 #[derive(Default)]
-pub(crate) struct AvailableTools(std::collections::BTreeSet<String>);
+pub struct AvailableTools(std::collections::BTreeSet<String>);
 
 impl AvailableTools {
     /// Capture the request's tool set rather than assuming a configured family is complete.
-    pub(crate) fn new(names: impl IntoIterator<Item = String>) -> Self {
+    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
         Self(names.into_iter().collect())
     }
 
     /// Whether the model has a route to this tool; permission is checked separately at dispatch.
-    pub(crate) fn is_available(&self, name: &str) -> bool {
+    pub fn is_available(&self, name: &str) -> bool {
         self.0.contains(name)
     }
 
@@ -880,38 +880,38 @@ fn detect_os_description() -> Option<String> {
 /// [`WorldSnapshot`], which is appended rather than mutated, and so do the permission level, the
 /// approvals switch and the occupancy figure. The rules about those, which never change within a
 /// session, are stated here once rather than on every turn.
-pub(crate) struct SystemPromptInputs<'a> {
+pub struct SystemPromptInputs<'a> {
     /// Whether `shell_execute` at `read` runs inside the platform sandbox.
-    pub(crate) sandboxed_shell: bool,
-    pub(crate) user_instructions: Option<&'a str>,
+    pub sandboxed_shell: bool,
+    pub user_instructions: Option<&'a str>,
     /// The host exits after the answer: nothing can be approved and nothing is delivered later.
-    pub(crate) one_shot: bool,
+    pub one_shot: bool,
     /// `Some` when tools take a `background` parameter, naming the task tools registered beside
     /// it.
-    pub(crate) background: Option<BackgroundTools>,
+    pub background: Option<BackgroundTools>,
     /// Whether `schedule_create` is registered, so the rule about when schedules fire reaches only
     /// a model that can create one.
-    pub(crate) scheduling: bool,
+    pub scheduling: bool,
     /// Whether the conversation is compacted once past the ceiling `[Context budget]` names. Off,
     /// a request past the window fails the turn.
-    pub(crate) auto_compact: bool,
+    pub auto_compact: bool,
     /// `[session].turn_retention`: how long a turn stays on record, or `None` for the life of the
     /// session. Stated here, where the policy is, while `[Retention]` in the context block carries
     /// the date the window reaches back to.
-    pub(crate) turn_retention: Option<std::time::Duration>,
+    pub turn_retention: Option<std::time::Duration>,
     /// Whether `conversation_search` and `conversation_read` are registered, so the prompt can say
     /// that a summary's omissions stay readable only where they do.
-    pub(crate) conversation_search: bool,
-    pub(crate) conversation_read: bool,
+    pub conversation_search: bool,
+    pub conversation_read: bool,
     /// Whether `memory_write` is registered, so the retention sentence can send what must outlive
     /// the window somewhere that exists.
-    pub(crate) memory_write: bool,
+    pub memory_write: bool,
 }
 
 impl<'a> SystemPromptInputs<'a> {
     /// A session with nothing switched on, for tests of the prompt's fixed parts.
-    #[cfg(test)]
-    pub(crate) fn for_test(sandboxed_shell: bool, user_instructions: Option<&'a str>) -> Self {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn for_test(sandboxed_shell: bool, user_instructions: Option<&'a str>) -> Self {
         Self {
             sandboxed_shell,
             user_instructions,
@@ -930,15 +930,15 @@ impl<'a> SystemPromptInputs<'a> {
 /// Which follow-up tools a session with background calls registered. Each rule names its tool only
 /// when the model can call it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BackgroundTools {
-    pub(crate) task_list: bool,
-    pub(crate) task_cancel: bool,
+pub struct BackgroundTools {
+    pub task_list: bool,
+    pub task_cancel: bool,
 }
 
 /// Build the session-level system prompt: what Meka is, the permission model, the operator's
 /// standing instructions, the standing rules for tools, background work, scheduling and the
 /// context window, and environment info.
-pub(crate) fn build_system_prompt(inputs: SystemPromptInputs<'_>) -> String {
+pub fn build_system_prompt(inputs: SystemPromptInputs<'_>) -> String {
     let SystemPromptInputs {
         sandboxed_shell,
         user_instructions,
@@ -1431,12 +1431,12 @@ const RESUMED_SECTION: &str = "[Session resumed]\nThis conversation was loaded f
 /// rather than the system prompt because it moves every turn and the system prompt is the cached
 /// prefix.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ContextBudget {
+pub struct ContextBudget {
     /// Input tokens behind the most recent request, provider-reported where possible.
-    pub(crate) used: u64,
+    pub used: u64,
     /// The model's total window. Zero when Meka has no metadata for the model, which suppresses
     /// the section: a percentage of an unknown denominator is worse than silence.
-    pub(crate) window: u64,
+    pub window: u64,
     /// Occupancy at which auto-compaction fires, or `None` when it is switched off.
     pub(crate) compact_at_percent: Option<u64>,
     /// How many times this session has already been compacted.
@@ -1444,7 +1444,7 @@ pub(crate) struct ContextBudget {
     /// Reported because fidelity degrades with each pass: a fourth summary is a summary of a
     /// summary of a summary, and an agent that knows which generation it is on can compensate by
     /// writing to memory sooner rather than trusting detail to survive another round.
-    pub(crate) generation: u64,
+    pub generation: u64,
 }
 
 impl ContextBudget {

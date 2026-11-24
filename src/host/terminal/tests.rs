@@ -12,7 +12,7 @@ fn a_press_between_turns_starts_a_ladder_of_its_own() {
     };
     let cancel = crate::host::CancelCell::default();
 
-    let token = crate::agent::TurnCancellation::new();
+    let token = meka_agent::TurnCancellation::new();
     let published = cancel.publish(token.clone(), cancel.admit());
     assert_eq!(relay.count_press(&cancel), 1);
     assert!(token.is_canceled(), "the first press cancels the turn");
@@ -34,7 +34,7 @@ fn a_press_between_turns_starts_a_ladder_of_its_own() {
         "a second press at a hung wait still reaches the background tasks"
     );
 
-    let token = crate::agent::TurnCancellation::new();
+    let token = meka_agent::TurnCancellation::new();
     let _published = cancel.publish(token, cancel.admit());
     relay.reset();
     assert_eq!(

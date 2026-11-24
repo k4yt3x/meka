@@ -321,8 +321,8 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
             .may_deliver()
     }
 
-    fn cancellation(&self) -> crate::agent::TurnCancellation {
-        crate::agent::TurnCancellation::child_of(
+    fn cancellation(&self) -> meka_agent::TurnCancellation {
+        meka_agent::TurnCancellation::child_of(
             &self.state.shutdown,
             meka_base::turn::CancelReason::ServerShutdown,
         )
@@ -358,8 +358,8 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
         entry: &Self::Entry,
         turn_id: uuid::Uuid,
         origin: &crate::host::scheduler::TurnStarter,
-        outcome: &Result<crate::agent::TurnOutcome, meka_base::error::MekaError>,
-        cancellation: &crate::agent::TurnCancellation,
+        outcome: &Result<meka_agent::TurnOutcome, meka_base::error::MekaError>,
+        cancellation: &meka_agent::TurnCancellation,
     ) {
         use crate::host::http::handlers::turn::{
             message_withdrawn, notify_turn_end, position_for_terminal, served_by_for_terminal,

@@ -138,7 +138,7 @@ pub(crate) async fn compact(
         })?;
     // Before the compaction is announced as a turn, so a refusal leaves no turn on the feed that
     // the session's turns do not hold.
-    if let Some(refusal) = crate::agent::compaction_refusal(&conversation) {
+    if let Some(refusal) = meka_agent::compaction_refusal(&conversation) {
         return Err(
             ProblemDetail::for_error(&refusal, state.config.relay_provider_errors)
                 .with("session_id", id.to_string()),
@@ -173,7 +173,7 @@ pub(crate) async fn compact(
     //
     // Publishing it keeps `POST /cancel` and the shutdown drain working: both fire whatever token
     // is in this cell, which is now this compaction's.
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     // The compaction's own id too, so the checkpoint's events and the compaction's are filed under
     // one.
     let turn_id = Uuid::new_v4();
@@ -212,7 +212,7 @@ pub(crate) async fn compact(
             use crate::host::http::handlers::turn::{terminal_event_parts, usage_from};
             let compacted = outcome
                 .as_ref()
-                .map(|record| crate::agent::TurnOutcome::of(record.last_stop()));
+                .map(|record| meka_agent::TurnOutcome::of(record.last_stop()));
             let (event_type, data) = terminal_event_parts(
                 Ok(compacted.as_ref().map_err(|error| *error)),
                 cancellation
@@ -530,7 +530,7 @@ pub(crate) async fn rewind(
         .rewind_resident(
             id,
             &mut conversation,
-            crate::agent::RewindCut::Messages(count),
+            meka_agent::RewindCut::Messages(count),
         )
         .await
         .map_err(|error| {

@@ -1,8 +1,24 @@
+use std::sync::Arc;
+
+use meka_agent::{
+    Agent,
+    testing::{
+        AwaitFinished, EnqueueWhileRunning, GatedFixture, a_stalled_answer, agent_for_test,
+        agent_that_compacts_for_test, agent_with_registry_for_test, agent_with_session,
+        answer_round, background_round, build_test_agent, call, checklist_call_round,
+        complete_round, enqueue_later, register_checklist_tools, tool_round,
+    },
+};
 use meka_base::{
-    conversation::{Event, Message},
+    conversation::{Conversation, Event, Message},
+    error::Result,
     frontend::Notice,
 };
-use meka_store::{LogPage, LogRow};
+use meka_provider::{
+    ToolDefinition,
+    mock::{MockEvent, MockProvider, text_round},
+};
+use meka_store::{LogPage, LogRow, Store, inbox::NewInboxItem};
 
 use super::*;
 
@@ -3751,4 +3767,755 @@ fn a_started_call_never_takes_an_earlier_call_with_its_id() {
         .filter(|item| matches!(item, Item::ToolCall { .. }))
         .count();
     assert_eq!(calls, 2);
+}
+
+/// The screen's transcript, as a frontend: every event applied as the screen applies it.
+struct LiveScreen(Arc<std::sync::Mutex<Transcript>>);
+
+#[async_trait::async_trait]
+impl meka_base::frontend::Frontend for LiveScreen {
+    async fn emit(&self, event: FrontendEvent) {
+        self.0.lock().expect("the transcript").apply(event);
+    }
+
+    async fn request_permission(
+        &self,
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Allow
+    }
+}
+
+fn screen_settings() -> crate::host::tui::model::Settings {
+    crate::host::tui::model::Settings {
+        show_session_id_on_create: false,
+        turn_end_summary: meka_base::config::TurnEndFact::DEFAULT_SUMMARY.to_vec(),
+        fold_steps: true,
+        expand_streaming_thinking: false,
+        prompt_padding: meka_base::config::PromptPadding::Full,
+    }
+}
+
+/// The screen's prompt for words typed while nothing runs, drawn as Enter draws it.
+fn typed(text: &str) -> Item {
+    Item::Prompt {
+        text: text.to_string(),
+        class: None,
+        inbox_id: None,
+        delivered: true,
+        ran_under: RanUnder::Pending,
+    }
+}
+
+/// What a transcript shows, an item to a line, in the terms the live screen and a replay must
+/// agree on: what was said and by whom, how each call ended and what it recorded, and what
+/// runs under what. Left out is what the host says on its own account, a call's streamed
+/// output, a closing row's clock, and the counts a nudge's row carries, which the log does not
+/// record and the replay says in the words it can; see [`without_live_news`] for the rest.
+fn drawn_shape(transcript: &Transcript) -> Vec<String> {
+    transcript
+        .drawn()
+        .filter_map(|entry| {
+            let within = if entry.compaction.is_some() { "  " } else { "" };
+            let line = match &entry.item {
+                Item::Prompt {
+                    text,
+                    class,
+                    delivered,
+                    ran_under,
+                    ..
+                } => format!("prompt {text:?} {class:?} delivered={delivered} {ran_under:?}"),
+                Item::Text { text, .. } => format!("text {text:?}"),
+                Item::Thinking { text, ended, .. } => {
+                    format!("thinking {text:?} ended={ended}")
+                }
+                Item::ToolCall {
+                    name,
+                    input,
+                    state,
+                    result,
+                    result_images,
+                    change,
+                    exit_code,
+                    ..
+                } => format!(
+                    "call {name} {input:?} {state:?} {result:?} images={result_images} \
+                         {change:?} exit={exit_code:?}"
+                ),
+                Item::Notice { text, .. }
+                    if text.starts_with("Checklist: ") && text.contains("continuing") =>
+                {
+                    "nudge".to_string()
+                }
+                Item::Notice { level, text } => format!("notice {level:?} {text}"),
+                Item::Checklist { items } => format!("checklist {items:?}"),
+                Item::Compaction {
+                    headline,
+                    departures,
+                } => format!("compaction {headline} {departures:?}"),
+                Item::CompactionSummary { text } => format!("summary {text:?}"),
+                Item::TurnEnd(text) => format!(
+                    "turn end {}",
+                    text.split_whitespace().next().unwrap_or_default()
+                ),
+                Item::Image(_) => "image".to_string(),
+                Item::Banner { .. }
+                | Item::SessionId { .. }
+                | Item::Log { .. }
+                | Item::Error(_)
+                | Item::ShellOutput(_) => return None,
+            };
+            Some(format!("{within}{line}"))
+        })
+        .collect()
+}
+
+/// `shape` without the rows only the live screen says, news as it happens that the log does
+/// not record: the cut of an answer an interrupt made.
+fn without_live_news(shape: Vec<String>) -> Vec<String> {
+    shape
+        .into_iter()
+        .filter(|line| !line.starts_with("notice Info Interrupted the answer"))
+        .collect()
+}
+
+/// The session's log read back as the screen reads it when it opens the session: its turns,
+/// its tasks, what its rewinds took, then its last page.
+async fn replayed(store: &Store, session_id: Uuid) -> Transcript {
+    let mut transcript = Transcript::new(screen_settings());
+    transcript.set_turn_records(
+        store
+            .turn_store()
+            .load_turns(session_id)
+            .await
+            .expect("turns"),
+    );
+    let log_end = store.last_log_row(session_id).await.expect("the log's end");
+    transcript.set_log_end(log_end);
+    transcript.remember_background_tasks(
+        store
+            .background_store()
+            .list_background_tasks(session_id)
+            .await
+            .expect("tasks"),
+    );
+    transcript.set_rewound(store.rewound(session_id).await.expect("rewinds"));
+    let page = store
+        .log_page_before(
+            session_id,
+            log_end.map(|end| end + 1),
+            crate::host::tui::model::HISTORY_PAGE_ROWS,
+        )
+        .await
+        .expect("the last page");
+    transcript.load_page_above(page);
+    transcript
+}
+
+/// The live screen `agent` draws on, and the step that closes a turn as the host's word that
+/// it is done does.
+fn watch(agent: &mut Agent) -> Arc<std::sync::Mutex<Transcript>> {
+    let live = Arc::new(std::sync::Mutex::new(Transcript::new(screen_settings())));
+    agent.cells.frontend = Arc::new(LiveScreen(Arc::clone(&live)));
+    live
+}
+
+fn done(live: &std::sync::Mutex<Transcript>) {
+    let mut screen = live.lock().expect("the transcript");
+    screen.flush_turn_end();
+    screen.settle_unopened_prompts();
+}
+
+/// Run each prompt as a turn the screen sends, typed while nothing runs.
+async fn typed_turns(
+    agent: &Agent,
+    live: &std::sync::Mutex<Transcript>,
+    messages: &mut Conversation,
+    prompts: &[&str],
+) {
+    for prompt in prompts {
+        live.lock().expect("the transcript").push(typed(prompt));
+        agent
+            .run_turn(
+                messages,
+                meka_agent::TurnInput::from_parts(prompt.to_string(), Vec::new())
+                    .expect("a prompt"),
+                meka_agent::TurnCancellation::new(),
+            )
+            .await
+            .expect("the turn runs");
+        done(live);
+    }
+}
+
+/// Assert that what the live screen drew is what a replay of the log draws, but for the news
+/// only the live screen says, and that the live screen reloaded in place, as a rewind or a
+/// fork reloads it, draws exactly what a replay does, that news let go.
+async fn assert_replays_as_drawn(
+    agent: &Agent,
+    store: &Store,
+    live: &std::sync::Mutex<Transcript>,
+) {
+    let session_id = agent.session_id().expect("a session");
+    let drawn = without_live_news(drawn_shape(&live.lock().expect("the transcript")));
+    let replay = drawn_shape(&replayed(store, session_id).await);
+    assert!(!drawn.is_empty(), "the run drew nothing");
+    assert_eq!(
+        drawn, replay,
+        "a resumed session reads as the live one did\nlive: {drawn:#?}\nreplay: {replay:#?}"
+    );
+    let log_end = store.last_log_row(session_id).await.expect("the log's end");
+    let turns = store
+        .turn_store()
+        .load_turns(session_id)
+        .await
+        .expect("turns");
+    let rewound = store.rewound(session_id).await.expect("rewinds");
+    let page = store
+        .log_page_before(
+            session_id,
+            log_end.map(|end| end + 1),
+            crate::host::tui::model::HISTORY_PAGE_ROWS,
+        )
+        .await
+        .expect("the last page");
+    let reloaded = {
+        let mut screen = live.lock().expect("the transcript");
+        screen.reset(log_end);
+        screen.set_turn_records(turns);
+        screen.set_rewound(rewound);
+        screen.load_page_above(page);
+        drawn_shape(&screen)
+    };
+    assert_eq!(
+        reloaded, replay,
+        "a reload draws the log once, as a replay does\nreloaded: {reloaded:#?}"
+    );
+}
+
+/// A tool that returns what it was given, for a round that only has to complete.
+struct Echo;
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for Echo {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "echo".to_string(),
+            description: "test".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {"text": {"type": "string"}}
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        Ok(meka_tools::ToolOutput::text(
+            format!("echoed {}", input["text"]),
+            false,
+        ))
+    }
+}
+
+/// A tool that stands in for the person typing a steer on the screen while it runs: it
+/// enqueues the item and draws it as the screen does when it enqueues one.
+struct ScreenSteer {
+    store: Store,
+    live: Arc<std::sync::Mutex<Transcript>>,
+}
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for ScreenSteer {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "screen_steer".to_string(),
+            description: "test".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        let session_id = context.session_id.expect("a tool runs inside a session");
+        let enqueued = self
+            .store
+            .inbox_store()
+            .enqueue(NewInboxItem::from_parts(
+                session_id,
+                InboxClass::Steer,
+                None,
+                "and the tests",
+            )?)
+            .await?;
+        self.live
+            .lock()
+            .expect("the transcript")
+            .push(Item::Prompt {
+                text: "and the tests".to_string(),
+                class: Some(InboxClass::Steer),
+                inbox_id: Some(enqueued.id),
+                delivered: false,
+                ran_under: RanUnder::Pending,
+            });
+        Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
+    }
+}
+
+/// Thinking, a round of calls, an answer, over two turns: drawn live as a replay draws them.
+#[tokio::test]
+async fn thinking_calls_and_answers_replay_as_drawn() {
+    let mut thinking_round = vec![
+        MockEvent::ThinkingDelta {
+            text: "Looking first.".to_string(),
+        },
+        MockEvent::ThinkingComplete { opaque: None },
+        MockEvent::Text {
+            text: "Let me look.".to_string(),
+        },
+    ];
+    thinking_round.extend(tool_round(vec![
+        call("c1", "echo", serde_json::json!({"text": "one"})),
+        call("c2", "echo", serde_json::json!({"text": "two"})),
+    ]));
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        thinking_round,
+        text_round("Both said."),
+        text_round("Second answer."),
+    ]));
+    let registry = meka_tools::ToolRegistry::new();
+    registry.register(Arc::new(Echo)).expect("register");
+    let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
+    let live = watch(&mut agent);
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["look at both", "and again"]).await;
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// What arrives at a round boundary, a background task's report and a steer another client
+/// posted, is drawn where it lands and in the order it is stored.
+#[tokio::test]
+async fn a_report_and_a_steer_at_a_boundary_replay_as_drawn() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let store = Store::for_test().await;
+    let registry = meka_tools::ToolRegistry::new();
+    registry.enable_background();
+    registry
+        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
+            GatedFixture(gate.clone()),
+        ))))
+        .expect("register");
+    registry
+        .register(Arc::new(AwaitFinished {
+            gate,
+            store: store.clone(),
+        }))
+        .expect("register");
+    registry
+        .register(Arc::new(EnqueueWhileRunning {
+            store: store.clone(),
+            class: InboxClass::Steer,
+            body: "also this",
+        }))
+        .expect("register");
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        background_round("cargo test"),
+        tool_round(vec![
+            call("c2", "enqueue_while_running", serde_json::json!({})),
+            call("c3", "await_finished", serde_json::json!({})),
+        ]),
+        text_round("Both in."),
+    ]));
+    let mut agent = build_test_agent(provider, registry, &store);
+    agent.enable_background_for_test(2);
+    let live = watch(&mut agent);
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["run the suite"]).await;
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// A steer the screen drew when it was typed is the turn's once the turn takes it, and reads
+/// as the replay draws it, delivered under the turn's level.
+#[tokio::test]
+async fn a_steer_typed_on_the_screen_replays_as_drawn() {
+    let store = Store::for_test().await;
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        tool_round(vec![call("c1", "screen_steer", serde_json::json!({}))]),
+        text_round("With the tests."),
+    ]));
+    let registry = meka_tools::ToolRegistry::new();
+    let mut agent = build_test_agent(provider, registry, &store);
+    let live = watch(&mut agent);
+    agent
+        .tool_registry
+        .register(Arc::new(ScreenSteer {
+            store: store.clone(),
+            live: Arc::clone(&live),
+        }))
+        .expect("register");
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["write it"]).await;
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// A checklist built, a reply that leaves it open, the nudge, the edit that closes it: the
+/// lists and the nudge are drawn where a replay draws them.
+#[tokio::test]
+async fn a_checklist_and_its_nudge_replay_as_drawn() {
+    use meka_provider::mock::MockStopReason;
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        checklist_call_round(
+            "add-1",
+            "checklist_add",
+            serde_json::json!({"items": ["write the tests"]}),
+        ),
+        answer_round("I have planned it.", MockStopReason::EndTurn),
+        checklist_call_round(
+            "edit-1",
+            "checklist_edit",
+            serde_json::json!({"id": 1, "status": "completed"}),
+        ),
+        answer_round("Done.", MockStopReason::EndTurn),
+    ]));
+    let (mut agent, store) = agent_for_test(provider).await;
+    register_checklist_tools(&agent, &store);
+    let live = watch(&mut agent);
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["plan and do it"]).await;
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// A followup typed while a turn runs waits on the screen, and once sent opens the next turn
+/// where a replay draws that turn's prompt.
+#[tokio::test]
+async fn a_followup_replays_as_drawn() {
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        tool_round(vec![call("c1", "echo", serde_json::json!({"text": "one"}))]),
+        text_round("First."),
+        text_round("Second."),
+    ]));
+    let registry = meka_tools::ToolRegistry::new();
+    registry.register(Arc::new(Echo)).expect("register");
+    let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
+    let live = watch(&mut agent);
+    let mut messages = Conversation::new();
+    // Typed during the first turn: the screen holds it, drawn waiting where it was typed.
+    live.lock().expect("the transcript").push(typed("first"));
+    let waiting = live.lock().expect("the transcript").push(Item::Prompt {
+        text: "then this".to_string(),
+        class: Some(InboxClass::Followup),
+        inbox_id: None,
+        delivered: false,
+        ran_under: RanUnder::Pending,
+    });
+    agent
+        .run_turn(
+            &mut messages,
+            meka_agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            meka_agent::TurnCancellation::new(),
+        )
+        .await
+        .expect("the first turn runs");
+    done(&live);
+    live.lock()
+        .expect("the transcript")
+        .send_followup(waiting, "then this".to_string());
+    agent
+        .run_turn(
+            &mut messages,
+            meka_agent::TurnInput::from_parts("then this".to_string(), Vec::new())
+                .expect("a prompt"),
+            meka_agent::TurnCancellation::new(),
+        )
+        .await
+        .expect("the second turn runs");
+    done(&live);
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// A compaction between turns is drawn where a replay draws its boundary, in the same words,
+/// with the turns it replaced still above it.
+#[tokio::test]
+async fn a_compaction_between_turns_replays_as_drawn() {
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        text_round("First answer."),
+        text_round("Second answer."),
+        text_round("A summary of both."),
+        text_round("After it."),
+    ]));
+    let (mut agent, store) = agent_that_compacts_for_test(provider).await;
+    let live = watch(&mut agent);
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["one", "two"]).await;
+    agent
+        .compact_session(
+            &mut messages,
+            meka_tools::session::CompactRequest::new(
+                meka_base::conversation::CompactionTrigger::Manual,
+            ),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("the compaction");
+    done(&live);
+    typed_turns(&agent, &live, &mut messages, &["three"]).await;
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// A scheduled fire and an invocation open turns nobody typed: each is said as the stage
+/// direction a replay says, the invocation's words under it.
+#[tokio::test]
+async fn a_fire_and_an_invocation_replay_as_drawn() {
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        text_round("Checked."),
+        text_round("Ran the skill."),
+    ]));
+    let (mut agent, store) = agent_for_test(provider).await;
+    let live = watch(&mut agent);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    agent.cells().session_id.set(session_id);
+    let now = chrono::Utc::now();
+    store
+        .schedule_store()
+        .queue_fire_for_test(session_id, "check the build", meka_base::inbox::Fire {
+            schedule_id: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
+            gate_output: None,
+            occurrences: 1,
+            due_at: now,
+            fired_at: now,
+        })
+        .await
+        .expect("queue the fire");
+    let fires = store
+        .inbox_store()
+        .take_pending(session_id, &[], now)
+        .await
+        .expect("pending");
+    let mut messages = Conversation::new();
+    agent
+        .run_turn(
+            &mut messages,
+            meka_agent::TurnInput::inbox(fires).expect("a fire"),
+            meka_agent::TurnCancellation::new(),
+        )
+        .await
+        .expect("the fire runs");
+    done(&live);
+    agent
+        .run_turn(
+            &mut messages,
+            meka_agent::TurnInput::sent(
+                vec![ContentBlock::Invocation {
+                    kind: meka_base::conversation::InvocationKind::Skill,
+                    name: "release".to_string(),
+                    directive: "for 0.88".to_string(),
+                    text: "[Skill: release]\nsteps\n\nfor 0.88".to_string(),
+                }],
+                Vec::new(),
+            )
+            .expect("an invocation"),
+            meka_agent::TurnCancellation::new(),
+        )
+        .await
+        .expect("the invocation runs");
+    done(&live);
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// A checklist call and a steer in one batch: the list the batch left is drawn after its
+/// results and ahead of the steer that rode them, as a replay draws the message.
+#[tokio::test]
+async fn a_batch_s_checklist_and_a_steer_behind_it_replay_as_drawn() {
+    let store = Store::for_test().await;
+    let registry = meka_tools::ToolRegistry::new();
+    registry
+        .register(Arc::new(EnqueueWhileRunning {
+            store: store.clone(),
+            class: InboxClass::Steer,
+            body: "and the docs",
+        }))
+        .expect("register");
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        tool_round(vec![
+            call(
+                "add-1",
+                "checklist_add",
+                serde_json::json!({"items": ["write the tests"]}),
+            ),
+            call("c2", "enqueue_while_running", serde_json::json!({})),
+        ]),
+        complete_round("edit-1", 1),
+        text_round("Done, docs too."),
+    ]));
+    let mut agent = build_test_agent(provider, registry, &store);
+    register_checklist_tools(&agent, &store);
+    let live = watch(&mut agent);
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["plan it"]).await;
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// A steer that arrives while the nudged reply is written rides the nudge: the nudge is said,
+/// then the steer, as a replay of the nudge's message draws them.
+#[tokio::test]
+async fn a_steer_riding_a_nudge_replays_as_drawn() {
+    use meka_provider::mock::MockStopReason;
+    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+        checklist_call_round(
+            "add-1",
+            "checklist_add",
+            serde_json::json!({"items": ["write the tests"]}),
+        ),
+        vec![
+            MockEvent::Sleep { ms: 400 },
+            MockEvent::Text {
+                text: "I have planned it.".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ],
+        complete_round("edit-1", 1),
+        answer_round("done", MockStopReason::EndTurn),
+    ])
+    .await;
+    register_checklist_tools(&agent, &store);
+    let live = watch(&mut agent);
+    let enqueued = enqueue_later(
+        &store,
+        session_id,
+        InboxClass::Steer,
+        "and name the file",
+        std::time::Duration::from_millis(150),
+    );
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["work"]).await;
+    enqueued.await.expect("enqueued");
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// An interrupt that cuts an answer mid-stream: what had streamed stays as the answer so far,
+/// the message follows it, and the turn answers it, live as on a replay.
+#[tokio::test]
+async fn an_interrupt_that_cuts_an_answer_replays_as_drawn() {
+    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+        a_stalled_answer("the first half", " and the rest, never sent"),
+        text_round("carrying on with your message"),
+    ])
+    .await;
+    let live = watch(&mut agent);
+    let enqueued = enqueue_later(
+        &store,
+        session_id,
+        InboxClass::Interrupt,
+        "stop, do this instead",
+        std::time::Duration::from_millis(300),
+    );
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["work"]).await;
+    enqueued.await.expect("enqueued");
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// An interrupt that lands before anything streamed joins the prompt it cut, which the log
+/// then holds once, with the message behind it.
+#[tokio::test]
+async fn an_interrupt_that_joins_its_prompt_replays_as_drawn() {
+    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+        vec![
+            MockEvent::Sleep { ms: 5000 },
+            MockEvent::Text {
+                text: "late".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
+            },
+        ],
+        text_round("carrying on"),
+    ])
+    .await;
+    let live = watch(&mut agent);
+    let enqueued = enqueue_later(
+        &store,
+        session_id,
+        InboxClass::Interrupt,
+        "actually, this",
+        std::time::Duration::from_millis(300),
+    );
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["work"]).await;
+    enqueued.await.expect("enqueued");
+    assert_replays_as_drawn(&agent, &store, &live).await;
+}
+
+/// A steer typed on the screen while the model still writes the reply before a round of
+/// calls lands after the round's results: drawn where it was typed while it waits, then where
+/// it landed, as a replay of the log draws it.
+#[tokio::test]
+async fn a_steer_typed_during_a_reply_replays_where_it_landed() {
+    let mut reply = vec![
+        MockEvent::Text {
+            text: "Let me look.".to_string(),
+        },
+        MockEvent::Sleep { ms: 400 },
+    ];
+    reply.extend(tool_round(vec![call(
+        "c1",
+        "echo",
+        serde_json::json!({"text": "one"}),
+    )]));
+    let (mut agent, _provider, store, session_id, _frontend) =
+        agent_with_session(vec![reply, text_round("With the tests.")]).await;
+    agent
+        .tool_registry
+        .register(Arc::new(Echo))
+        .expect("register");
+    let live = watch(&mut agent);
+    // Typed while the reply streams, before the call is drawn: the screen enqueues it and
+    // draws it where the transcript then ends.
+    let typed_later = {
+        let store = store.clone();
+        let live = Arc::clone(&live);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let enqueued = store
+                .inbox_store()
+                .enqueue(
+                    NewInboxItem::from_parts(session_id, InboxClass::Steer, None, "and the tests")
+                        .expect("item"),
+                )
+                .await
+                .expect("enqueue");
+            live.lock().expect("the transcript").push(Item::Prompt {
+                text: "and the tests".to_string(),
+                class: Some(InboxClass::Steer),
+                inbox_id: Some(enqueued.id),
+                delivered: false,
+                ran_under: RanUnder::Pending,
+            });
+        })
+    };
+    let mut messages = Conversation::new();
+    typed_turns(&agent, &live, &mut messages, &["write it"]).await;
+    typed_later.await.expect("typed");
+    assert_replays_as_drawn(&agent, &store, &live).await;
 }

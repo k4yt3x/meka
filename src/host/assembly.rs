@@ -555,7 +555,7 @@ pub(crate) async fn refuse_a_spawned_session(
 /// "the agent this turn is about to use" the thing being moved.
 pub(crate) async fn apply_recorded_profile(
     shared: &SharedDeps,
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     session_id: uuid::Uuid,
 ) -> anyhow::Result<()> {
     let Some(recorded) = shared.store.recorded_profile(session_id).await? else {
@@ -578,7 +578,7 @@ pub(crate) async fn apply_recorded_profile(
 /// the store no longer has is refused by name, as a profile the file lacks is.
 pub(crate) async fn apply_recorded_project(
     shared: &SharedDeps,
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     session_id: uuid::Uuid,
 ) -> anyhow::Result<()> {
     let Some(recorded) = shared.store.recorded_project(session_id).await? else {
@@ -602,7 +602,7 @@ pub(crate) async fn apply_recorded_project(
 /// door applies the profile and forgets the project.
 pub(crate) async fn apply_recorded_bindings(
     shared: &SharedDeps,
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     session_id: uuid::Uuid,
 ) -> anyhow::Result<()> {
     apply_recorded_profile(shared, agent, session_id).await?;
@@ -813,7 +813,7 @@ pub(crate) async fn assemble_agent(
         cells,
         tool_registry,
         agent_options,
-        crate::agent::AgentRole::Root,
+        meka_agent::AgentRole::Root,
     );
     if let Some(subscription) = subscription {
         agent.hold_mcp_subscription(subscription);
@@ -1145,7 +1145,7 @@ pub(crate) async fn record_project_switch(
 /// reason: an outcome that reliably wedges the process would otherwise be redelivered on every
 /// restart, turning one bad result into a boot loop. Losing one report is the cheaper failure.
 pub(crate) async fn collect_background_outcomes(
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     store: &Store,
     session_id: Option<uuid::Uuid>,
 ) -> Vec<meka_base::task::BackgroundTask> {

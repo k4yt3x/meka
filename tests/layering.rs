@@ -110,6 +110,7 @@ const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[
     ("provider", &[]),
     ("mcp", &[]),
     ("tools", &["session", "background"]),
+    ("agent", &["prompt"]),
 ];
 
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
@@ -861,11 +862,11 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "record: the `created` an imported memory lacks",
     ),
     (
-        "src/prompt.rs",
+        "crates/meka-agent/src/prompt.rs",
         "display: the `Date:` line and the retention horizon the model reads",
     ),
     (
-        "src/prompt/world.rs",
+        "crates/meka-agent/src/prompt/world.rs",
         "display: an expiry in a memory's change line",
     ),
     (
@@ -962,18 +963,21 @@ const LABELS: &[(&str, &str)] = &[
     ),
     (
         "[Conversation summary from session compaction]",
-        "src/agent/compaction.rs",
+        "crates/meka-agent/src/compaction.rs",
     ),
     (
         "[Messages received, as written, oldest first]",
-        "src/agent/compaction.rs",
+        "crates/meka-agent/src/compaction.rs",
     ),
-    ("[End of messages received]", "src/agent/compaction.rs"),
-    ("[Message from ", "src/prompt.rs"),
-    ("[Message arrived ", "src/prompt.rs"),
-    ("[Schedule ", "src/prompt.rs"),
-    ("[Late by ", "src/prompt.rs"),
-    ("[Gate output]", "src/prompt.rs"),
+    (
+        "[End of messages received]",
+        "crates/meka-agent/src/compaction.rs",
+    ),
+    ("[Message from ", "crates/meka-agent/src/prompt.rs"),
+    ("[Message arrived ", "crates/meka-agent/src/prompt.rs"),
+    ("[Schedule ", "crates/meka-agent/src/prompt.rs"),
+    ("[Late by ", "crates/meka-agent/src/prompt.rs"),
+    ("[Gate output]", "crates/meka-agent/src/prompt.rs"),
     ("[Meka]", "src/host/acp/frontend.rs"),
     ("[Meka warn]", "src/host/acp/frontend.rs"),
     (
@@ -1208,7 +1212,7 @@ const PROCESS_STARTERS: &[(&str, &str)] = &[
          forks a window down when the file closes",
     ),
     (
-        "src/prompt.rs",
+        "crates/meka-agent/src/prompt.rs",
         "`sw_vers` on macOS, where the door has nothing to do",
     ),
 ];

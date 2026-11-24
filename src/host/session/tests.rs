@@ -157,7 +157,7 @@ fn a_cancel_during_admission_still_stops_the_turn() {
         !cell.cancel(meka_base::turn::CancelReason::Client),
         "nothing is live yet"
     );
-    let token = crate::agent::TurnCancellation::new();
+    let token = meka_agent::TurnCancellation::new();
     let _published = cell.publish(token.clone(), admission);
     assert!(
         token.is_canceled(),
@@ -169,7 +169,7 @@ fn a_cancel_during_admission_still_stops_the_turn() {
 fn a_turn_admitted_with_no_cancel_pending_is_left_alone() {
     let cell = CancelCell::default();
     let admission = cell.admit();
-    let token = crate::agent::TurnCancellation::new();
+    let token = meka_agent::TurnCancellation::new();
     let _published = cell.publish(token.clone(), admission);
     assert!(!token.is_canceled());
 }
@@ -179,7 +179,7 @@ fn a_cancel_from_before_admission_does_not_abort_the_next_turn() {
     let cell = CancelCell::default();
     cell.cancel(meka_base::turn::CancelReason::Client);
     let admission = cell.admit();
-    let token = crate::agent::TurnCancellation::new();
+    let token = meka_agent::TurnCancellation::new();
     let _published = cell.publish(token.clone(), admission);
     assert!(
         !token.is_canceled(),
@@ -193,7 +193,7 @@ fn a_cancel_from_before_admission_does_not_abort_the_next_turn() {
 fn a_cancel_carries_its_reason_to_the_turn() {
     use meka_base::turn::CancelReason;
     let cell = CancelCell::default();
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     let published = cell.publish(cancellation.clone(), cell.admit());
     assert_eq!(
         cancellation.reason(),
@@ -212,7 +212,7 @@ fn a_cancel_carries_its_reason_to_the_turn() {
 
     let admission = cell.admit();
     cell.cancel(CancelReason::ServerShutdown);
-    let late = crate::agent::TurnCancellation::new();
+    let late = meka_agent::TurnCancellation::new();
     let _published = cell.publish(late.clone(), admission);
     assert_eq!(
         late.reason(),
@@ -224,7 +224,7 @@ fn a_cancel_carries_its_reason_to_the_turn() {
 #[test]
 fn a_cancel_reaches_the_live_turn_and_no_turn_after_it() {
     let cell = CancelCell::default();
-    let token = crate::agent::TurnCancellation::new();
+    let token = meka_agent::TurnCancellation::new();
     let published = cell.publish(token.clone(), cell.admit());
     assert!(
         cell.cancel(meka_base::turn::CancelReason::Client),

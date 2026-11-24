@@ -600,8 +600,8 @@ load, which is a `**Breaking:**` change.
 
 ## Schema and migrations
 
-`crates/meka-store/src/migrations.rs` is an append-only ledger applied on open inside the schema lock, in one
-transaction, behind an automatic backup. Four rules:
+`crates/meka-store/src/migrations.rs` is an append-only ledger applied on open inside the schema
+lock, in one transaction, behind an automatic backup. Four rules:
 
 1. **Only the migration module may know an older Meka wrote the store.** No fallback readers,
    version sniffing, or "this column used to be called X" branches anywhere else. If a reader seems
@@ -698,8 +698,8 @@ of every existing session, so get a name right at introduction. A rename anyway 
 
 - a `**Breaking:**` changelog line;
 - `BUILTIN_TOOL_NAMES` (sorted), `MCP_META_TOOL_NAMES` and `builtin_primary_param` in
-  `crates/meka-tools/src/tools.rs`; a tool is shown by its real name on every surface, the way MCP tools are, so there
-  is no display alias to update;
+  `crates/meka-tools/src/tools.rs`; a tool is shown by its real name on every surface, the way MCP
+  tools are, so there is no display alias to update;
 - the stored data it reaches: the calls in every session's history, the `denied_tools` and
   `allowed_tools` of every sub-agent spec and the tool on every background task row, each converted
   by a ledger step in the store and, in every archive an older build wrote, by an entry in the
@@ -715,10 +715,10 @@ themselves leaves a resumed model with only the preamble to point it at the new 
 
 ## Tool arguments
 
-Every tool reads its arguments by five rules, through the readers in `crates/meka-tools/src/util.rs`, never a
-raw `input.get(...)`. A model that fills every field it was shown sends `""` where it has nothing
-to say, which a strict schema spells `null`; both mean the field was left out, and no standard
-defines a blank, so Meka does, once.
+Every tool reads its arguments by five rules, through the readers in
+`crates/meka-tools/src/util.rs`, never a raw `input.get(...)`. A model that fills every field it was
+shown sends `""` where it has nothing to say, which a strict schema spells `null`; both mean the
+field was left out, and no standard defines a blank, so Meka does, once.
 
 - **A string.** Absent, `null` and blank (empty or whitespace alone) are "not given": omitted for an
   optional field (`optional_str`), missing for a required one (`require_str`, which refuses by
@@ -817,7 +817,7 @@ a type read by `store` and `host` belongs in `store` or below, never in `host`.
 Meka is a workspace: the `meka` binary at the root over library crates under `crates/`, one per
 lower layer, each depending only on the ones below it: `meka-base` (the model, the configuration,
 the sandbox, the workspace and the OS utilities), `meka-store` over it, `meka-provider` and
-`meka-mcp` side by side over that, and `meka-tools` over both. The crates are Meka's own parts, not
-libraries for anyone else: none is published and none keeps a stable interface, since that would
-need a contract a party outside this repository holds and pins, and none does. A program that wants
-Meka drives it over the HTTP API.
+`meka-mcp` side by side over that, `meka-tools` over both, and `meka-agent` over the tools. The
+crates are Meka's own parts, not libraries for anyone else: none is published and none keeps a
+stable interface, since that would need a contract a party outside this repository holds and pins,
+and none does. A program that wants Meka drives it over the HTTP API.

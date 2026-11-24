@@ -22,7 +22,7 @@ async fn a_lagging_consumer_does_not_cancel_a_turn_someone_else_is_reading() {
         .attach_stream(None, false, false)
         .expect("a live stream accepts a re-attach");
 
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     let canceled = cancel_if_nobody_else_is_reading(&frontend, &cancellation);
     assert!(
         !cancellation.is_canceled(),
@@ -50,7 +50,7 @@ async fn a_lagging_consumer_that_was_the_only_reader_cancels_the_turn() {
         },
     );
 
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     let canceled = cancel_if_nobody_else_is_reading(&frontend, &cancellation);
     assert!(
         cancellation.is_canceled(),

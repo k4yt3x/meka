@@ -3,52 +3,16 @@ use meka_provider::mock::text_round;
 use meka_store::inbox::{InboxClass, NewInboxItem};
 
 use super::*;
-use crate::agent::tests::{
-    REJECTION, agent_for_test, agent_that_compacts_for_test, agent_with_registry_for_test,
-    alternating_turns, build_test_agent, image_source, send_file_registry,
+use crate::{
+    testing::{
+        AwaitFinished, EnqueueWhileRunning, GatedFixture, SlowFixture, a_stalled_answer,
+        agent_for_test, agent_that_compacts_for_test, agent_with_registry_for_test,
+        agent_with_session, agent_with_session_over, answer_round, background_round,
+        build_test_agent, call, checklist_call_round, complete_round, enqueue_later,
+        register_checklist_tools, thinking_round, tool_round,
+    },
+    tests::{REJECTION, alternating_turns, image_source, send_file_registry},
 };
-
-/// A tool that enqueues an inbox item for its own session while it runs: the one way to land
-/// an item between a round's request and its results without a timer.
-struct EnqueueWhileRunning {
-    store: Store,
-    class: InboxClass,
-    body: &'static str,
-}
-
-#[async_trait::async_trait]
-impl meka_tools::Tool for EnqueueWhileRunning {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "enqueue_while_running".to_string(),
-            description: "test".to_string(),
-            parameters: serde_json::json!({"type": "object", "properties": {}}),
-            ..Default::default()
-        }
-    }
-
-    fn required_permission(&self) -> meka_base::permission::Permission {
-        meka_base::permission::Permission::Read
-    }
-
-    async fn execute(
-        &self,
-        _input: serde_json::Value,
-        context: meka_tools::ToolContext,
-    ) -> Result<meka_tools::ToolOutput> {
-        let session_id = context.session_id.expect("a tool runs inside a session");
-        self.store
-            .inbox_store()
-            .enqueue(NewInboxItem::from_parts(
-                session_id,
-                self.class,
-                Some("test".to_string()),
-                self.body,
-            )?)
-            .await?;
-        Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
-    }
-}
 
 /// A schedule's fire, due at `due_at` and fired half an hour later, standing for three
 /// occurrences and with what its gate printed.
@@ -191,8 +155,8 @@ async fn a_steer_lands_after_the_rounds_tool_results_and_is_delivered_on_the_nex
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -274,8 +238,8 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -405,8 +369,8 @@ async fn a_turn_opened_on_a_fire_reads_it_in_its_opening_as_the_schedule_s() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(waiting).expect("items"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::inbox(waiting).expect("items"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -495,13 +459,11 @@ async fn a_turn_opened_on_a_fire_and_a_message_is_a_peer_s() {
         .collect();
     assert_eq!(fires.len(), 1);
     assert_eq!(
-        crate::agent::TurnInput::inbox(fires).expect("items").origin,
+        crate::TurnInput::inbox(fires).expect("items").origin,
         meka_base::turn::TurnSource::Schedule
     );
     assert_eq!(
-        crate::agent::TurnInput::inbox(waiting)
-            .expect("items")
-            .origin,
+        crate::TurnInput::inbox(waiting).expect("items").origin,
         meka_base::turn::TurnSource::Inbox
     );
 }
@@ -551,8 +513,8 @@ async fn a_driver_s_turn_opens_on_the_items_it_was_handed_and_no_later_arrival()
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(handed_in).expect("items"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::inbox(handed_in).expect("items"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -637,15 +599,15 @@ async fn a_fire_joined_before_its_turn_opens_is_opened_on_as_it_is_by_then() {
         Some(first),
         "the occurrence joined the fire"
     );
-    let opened_on = crate::agent::OpenedOn::default();
+    let opened_on = crate::OpenedOn::default();
     let mut messages = Conversation::new();
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(handed_in)
+            crate::TurnInput::inbox(handed_in)
                 .expect("items")
                 .telling(opened_on.clone()),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -702,15 +664,15 @@ async fn a_fire_queued_after_the_one_handed_in_was_withdrawn_is_another_fire() {
         fresh.replaces, None,
         "precondition: a fire of its own, not a join"
     );
-    let opened_on = crate::agent::OpenedOn::default();
+    let opened_on = crate::OpenedOn::default();
     let mut messages = Conversation::new();
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(handed_in)
+            crate::TurnInput::inbox(handed_in)
                 .expect("items")
                 .telling(opened_on.clone()),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("what the turn was opened on is gone");
@@ -742,9 +704,9 @@ async fn an_opening_emptied_behind_a_compaction_is_recorded_as_a_stopped_turn() 
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("the first question".to_string(), Vec::new())
+            crate::TurnInput::from_parts("the first question".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the first turn runs");
@@ -768,8 +730,8 @@ async fn an_opening_emptied_behind_a_compaction_is_recorded_as_a_stopped_turn() 
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(handed_in).expect("items"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::inbox(handed_in).expect("items"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("there is nothing to open on");
@@ -808,8 +770,8 @@ async fn a_followup_is_never_injected_mid_turn() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -865,9 +827,8 @@ async fn items_ride_a_typed_prompt_after_its_words_and_open_the_turn_alone_when_
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("typed words".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("typed words".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -910,8 +871,8 @@ async fn items_ride_a_typed_prompt_after_its_words_and_open_the_turn_alone_when_
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(waiting).expect("items"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::inbox(waiting).expect("items"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -924,7 +885,7 @@ async fn items_ride_a_typed_prompt_after_its_words_and_open_the_turn_alone_when_
     assert_eq!(blocks.len(), 1, "no words, one item: {opening:?}");
     assert!(blocks[0].ends_with("]\nalone"));
     assert!(matches!(
-        crate::agent::TurnInput::inbox(Vec::new()),
+        crate::TurnInput::inbox(Vec::new()),
         Err(MekaError::EmptyPrompt)
     ));
 }
@@ -965,10 +926,10 @@ async fn an_inbox_turn_that_fails_before_anything_is_appended_resets_its_items()
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(waiting)
+            crate::TurnInput::inbox(waiting)
                 .expect("items")
                 .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     assert!(outcome.is_err(), "the provider rejected: {outcome:?}");
@@ -991,64 +952,6 @@ async fn an_inbox_turn_that_fails_before_anything_is_appended_resets_its_items()
     );
 }
 
-/// Enqueue an item for `session_id` after `delay`, from a task of its own, while a turn runs.
-fn enqueue_later(
-    store: &Store,
-    session_id: uuid::Uuid,
-    class: InboxClass,
-    body: &'static str,
-    delay: std::time::Duration,
-) -> tokio::task::JoinHandle<uuid::Uuid> {
-    let inbox = store.inbox_store();
-    tokio::spawn(async move {
-        tokio::time::sleep(delay).await;
-        inbox
-            .enqueue(
-                NewInboxItem::from_parts(session_id, class, Some("test".to_string()), body)
-                    .expect("item"),
-            )
-            .await
-            .expect("enqueue")
-            .id
-    })
-}
-
-/// An agent on `rounds` with a session of its own, so an item can be enqueued for it before
-/// the turn opens.
-async fn agent_with_session(
-    rounds: Vec<Vec<MockEvent>>,
-) -> (
-    Agent,
-    Arc<MockProvider>,
-    Store,
-    uuid::Uuid,
-    Arc<meka_base::frontend::testing::RecordingFrontend>,
-) {
-    agent_with_session_over(MockProvider::from_rounds(rounds)).await
-}
-
-/// [`agent_with_session`] on `provider`.
-async fn agent_with_session_over(
-    provider: MockProvider,
-) -> (
-    Agent,
-    Arc<MockProvider>,
-    Store,
-    uuid::Uuid,
-    Arc<meka_base::frontend::testing::RecordingFrontend>,
-) {
-    let provider = Arc::new(provider);
-    let (mut agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = frontend.clone();
-    let session_id = store
-        .create_session(None, "test-profile".to_string())
-        .await
-        .expect("create session");
-    agent.cells().session_id.set(session_id);
-    (agent, provider, store, session_id, frontend)
-}
-
 /// The opening is announced once, as the message the conversation holds, after the turn
 /// began and before the provider is asked: what a feed reader that did not open the turn is
 /// shown above the reply.
@@ -1060,8 +963,8 @@ async fn a_turn_announces_the_message_it_opens_with() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn");
@@ -1119,11 +1022,11 @@ async fn a_turn_stopped_for_absence_records_abandoned() {
         agent_with_session(vec![text_round("first"), text_round("second")]).await;
     frontend.report_disconnected();
     let mut messages = Conversation::new();
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
+            crate::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
             cancellation.clone(),
         )
         .await;
@@ -1163,8 +1066,8 @@ async fn a_turn_s_row_begins_on_the_store_s_clock() {
     agent
         .run_turn(
             &mut Conversation::new(),
-            crate::agent::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn answers");
@@ -1178,13 +1081,13 @@ async fn a_turn_s_row_begins_on_the_store_s_clock() {
 #[test]
 fn a_derived_cancellation_means_its_parent_s_reason() {
     let parent = CancellationToken::new();
-    let child = crate::agent::TurnCancellation::child_of(&parent, CancelReason::Parent);
+    let child = crate::TurnCancellation::child_of(&parent, CancelReason::Parent);
     assert_eq!(child.reason(), None, "nothing has stopped it");
     parent.cancel();
     assert_eq!(child.reason(), Some(CancelReason::Parent));
 
     let parent = CancellationToken::new();
-    let own = crate::agent::TurnCancellation::child_of(&parent, CancelReason::Parent);
+    let own = crate::TurnCancellation::child_of(&parent, CancelReason::Parent);
     own.cancel(CancelReason::Abandoned);
     assert_eq!(own.reason(), Some(CancelReason::Abandoned));
     assert!(!parent.is_cancelled(), "a derived stop does not reach up");
@@ -1210,16 +1113,16 @@ async fn a_turns_requests_report_the_origin_its_door_stated() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(fires).expect("a fire"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::inbox(fires).expect("a fire"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("and now?".into(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("and now?".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -1258,12 +1161,12 @@ async fn a_turn_canceled_before_its_first_request_still_took_its_number() {
     let (agent, provider, store, session, _frontend) =
         agent_with_session(vec![text_round("ok")]).await;
     let mut messages = Conversation::new();
-    let canceled = crate::agent::TurnCancellation::new();
+    let canceled = crate::TurnCancellation::new();
     canceled.cancel(CancelReason::Client);
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
+            crate::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
             canceled,
         )
         .await
@@ -1271,8 +1174,8 @@ async fn a_turn_canceled_before_its_first_request_still_took_its_number() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("again".into(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("again".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the next turn runs");
@@ -1317,8 +1220,8 @@ async fn a_turns_position_is_on_every_request_and_on_the_row() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("read it".into(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("read it".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -1403,8 +1306,8 @@ async fn a_call_names_its_tool_once_it_reaches_it() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("read it".into(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("read it".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -1463,8 +1366,8 @@ async fn a_conversation_read_at_a_turn_names_the_tools_it_called() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("and now?".into(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("and now?".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -1489,9 +1392,8 @@ async fn a_tool_the_wire_does_not_carry_is_never_called() {
         agent
             .run_turn(
                 &mut messages,
-                crate::agent::TurnInput::from_parts("read it".into(), Vec::new())
-                    .expect("a prompt"),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnInput::from_parts("read it".into(), Vec::new()).expect("a prompt"),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect("the turn runs");
@@ -1561,8 +1463,8 @@ async fn every_reply_records_how_it_stopped() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -1613,8 +1515,8 @@ async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_mo
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -1639,8 +1541,8 @@ async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_mo
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("again".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("again".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -1662,7 +1564,7 @@ async fn an_empty_reply_a_stop_lands_behind_is_recorded() {
         MockEvent::Stall { ms: 400 },
     ]])
     .await;
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
@@ -1674,7 +1576,7 @@ async fn an_empty_reply_a_stop_lands_behind_is_recorded() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
             cancellation,
         )
         .await;
@@ -1735,8 +1637,8 @@ async fn what_a_failed_stream_held_is_never_shown_and_leaves_the_retry() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the retry carries the turn");
@@ -1931,8 +1833,8 @@ async fn drawn_and_recorded(events: Vec<MockEvent>) -> (Vec<String>, Vec<Content
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn");
@@ -2083,7 +1985,7 @@ async fn a_stopped_reply_is_recorded_whole_and_its_context_holds_no_unrun_call()
         },
     ]])
     .await;
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
@@ -2095,7 +1997,7 @@ async fn a_stopped_reply_is_recorded_whole_and_its_context_holds_no_unrun_call()
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
             cancellation,
         )
         .await;
@@ -2172,8 +2074,8 @@ async fn a_round_cut_at_the_limit_is_said_after_its_calls() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -2215,8 +2117,8 @@ async fn a_whole_reply_s_refusal_is_shown() {
     let outcome = agent
         .run_turn(
             &mut Conversation::new(),
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -2248,7 +2150,7 @@ async fn a_prompt_withdrawn_on_a_stop_goes_though_a_reply_was_recorded() {
         },
     ]])
     .await;
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
@@ -2260,7 +2162,7 @@ async fn a_prompt_withdrawn_on_a_stop_goes_though_a_reply_was_recorded() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new())
+            crate::TurnInput::from_parts("go".to_string(), Vec::new())
                 .expect("a prompt")
                 .retaining(PromptRetention::Withdraw),
             cancellation,
@@ -2294,8 +2196,8 @@ async fn a_failed_reply_is_recorded_whole_and_its_context_holds_no_unrun_call() 
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await;
     assert!(outcome.is_err(), "{outcome:?}");
@@ -2341,8 +2243,8 @@ async fn an_interrupted_reply_is_recorded_whole_and_the_next_request_holds_no_un
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs on");
@@ -2371,21 +2273,6 @@ async fn an_interrupted_reply_is_recorded_whole_and_the_next_request_holds_no_un
         "{:?}",
         requests[1].messages
     );
-}
-
-fn a_stalled_answer(first: &str, rest: &str) -> Vec<MockEvent> {
-    vec![
-        MockEvent::Text {
-            text: first.to_string(),
-        },
-        MockEvent::Sleep { ms: 5000 },
-        MockEvent::Text {
-            text: rest.to_string(),
-        },
-        MockEvent::MessageEnd {
-            stop_reason: meka_provider::mock::MockStopReason::EndTurn,
-        },
-    ]
 }
 
 fn notices(frontend: &meka_base::frontend::testing::RecordingFrontend) -> Vec<String> {
@@ -2421,15 +2308,14 @@ async fn a_cut_stream_leaves_the_last_occupancy_standing() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("measure".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("measure".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the measured turn runs");
     assert_eq!(agent.cells().context_occupancy(), 500);
 
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
@@ -2440,7 +2326,7 @@ async fn a_cut_stream_leaves_the_last_occupancy_standing() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("again".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnInput::from_parts("again".to_string(), Vec::new()).expect("a prompt"),
             cancellation,
         )
         .await;
@@ -2477,8 +2363,8 @@ async fn an_uncut_round_that_reports_no_usage_still_clears_the_reservation() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -2538,8 +2424,8 @@ async fn an_interrupt_cuts_a_streaming_answer_and_the_turn_goes_on_with_it() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs on");
@@ -2644,8 +2530,8 @@ async fn a_steer_that_arrives_during_the_nudged_reply_rides_the_nudge() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs on");
@@ -2710,9 +2596,8 @@ async fn a_steer_that_arrives_during_the_final_reply_continues_the_turn() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("answer".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("answer".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs on");
@@ -2795,8 +2680,8 @@ async fn an_interrupt_during_a_nudge_round_rides_the_nudge() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs on");
@@ -2874,8 +2759,8 @@ async fn an_interrupt_before_the_provider_answers_joins_the_prompt_it_cut() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs on");
@@ -2998,9 +2883,9 @@ async fn an_interrupt_that_cannot_save_its_prompt_puts_its_outcomes_back() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("unsavable prompt".to_string(), Vec::new())
+            crate::TurnInput::from_parts("unsavable prompt".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     assert!(outcome.is_err(), "the prompt cannot be saved: {outcome:?}");
@@ -3057,9 +2942,9 @@ async fn a_turn_refused_before_it_opens_puts_its_outcomes_back() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("a profile that reads images runs the turn");
@@ -3074,8 +2959,8 @@ async fn a_turn_refused_before_it_opens_puts_its_outcomes_back() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(claimed),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(claimed),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("refused for the history's image");
@@ -3109,10 +2994,10 @@ async fn a_failed_turn_whose_prompt_cannot_be_saved_puts_its_outcomes_back() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("unsavable prompt".to_string(), Vec::new())
+            crate::TurnInput::from_parts("unsavable prompt".to_string(), Vec::new())
                 .expect("a prompt")
                 .riding(claimed),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the provider fails");
@@ -3154,8 +3039,8 @@ async fn an_interrupt_drops_a_blocking_reply_still_being_generated_and_goes_on()
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs on");
@@ -3181,8 +3066,8 @@ async fn an_interrupt_during_a_tool_round_waits_for_its_results() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -3273,10 +3158,10 @@ async fn a_withdrawn_prompt_takes_the_interrupt_that_joined_it_back_too() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(waiting)
+            crate::TurnInput::inbox(waiting)
                 .expect("items")
                 .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     let interrupt = enqueued.await.expect("enqueued");
@@ -3381,10 +3266,10 @@ async fn a_prompt_an_interrupt_landed_an_outcome_on_is_kept_when_the_turn_fails(
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(waiting)
+            crate::TurnInput::inbox(waiting)
                 .expect("items")
                 .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     let interrupt = enqueued.await.expect("enqueued");
@@ -3457,10 +3342,10 @@ async fn a_turn_whose_items_were_all_withdrawn_while_it_started_sends_nothing() 
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(waiting)
+            crate::TurnInput::inbox(waiting)
                 .expect("items")
                 .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     assert!(
@@ -3500,9 +3385,9 @@ async fn a_profile_without_vision_is_refused_a_turn_over_a_history_with_images()
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("a profile that reads images runs the turn");
@@ -3519,9 +3404,8 @@ async fn a_profile_without_vision_is_refused_a_turn_over_a_history_with_images()
     let refused = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("and now?".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("and now?".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("a profile without vision is refused the history's image");
@@ -3540,9 +3424,8 @@ async fn a_profile_without_vision_is_refused_a_turn_over_a_history_with_images()
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("and now?".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("and now?".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("a profile that reads images runs the same history");
@@ -3588,9 +3471,9 @@ async fn an_interrupt_does_not_spend_the_degrade_tier_it_cut() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     enqueued.await.expect("enqueued");
@@ -3638,8 +3521,8 @@ async fn a_mid_stream_failure_keeps_the_text_that_had_arrived() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await;
     assert!(
@@ -3674,7 +3557,7 @@ use meka_provider::{
 };
 
 use super::PromptRetention;
-use crate::agent::tests::agent_at_for_test;
+use crate::tests::agent_at_for_test;
 
 fn unreachable_provider(rounds: usize) -> Arc<MockProvider> {
     Arc::new(MockProvider::from_rounds(
@@ -3700,13 +3583,13 @@ async fn a_provider_outage_leaves_no_residue_from_scheduled_fires() {
         agent
             .run_turn(
                 &mut messages,
-                crate::agent::TurnInput::from_parts(
+                crate::TurnInput::from_parts(
                     "[Schedule 7f3a1b2c fired] check the news".to_string(),
                     Vec::new(),
                 )
                 .expect("a prompt")
                 .retaining(PromptRetention::Withdraw),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect_err("the provider is unreachable");
@@ -3746,13 +3629,13 @@ async fn a_kept_prompt_survives_a_failed_turn() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts(
+            crate::TurnInput::from_parts(
                 "[Background task reporting] 7f3a1c22 was canceled after 11s.".to_string(),
                 Vec::new(),
             )
             .expect("a prompt")
             .retaining(PromptRetention::Keep),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the provider is unreachable");
@@ -3808,13 +3691,13 @@ async fn a_kept_prompt_survives_a_turn_whose_store_could_not_persist_it() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts(
+            crate::TurnInput::from_parts(
                 "[Background task reporting] 7f3a1c22 was canceled after 11s.".to_string(),
                 Vec::new(),
             )
             .expect("a prompt")
             .retaining(PromptRetention::Keep),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the provider is unreachable");
@@ -3894,8 +3777,8 @@ async fn a_partial_answer_never_lands_on_disk_ahead_of_its_prompt() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await;
     restore.await.expect("the table was restored");
@@ -3988,9 +3871,8 @@ async fn a_compaction_inside_the_turn_counts_as_the_prompts_persist() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("the prompt".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("the prompt".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn succeeds once the store is back");
@@ -4096,9 +3978,8 @@ async fn run_a_whole_read(
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("read it".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("read it".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn");
@@ -4237,8 +4118,8 @@ async fn run_a_tool_loop(
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -4335,12 +4216,12 @@ async fn a_requested_compaction_inside_a_turn_quotes_the_request() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts(
+            crate::TurnInput::from_parts(
                 "finish the report in exactly two lines".to_string(),
                 Vec::new(),
             )
             .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -4389,12 +4270,12 @@ async fn a_recovery_from_a_rejected_request_quotes_the_request() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts(
+            crate::TurnInput::from_parts(
                 "finish the report in exactly two lines".to_string(),
                 Vec::new(),
             )
             .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the compacted retry succeeds");
@@ -4446,14 +4327,14 @@ async fn a_turn_without_words_quotes_no_request() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts(String::new(), vec![
+            crate::TurnInput::from_parts(String::new(), vec![
                 meka_base::image::ImageSource::Base64 {
                     media_type: "image/png".to_string(),
                     data: "aGVsbG8=".to_string(),
                 },
             ])
             .expect("an image is a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -4527,8 +4408,8 @@ async fn a_tool_round_whose_save_fails_still_answers_its_calls_in_memory() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the round's save fails");
@@ -4564,8 +4445,8 @@ async fn a_tool_round_whose_save_fails_still_answers_its_calls_in_memory() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("more".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("more".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the next turn is not refused for an unanswered tool call");
@@ -4614,8 +4495,8 @@ async fn the_turn_after_a_failed_save_starts_from_what_the_store_holds() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the round's save fails");
@@ -4626,8 +4507,8 @@ async fn the_turn_after_a_failed_save_starts_from_what_the_store_holds() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("more".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("more".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the next turn runs");
@@ -4683,10 +4564,10 @@ async fn a_withdrawal_that_cannot_be_saved_leaves_the_prompt_where_it_was() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new())
+            crate::TurnInput::from_parts("go".to_string(), Vec::new())
                 .expect("a prompt")
                 .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the provider is down");
@@ -4757,9 +4638,9 @@ async fn a_refusal_of_what_a_reload_brought_back_is_degraded_again() {
     let first = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     hide.await.expect("hidden");
@@ -4773,9 +4654,8 @@ async fn a_refusal_of_what_a_reload_brought_back_is_degraded_again() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("and now?".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("and now?".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .unwrap_or_else(|error| panic!("the next turn runs (the first: {first:?}): {error}"));
@@ -4832,9 +4712,9 @@ async fn a_reload_outside_a_turn_still_lets_the_next_turn_degrade_what_came_back
     let first = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     hide.await.expect("hidden");
@@ -4849,9 +4729,8 @@ async fn a_reload_outside_a_turn_still_lets_the_next_turn_degrade_what_came_back
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("and now?".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("and now?".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .unwrap_or_else(|error| panic!("the next turn runs (the first: {first:?}): {error}"));
@@ -4901,11 +4780,9 @@ async fn a_degrade_after_a_reload_spares_what_was_accepted_before_it() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("an accepted picture".to_string(), vec![
-                image_source(),
-            ])
-            .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("an accepted picture".to_string(), vec![image_source()])
+                .expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("accepted");
@@ -4920,9 +4797,9 @@ async fn a_degrade_after_a_reload_spares_what_was_accepted_before_it() {
     let second = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await;
     hide.await.expect("hidden");
@@ -4930,9 +4807,8 @@ async fn a_degrade_after_a_reload_spares_what_was_accepted_before_it() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("and now?".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("and now?".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .unwrap_or_else(|error| panic!("the third turn runs (the second: {second:?}): {error}"));
@@ -4984,8 +4860,8 @@ async fn a_nudge_whose_save_fails_leaves_memory_untouched() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the nudge's save fails");
@@ -5048,9 +4924,9 @@ async fn a_checklist_nudge_whose_save_fails_leaves_memory_untouched() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("plan and do it".to_string(), Vec::new())
+            crate::TurnInput::from_parts("plan and do it".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the nudge's save fails");
@@ -5121,7 +4997,7 @@ async fn an_interrupted_round_still_records_its_redaction() {
     store.inline_blobs(&mut events).await.expect("inline");
     let mut messages = Conversation::from_events(events);
 
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
@@ -5132,7 +5008,7 @@ async fn an_interrupted_round_still_records_its_redaction() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
             cancellation,
         )
         .await;
@@ -5153,8 +5029,8 @@ async fn an_interrupted_round_still_records_its_redaction() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("more".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("more".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the next turn completes");
@@ -5194,7 +5070,7 @@ async fn an_interrupt_drops_a_whole_reply_still_being_generated() {
     agent.cells().session_id.set(session_id);
     let mut messages = Conversation::new();
 
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
@@ -5206,7 +5082,7 @@ async fn an_interrupt_drops_a_whole_reply_still_being_generated() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
             cancellation,
         )
         .await;
@@ -5230,13 +5106,13 @@ async fn an_interrupt_drops_a_whole_reply_still_being_generated() {
 async fn a_fire_interrupted_before_it_began_withdraws_its_prompt() {
     let (agent, _store) = agent_for_test(unreachable_provider(1)).await;
     let mut messages = Conversation::new();
-    let canceled = crate::agent::TurnCancellation::new();
+    let canceled = crate::TurnCancellation::new();
     canceled.cancel(CancelReason::Client);
 
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts(
+            crate::TurnInput::from_parts(
                 "[Schedule 7f3a1b2c fired] check the news".to_string(),
                 Vec::new(),
             )
@@ -5290,8 +5166,8 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("first turn");
@@ -5311,10 +5187,10 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("doomed".to_string(), Vec::new())
+            crate::TurnInput::from_parts("doomed".to_string(), Vec::new())
                 .expect("a prompt")
                 .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the provider is unreachable");
@@ -5330,8 +5206,8 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("third".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("third".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("third turn");
@@ -5363,8 +5239,8 @@ async fn a_withdrawal_is_announced_once_and_a_kept_prompt_not_at_all() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("kept".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("kept".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the provider is unreachable");
@@ -5378,10 +5254,10 @@ async fn a_withdrawal_is_announced_once_and_a_kept_prompt_not_at_all() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("withdrawn".to_string(), Vec::new())
+            crate::TurnInput::from_parts("withdrawn".to_string(), Vec::new())
                 .expect("a prompt")
                 .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the provider is unreachable");
@@ -5403,9 +5279,9 @@ async fn a_typed_prompt_survives_the_same_failure() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("check the news".to_string(), Vec::new())
+            crate::TurnInput::from_parts("check the news".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the provider is unreachable");
@@ -5442,13 +5318,13 @@ async fn a_failure_after_a_thinking_only_nudge_withdraws_nothing() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts(
+            crate::TurnInput::from_parts(
                 "[Schedule 7f3a1b2c fired] check the news".to_string(),
                 Vec::new(),
             )
             .expect("a prompt")
             .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the retry fails");
@@ -5493,13 +5369,13 @@ async fn a_fire_that_got_as_far_as_a_tool_call_keeps_everything() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts(
+            crate::TurnInput::from_parts(
                 "[Schedule 7f3a1b2c fired] check the news".to_string(),
                 Vec::new(),
             )
             .expect("a prompt")
             .retaining(PromptRetention::Withdraw),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the second round fails");
@@ -5569,8 +5445,8 @@ async fn a_thinking_only_round_shows_its_thinking_without_streaming() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -5613,8 +5489,8 @@ async fn a_turn_that_does_not_stream_still_shows_what_the_model_said() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -5671,8 +5547,8 @@ async fn a_failed_turn_start_compaction_is_not_tried_twice() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("next".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("next".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -5727,8 +5603,8 @@ async fn the_reactive_compaction_fires_above_the_ceiling_and_not_at_it() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -5743,9 +5619,8 @@ async fn the_reactive_compaction_fires_above_the_ceiling_and_not_at_it() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("second".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("second".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -5786,9 +5661,8 @@ async fn a_single_message_conversation_is_never_auto_compacted() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("and now this".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("and now this".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -5872,8 +5746,8 @@ async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -5962,8 +5836,8 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("first turn");
@@ -5993,9 +5867,8 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("second".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("second".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("second turn");
@@ -6066,8 +5939,8 @@ async fn a_streamed_request_knows_which_prompt_it_serves() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -6104,8 +5977,8 @@ async fn a_new_sessions_first_request_names_the_session_the_turn_created() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -6148,9 +6021,9 @@ async fn an_overflow_it_cannot_compact_away_surfaces_instead_of_looping() {
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("summarize the log".to_string(), Vec::new())
+            crate::TurnInput::from_parts("summarize the log".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("an overflow nothing can shrink must reach the caller");
@@ -6225,7 +6098,7 @@ async fn agent_on_a_capped_profile(
     let resolved = meka_provider::resolved_profile(&providers, "capped".to_string())
         .await
         .expect("the profile resolves");
-    let mut agent = crate::agent::tests::build_test_agent_on(
+    let mut agent = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials {
             providers,
             ..meka_tools::session::SessionMaterials::for_test(store.clone())
@@ -6289,9 +6162,8 @@ async fn a_rejection_the_profile_s_output_cap_explains_fails_the_turn_without_co
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("read the log".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("read the log".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the cap leaves the conversation no room");
@@ -6338,9 +6210,9 @@ async fn a_rejection_for_length_is_the_cap_s_only_where_the_cap_explains_it() {
         let error = agent
             .run_turn(
                 &mut Conversation::new(),
-                crate::agent::TurnInput::from_parts("read the log".to_string(), Vec::new())
+                crate::TurnInput::from_parts("read the log".to_string(), Vec::new())
                     .expect("a prompt"),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect_err("the rejection ends the turn");
@@ -6378,8 +6250,8 @@ async fn a_request_with_nothing_measured_is_sized_by_what_it_sent() {
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go on".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go on".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the cap leaves the conversation no room");
@@ -6471,8 +6343,8 @@ async fn a_notice_before_a_dropped_stream_does_not_disable_the_retry() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn must retry past a notice-then-drop, not fail");
@@ -6524,8 +6396,8 @@ async fn a_call_left_open_at_a_clean_end_is_shown_and_answered_not_dropped() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn ends");
@@ -6575,8 +6447,8 @@ async fn an_unread_part_before_a_dropped_stream_does_not_disable_the_retry() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn retries past an unread part, not fail");
@@ -6633,8 +6505,8 @@ async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the retry carries the turn");
@@ -6694,8 +6566,8 @@ async fn a_retried_attempt_reporting_the_same_redaction_is_counted_and_shown_onc
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the retry carries the turn");
@@ -6740,8 +6612,8 @@ async fn a_redaction_notice_is_counted_on_the_sessions_stats() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn completes");
@@ -6784,8 +6656,8 @@ async fn a_failed_turn_keeps_the_usage_its_rounds_reported() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the second round fails the turn");
@@ -6824,9 +6696,8 @@ async fn a_turn_stores_its_context_and_its_words_as_two_blocks() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello there".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello there".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn completes");
@@ -6958,8 +6829,8 @@ async fn a_redaction_is_recorded_once_and_the_next_request_sends_the_placeholder
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn completes");
@@ -6992,8 +6863,8 @@ async fn a_redaction_is_recorded_once_and_the_next_request_sends_the_placeholder
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("more".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("more".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the second turn completes");
@@ -7039,8 +6910,8 @@ async fn a_redaction_reported_without_a_stream_is_counted_too() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn completes");
@@ -7097,9 +6968,9 @@ async fn an_overflow_it_can_compact_away_is_compacted_and_retried_once() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("summarize the log".to_string(), Vec::new())
+            crate::TurnInput::from_parts("summarize the log".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the compacted retry must succeed");
@@ -7163,7 +7034,7 @@ async fn a_stop_during_an_emergency_summary_ends_the_call_and_the_turn() {
         messages.append(Message::assistant_text(format!("answer {round}")));
     }
 
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = async {
         while provider.completions().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -7177,7 +7048,7 @@ async fn a_stop_during_an_emergency_summary_ends_the_call_and_the_turn() {
     let (outcome, ()) = tokio::join!(
         agent.run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("summarize the log".to_string(), Vec::new())
+            crate::TurnInput::from_parts("summarize the log".to_string(), Vec::new())
                 .expect("a prompt"),
             cancellation.clone(),
         ),
@@ -7241,9 +7112,9 @@ async fn run_turn_retries_a_call_that_never_answered() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("read the chart".to_string(), Vec::new())
+            crate::TurnInput::from_parts("read the chart".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn survives a first attempt that got no response");
@@ -7295,9 +7166,9 @@ async fn run_turn_degrades_rejected_content_and_continues() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn recovers instead of dying");
@@ -7359,9 +7230,8 @@ async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_i
         let outcome = agent
             .run_turn(
                 &mut messages,
-                crate::agent::TurnInput::from_parts(prompt.to_string(), Vec::new())
-                    .expect("a prompt"),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnInput::from_parts(prompt.to_string(), Vec::new()).expect("a prompt"),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect("the turn recovers instead of dying");
@@ -7446,8 +7316,8 @@ async fn ask(
     agent
         .run_turn(
             messages,
-            crate::agent::TurnInput::from_parts(words.to_string(), images).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts(words.to_string(), images).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
 }
@@ -7644,7 +7514,7 @@ async fn a_sub_agent_s_rejection_right_after_a_switch_says_nothing() {
         text_round("without the image"),
     ])
     .await;
-    agent.role = crate::agent::AgentRole::Worker(crate::agent::WorkerLineage {
+    agent.role = crate::AgentRole::Worker(crate::WorkerLineage {
         prompt_id: None,
         parent_agent_id: None,
         root_session_id: None,
@@ -7689,7 +7559,7 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
         text_round("without the image"),
     ]));
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    let renamed = crate::agent::tests::build_test_agent_on(
+    let renamed = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials {
             providers: Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
@@ -7732,8 +7602,8 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the first turn");
@@ -7741,7 +7611,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
 
     let provider = Arc::new(MockProvider::from_rounds(vec![rejected(), rejected()]));
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    let resumed = crate::agent::tests::build_test_agent_on(
+    let resumed = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials::for_test(store.clone()),
         meka_provider::ResolvedProfile {
             provider: provider.clone(),
@@ -7759,9 +7629,9 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
     resumed
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("rejected");
@@ -7793,17 +7663,16 @@ async fn a_rejection_the_removal_does_not_answer_puts_the_thinking_back() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the first turn");
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("second".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("second".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("rejected twice");
@@ -7823,27 +7692,6 @@ async fn a_rejection_the_removal_does_not_answer_puts_the_thinking_back() {
     assert!(carries_claude_thinking(
         Conversation::from_events(events).as_slice()
     ));
-}
-
-/// A round that thinks under a Claude signature and then answers.
-fn thinking_round(thinking: &str, answer: &str) -> Vec<meka_provider::mock::MockEvent> {
-    use meka_provider::mock::{MockEvent, MockStopReason};
-    vec![
-        MockEvent::ThinkingDelta {
-            text: thinking.to_string(),
-        },
-        MockEvent::ThinkingComplete {
-            opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
-                signature: "sig".to_string(),
-            }),
-        },
-        MockEvent::Text {
-            text: answer.to_string(),
-        },
-        MockEvent::MessageEnd {
-            stop_reason: MockStopReason::EndTurn,
-        },
-    ]
 }
 
 /// Whether any message carries thinking Claude would check when it is sent back.
@@ -7877,7 +7725,7 @@ async fn a_stop_before_the_provider_answers_vindicates_nothing() {
     let (mut agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
     agent.options.streaming = true;
     let mut messages = Conversation::new();
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
@@ -7888,7 +7736,7 @@ async fn a_stop_before_the_provider_answers_vindicates_nothing() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
             cancellation,
         )
@@ -7975,9 +7823,9 @@ async fn a_five_hundred_outliving_its_retries_degrades_rather_than_stranding_the
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("a spent retry budget degrades rather than ending the turn");
@@ -8037,9 +7885,9 @@ async fn an_outage_that_ends_costs_a_wait_rather_than_the_turn_s_attachment() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the re-sent request succeeded");
@@ -8119,9 +7967,9 @@ async fn a_reprieve_that_worked_is_available_again_later_in_the_turn() {
     agent
         .run_turn(
             &mut Conversation::new(),
-            crate::agent::TurnInput::from_parts("read my notes".to_string(), Vec::new())
+            crate::TurnInput::from_parts("read my notes".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn recovers");
@@ -8193,9 +8041,9 @@ async fn a_turn_that_compacted_on_the_way_in_can_still_degrade() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the degrade has to be reachable after the compaction");
@@ -8244,9 +8092,9 @@ async fn a_degrade_that_does_not_help_restores_the_content_and_keeps_the_error()
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("nothing the turn tried satisfied the provider");
@@ -8308,9 +8156,9 @@ async fn a_refused_text_only_tool_round_recovers_without_spending_a_tier_on_atta
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("read my notes".to_string(), Vec::new())
+            crate::TurnInput::from_parts("read my notes".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the second tier gets the turn through");
@@ -8366,9 +8214,9 @@ async fn the_rewind_hint_is_earned_by_a_tier_that_did_not_help() {
         agent
             .run_turn(
                 &mut Conversation::new(),
-                crate::agent::TurnInput::from_parts("look at this".to_string(), attachments)
+                crate::TurnInput::from_parts("look at this".to_string(), attachments)
                     .expect("a prompt"),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect_err("every attempt was refused");
@@ -8412,8 +8260,8 @@ async fn resumed_conversation_is_told_once() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("first turn");
@@ -8432,9 +8280,8 @@ async fn resumed_conversation_is_told_once() {
     agent
         .run_turn(
             &mut resumed,
-            crate::agent::TurnInput::from_parts("second".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("second".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn after resume");
@@ -8450,8 +8297,8 @@ async fn resumed_conversation_is_told_once() {
     agent
         .run_turn(
             &mut resumed,
-            crate::agent::TurnInput::from_parts("third".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("third".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("third turn");
@@ -8499,8 +8346,8 @@ async fn resume_notice_is_not_repeated_after_a_failed_turn() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("first turn");
@@ -8513,9 +8360,8 @@ async fn resume_notice_is_not_repeated_after_a_failed_turn() {
         agent
             .run_turn(
                 &mut resumed,
-                crate::agent::TurnInput::from_parts("doomed".to_string(), Vec::new())
-                    .expect("a prompt"),
-                crate::agent::TurnCancellation::new()
+                crate::TurnInput::from_parts("doomed".to_string(), Vec::new()).expect("a prompt"),
+                crate::TurnCancellation::new()
             )
             .await
             .is_err(),
@@ -8534,8 +8380,8 @@ async fn resume_notice_is_not_repeated_after_a_failed_turn() {
     agent
         .run_turn(
             &mut resumed,
-            crate::agent::TurnInput::from_parts("retry".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("retry".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("retry");
@@ -8566,9 +8412,9 @@ async fn run_turn_restores_content_when_the_repair_does_not_help() {
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("both attempts were refused");
@@ -8624,8 +8470,8 @@ async fn recovery_still_fires_after_the_conversation_is_rewound() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("first turn succeeds");
@@ -8636,9 +8482,9 @@ async fn recovery_still_fires_after_the_conversation_is_rewound() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the recovery must still fire on a rewound conversation");
@@ -8702,9 +8548,9 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("send the picture".to_string(), Vec::new())
+            crate::TurnInput::from_parts("send the picture".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -8753,9 +8599,9 @@ async fn blind_deferred_call_is_told_what_it_omitted() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("send the picture".to_string(), Vec::new())
+            crate::TurnInput::from_parts("send the picture".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -8808,8 +8654,8 @@ async fn a_silent_thinking_block_announces_that_it_ended() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -8864,8 +8710,8 @@ async fn a_turn_records_the_opaque_reasoning_it_was_handed() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -8913,8 +8759,8 @@ async fn a_failed_stream_closes_out_thinking() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await;
     assert!(outcome.is_err(), "the turn is supposed to fail here");
@@ -8957,8 +8803,8 @@ async fn a_thinking_block_with_text_reports_only_the_block() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -9016,9 +8862,8 @@ async fn a_tool_call_announces_composition_before_dispatch() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("read it".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("read it".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -9041,41 +8886,6 @@ async fn a_tool_call_announces_composition_before_dispatch() {
         composing < dispatched,
         "composition has to open before the dispatch that ends it: {events:?}",
     );
-}
-
-/// A tool that blocks until canceled, standing in for a long build.
-struct SlowFixture;
-
-#[async_trait::async_trait]
-impl meka_tools::Tool for SlowFixture {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "shell_execute".to_string(),
-            description: "Run a shell command.".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "The command"}
-                },
-                "required": ["command"]
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn required_permission(&self) -> meka_base::permission::Permission {
-        meka_base::permission::Permission::Read
-    }
-
-    async fn execute(
-        &self,
-        _input: serde_json::Value,
-        context: meka_tools::ToolContext,
-    ) -> Result<meka_tools::ToolOutput> {
-        let cancellation = context.cancellation.clone();
-        cancellation.cancelled().await;
-        Err(MekaError::Interrupted)
-    }
 }
 
 /// A tool that returns at once, for the ordinary completion path.
@@ -9158,9 +8968,9 @@ async fn finished_background_task(agent: &Agent, store: &Store) -> meka_base::ta
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run the suite".to_string(), Vec::new())
+            crate::TurnInput::from_parts("run the suite".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn must not block on the task");
@@ -9308,9 +9118,9 @@ async fn a_stopped_background_call_leaves_the_entry_it_named_alone() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run the suite".to_string(), Vec::new())
+            crate::TurnInput::from_parts("run the suite".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn must not block on the task");
@@ -9386,74 +9196,6 @@ async fn a_background_task_whose_outcome_cannot_be_recorded_is_marked_failed() {
     );
 }
 
-/// A tool that returns once its gate opens, for a task that must end while a later round runs.
-struct GatedFixture(Arc<tokio::sync::Notify>);
-
-#[async_trait::async_trait]
-impl meka_tools::Tool for GatedFixture {
-    fn definition(&self) -> ToolDefinition {
-        SlowFixture.definition()
-    }
-
-    fn required_permission(&self) -> meka_base::permission::Permission {
-        meka_base::permission::Permission::Read
-    }
-
-    async fn execute(
-        &self,
-        _input: serde_json::Value,
-        _context: meka_tools::ToolContext,
-    ) -> Result<meka_tools::ToolOutput> {
-        self.0.notified().await;
-        Ok(meka_tools::ToolOutput::text("42 passed".to_string(), false))
-    }
-}
-
-/// A tool that opens the gate and returns once the task's row is terminal and undelivered:
-/// the row is written after the tool behind the gate returns, and the boundary reads the row.
-struct AwaitFinished {
-    gate: Arc<tokio::sync::Notify>,
-    store: Store,
-}
-
-#[async_trait::async_trait]
-impl meka_tools::Tool for AwaitFinished {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "await_finished".to_string(),
-            description: "wait for the task".to_string(),
-            parameters: serde_json::json!({"type": "object", "properties": {}}),
-            ..Default::default()
-        }
-    }
-
-    fn required_permission(&self) -> meka_base::permission::Permission {
-        meka_base::permission::Permission::Read
-    }
-
-    async fn execute(
-        &self,
-        _input: serde_json::Value,
-        context: meka_tools::ToolContext,
-    ) -> Result<meka_tools::ToolOutput> {
-        let session_id = context.session_id.expect("a session");
-        self.gate.notify_one();
-        for _ in 0..500 {
-            let ready = self
-                .store
-                .background_store()
-                .list_undelivered_background_tasks(session_id)
-                .await
-                .expect("list");
-            if !ready.is_empty() {
-                return Ok(meka_tools::ToolOutput::text("waited".to_string(), false));
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        panic!("the task never finished");
-    }
-}
-
 /// An outcome claimed at a round boundary whose save then fails goes back to the undelivered
 /// pool, so a later turn reads it, rather than being stamped delivered and held by nothing.
 #[tokio::test]
@@ -9505,9 +9247,9 @@ async fn an_outcome_whose_round_fails_to_save_is_offered_again() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run the suite".to_string(), Vec::new())
+            crate::TurnInput::from_parts("run the suite".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("the round carrying the report cannot be saved");
@@ -9570,9 +9312,9 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run the suite".to_string(), Vec::new())
+            crate::TurnInput::from_parts("run the suite".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -9831,22 +9573,6 @@ async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
     assert_eq!(announced, stored);
 }
 
-fn background_round(command: &str) -> Vec<meka_provider::mock::MockEvent> {
-    use meka_provider::mock::{MockEvent, MockStopReason};
-    vec![
-        MockEvent::ToolUseStart {
-            id: "call-1".to_string(),
-            name: "shell_execute".to_string(),
-        },
-        MockEvent::ToolUseEnd {
-            input: serde_json::json!({"command": command, "background": true}),
-        },
-        MockEvent::MessageEnd {
-            stop_reason: MockStopReason::ToolUse,
-        },
-    ]
-}
-
 /// The whole point: the turn ends without waiting, and the model is handed a task id rather
 /// than a result.
 #[tokio::test]
@@ -9863,9 +9589,9 @@ async fn a_background_call_returns_a_handle_and_ends_the_turn() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run the suite".to_string(), Vec::new())
+            crate::TurnInput::from_parts("run the suite".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn must not block on the task");
@@ -9917,9 +9643,9 @@ async fn a_signaled_task_records_the_stop_from_its_own_outcome() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run the suite".to_string(), Vec::new())
+            crate::TurnInput::from_parts("run the suite".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn must not block on the task");
@@ -9967,9 +9693,9 @@ async fn background_is_refused_when_the_installation_disabled_it() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run the suite".to_string(), Vec::new())
+            crate::TurnInput::from_parts("run the suite".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -10022,9 +9748,9 @@ async fn a_finished_task_is_recorded_for_delivery_once() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run the suite".to_string(), Vec::new())
+            crate::TurnInput::from_parts("run the suite".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -10107,9 +9833,8 @@ async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("run it".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("run it".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -10150,9 +9875,8 @@ async fn the_task_ceiling_refuses_with_something_actionable() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("start three".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("start three".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -10222,8 +9946,8 @@ async fn the_background_flag_never_reaches_the_tool() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("build".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -10298,8 +10022,8 @@ async fn a_wrong_typed_background_flag_refuses_the_call() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("build".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -10357,9 +10081,9 @@ async fn loaded_tool_call_gets_no_advisory() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("send the picture".to_string(), Vec::new())
+            crate::TurnInput::from_parts("send the picture".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("turn succeeds");
@@ -10414,9 +10138,9 @@ async fn run_turn_does_not_retry_a_rejection_with_nothing_to_degrade() {
     let error = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("plain text only".to_string(), Vec::new())
+            crate::TurnInput::from_parts("plain text only".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect_err("nothing to repair, so the turn fails");
@@ -10450,9 +10174,9 @@ async fn the_degrade_notice_says_where_the_original_went() {
     agent
         .run_turn(
             &mut Conversation::new(),
-            crate::agent::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the degrade got the turn through");
@@ -10690,8 +10414,8 @@ async fn every_request_of_a_turn_carries_the_whole_conversation() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -10736,7 +10460,7 @@ async fn execution_context_tracks_the_profile_and_host_without_unavailable_task_
             .run_turn(
                 &mut conversation,
                 TurnInput::from_parts("continue".into(), Vec::new()).expect("prompt"),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect("turn");
@@ -10771,58 +10495,6 @@ async fn execution_context_tracks_the_profile_and_host_without_unavailable_task_
 }
 
 // ---- The checklist's hold on the turn ----
-
-/// The three checklist tools on `agent`, sharing its cell and its session, the way the
-/// registry wires them for a real session.
-fn register_checklist_tools(agent: &Agent, store: &Store) {
-    let checklist = agent.cells.checklist.clone();
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
-            checklist: checklist.clone(),
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("register");
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistEditTool {
-            checklist: checklist.clone(),
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("register");
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistReadTool {
-            checklist,
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("register");
-}
-
-fn checklist_call_round(id: &str, name: &str, input: serde_json::Value) -> Vec<MockEvent> {
-    vec![
-        MockEvent::ToolUseStart {
-            id: id.to_string(),
-            name: name.to_string(),
-        },
-        MockEvent::ToolUseEnd { input },
-        MockEvent::MessageEnd {
-            stop_reason: meka_provider::mock::MockStopReason::ToolUse,
-        },
-    ]
-}
-
-fn answer_round(text: &str, stop_reason: meka_provider::mock::MockStopReason) -> Vec<MockEvent> {
-    vec![
-        MockEvent::Text {
-            text: text.to_string(),
-        },
-        MockEvent::MessageEnd { stop_reason },
-    ]
-}
 
 fn checklist_notices(frontend: &meka_base::frontend::testing::RecordingFrontend) -> Vec<String> {
     frontend
@@ -10926,9 +10598,9 @@ async fn a_reply_that_leaves_an_item_open_is_nudged_until_the_item_is_disposed_o
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("plan and do it".to_string(), Vec::new())
+            crate::TurnInput::from_parts("plan and do it".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn ends");
@@ -10979,8 +10651,8 @@ async fn the_cap_ends_a_turn_that_answers_the_nudge_three_times_without_a_tool()
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("do x".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("do x".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn ends");
@@ -11037,9 +10709,8 @@ async fn a_deferred_item_does_not_hold_the_turn() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("ask Sam".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("ask Sam".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn ends");
@@ -11117,9 +10788,9 @@ async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build and read".to_string(), Vec::new())
+            crate::TurnInput::from_parts("build and read".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the deferring turn ends");
@@ -11144,8 +10815,8 @@ async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(vec![task]),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(vec![task]),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the reporting turn ends");
@@ -11227,9 +10898,9 @@ async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build and report".to_string(), Vec::new())
+            crate::TurnInput::from_parts("build and report".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the first turn ends");
@@ -11258,8 +10929,8 @@ async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(vec![task]),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(vec![task]),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the outcome turn ends");
@@ -11316,9 +10987,9 @@ async fn a_report_turn_reads_the_item_deferred_on_its_task_as_open_again() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build and read".to_string(), Vec::new())
+            crate::TurnInput::from_parts("build and read".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the deferring turn ends");
@@ -11326,8 +10997,8 @@ async fn a_report_turn_reads_the_item_deferred_on_its_task_as_open_again() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(vec![task]),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(vec![task]),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the reporting turn ends");
@@ -11444,14 +11115,6 @@ fn defer_round(id: &str, item: u64, task: &str) -> Vec<MockEvent> {
     )
 }
 
-fn complete_round(id: &str, item: u64) -> Vec<MockEvent> {
-    checklist_call_round(
-        id,
-        "checklist_edit",
-        serde_json::json!({"id": item, "status": "completed"}),
-    )
-}
-
 /// The task ends after the model has started it and before it defers the item on it, inside
 /// the same turn. The deferral is accepted: the task has exited but not reported, and the
 /// report is what reopens the item, in the turn that carries it.
@@ -11491,9 +11154,9 @@ async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_w
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build and read".to_string(), Vec::new())
+            crate::TurnInput::from_parts("build and read".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the deferring turn ends");
@@ -11517,8 +11180,8 @@ async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_w
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(vec![task]),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(vec![task]),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the reporting turn ends");
@@ -11582,9 +11245,9 @@ async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_noth
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build and read".to_string(), Vec::new())
+            crate::TurnInput::from_parts("build and read".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the deferring turn ends");
@@ -11611,8 +11274,8 @@ async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_noth
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(vec![task]),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(vec![task]),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the reporting turn ends");
@@ -11661,9 +11324,9 @@ async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_move
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build and report".to_string(), Vec::new())
+            crate::TurnInput::from_parts("build and report".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the first turn ends");
@@ -11676,8 +11339,8 @@ async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_move
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(vec![task]),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(vec![task]),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the reporting turn ends");
@@ -11752,9 +11415,9 @@ async fn an_item_on_a_task_that_was_canceled_or_interrupted_reopens_on_the_promp
         agent
             .run_turn(
                 &mut messages,
-                crate::agent::TurnInput::from_parts("build and report".to_string(), Vec::new())
+                crate::TurnInput::from_parts("build and report".to_string(), Vec::new())
                     .expect("a prompt"),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect("the first turn ends");
@@ -11776,10 +11439,10 @@ async fn an_item_on_a_task_that_was_canceled_or_interrupted_reopens_on_the_promp
         agent
             .run_turn(
                 &mut messages,
-                crate::agent::TurnInput::from_parts("anything else?".to_string(), Vec::new())
+                crate::TurnInput::from_parts("anything else?".to_string(), Vec::new())
                     .expect("a prompt")
                     .riding(vec![task]),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect("the carrying turn ends");
@@ -11827,9 +11490,8 @@ async fn only_the_items_on_the_tasks_that_reported_reopen() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build both".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("build both".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the deferring turn ends");
@@ -11844,8 +11506,8 @@ async fn only_the_items_on_the_tasks_that_reported_reopen() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(vec![task]),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(vec![task]),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("A's turn ends");
@@ -11897,9 +11559,8 @@ async fn a_batch_of_reports_reopens_every_item_on_them() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("build both".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("build both".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the deferring turn ends");
@@ -11920,8 +11581,8 @@ async fn a_batch_of_reports_reopens_every_item_on_them() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::outcomes(batch),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::outcomes(batch),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the batch's turn ends");
@@ -11966,9 +11627,9 @@ async fn a_tool_round_between_every_two_nudges_does_not_buy_more_than_nine_in_a_
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("plan and do it".to_string(), Vec::new())
+            crate::TurnInput::from_parts("plan and do it".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn ends");
@@ -12098,8 +11759,8 @@ async fn a_token_limit_stop_is_not_nudged() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("do x".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("do x".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn ends");
@@ -12169,9 +11830,8 @@ async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("carry on".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("carry on".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn ends");
@@ -12186,535 +11846,6 @@ async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
 // was resumed. These run real turns, draw each event on the screen's transcript as it arrives,
 // then read the session's log back as the screen does when it opens one, and set the two side
 // by side.
-
-use crate::host::tui::model::{Item, RanUnder, Transcript};
-
-/// The screen's transcript, as a frontend: every event applied as the screen applies it.
-struct LiveScreen(Arc<std::sync::Mutex<Transcript>>);
-
-#[async_trait::async_trait]
-impl meka_base::frontend::Frontend for LiveScreen {
-    async fn emit(&self, event: FrontendEvent) {
-        self.0.lock().expect("the transcript").apply(event);
-    }
-
-    async fn request_permission(
-        &self,
-        _request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::PermissionOutcome::Allow
-    }
-}
-
-fn screen_settings() -> crate::host::tui::model::Settings {
-    crate::host::tui::model::Settings {
-        show_session_id_on_create: false,
-        turn_end_summary: meka_base::config::TurnEndFact::DEFAULT_SUMMARY.to_vec(),
-        fold_steps: true,
-        expand_streaming_thinking: false,
-        prompt_padding: meka_base::config::PromptPadding::Full,
-    }
-}
-
-/// The screen's prompt for words typed while nothing runs, drawn as Enter draws it.
-fn typed(text: &str) -> Item {
-    Item::Prompt {
-        text: text.to_string(),
-        class: None,
-        inbox_id: None,
-        delivered: true,
-        ran_under: RanUnder::Pending,
-    }
-}
-
-/// What a transcript shows, an item to a line, in the terms the live screen and a replay must
-/// agree on: what was said and by whom, how each call ended and what it recorded, and what
-/// runs under what. Left out is what the host says on its own account, a call's streamed
-/// output, a closing row's clock, and the counts a nudge's row carries, which the log does not
-/// record and the replay says in the words it can; see [`without_live_news`] for the rest.
-fn drawn_shape(transcript: &Transcript) -> Vec<String> {
-    transcript
-        .drawn()
-        .filter_map(|entry| {
-            let within = if entry.compaction.is_some() { "  " } else { "" };
-            let line = match &entry.item {
-                Item::Prompt {
-                    text,
-                    class,
-                    delivered,
-                    ran_under,
-                    ..
-                } => format!("prompt {text:?} {class:?} delivered={delivered} {ran_under:?}"),
-                Item::Text { text, .. } => format!("text {text:?}"),
-                Item::Thinking { text, ended, .. } => {
-                    format!("thinking {text:?} ended={ended}")
-                }
-                Item::ToolCall {
-                    name,
-                    input,
-                    state,
-                    result,
-                    result_images,
-                    change,
-                    exit_code,
-                    ..
-                } => format!(
-                    "call {name} {input:?} {state:?} {result:?} images={result_images} \
-                         {change:?} exit={exit_code:?}"
-                ),
-                Item::Notice { text, .. }
-                    if text.starts_with("Checklist: ") && text.contains("continuing") =>
-                {
-                    "nudge".to_string()
-                }
-                Item::Notice { level, text } => format!("notice {level:?} {text}"),
-                Item::Checklist { items } => format!("checklist {items:?}"),
-                Item::Compaction {
-                    headline,
-                    departures,
-                } => format!("compaction {headline} {departures:?}"),
-                Item::CompactionSummary { text } => format!("summary {text:?}"),
-                Item::TurnEnd(text) => format!(
-                    "turn end {}",
-                    text.split_whitespace().next().unwrap_or_default()
-                ),
-                Item::Image(_) => "image".to_string(),
-                Item::Banner { .. }
-                | Item::SessionId { .. }
-                | Item::Log { .. }
-                | Item::Error(_)
-                | Item::ShellOutput(_) => return None,
-            };
-            Some(format!("{within}{line}"))
-        })
-        .collect()
-}
-
-/// `shape` without the rows only the live screen says, news as it happens that the log does
-/// not record: the cut of an answer an interrupt made.
-fn without_live_news(shape: Vec<String>) -> Vec<String> {
-    shape
-        .into_iter()
-        .filter(|line| !line.starts_with("notice Info Interrupted the answer"))
-        .collect()
-}
-
-/// The session's log read back as the screen reads it when it opens the session: its turns,
-/// its tasks, what its rewinds took, then its last page.
-async fn replayed(store: &Store, session_id: Uuid) -> Transcript {
-    let mut transcript = Transcript::new(screen_settings());
-    transcript.set_turn_records(
-        store
-            .turn_store()
-            .load_turns(session_id)
-            .await
-            .expect("turns"),
-    );
-    let log_end = store.last_log_row(session_id).await.expect("the log's end");
-    transcript.set_log_end(log_end);
-    transcript.remember_background_tasks(
-        store
-            .background_store()
-            .list_background_tasks(session_id)
-            .await
-            .expect("tasks"),
-    );
-    transcript.set_rewound(store.rewound(session_id).await.expect("rewinds"));
-    let page = store
-        .log_page_before(
-            session_id,
-            log_end.map(|end| end + 1),
-            crate::host::tui::model::HISTORY_PAGE_ROWS,
-        )
-        .await
-        .expect("the last page");
-    transcript.load_page_above(page);
-    transcript
-}
-
-/// The live screen `agent` draws on, and the step that closes a turn as the host's word that
-/// it is done does.
-fn watch(agent: &mut Agent) -> Arc<std::sync::Mutex<Transcript>> {
-    let live = Arc::new(std::sync::Mutex::new(Transcript::new(screen_settings())));
-    agent.cells.frontend = Arc::new(LiveScreen(Arc::clone(&live)));
-    live
-}
-
-fn done(live: &std::sync::Mutex<Transcript>) {
-    let mut screen = live.lock().expect("the transcript");
-    screen.flush_turn_end();
-    screen.settle_unopened_prompts();
-}
-
-/// Run each prompt as a turn the screen sends, typed while nothing runs.
-async fn typed_turns(
-    agent: &Agent,
-    live: &std::sync::Mutex<Transcript>,
-    messages: &mut Conversation,
-    prompts: &[&str],
-) {
-    for prompt in prompts {
-        live.lock().expect("the transcript").push(typed(prompt));
-        agent
-            .run_turn(
-                messages,
-                crate::agent::TurnInput::from_parts(prompt.to_string(), Vec::new())
-                    .expect("a prompt"),
-                crate::agent::TurnCancellation::new(),
-            )
-            .await
-            .expect("the turn runs");
-        done(live);
-    }
-}
-
-/// Assert that what the live screen drew is what a replay of the log draws, but for the news
-/// only the live screen says, and that the live screen reloaded in place, as a rewind or a
-/// fork reloads it, draws exactly what a replay does, that news let go.
-async fn assert_replays_as_drawn(
-    agent: &Agent,
-    store: &Store,
-    live: &std::sync::Mutex<Transcript>,
-) {
-    let session_id = agent.session_id().expect("a session");
-    let drawn = without_live_news(drawn_shape(&live.lock().expect("the transcript")));
-    let replay = drawn_shape(&replayed(store, session_id).await);
-    assert!(!drawn.is_empty(), "the run drew nothing");
-    assert_eq!(
-        drawn, replay,
-        "a resumed session reads as the live one did\nlive: {drawn:#?}\nreplay: {replay:#?}"
-    );
-    let log_end = store.last_log_row(session_id).await.expect("the log's end");
-    let turns = store
-        .turn_store()
-        .load_turns(session_id)
-        .await
-        .expect("turns");
-    let rewound = store.rewound(session_id).await.expect("rewinds");
-    let page = store
-        .log_page_before(
-            session_id,
-            log_end.map(|end| end + 1),
-            crate::host::tui::model::HISTORY_PAGE_ROWS,
-        )
-        .await
-        .expect("the last page");
-    let reloaded = {
-        let mut screen = live.lock().expect("the transcript");
-        screen.reset(log_end);
-        screen.set_turn_records(turns);
-        screen.set_rewound(rewound);
-        screen.load_page_above(page);
-        drawn_shape(&screen)
-    };
-    assert_eq!(
-        reloaded, replay,
-        "a reload draws the log once, as a replay does\nreloaded: {reloaded:#?}"
-    );
-}
-
-/// A tool that returns what it was given, for a round that only has to complete.
-struct Echo;
-
-#[async_trait::async_trait]
-impl meka_tools::Tool for Echo {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "echo".to_string(),
-            description: "test".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {"text": {"type": "string"}}
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn required_permission(&self) -> meka_base::permission::Permission {
-        meka_base::permission::Permission::Read
-    }
-
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        _context: meka_tools::ToolContext,
-    ) -> Result<meka_tools::ToolOutput> {
-        Ok(meka_tools::ToolOutput::text(
-            format!("echoed {}", input["text"]),
-            false,
-        ))
-    }
-}
-
-/// A tool that stands in for the person typing a steer on the screen while it runs: it
-/// enqueues the item and draws it as the screen does when it enqueues one.
-struct ScreenSteer {
-    store: Store,
-    live: Arc<std::sync::Mutex<Transcript>>,
-}
-
-#[async_trait::async_trait]
-impl meka_tools::Tool for ScreenSteer {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "screen_steer".to_string(),
-            description: "test".to_string(),
-            parameters: serde_json::json!({"type": "object", "properties": {}}),
-            ..Default::default()
-        }
-    }
-
-    fn required_permission(&self) -> meka_base::permission::Permission {
-        meka_base::permission::Permission::Read
-    }
-
-    async fn execute(
-        &self,
-        _input: serde_json::Value,
-        context: meka_tools::ToolContext,
-    ) -> Result<meka_tools::ToolOutput> {
-        let session_id = context.session_id.expect("a tool runs inside a session");
-        let enqueued = self
-            .store
-            .inbox_store()
-            .enqueue(NewInboxItem::from_parts(
-                session_id,
-                InboxClass::Steer,
-                None,
-                "and the tests",
-            )?)
-            .await?;
-        self.live
-            .lock()
-            .expect("the transcript")
-            .push(Item::Prompt {
-                text: "and the tests".to_string(),
-                class: Some(InboxClass::Steer),
-                inbox_id: Some(enqueued.id),
-                delivered: false,
-                ran_under: RanUnder::Pending,
-            });
-        Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
-    }
-}
-
-fn call(id: &str, name: &str, input: serde_json::Value) -> Vec<MockEvent> {
-    vec![
-        MockEvent::ToolUseStart {
-            id: id.to_string(),
-            name: name.to_string(),
-        },
-        MockEvent::ToolUseEnd { input },
-    ]
-}
-
-fn tool_round(calls: Vec<Vec<MockEvent>>) -> Vec<MockEvent> {
-    let mut round: Vec<MockEvent> = calls.into_iter().flatten().collect();
-    round.push(MockEvent::MessageEnd {
-        stop_reason: meka_provider::mock::MockStopReason::ToolUse,
-    });
-    round
-}
-
-/// Thinking, a round of calls, an answer, over two turns: drawn live as a replay draws them.
-#[tokio::test]
-async fn thinking_calls_and_answers_replay_as_drawn() {
-    let mut thinking_round = vec![
-        MockEvent::ThinkingDelta {
-            text: "Looking first.".to_string(),
-        },
-        MockEvent::ThinkingComplete { opaque: None },
-        MockEvent::Text {
-            text: "Let me look.".to_string(),
-        },
-    ];
-    thinking_round.extend(tool_round(vec![
-        call("c1", "echo", serde_json::json!({"text": "one"})),
-        call("c2", "echo", serde_json::json!({"text": "two"})),
-    ]));
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        thinking_round,
-        text_round("Both said."),
-        text_round("Second answer."),
-    ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry.register(Arc::new(Echo)).expect("register");
-    let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
-    let live = watch(&mut agent);
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["look at both", "and again"]).await;
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// What arrives at a round boundary, a background task's report and a steer another client
-/// posted, is drawn where it lands and in the order it is stored.
-#[tokio::test]
-async fn a_report_and_a_steer_at_a_boundary_replay_as_drawn() {
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let store = Store::for_test().await;
-    let registry = meka_tools::ToolRegistry::new();
-    registry.enable_background();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
-            GatedFixture(gate.clone()),
-        ))))
-        .expect("register");
-    registry
-        .register(Arc::new(AwaitFinished {
-            gate,
-            store: store.clone(),
-        }))
-        .expect("register");
-    registry
-        .register(Arc::new(EnqueueWhileRunning {
-            store: store.clone(),
-            class: InboxClass::Steer,
-            body: "also this",
-        }))
-        .expect("register");
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        background_round("cargo test"),
-        tool_round(vec![
-            call("c2", "enqueue_while_running", serde_json::json!({})),
-            call("c3", "await_finished", serde_json::json!({})),
-        ]),
-        text_round("Both in."),
-    ]));
-    let mut agent = build_test_agent(provider, registry, &store);
-    agent.enable_background_for_test(2);
-    let live = watch(&mut agent);
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["run the suite"]).await;
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// A steer the screen drew when it was typed is the turn's once the turn takes it, and reads
-/// as the replay draws it, delivered under the turn's level.
-#[tokio::test]
-async fn a_steer_typed_on_the_screen_replays_as_drawn() {
-    let store = Store::for_test().await;
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        tool_round(vec![call("c1", "screen_steer", serde_json::json!({}))]),
-        text_round("With the tests."),
-    ]));
-    let registry = meka_tools::ToolRegistry::new();
-    let mut agent = build_test_agent(provider, registry, &store);
-    let live = watch(&mut agent);
-    agent
-        .tool_registry
-        .register(Arc::new(ScreenSteer {
-            store: store.clone(),
-            live: Arc::clone(&live),
-        }))
-        .expect("register");
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["write it"]).await;
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// A checklist built, a reply that leaves it open, the nudge, the edit that closes it: the
-/// lists and the nudge are drawn where a replay draws them.
-#[tokio::test]
-async fn a_checklist_and_its_nudge_replay_as_drawn() {
-    use meka_provider::mock::MockStopReason;
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        checklist_call_round(
-            "add-1",
-            "checklist_add",
-            serde_json::json!({"items": ["write the tests"]}),
-        ),
-        answer_round("I have planned it.", MockStopReason::EndTurn),
-        checklist_call_round(
-            "edit-1",
-            "checklist_edit",
-            serde_json::json!({"id": 1, "status": "completed"}),
-        ),
-        answer_round("Done.", MockStopReason::EndTurn),
-    ]));
-    let (mut agent, store) = agent_for_test(provider).await;
-    register_checklist_tools(&agent, &store);
-    let live = watch(&mut agent);
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["plan and do it"]).await;
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// A followup typed while a turn runs waits on the screen, and once sent opens the next turn
-/// where a replay draws that turn's prompt.
-#[tokio::test]
-async fn a_followup_replays_as_drawn() {
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        tool_round(vec![call("c1", "echo", serde_json::json!({"text": "one"}))]),
-        text_round("First."),
-        text_round("Second."),
-    ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry.register(Arc::new(Echo)).expect("register");
-    let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
-    let live = watch(&mut agent);
-    let mut messages = Conversation::new();
-    // Typed during the first turn: the screen holds it, drawn waiting where it was typed.
-    live.lock().expect("the transcript").push(typed("first"));
-    let waiting = live.lock().expect("the transcript").push(Item::Prompt {
-        text: "then this".to_string(),
-        class: Some(InboxClass::Followup),
-        inbox_id: None,
-        delivered: false,
-        ran_under: RanUnder::Pending,
-    });
-    agent
-        .run_turn(
-            &mut messages,
-            crate::agent::TurnInput::from_parts("first".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
-        )
-        .await
-        .expect("the first turn runs");
-    done(&live);
-    live.lock()
-        .expect("the transcript")
-        .send_followup(waiting, "then this".to_string());
-    agent
-        .run_turn(
-            &mut messages,
-            crate::agent::TurnInput::from_parts("then this".to_string(), Vec::new())
-                .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
-        )
-        .await
-        .expect("the second turn runs");
-    done(&live);
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// A compaction between turns is drawn where a replay draws its boundary, in the same words,
-/// with the turns it replaced still above it.
-#[tokio::test]
-async fn a_compaction_between_turns_replays_as_drawn() {
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        text_round("First answer."),
-        text_round("Second answer."),
-        text_round("A summary of both."),
-        text_round("After it."),
-    ]));
-    let (mut agent, store) = agent_that_compacts_for_test(provider).await;
-    let live = watch(&mut agent);
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["one", "two"]).await;
-    agent
-        .compact_session(
-            &mut messages,
-            meka_tools::session::CompactRequest::new(
-                meka_base::conversation::CompactionTrigger::Manual,
-            ),
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
-        .expect("the compaction");
-    done(&live);
-    typed_turns(&agent, &live, &mut messages, &["three"]).await;
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
 
 /// A turn that fails after the compaction it ran on its way in spent tokens persists the
 /// session's counters with that spend, as its row records it, so a resume's `/status` agrees
@@ -12738,8 +11869,8 @@ async fn a_failed_turn_persists_the_spend_of_its_compaction() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("one".to_string(), Vec::new()).expect("prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("one".to_string(), Vec::new()).expect("prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("first");
@@ -12747,8 +11878,8 @@ async fn a_failed_turn_persists_the_spend_of_its_compaction() {
     let failed = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("two".to_string(), Vec::new()).expect("prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("two".to_string(), Vec::new()).expect("prompt"),
+            crate::TurnCancellation::new(),
         )
         .await;
     assert!(failed.is_err(), "{failed:?}");
@@ -12788,8 +11919,8 @@ async fn a_turn_left_with_nothing_to_say_keeps_the_row_its_compaction_names() {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("one".to_string(), Vec::new()).expect("prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("one".to_string(), Vec::new()).expect("prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("first");
@@ -12817,8 +11948,8 @@ async fn a_turn_left_with_nothing_to_say_keeps_the_row_its_compaction_names() {
     let outcome = agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::inbox(waiting).expect("items"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::inbox(waiting).expect("items"),
+            crate::TurnCancellation::new(),
         )
         .await;
     assert!(
@@ -12869,9 +12000,8 @@ async fn every_compaction_is_spent_on_a_turn_row() {
         agent
             .run_turn(
                 messages,
-                crate::agent::TurnInput::from_parts(prompt.to_string(), Vec::new())
-                    .expect("a prompt"),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnInput::from_parts(prompt.to_string(), Vec::new()).expect("a prompt"),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect("the turn runs");
@@ -12939,246 +12069,4 @@ async fn every_compaction_is_spent_on_a_turn_row() {
         (4, 1260),
         "the record is its rows"
     );
-}
-
-/// A scheduled fire and an invocation open turns nobody typed: each is said as the stage
-/// direction a replay says, the invocation's words under it.
-#[tokio::test]
-async fn a_fire_and_an_invocation_replay_as_drawn() {
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        text_round("Checked."),
-        text_round("Ran the skill."),
-    ]));
-    let (mut agent, store) = agent_for_test(provider).await;
-    let live = watch(&mut agent);
-    let session_id = store
-        .create_session(None, "test-profile".to_string())
-        .await
-        .expect("create session");
-    agent.cells().session_id.set(session_id);
-    let now = chrono::Utc::now();
-    store
-        .schedule_store()
-        .queue_fire_for_test(session_id, "check the build", meka_base::inbox::Fire {
-            schedule_id: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
-            gate_output: None,
-            occurrences: 1,
-            due_at: now,
-            fired_at: now,
-        })
-        .await
-        .expect("queue the fire");
-    let fires = store
-        .inbox_store()
-        .take_pending(session_id, &[], now)
-        .await
-        .expect("pending");
-    let mut messages = Conversation::new();
-    agent
-        .run_turn(
-            &mut messages,
-            crate::agent::TurnInput::inbox(fires).expect("a fire"),
-            crate::agent::TurnCancellation::new(),
-        )
-        .await
-        .expect("the fire runs");
-    done(&live);
-    agent
-        .run_turn(
-            &mut messages,
-            crate::agent::TurnInput::sent(
-                vec![ContentBlock::Invocation {
-                    kind: meka_base::conversation::InvocationKind::Skill,
-                    name: "release".to_string(),
-                    directive: "for 0.88".to_string(),
-                    text: "[Skill: release]\nsteps\n\nfor 0.88".to_string(),
-                }],
-                Vec::new(),
-            )
-            .expect("an invocation"),
-            crate::agent::TurnCancellation::new(),
-        )
-        .await
-        .expect("the invocation runs");
-    done(&live);
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// A checklist call and a steer in one batch: the list the batch left is drawn after its
-/// results and ahead of the steer that rode them, as a replay draws the message.
-#[tokio::test]
-async fn a_batch_s_checklist_and_a_steer_behind_it_replay_as_drawn() {
-    let store = Store::for_test().await;
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(EnqueueWhileRunning {
-            store: store.clone(),
-            class: InboxClass::Steer,
-            body: "and the docs",
-        }))
-        .expect("register");
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        tool_round(vec![
-            call(
-                "add-1",
-                "checklist_add",
-                serde_json::json!({"items": ["write the tests"]}),
-            ),
-            call("c2", "enqueue_while_running", serde_json::json!({})),
-        ]),
-        complete_round("edit-1", 1),
-        text_round("Done, docs too."),
-    ]));
-    let mut agent = build_test_agent(provider, registry, &store);
-    register_checklist_tools(&agent, &store);
-    let live = watch(&mut agent);
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["plan it"]).await;
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// A steer that arrives while the nudged reply is written rides the nudge: the nudge is said,
-/// then the steer, as a replay of the nudge's message draws them.
-#[tokio::test]
-async fn a_steer_riding_a_nudge_replays_as_drawn() {
-    use meka_provider::mock::MockStopReason;
-    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
-        checklist_call_round(
-            "add-1",
-            "checklist_add",
-            serde_json::json!({"items": ["write the tests"]}),
-        ),
-        vec![
-            MockEvent::Sleep { ms: 400 },
-            MockEvent::Text {
-                text: "I have planned it.".to_string(),
-            },
-            MockEvent::MessageEnd {
-                stop_reason: MockStopReason::EndTurn,
-            },
-        ],
-        complete_round("edit-1", 1),
-        answer_round("done", MockStopReason::EndTurn),
-    ])
-    .await;
-    register_checklist_tools(&agent, &store);
-    let live = watch(&mut agent);
-    let enqueued = enqueue_later(
-        &store,
-        session_id,
-        InboxClass::Steer,
-        "and name the file",
-        std::time::Duration::from_millis(150),
-    );
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["work"]).await;
-    enqueued.await.expect("enqueued");
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// An interrupt that cuts an answer mid-stream: what had streamed stays as the answer so far,
-/// the message follows it, and the turn answers it, live as on a replay.
-#[tokio::test]
-async fn an_interrupt_that_cuts_an_answer_replays_as_drawn() {
-    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
-        a_stalled_answer("the first half", " and the rest, never sent"),
-        text_round("carrying on with your message"),
-    ])
-    .await;
-    let live = watch(&mut agent);
-    let enqueued = enqueue_later(
-        &store,
-        session_id,
-        InboxClass::Interrupt,
-        "stop, do this instead",
-        std::time::Duration::from_millis(300),
-    );
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["work"]).await;
-    enqueued.await.expect("enqueued");
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// An interrupt that lands before anything streamed joins the prompt it cut, which the log
-/// then holds once, with the message behind it.
-#[tokio::test]
-async fn an_interrupt_that_joins_its_prompt_replays_as_drawn() {
-    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
-        vec![
-            MockEvent::Sleep { ms: 5000 },
-            MockEvent::Text {
-                text: "late".to_string(),
-            },
-            MockEvent::MessageEnd {
-                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
-            },
-        ],
-        text_round("carrying on"),
-    ])
-    .await;
-    let live = watch(&mut agent);
-    let enqueued = enqueue_later(
-        &store,
-        session_id,
-        InboxClass::Interrupt,
-        "actually, this",
-        std::time::Duration::from_millis(300),
-    );
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["work"]).await;
-    enqueued.await.expect("enqueued");
-    assert_replays_as_drawn(&agent, &store, &live).await;
-}
-
-/// A steer typed on the screen while the model still writes the reply before a round of
-/// calls lands after the round's results: drawn where it was typed while it waits, then where
-/// it landed, as a replay of the log draws it.
-#[tokio::test]
-async fn a_steer_typed_during_a_reply_replays_where_it_landed() {
-    let mut reply = vec![
-        MockEvent::Text {
-            text: "Let me look.".to_string(),
-        },
-        MockEvent::Sleep { ms: 400 },
-    ];
-    reply.extend(tool_round(vec![call(
-        "c1",
-        "echo",
-        serde_json::json!({"text": "one"}),
-    )]));
-    let (mut agent, _provider, store, session_id, _frontend) =
-        agent_with_session(vec![reply, text_round("With the tests.")]).await;
-    agent
-        .tool_registry
-        .register(Arc::new(Echo))
-        .expect("register");
-    let live = watch(&mut agent);
-    // Typed while the reply streams, before the call is drawn: the screen enqueues it and
-    // draws it where the transcript then ends.
-    let typed_later = {
-        let store = store.clone();
-        let live = Arc::clone(&live);
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            let enqueued = store
-                .inbox_store()
-                .enqueue(
-                    NewInboxItem::from_parts(session_id, InboxClass::Steer, None, "and the tests")
-                        .expect("item"),
-                )
-                .await
-                .expect("enqueue");
-            live.lock().expect("the transcript").push(Item::Prompt {
-                text: "and the tests".to_string(),
-                class: Some(InboxClass::Steer),
-                inbox_id: Some(enqueued.id),
-                delivered: false,
-                ran_under: RanUnder::Pending,
-            });
-        })
-    };
-    let mut messages = Conversation::new();
-    typed_turns(&agent, &live, &mut messages, &["write it"]).await;
-    typed_later.await.expect("typed");
-    assert_replays_as_drawn(&agent, &store, &live).await;
 }

@@ -134,7 +134,7 @@ pub(crate) async fn claim_session(store: &Store, session_id: uuid::Uuid) {
 /// delivering forever: without the stamp the next drain would repeat these, and every drain after
 /// it.
 pub(crate) async fn claim_undelivered_outcomes(
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     store: &Store,
     session_id: uuid::Uuid,
 ) -> Vec<meka_base::task::BackgroundTask> {
@@ -175,7 +175,7 @@ pub(crate) struct Sessions<K, E>(Arc<tokio::sync::RwLock<std::collections::HashM
 #[derive(Clone, Default)]
 pub(crate) struct CancelCell {
     /// The live turn's id and stop signal, or `None` between turns.
-    token: Arc<std::sync::RwLock<Option<(uuid::Uuid, crate::agent::TurnCancellation)>>>,
+    token: Arc<std::sync::RwLock<Option<(uuid::Uuid, meka_agent::TurnCancellation)>>>,
     epoch: Arc<std::sync::atomic::AtomicU64>,
     /// Why the last cancel was asked, for a turn admitted before it and published after, which
     /// the epoch stops before it runs.
@@ -513,7 +513,7 @@ impl CancelCell {
         }
     }
 
-    fn store(&self, token: Option<(uuid::Uuid, crate::agent::TurnCancellation)>) {
+    fn store(&self, token: Option<(uuid::Uuid, meka_agent::TurnCancellation)>) {
         *meka_base::sync::write(&self.token) = token;
     }
 
@@ -534,7 +534,7 @@ impl CancelCell {
     /// the caller of that cancel was told the turn was canceled, so it is.
     pub(crate) fn publish(
         &self,
-        cancellation: crate::agent::TurnCancellation,
+        cancellation: meka_agent::TurnCancellation,
         admission: Admission,
     ) -> Published {
         self.publish_turn(cancellation, admission, uuid::Uuid::new_v4())
@@ -544,7 +544,7 @@ impl CancelCell {
     /// told from one aimed at whatever runs next.
     pub(crate) fn publish_turn(
         &self,
-        cancellation: crate::agent::TurnCancellation,
+        cancellation: meka_agent::TurnCancellation,
         admission: Admission,
         turn_id: uuid::Uuid,
     ) -> Published {
@@ -596,7 +596,7 @@ impl CancelCell {
 
     /// The live turn's stop signal, or `None` between turns. A poisoned lock still answers: a
     /// panicking turn has to stay cancelable.
-    pub(crate) fn live(&self) -> Option<crate::agent::TurnCancellation> {
+    pub(crate) fn live(&self) -> Option<meka_agent::TurnCancellation> {
         meka_base::sync::read(&self.token)
             .as_ref()
             .map(|(_, cancellation)| cancellation.clone())

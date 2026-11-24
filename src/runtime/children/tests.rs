@@ -1518,18 +1518,18 @@ async fn a_redirected_report_carries_no_agent_header() {
 #[test]
 fn system_prompt_carries_instructions_only_when_granted() {
     let ungranted = crate::runtime::children::build_subagent_system_prompt(
-        crate::prompt::SystemPromptInputs::for_test(false, None),
-        &crate::prompt::AvailableTools::default(),
+        meka_agent::prompt::SystemPromptInputs::for_test(false, None),
+        &meka_agent::prompt::AvailableTools::default(),
         &[],
     );
     assert!(!ungranted.contains("Standing instructions"));
 
     let granted = crate::runtime::children::build_subagent_system_prompt(
-        crate::prompt::SystemPromptInputs::for_test(
+        meka_agent::prompt::SystemPromptInputs::for_test(
             false,
             Some("Never use pip. Always prefer uv."),
         ),
-        &crate::prompt::AvailableTools::default(),
+        &meka_agent::prompt::AvailableTools::default(),
         &[],
     );
     assert!(granted.contains("## Standing instructions"));
@@ -1548,8 +1548,8 @@ fn system_prompt_carries_instructions_only_when_granted() {
     // Whitespace-only instructions are treated as absent, matching the root agent.
     assert!(
         !crate::runtime::children::build_subagent_system_prompt(
-            crate::prompt::SystemPromptInputs::for_test(false, Some("  \n ")),
-            &crate::prompt::AvailableTools::default(),
+            meka_agent::prompt::SystemPromptInputs::for_test(false, Some("  \n ")),
+            &meka_agent::prompt::AvailableTools::default(),
             &[],
         )
         .contains("Standing instructions")
@@ -3509,9 +3509,9 @@ async fn a_root_switch_during_a_workers_turn_reaches_the_child_it_spawns() {
     worker
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("look into it".to_string(), Vec::new())
+            meka_agent::TurnInput::from_parts("look into it".to_string(), Vec::new())
                 .expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            meka_agent::TurnCancellation::new(),
         )
         .await
         .expect("the worker's turn runs");

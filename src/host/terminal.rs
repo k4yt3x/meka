@@ -270,7 +270,7 @@ pub(crate) fn install_interrupt_handler(
 fn publish_for_interrupts(
     cancel: &crate::host::CancelCell,
     admission: crate::host::Admission,
-    cancellation: crate::agent::TurnCancellation,
+    cancellation: meka_agent::TurnCancellation,
 ) -> crate::host::Published {
     let published = cancel.publish(cancellation, admission);
     reset_interrupt_escalation();
@@ -297,7 +297,7 @@ pub(crate) async fn compact_interruptible(
     messages: &mut meka_base::conversation::Conversation,
     request: meka_tools::session::CompactRequest,
 ) -> meka_base::error::Result<meka_base::conversation::CompactionRecord> {
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     let _published = publish_for_interrupts(cancel, admission, cancellation.clone());
     let outcome = agent
         .compact_session_under(messages, request, &cancellation, uuid::Uuid::new_v4())
@@ -316,8 +316,8 @@ pub(crate) async fn run_turn_interruptible(
     agent: &Agent,
     session_id: &mut Option<uuid::Uuid>,
     messages: &mut meka_base::conversation::Conversation,
-    input: crate::agent::TurnInput,
-) -> meka_base::error::Result<crate::agent::TurnOutcome> {
+    input: meka_agent::TurnInput,
+) -> meka_base::error::Result<meka_agent::TurnOutcome> {
     // The row is the carrier, as on every server's turn doors: a rename another process made
     // moves the row, and the turn runs on what the row names now rather than on what this
     // process last read.
@@ -329,7 +329,7 @@ pub(crate) async fn run_turn_interruptible(
             Err(error) => meka_base::error::MekaError::Internal(format!("{error:#}")),
         });
     }
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     let _published = publish_for_interrupts(cancel, admission, cancellation.clone());
     // The screen does not surface a stop reason; `--oneshot --format json` reports it.
     let outcome = agent.run_turn(messages, input, cancellation).await;

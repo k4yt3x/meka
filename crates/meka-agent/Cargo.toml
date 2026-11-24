@@ -1,0 +1,45 @@
+[package]
+name = "meka-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+path = "src/agent.rs"
+
+[features]
+testing = ["dep:async-trait"]
+
+[dependencies]
+async-trait = { workspace = true, optional = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+image = { workspace = true }
+meka-base = { path = "../meka-base" }
+meka-mcp = { path = "../meka-mcp" }
+meka-provider = { path = "../meka-provider" }
+meka-store = { path = "../meka-store" }
+meka-tools = { path = "../meka-tools" }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+meka-base = { path = "../meka-base", features = ["testing"] }
+meka-mcp = { path = "../meka-mcp", features = ["testing"] }
+meka-provider = { path = "../meka-provider", features = ["testing"] }
+meka-store = { path = "../meka-store", features = ["testing"] }
+meka-tools = { path = "../meka-tools", features = ["testing"] }
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+yaml_serde = { workspace = true }
+
+[lints]
+workspace = true

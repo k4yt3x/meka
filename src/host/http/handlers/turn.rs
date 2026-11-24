@@ -29,26 +29,24 @@ use axum::{
     },
 };
 use futures::Stream;
+use meka_agent::TurnOutcome;
 use meka_base::{frontend::NoticeView, turn::CancelReason};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    agent::TurnOutcome,
-    host::{
-        TurnGuard,
-        http::{
-            errors::{ErrorKind, ProblemDetail},
-            feed::Opener,
-            handlers::sessions::turn_in_flight_conflict,
-            http_frontend::TurnFacts,
-            idempotency::{LookupOutcome, hash_body},
-            reattach::ensure_session_loaded,
-            scope,
-            state::ServerState,
-        },
+use crate::host::{
+    TurnGuard,
+    http::{
+        errors::{ErrorKind, ProblemDetail},
+        feed::Opener,
+        handlers::sessions::turn_in_flight_conflict,
+        http_frontend::TurnFacts,
+        idempotency::{LookupOutcome, hash_body},
+        reattach::ensure_session_loaded,
+        scope,
+        state::ServerState,
     },
 };
 
@@ -312,8 +310,8 @@ pub(crate) async fn submit_turn(
     // The retention is stated before any outcome rides along: a carried outcome overrides the
     // client's answer with `Keep`, and the override has to be the last word.
     let input = match invocation {
-        Some(invocation) => crate::agent::TurnInput::sent(vec![invocation], images),
-        None => crate::agent::TurnInput::from_parts(body.message, images),
+        Some(invocation) => meka_agent::TurnInput::sent(vec![invocation], images),
+        None => meka_agent::TurnInput::from_parts(body.message, images),
     }
     .map_err(|error| ProblemDetail::for_error(&error, state.config.relay_provider_errors))?
     .retaining(body.options.unanswered_message);
@@ -419,10 +417,10 @@ pub(crate) async fn submit_turn(
 async fn with_outcomes_riding(
     shared: &crate::host::SharedDeps,
     webhooks: &crate::host::http::webhook::WebhookDispatcher,
-    agent: &crate::agent::Agent,
+    agent: &meka_agent::Agent,
     session_id: Uuid,
-    input: crate::agent::TurnInput,
-) -> crate::agent::TurnInput {
+    input: meka_agent::TurnInput,
+) -> meka_agent::TurnInput {
     let outcomes = if shared.config.background.enabled {
         crate::host::claim_undelivered_outcomes(agent, &shared.store, session_id).await
     } else {
@@ -495,7 +493,7 @@ async fn hold_before_admission(hold: Option<&std::path::Path>) {
 /// has sends this client to retry into a 409 `turn-in-flight`.
 fn cancel_if_nobody_else_is_reading(
     frontend: &crate::host::http::http_frontend::HttpFrontend,
-    cancellation: &crate::agent::TurnCancellation,
+    cancellation: &meka_agent::TurnCancellation,
 ) -> bool {
     let remaining = frontend.subscriber_count();
     if remaining <= 1 {
@@ -844,7 +842,7 @@ async fn run_json_turn(
     entry: crate::host::http::state::SessionEntry,
     mut conversation: tokio::sync::OwnedMutexGuard<meka_base::conversation::Conversation>,
     session_id: Uuid,
-    input: crate::agent::TurnInput,
+    input: meka_agent::TurnInput,
     turn_guard: TurnGuard,
     opener: Opener,
     idempotency_ticket: Option<crate::host::http::idempotency::IdempotencyTicket>,
@@ -874,7 +872,7 @@ async fn run_json_turn(
     // running Turn A's token, making Turn A uncancelable. The window between the acquire and this
     // publish is harmless whatever its length: `POST /cancel` reading the old (session-creation or
     // prior-turn) token is a no-op on an already-finished turn.
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     let turn_id = uuid::Uuid::new_v4();
     let input = input.identified(turn_id);
     let published = entry
@@ -1031,7 +1029,7 @@ async fn run_streaming_turn(
     entry: crate::host::http::state::SessionEntry,
     owned_conversation: tokio::sync::OwnedMutexGuard<meka_base::conversation::Conversation>,
     session_id: Uuid,
-    input: crate::agent::TurnInput,
+    input: meka_agent::TurnInput,
     turn_guard: TurnGuard,
     opener: Opener,
     idempotency_ticket: Option<crate::host::http::idempotency::IdempotencyTicket>,
@@ -1047,7 +1045,7 @@ async fn run_streaming_turn(
     // Publish after the lock succeeds, same rationale as `run_json_turn`, and before the
     // stream announces the id: a client that answers `turn.started` with a cancel naming it
     // must find the turn there to cancel.
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = meka_agent::TurnCancellation::new();
     let published = entry
         .cancel
         .publish_turn(cancellation.clone(), turn_guard.admission, turn_id);
@@ -1159,7 +1157,7 @@ fn build_sse_stream(
     mut receiver: tokio::sync::broadcast::Receiver<crate::host::http::sse::SseEvent>,
     joined_after: Option<u64>,
     join: tokio::task::JoinHandle<crate::host::http::sse::SseEvent>,
-    cancellation: crate::agent::TurnCancellation,
+    cancellation: meka_agent::TurnCancellation,
     ids: Arc<crate::host::http::sse::EventIdGenerator>,
     frontend: Arc<crate::host::http::http_frontend::HttpFrontend>,
     holds: bool,

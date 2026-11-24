@@ -2,7 +2,10 @@ use meka_base::conversation::{CompactionTrigger, ToolResultContent};
 use meka_tools::session::CompactRequest;
 
 use super::*;
-use crate::agent::tests::{agent_for_test, agent_that_compacts_for_test, image_source};
+use crate::{
+    testing::{agent_for_test, agent_that_compacts_for_test},
+    tests::image_source,
+};
 
 /// A provider's rejection text cannot forge Meka's own marker inside a degrade note.
 ///

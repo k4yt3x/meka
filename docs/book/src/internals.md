@@ -8,66 +8,67 @@ assuming the page is right.
 
 ## Layering
 
-Meka is a workspace: the `meka` binary at the root, over library crates under `crates/`, one per
-lower layer: `meka-base` holds the modules from `frontend` down in the list below, `meka-store` is
-`store`, `meka-provider` and `meka-mcp` are `provider` and `mcp`, neither naming the other, and
-`meka-tools` holds `tools`, `session` and `background`. A crate cannot name one above it and may
-name anything in one below it, so between crates the compiler holds the direction and the ranks
-decide nothing.
+Meka is a workspace: the `meka` binary at the root, over six library crates under `crates/`, one per
+lower layer. A crate cannot name one above it and may name anything in one below it, so between
+crates the compiler holds the direction: `meka` over `meka-agent`, over `meka-tools`, over
+`meka-provider` and `meka-mcp` side by side, neither naming the other, over `meka-store`, over
+`meka-base`.
 
-The tree reads top-down. Each module calls the ones below it and never the ones above or beside it,
-and inside each crate `tests/layering.rs` scans every `crate::` path in production code to keep it
-that way. Every top-level module has a rank there; an edge may only point at a strictly greater
-rank. The tolerated list is empty, and no edge points up by design: a tool that needs the layer
-above it calls a port that layer implements, as `agent_spawn` and `agent_followup` call
-`tools::subagent::ChildSessions`, which `runtime` implements.
+Inside a crate the modules read top-down too. Each calls the ones below it and never the ones above
+or beside it, and `tests/layering.rs` scans every `crate::` path in production code to keep it that
+way. Every top-level module has a rank there, and inside one crate an edge may only point at a
+strictly greater rank; between crates the ranks decide nothing, which is why `scheduler` in the
+binary and `background` in `meka-tools` can share one. The tolerated list is empty, and no edge
+points up by design: a tool that needs the layer above it calls a port that layer implements, as
+`agent_spawn` and `agent_followup` call `tools::subagent::ChildSessions`, which `runtime`
+implements.
 
 ```text
-rank  module          holds
- 0    main            argument parsing; picks a host or a cli handler
- 1    host            the layer between a host and the agent, and the four hosts under it
- 2    cli             clap definitions and one handler file per subcommand group
- 2    relay           tracing output routed to the screen, or to stderr
- 3    installation    the doors that edit config.toml and the credential rows: accounts, profiles, MCP servers
- 4    runtime         the layer that owns sessions; so far the child sessions agent_spawn and agent_followup ask for
- 4    render          the screen's rows and markdown layout, the approval block, status lines, the one-shot's answer
- 5    agent           the turn loop, tool dispatch, compaction, recovery
- 5    view            the JSON record shapes --format json and the HTTP API share
- 6    tools           the Tool trait, the registry, the built-ins, MCP tools as Tools
- 7    prompt          the system prompt and the per-turn context block
- 8    session         the materials a session is built from, and its live cells
- 9    scheduler       the sweep that claims due schedules, runs their gates and queues their fires
- 9    background      tool calls the agent starts and does not wait for
-10    mcp             the MCP client: connections, published tools, progress, auth
-11    provider        the Provider trait, wire types, the registry, one backend per API
-12    store           every SQL statement, behind one connection owner
-13    frontend        the Frontend trait, its events, and the two generic frontends
-13    skills          skill discovery and loading
-13    instructions    the standing instructions file
-13    sandbox         read-only confinement for shell_execute
-14    workspace       cwd, roots, the write fence, private-directory refusals
-14    tokens          token estimates for the gauge between provider reports
-15    schedule        what a schedule is: timing, gates, the scheduler's memory
-15    oauth           PKCE, the loopback callback, the person's side of a browser login, the refresh bound
-15    turn            what a turn is: its record, who opened it and how it ended
-15    inbox           what an inbox item is: where it came from and where it stands
-15    task            what a background task is: its record and how it ended
-16    conversation    the event-log conversation and its title
-16    stats           per-session counters
-16    config          config.toml, ResolvedConfig; profile.rs holds accounts and profiles
-16    memory          the memory entry
-17    entry           what skills and memories share: an indexed entry
-17    permission      levels, the enabled set, the shared cell, the approvals switch
-17    checklist       the checklist: items, states, the open rule
-17    image           format detection and transcoding
-18    fs              private directories, atomic replace, file locks
-18    process         the one door for every process Meka starts: behind Meka for memory
-19    error           MekaError
-19    sync            locks that outlive a panic
-19    clock           the current time as a value a host hands down
-19    streams         raw stderr
-19    paths           the config and data directories
-20    text            pure text helpers: widths, columns, sizes, timestamps, unknown_name
+crate          rank  module          holds
+meka            0    main            argument parsing; picks a host or a cli handler
+                1    host            the layer between a host and the agent, and the four hosts under it
+                2    cli             clap definitions and one handler file per subcommand group
+                2    relay           tracing output routed to the screen, or to stderr
+                3    installation    the doors that edit config.toml and the credential rows: accounts, profiles, MCP servers
+                4    runtime         the layer that owns sessions; so far the child sessions agent_spawn and agent_followup ask for
+                4    render          the screen's rows and markdown layout, the approval block, status lines, the one-shot's answer
+                5    view            the JSON record shapes --format json and the HTTP API share
+                9    scheduler       the sweep that claims due schedules, runs their gates and queues their fires
+meka-agent      5    agent           the turn loop, tool dispatch, compaction, recovery
+                7    prompt          the system prompt and the per-turn context block
+meka-tools      6    tools           the Tool trait, the registry, the built-ins, MCP tools as Tools
+                8    session         the materials a session is built from, and its live cells
+                9    background      tool calls the agent starts and does not wait for
+meka-mcp       10    mcp             the MCP client: connections, published tools, progress, auth
+meka-provider  11    provider        the Provider trait, wire types, the registry, one backend per API
+meka-store     12    store           every SQL statement, behind one connection owner
+meka-base      13    frontend        the Frontend trait, its events, and the two generic frontends
+               13    skills          skill discovery and loading
+               13    instructions    the standing instructions file
+               13    sandbox         read-only confinement for shell_execute
+               14    workspace       cwd, roots, the write fence, private-directory refusals
+               14    tokens          token estimates for the gauge between provider reports
+               15    schedule        what a schedule is: timing, gates, the scheduler's memory
+               15    oauth           PKCE, the loopback callback, the person's side of a browser login, the refresh bound
+               15    turn            what a turn is: its record, who opened it and how it ended
+               15    inbox           what an inbox item is: where it came from and where it stands
+               15    task            what a background task is: its record and how it ended
+               16    conversation    the event-log conversation and its title
+               16    config          config.toml, ResolvedConfig; profile.rs holds accounts and profiles
+               16    memory          the memory entry
+               17    stats           per-session counters
+               17    entry           what skills and memories share: an indexed entry
+               17    permission      levels, the enabled set, the shared cell, the approvals switch
+               17    checklist       the checklist: items, states, the open rule
+               18    image           format detection and transcoding
+               18    fs              private directories, atomic replace, file locks
+               18    process         the one door for every process Meka starts: behind Meka for memory
+               19    error           MekaError
+               19    sync            locks that outlive a panic
+               19    clock           the current time as a value a host hands down
+               19    streams         raw stderr
+               19    paths           the config and data directories
+               20    text            pure text helpers: widths, columns, sizes, timestamps, unknown_name
 ```
 
 `relay` is installed by `main.rs` as tracing's writer; the screen drains it, and every other
@@ -85,7 +86,7 @@ below, never in `host`. A new module fails the test until it is given a rank.
 | `src/installation.rs`, `src/installation/` | The installation's editor, shared by the CLI and the HTTP API: `account.rs` writes `[accounts.<name>]` under the config file lock, moves a credential on a rename, and holds the browser login that acquires one; `profile.rs` writes `[profiles.<name>]` and takes a `ProfileChanges`; `mcp.rs` writes a `[[mcp.servers]]` entry, takes a `ServerChanges`, stores a server's secrets and runs its OAuth login behind a `LoginPrompt`. `Patch<T>` is the one tri-state every edit is spelled in: a key kept, removed or set. No prompt and no request body reaches it. |
 | `src/host.rs`, `src/host/` | `host/assembly.rs` builds a session: `SharedDeps`, `build_session_agent`, `hydrate_conversation`, `resolve_profile_switch`, `record_session_change`. `host/session.rs` runs one: `ResidentSession`, `TurnGuard`, the `CancelCell`, the `Sessions` registry and its idle sweep, `fork_and_lock`, outcome claiming. `host/scheduler.rs` is `HostHooks`, `run_inbox_turns`, the turns every host runs the same way on what waits in a session's inbox, `spawn_inbox_driver`, the one inbox driver both servers spawn, `spawn_outcome_poller`, the one background-outcome poller both servers spawn, and `TurnStarter`, who started a turn. `host.rs` keeps `wait_for_shutdown_signal`, and `host/assembly.rs` `apply_recorded_bindings`, which both servers call ahead of every turn, `POST /compact` included, so a session runs on the profile and the project its row names. `host/terminal.rs` is what the screen and one-shot share: Ctrl+C, the interruptible turn. `host.rs` keeps `COMMANDS`, the slash-command table the screen offers and ACP advertises the rows with an `editor_help` of. `host/tui`, `host/oneshot`, `host/acp` and `host/http` are the hosts; `host/tui/model.rs` is the transcript the screen draws from (a bounded window of the session's log plus this run's tail), `host/tui/view.rs` how each item is drawn and the viewport, `host/tui/panel.rs` the panel a command's answer, a picker or the approval prompt opens in, `host/tui/screen.rs` the task that owns the terminal; `host/http/feed.rs` is the session feed, the SSE channel and replay ring `HttpFrontend` produces into and the stream handlers read. |
 | `src/runtime.rs`, `src/runtime/` | The layer that owns sessions, between the hosts and the agent. `children.rs` is `ChildAgents`, which implements the port the `agent_*` tools call (`tools::subagent::ChildSessions`): it binds a worker to its profile, writes and locks its row, builds its registry, its system prompt and its `Agent`, and runs its turn inside the call that asked. |
-| `src/agent.rs`, `src/agent/` | The `Agent` and its options; `turn.rs` runs a turn in phases (`open_turn`, `run_rounds`, `settle_turn`) and owns `TurnInput`, `dispatch.rs` executes tool calls and owns `run_admitted_call`, the one sequence a resolved call goes through, `compaction.rs` summarizes, `recovery.rs` decides what a failed request becomes. |
+| `crates/meka-agent/src/agent.rs`, `crates/meka-agent/src/` | The `Agent` and its options; `turn.rs` runs a turn in phases (`open_turn`, `run_rounds`, `settle_turn`) and owns `TurnInput`, `dispatch.rs` executes tool calls and owns `run_admitted_call`, the one sequence a resolved call goes through, `compaction.rs` summarizes, `recovery.rs` decides what a failed request becomes. |
 | `src/view.rs` | The record shapes `--format json` prints and the HTTP API serves, each defined once with its `From` conversion from the store or config type it shows: `SessionView`, `ProfileView`, `ProjectView`, `AccountView`, `McpServerView`, `McpToolView`, `ScheduleView`, `GateView`, `MemoryDetail`, `ToolView`, `SkillView`, `SkillDetail`. A host adds what only it can answer around the shared core by `#[serde(flatten)]`: the HTTP `SessionResponse` flattens `SessionView` under `capabilities`, `turn_in_flight`, `inbox_pending`, `requests_pending` and `checklist`; the CLI's `InstalledSkillView` and `ConfiguredToolView` flatten a core under what only a terminal should see, such as a path on this machine. Every `Option` field is omitted when absent, never `null`. |
 | `crates/meka-tools/src/session.rs` | What a session is made of: `CoreMaterials` and `SessionMaterials` (what every agent and registry of a session is built from), `SessionCells` (permission, cwd, roots, session id, the project, checklist, the published profile, the context gauge, background tasks, the frontend, the session lock slot, a pending compaction), `ToolSite` (the four cells a built-in reads), `AgentOptions` and `CompactRequest`. No host and no SQL. |
 | `crates/meka-provider/src/provider.rs`, `crates/meka-provider/src/` | The `Provider` trait, the wire types, `MessageAccumulator`, the registry of profiles, and one backend per API: `anthropic/messages.rs` and `anthropic/subscription.rs` over `anthropic/shared.rs`; `openai/chat_completions.rs`, `openai/responses.rs` and `openai/subscription.rs`, the last two over `openai/responses_wire.rs`. Every streaming backend reads SSE through `provider/sse.rs`; the refresh-once rule for a rejected subscription credential is `provider::credential::send_with_one_refresh`, beside `SubscriptionCredential`, the one token-refresh-and-rejection machine both subscription backends run; `provider/mock.rs` is the scripted provider the test suites drive. |
@@ -95,7 +96,7 @@ below, never in `host`. A new module fails the test until it is given a rank.
 | `crates/meka-base/src/schedule.rs`, `crates/meka-base/src/schedule/` | Schedules as a domain: timing, gates, and `SchedulerMemory` (`schedule/memory.rs`), the per-process record of which refusals have been reported and of which gate probes keep failing. No SQL. `src/scheduler.rs`, above the store, is the sweep that fires them. |
 | `crates/meka-base/src/turn.rs`, `crates/meka-base/src/inbox.rs`, `crates/meka-base/src/task.rs` | The records the store keeps, defined below it so that every layer may hold one: `TurnRecord` with `TurnSource`, `TurnEnding` and `CancelReason`; `InboxItem` with `InboxOrigin`, `Fire` and `InboxState`; `BackgroundTask` with `TaskStatus`. The store's files of the same tables hold what reads and writes the rows. |
 | `crates/meka-base/src/config.rs`, `crates/meka-base/src/config/` | `ConfigFile`, loading, `expand_env_vars` (the one `${VAR}` grammar), `ResolvedConfig`, and the vocabulary every layer reads; `mcp.rs` and `serve.rs` hold the `[mcp]` and `[serve]` schemas. `profile.rs` is `Backend`, an account and a profile as written, a profile as resolved through its account, `select_profile` and `require_profile`. Live services and probes are resolved by the host, not here. |
-| `src/prompt.rs`, `src/prompt/world.rs` | The system prompt and `build_turn_context`, the block the model sees ahead of every user turn; `world.rs` renders the world state, whole or as the diff against what the model was last shown. |
+| `crates/meka-agent/src/prompt.rs`, `crates/meka-agent/src/prompt/world.rs` | The system prompt and `build_turn_context`, the block the model sees ahead of every user turn; `world.rs` renders the world state, whole or as the diff against what the model was last shown. |
 | `crates/meka-base/src/fs.rs`, `crates/meka-base/src/oauth.rs`, `crates/meka-base/src/sync.rs`, `crates/meka-base/src/text.rs` | Private directories and the file locks; PKCE, the refresh timeout and the loopback callback; the one place a poisoned lock is recovered; and every pure text rule the surfaces share. |
 | `crates/meka-base/src/clock.rs` | `Clock`, the current time as a value: every host runs on the system's, the store holds it and hands it to each handle it builds, and whatever decides or records by the time reads the store's (`store.clock().now()`), so one clock stamps a row and judges it. A test hands the store a clock that follows tokio's, and then pausing and advancing tokio's clock moves stamps, due times and timers together. |
 

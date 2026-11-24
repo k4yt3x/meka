@@ -2,6 +2,23 @@
 //! messages to the session store. Compaction runs from here too, when the context ceiling is
 //! crossed, when the model asks or when the user does.
 
+// A test panics on failure by design, so the workspace's `[workspace.lints.clippy]` panic lints
+// are relaxed for test builds alone.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::indexing_slicing,
+        clippy::match_wildcard_for_single_variants,
+        clippy::significant_drop_tightening,
+        clippy::redundant_clone,
+        clippy::unused_async
+    )
+)]
+
 use std::{collections::HashMap, sync::Arc};
 
 use meka_base::{
@@ -20,17 +37,16 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::prompt;
-
 mod compaction;
 mod dispatch;
 mod fallback;
+pub mod prompt;
 mod recovery;
 mod turn;
 
 use meka_tools::session::{AgentOptions, SessionCells};
 
-pub(crate) use self::{compaction::compaction_refusal, turn::*};
+pub use self::{compaction::compaction_refusal, turn::*};
 use self::{compaction::*, recovery::*};
 
 /// What a request went to: the profile, and the model it named where that is known.
@@ -58,12 +74,12 @@ impl ServedBy {
 /// `Agent` is held across turns *and* across providers: [`Self::set_provider`] moves a live one, so
 /// a switch keeps the conversation, the session lock and the background-task registry. `/profile`,
 /// `PATCH /v1/sessions/{id}` and ACP's `session/set_config_option` all land there.
-pub(crate) struct Agent {
+pub struct Agent {
     /// The live state of the session this agent drives, shared by handle with every tool and with
     /// the host: permission, working directory, the published profile, the gauges, the
     /// frontend. The agent reads and writes through the cells rather than copies of them, so a
     /// change made anywhere reaches everywhere.
-    cells: SessionCells,
+    pub cells: SessionCells,
     /// What the shell holds for `cells.network`, which its backend may narrow; fixed with the
     /// cells, since neither the setting nor the backend changes within a session.
     shell_network: meka_base::config::Network,
@@ -74,7 +90,7 @@ pub(crate) struct Agent {
     /// The MCP manager, held weakly like the materials hold it; `None` where the process has none.
     /// A worker never consults it: see [`Self::mcp_manager`].
     mcp_manager: Option<std::sync::Weak<meka_mcp::McpClientManager>>,
-    tool_registry: ToolRegistry,
+    pub tool_registry: ToolRegistry,
     /// What keeps the registry following the MCP manager's tool changes, held for as long as this
     /// agent lives, since the manager holds it only weakly. `None` for a worker, whose registry
     /// takes the tools once at its spawn, and where the process has no manager.
@@ -190,7 +206,7 @@ pub(crate) struct Agent {
 /// Where a rewind of a resident conversation cuts: so many turns back from the end, as the
 /// screen's `/rewind` counts, or so many messages, as `POST /rewind` places the cut before a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RewindCut {
+pub enum RewindCut {
     Turns(usize),
     Messages(usize),
 }
@@ -198,9 +214,9 @@ pub(crate) enum RewindCut {
 /// What [`Agent::rewind_resident`] did: the rewind it saved, `None` when the conversation held
 /// nothing to cut there, and whether it first replaced the conversation with what the store holds.
 #[derive(Debug)]
-pub(crate) struct ResidentRewind {
-    pub(crate) event: Option<meka_base::conversation::Event>,
-    pub(crate) matched: bool,
+pub struct ResidentRewind {
+    pub event: Option<meka_base::conversation::Event>,
+    pub matched: bool,
 }
 
 /// What a worker descends from: the prompt its spawning call answered, so its requests bill to
@@ -209,17 +225,17 @@ pub(crate) struct ResidentRewind {
 /// the spawning turn's attribution: Claude Code stamps neither an origin nor a position on a
 /// sub-agent's messages, so a sub-agent's requests report neither.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct WorkerLineage {
-    pub(crate) prompt_id: Option<uuid::Uuid>,
-    pub(crate) parent_agent_id: Option<String>,
-    pub(crate) root_session_id: Option<uuid::Uuid>,
+pub struct WorkerLineage {
+    pub prompt_id: Option<uuid::Uuid>,
+    pub parent_agent_id: Option<String>,
+    pub root_session_id: Option<uuid::Uuid>,
 }
 
 /// Whether an agent is the session's own or a worker spawned from it, and everything that follows
 /// from that in one place: whose prompt its requests bill to, whether it persists the shared
 /// statistics onto its row, whether it consults the MCP manager, and whether it may detach work.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AgentRole {
+pub enum AgentRole {
     Root,
     Worker(WorkerLineage),
 }
@@ -242,7 +258,7 @@ impl AgentRole {
 }
 
 impl Agent {
-    pub(crate) fn new(
+    pub fn new(
         materials: &meka_tools::session::SessionMaterials,
         cells: SessionCells,
         tool_registry: ToolRegistry,
@@ -303,12 +319,12 @@ impl Agent {
     }
 
     /// The cells this agent drives, for a host that reads them without going through a turn.
-    pub(crate) fn cells(&self) -> &SessionCells {
+    pub fn cells(&self) -> &SessionCells {
         &self.cells
     }
 
     /// Keep the registry following the MCP manager for as long as this agent lives.
-    pub(crate) fn hold_mcp_subscription(
+    pub fn hold_mcp_subscription(
         &mut self,
         subscription: meka_tools::mcp_adapter::McpSubscription,
     ) {
@@ -377,7 +393,7 @@ impl Agent {
     }
 
     /// The session this agent is on, or `None` before its first turn has created one.
-    pub(crate) fn session_id(&self) -> Option<Uuid> {
+    pub fn session_id(&self) -> Option<Uuid> {
         self.cells.session_id.get()
     }
 
@@ -405,7 +421,7 @@ impl Agent {
     /// and a context window left behind would gauge the new model against the old one's size and
     /// compact at the wrong point (or never). A fallback serving in the old profile's place ends
     /// with the move; see `fallback`.
-    pub(crate) fn set_provider(&self, resolved: ResolvedProfile) {
+    pub fn set_provider(&self, resolved: ResolvedProfile) {
         self.cells.profile.store(&resolved);
     }
 
@@ -429,7 +445,7 @@ impl Agent {
     /// Move the window without a whole profile switch, for the tests that drive the auto-compaction
     /// guards. Goes through the published cell rather than poking an atomic, so the profile a test
     /// leaves behind is one the agent could actually be in.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_context_window_for_test(&self, window: u64) {
         let mut resolved = self.cells.profile.current();
         resolved.context_window = window;
@@ -458,7 +474,7 @@ impl Agent {
     /// measurement, and to the session row, so a resume seeds its gauge from this measurement
     /// rather than an estimate. The write is best-effort: the gauge is what decides, and a row that
     /// missed a write reads one measurement stale, which the next turn corrects.
-    pub(super) async fn record_context_tokens(&self, total: u64) {
+    pub(crate) async fn record_context_tokens(&self, total: u64) {
         self.cells.record_context_tokens(total);
         self.cells
             .frontend
@@ -476,7 +492,7 @@ impl Agent {
 
     /// How many pieces the standing instructions this session runs under were read as, the
     /// files `[instructions].files` names included; zero for none.
-    pub(crate) fn user_instructions_count(&self) -> usize {
+    pub fn user_instructions_count(&self) -> usize {
         self.options.user_instructions_count
     }
 
@@ -485,14 +501,14 @@ impl Agent {
     /// The session's own profile, which is not the process default once a resume or a switch has
     /// happened, or the fallback serving this turn in its place; the only thing a status display
     /// may read if it is to agree with the turn.
-    pub(crate) fn profile(&self) -> String {
+    pub fn profile(&self) -> String {
         self.cells.profile.current().profile
     }
 
     /// The project this agent's session is on, or `None`: the memory tier its writes land in and
     /// the tiers it sees. Read per use rather than held, as the provider is, so a move is one
     /// store into the cell.
-    pub(crate) fn project(&self) -> Option<String> {
+    pub fn project(&self) -> Option<String> {
         self.cells.project.get()
     }
 
@@ -502,7 +518,7 @@ impl Agent {
     /// ACP's `session/set_config_option`. The row is the caller's to write, through
     /// `host::assembly::record_project_switch`; the next turn's context restates the memory
     /// section for the new view.
-    pub(crate) fn set_project(&self, project: Option<String>) {
+    pub fn set_project(&self, project: Option<String>) {
         self.cells.project.set(project);
     }
 
@@ -512,7 +528,7 @@ impl Agent {
     /// The screen needs all three of what this allows: to leave the lock held between turns, to
     /// replace it when `/fork` moves the conversation to a copy, and to drop it after its last
     /// message rather than whenever the agent happens to fall out of scope.
-    pub(crate) fn session_lock_slot(&self) -> meka_store::SessionLockSlot {
+    pub fn session_lock_slot(&self) -> meka_store::SessionLockSlot {
         Arc::clone(&self.cells.session_lock)
     }
 
@@ -538,7 +554,7 @@ impl Agent {
     /// directly, and the paths that do need the manager (`tool_load`, the unknown-tool
     /// explanation) reach it through the registry, which
     /// [`meka_tools::mcp_adapter::install_on_worker_registry`] wires up.
-    pub(crate) fn new_subagent(
+    pub fn new_subagent(
         materials: &meka_tools::session::SessionMaterials,
         // The worker's own cells. Its profile is a detached cell seeded from its binding: what the
         // parent runs on *now*, or the profile its spawn call named. It inherits the window with
@@ -619,12 +635,12 @@ impl Agent {
     /// Whether this agent detaches tool calls and carries their outcomes: the registry's switch,
     /// which is also what offers `background` to the model. Off for a worker and for every host
     /// that never enabled it.
-    pub(crate) fn background_enabled(&self) -> bool {
+    pub fn background_enabled(&self) -> bool {
         self.tool_registry.background_enabled()
     }
 
     /// Snapshot of the per-session counters used by `/status`. Called from the screen on demand.
-    pub(crate) fn session_stats_snapshot(&self) -> meka_base::stats::SessionStatsSnapshot {
+    pub fn session_stats_snapshot(&self) -> meka_base::stats::SessionStatsSnapshot {
         self.session_stats.snapshot()
     }
 
@@ -635,7 +651,7 @@ impl Agent {
     /// the first turn. It is per-`Agent`, so sub-agents are excluded; a sub-agent's *returned
     /// result* counts only insofar as it became a tool result in this agent's own context.
     /// `context_window` is the resolved window for the active model (`0` if unknown).
-    pub(crate) fn context_usage(&self) -> (u64, u64) {
+    pub fn context_usage(&self) -> (u64, u64) {
         (
             self.cells
                 .context_tokens
@@ -677,7 +693,7 @@ impl Agent {
     /// reopened over a row that recorded no measurement: the conversation is long but nothing has
     /// measured it yet. Callers that render a percentage must treat `0` as unmeasured rather than
     /// empty, the way [`crate::prompt::ContextBudget::render`] does.
-    pub(crate) async fn context_budget(&self, session_id: Uuid) -> crate::prompt::ContextBudget {
+    pub async fn context_budget(&self, session_id: Uuid) -> crate::prompt::ContextBudget {
         crate::prompt::ContextBudget {
             used: self
                 .cells
@@ -694,13 +710,13 @@ impl Agent {
 
     /// The reasoning-effort value this agent's provider will send on the wire, or `None` when it
     /// sends none. Used by the `/status` model block.
-    pub(crate) fn resolved_effort(&self) -> Option<String> {
+    pub fn resolved_effort(&self) -> Option<String> {
         self.provider().resolved_effort()
     }
 
     /// Fetch the account's rate-limit usage from the active provider, for the `/usage` command.
     /// `Ok(None)` when the provider has no per-account usage endpoint.
-    pub(crate) async fn fetch_usage(&self) -> Result<Option<meka_provider::AccountUsage>> {
+    pub async fn fetch_usage(&self) -> Result<Option<meka_provider::AccountUsage>> {
         self.provider().fetch_usage().await
     }
 
@@ -711,7 +727,7 @@ impl Agent {
     /// redaction whose save failed) cuts both in one place, and is left as it is. The store's is
     /// what a resume would load, so it is the one both keep, and what it lacks is lost here as it
     /// would be there. Whether it replaced anything.
-    pub(crate) async fn match_the_store(
+    pub async fn match_the_store(
         &self,
         session_id: Uuid,
         conversation: &mut meka_base::conversation::Conversation,
@@ -757,7 +773,7 @@ impl Agent {
     /// [`Self::match_the_store`] when a write of the conversation failed since memory last
     /// matched the store, and nothing otherwise: the doors that would otherwise read the store on
     /// every pass, a turn's start, a compaction and the background poller.
-    pub(crate) async fn match_the_store_after_a_failed_save(
+    pub async fn match_the_store_after_a_failed_save(
         &self,
         session_id: Uuid,
         conversation: &mut meka_base::conversation::Conversation,
@@ -772,7 +788,7 @@ impl Agent {
     /// store alike: matched to the store first, so the cut lands in one place on both, then saved,
     /// and put back if the save fails, as a rewind left in memory alone would be undone by the
     /// next resume. The one rewind of a conversation an agent holds, for every host.
-    pub(crate) async fn rewind_resident(
+    pub async fn rewind_resident(
         &self,
         session_id: Uuid,
         conversation: &mut meka_base::conversation::Conversation,
@@ -843,7 +859,7 @@ impl Agent {
     /// The one reset every door that rewrites the log calls: compaction, a rewind on every host,
     /// and a reload of what the store holds after a failed save. A door that resets its own subset
     /// leaves the rest stale.
-    pub(crate) async fn reset_conversation_markers(
+    pub async fn reset_conversation_markers(
         &self,
         conversation: &meka_base::conversation::Conversation,
     ) {
@@ -882,10 +898,7 @@ impl Agent {
     /// the conversation and the cell can disagree: when a persisted session becomes resident, at
     /// the start of every turn, and after every rewrite of the log. The dispatcher announces the
     /// changes the tools make through the same marker, so neither door announces twice.
-    pub(crate) async fn hydrate_checklist(
-        &self,
-        conversation: &meka_base::conversation::Conversation,
-    ) {
+    pub async fn hydrate_checklist(&self, conversation: &meka_base::conversation::Conversation) {
         let state = meka_tools::checklist::replay_checklist(conversation);
         self.cells.checklist.replace(state.clone());
         let changed = {
@@ -907,20 +920,20 @@ impl Agent {
 
     /// The compaction the next request is the first to follow, if any; see
     /// [`Self::context_compacted`].
-    pub(super) fn take_context_compacted(&self) -> Option<meka_provider::CompactionKind> {
+    pub(crate) fn take_context_compacted(&self) -> Option<meka_provider::CompactionKind> {
         meka_base::sync::lock(&self.context_compacted).take()
     }
 
     /// The main thread's records, for a turn's requests to carry; `None` on a worker, whose
     /// responses are never the main thread's.
-    pub(super) fn main_thread(&self) -> Option<meka_provider::MainThreadResponses> {
+    pub(crate) fn main_thread(&self) -> Option<meka_provider::MainThreadResponses> {
         self.role.is_root().then(|| self.main_thread.clone())
     }
 
     /// What a compaction about to rewrite the conversation arms: the response the main thread
     /// received since the last one, else what the last one armed and no response has answered
     /// yet. Taken, so a compaction straight after names the same response. `None` on a worker.
-    pub(super) fn take_response_before_compaction(&self) -> Option<meka_provider::MainResponse> {
+    pub(crate) fn take_response_before_compaction(&self) -> Option<meka_provider::MainResponse> {
         if !self.role.is_root() {
             return None;
         }
@@ -930,7 +943,7 @@ impl Agent {
     }
 
     /// Arm what [`Self::take_response_before_compaction`] took, once the compaction is done.
-    pub(super) fn arm_response_before_compaction(
+    pub(crate) fn arm_response_before_compaction(
         &self,
         response: Option<meka_provider::MainResponse>,
     ) {
@@ -942,7 +955,7 @@ impl Agent {
     /// tool is found. A name no tool answers to was never called, whatever the model asked for,
     /// and neither was one dispatch refuses as not carried. The one rule for both doors, a call
     /// about to go through its admission and a conversation read back.
-    pub(super) fn note_tool_called(&self, name: &str) {
+    pub(crate) fn note_tool_called(&self, name: &str) {
         if self.tool_registry.get(name).is_none() || !self.tool_registry.is_carried(name) {
             return;
         }
@@ -956,7 +969,7 @@ impl Agent {
     /// Record the tools `messages` call among the session's, in order, by
     /// [`Self::note_tool_called`]'s rule: a conversation as it is read, as Claude Code reads its
     /// transcript on a resume, so a session whose calls were never saved names them still.
-    pub(super) fn note_tools_called<'a>(
+    pub(crate) fn note_tools_called<'a>(
         &self,
         messages: impl IntoIterator<Item = &'a meka_base::conversation::Message>,
     ) {
@@ -971,38 +984,501 @@ impl Agent {
 
     /// The registry this agent dispatches through. Exposed so a host that attached it to the MCP
     /// manager can detach it again on the way out.
-    pub(crate) fn tool_registry(&self) -> &ToolRegistry {
+    pub fn tool_registry(&self) -> &ToolRegistry {
         &self.tool_registry
     }
 
     /// Background detachment for a test that built its registry by hand.
-    #[cfg(test)]
-    pub(crate) fn enable_background_for_test(&mut self, max_tasks: usize) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn enable_background_for_test(&mut self, max_tasks: usize) {
         self.tool_registry.enable_background();
         self.background_max_tasks = max_tasks;
     }
 
     /// The shared registry, for the screen's `/task` command and its Ctrl+C handling.
-    pub(crate) fn background_tasks(&self) -> meka_tools::background::BackgroundTasks {
+    pub fn background_tasks(&self) -> meka_tools::background::BackgroundTasks {
         self.cells.background_tasks.clone()
     }
 
     /// This agent's session store, so a signal handler can record a terminal outcome without the
     /// screen threading a second handle through every call site.
-    pub(crate) fn store(&self) -> Store {
+    pub fn store(&self) -> Store {
         self.store.clone()
     }
 
     /// The memory store this agent writes through, for the screen's `/memory` commands, so they
     /// read the store under the same inline budget the agent's writes are held to.
-    pub(crate) fn memories(&self) -> &Arc<MemoryStore> {
+    pub fn memories(&self) -> &Arc<MemoryStore> {
         &self.memories
     }
 
     /// Shared handle to the auto-refreshing skill cache. The screen's `/skill <name>` dispatch
     /// reads from this so the agent's system prompt and the user-invocable list never diverge.
-    pub(crate) fn skills(&self) -> &Arc<SkillCache> {
+    pub fn skills(&self) -> &Arc<SkillCache> {
         &self.skills
+    }
+}
+
+/// Helpers the agent's tests share with the screen's, which replay what a turn drew.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use meka_base::permission::SharedPermission;
+    use meka_provider::{
+        PublishedProfile,
+        mock::{MockEvent, MockProvider},
+    };
+    use meka_store::inbox::{InboxClass, NewInboxItem};
+
+    use super::*;
+
+    pub async fn agent_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
+        agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await
+    }
+
+    /// A harness that can reach the emergency-compaction arm.
+    ///
+    /// The default one cannot: it sets `auto_compact: false` and a zero window, and the guard
+    /// requires both, so a test driving `FailContextOverflow` through `agent_for_test` proves only
+    /// that the guard short-circuits.
+    pub async fn agent_that_compacts_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
+        let (mut agent, store) =
+            agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await;
+        agent.options.auto_compact = true;
+        agent.set_context_window_for_test(200_000);
+        (agent, store)
+    }
+
+    pub async fn agent_with_registry_for_test(
+        provider: Arc<dyn Provider>,
+        registry: meka_tools::ToolRegistry,
+    ) -> (Agent, Store) {
+        let store = Store::for_test().await;
+        let agent = build_test_agent(provider, registry, &store);
+        (agent, store)
+    }
+
+    /// The agent every test harness here builds, separated so one can hand it a different store.
+    pub fn build_test_agent(
+        provider: Arc<dyn Provider>,
+        registry: meka_tools::ToolRegistry,
+        store: &Store,
+    ) -> Agent {
+        build_test_agent_on(
+            meka_tools::session::SessionMaterials::for_test(store.clone()),
+            ResolvedProfile {
+                provider,
+                profile: "test-profile".to_string(),
+                context_window: 0,
+                vision: true,
+                max_output_tokens: None,
+            },
+            Arc::new(meka_base::frontend::SilentFrontend),
+            registry,
+        )
+    }
+
+    /// [`build_test_agent`] over the materials, the profile and the frontend a test chooses: the
+    /// one constructor behind every harness, so a test on another registry builds the same agent.
+    pub fn build_test_agent_on(
+        materials: meka_tools::session::SessionMaterials,
+        resolved: ResolvedProfile,
+        frontend: Arc<dyn meka_base::frontend::Frontend>,
+        registry: meka_tools::ToolRegistry,
+    ) -> Agent {
+        let options = AgentOptions {
+            streaming: true,
+            one_shot: false,
+            sandboxed_shell: false,
+            gate_tools: None,
+            // 80 rather than the shipped default so the tests that switch compaction on keep
+            // their round numbers: 160k of a 200k window.
+            context_ceiling_percent: 80,
+            auto_compact: false,
+            compact_checkpoint: false,
+            turn_retention: None,
+            user_instructions: None,
+            user_instructions_count: 0,
+            mcp_grace: std::time::Duration::from_secs(0),
+            system_prompt_override: Some("test".to_string()),
+        };
+        Agent::new(
+            &meka_tools::session::SessionMaterials {
+                skills: meka_base::skills::SkillCache::disabled(),
+                memories: meka_store::memory::MemoryStore::disabled(),
+                ..materials
+            },
+            meka_tools::session::SessionCells::new(
+                SharedPermission::new(
+                    meka_base::permission::Permission::Read,
+                    meka_base::permission::EnabledPermissions::ALL,
+                ),
+                meka_base::workspace::SharedCwd::new(std::env::temp_dir()),
+                meka_base::workspace::SharedRoots::default(),
+                PublishedProfile::detached(&resolved),
+                frontend,
+                &meka_base::paths::Directories::new(None, None),
+            ),
+            registry,
+            options,
+            AgentRole::Root,
+        )
+    }
+
+    /// A tool that enqueues an inbox item for its own session while it runs: the one way to land
+    /// an item between a round's request and its results without a timer.
+    pub struct EnqueueWhileRunning {
+        pub store: Store,
+        pub class: InboxClass,
+        pub body: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    impl meka_tools::Tool for EnqueueWhileRunning {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "enqueue_while_running".to_string(),
+                description: "test".to_string(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                ..Default::default()
+            }
+        }
+
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
+            let session_id = context.session_id.expect("a tool runs inside a session");
+            self.store
+                .inbox_store()
+                .enqueue(NewInboxItem::from_parts(
+                    session_id,
+                    self.class,
+                    Some("test".to_string()),
+                    self.body,
+                )?)
+                .await?;
+            Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
+        }
+    }
+
+    /// Enqueue an item for `session_id` after `delay`, from a task of its own, while a turn runs.
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    pub fn enqueue_later(
+        store: &Store,
+        session_id: uuid::Uuid,
+        class: InboxClass,
+        body: &'static str,
+        delay: std::time::Duration,
+    ) -> tokio::task::JoinHandle<uuid::Uuid> {
+        let inbox = store.inbox_store();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            inbox
+                .enqueue(
+                    NewInboxItem::from_parts(session_id, class, Some("test".to_string()), body)
+                        .expect("item"),
+                )
+                .await
+                .expect("enqueue")
+                .id
+        })
+    }
+
+    /// An agent on `rounds` with a session of its own, so an item can be enqueued for it before
+    /// the turn opens.
+    pub async fn agent_with_session(
+        rounds: Vec<Vec<MockEvent>>,
+    ) -> (
+        Agent,
+        Arc<MockProvider>,
+        Store,
+        uuid::Uuid,
+        Arc<meka_base::frontend::testing::RecordingFrontend>,
+    ) {
+        agent_with_session_over(MockProvider::from_rounds(rounds)).await
+    }
+
+    /// [`agent_with_session`] on `provider`.
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    pub async fn agent_with_session_over(
+        provider: MockProvider,
+    ) -> (
+        Agent,
+        Arc<MockProvider>,
+        Store,
+        uuid::Uuid,
+        Arc<meka_base::frontend::testing::RecordingFrontend>,
+    ) {
+        let provider = Arc::new(provider);
+        let (mut agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
+        let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+        agent.cells.frontend = frontend.clone();
+        let session_id = store
+            .create_session(None, "test-profile".to_string())
+            .await
+            .expect("create session");
+        agent.cells().session_id.set(session_id);
+        (agent, provider, store, session_id, frontend)
+    }
+
+    pub fn a_stalled_answer(first: &str, rest: &str) -> Vec<MockEvent> {
+        vec![
+            MockEvent::Text {
+                text: first.to_string(),
+            },
+            MockEvent::Sleep { ms: 5000 },
+            MockEvent::Text {
+                text: rest.to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
+            },
+        ]
+    }
+
+    /// A round that thinks under a Claude signature and then answers.
+    pub fn thinking_round(thinking: &str, answer: &str) -> Vec<meka_provider::mock::MockEvent> {
+        use meka_provider::mock::{MockEvent, MockStopReason};
+        vec![
+            MockEvent::ThinkingDelta {
+                text: thinking.to_string(),
+            },
+            MockEvent::ThinkingComplete {
+                opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
+                    signature: "sig".to_string(),
+                }),
+            },
+            MockEvent::Text {
+                text: answer.to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ]
+    }
+
+    /// A tool that blocks until canceled, standing in for a long build.
+    pub struct SlowFixture;
+
+    #[async_trait::async_trait]
+    impl meka_tools::Tool for SlowFixture {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "shell_execute".to_string(),
+                description: "Run a shell command.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "The command"}
+                    },
+                    "required": ["command"]
+                }),
+                ..Default::default()
+            }
+        }
+
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
+            let cancellation = context.cancellation.clone();
+            cancellation.cancelled().await;
+            Err(MekaError::Interrupted)
+        }
+    }
+
+    /// A tool that returns once its gate opens, for a task that must end while a later round runs.
+    pub struct GatedFixture(pub Arc<tokio::sync::Notify>);
+
+    #[async_trait::async_trait]
+    impl meka_tools::Tool for GatedFixture {
+        fn definition(&self) -> ToolDefinition {
+            SlowFixture.definition()
+        }
+
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
+            self.0.notified().await;
+            Ok(meka_tools::ToolOutput::text("42 passed".to_string(), false))
+        }
+    }
+
+    /// A tool that opens the gate and returns once the task's row is terminal and undelivered:
+    /// the row is written after the tool behind the gate returns, and the boundary reads the row.
+    pub struct AwaitFinished {
+        pub gate: Arc<tokio::sync::Notify>,
+        pub store: Store,
+    }
+
+    #[async_trait::async_trait]
+    #[allow(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "a test fixture panics on failure by design"
+    )]
+    impl meka_tools::Tool for AwaitFinished {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "await_finished".to_string(),
+                description: "wait for the task".to_string(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                ..Default::default()
+            }
+        }
+
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
+            let session_id = context.session_id.expect("a session");
+            self.gate.notify_one();
+            for _ in 0..500 {
+                let ready = self
+                    .store
+                    .background_store()
+                    .list_undelivered_background_tasks(session_id)
+                    .await
+                    .expect("list");
+                if !ready.is_empty() {
+                    return Ok(meka_tools::ToolOutput::text("waited".to_string(), false));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("the task never finished");
+        }
+    }
+
+    pub fn background_round(command: &str) -> Vec<meka_provider::mock::MockEvent> {
+        use meka_provider::mock::{MockEvent, MockStopReason};
+        vec![
+            MockEvent::ToolUseStart {
+                id: "call-1".to_string(),
+                name: "shell_execute".to_string(),
+            },
+            MockEvent::ToolUseEnd {
+                input: serde_json::json!({"command": command, "background": true}),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::ToolUse,
+            },
+        ]
+    }
+
+    /// The three checklist tools on `agent`, sharing its cell and its session, the way the
+    /// registry wires them for a real session.
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    pub fn register_checklist_tools(agent: &Agent, store: &Store) {
+        let checklist = agent.cells.checklist.clone();
+        agent
+            .tool_registry
+            .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
+                checklist: checklist.clone(),
+                store: store.clone(),
+                site: agent.cells.site(),
+            }))
+            .expect("register");
+        agent
+            .tool_registry
+            .register(Arc::new(meka_tools::checklist::ChecklistEditTool {
+                checklist: checklist.clone(),
+                store: store.clone(),
+                site: agent.cells.site(),
+            }))
+            .expect("register");
+        agent
+            .tool_registry
+            .register(Arc::new(meka_tools::checklist::ChecklistReadTool {
+                checklist,
+                store: store.clone(),
+                site: agent.cells.site(),
+            }))
+            .expect("register");
+    }
+
+    pub fn checklist_call_round(id: &str, name: &str, input: serde_json::Value) -> Vec<MockEvent> {
+        vec![
+            MockEvent::ToolUseStart {
+                id: id.to_string(),
+                name: name.to_string(),
+            },
+            MockEvent::ToolUseEnd { input },
+            MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::ToolUse,
+            },
+        ]
+    }
+
+    pub fn answer_round(
+        text: &str,
+        stop_reason: meka_provider::mock::MockStopReason,
+    ) -> Vec<MockEvent> {
+        vec![
+            MockEvent::Text {
+                text: text.to_string(),
+            },
+            MockEvent::MessageEnd { stop_reason },
+        ]
+    }
+
+    pub fn complete_round(id: &str, item: u64) -> Vec<MockEvent> {
+        checklist_call_round(
+            id,
+            "checklist_edit",
+            serde_json::json!({"id": item, "status": "completed"}),
+        )
+    }
+
+    pub fn call(id: &str, name: &str, input: serde_json::Value) -> Vec<MockEvent> {
+        vec![
+            MockEvent::ToolUseStart {
+                id: id.to_string(),
+                name: name.to_string(),
+            },
+            MockEvent::ToolUseEnd { input },
+        ]
+    }
+
+    pub fn tool_round(calls: Vec<Vec<MockEvent>>) -> Vec<MockEvent> {
+        let mut round: Vec<MockEvent> = calls.into_iter().flatten().collect();
+        round.push(MockEvent::MessageEnd {
+            stop_reason: meka_provider::mock::MockStopReason::ToolUse,
+        });
+        round
     }
 }
 

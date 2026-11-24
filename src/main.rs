@@ -3,8 +3,8 @@
 //!
 //! The binary wires together: a [`meka_provider`] (Claude or OpenAI), a [`meka_tools::session`]
 //! store backed by SQLite, a [`meka_tools`] registry, an MCP client manager, and a [`host::tui`]
-//! screen. The [`agent`] module owns the per-turn loop that streams provider output and dispatches
-//! tool calls.
+//! screen. The [`meka_agent`] module owns the per-turn loop that streams provider output and
+//! dispatches tool calls.
 
 // A test panics on failure by design, so the `[workspace.lints.clippy]` panic lints in `Cargo.toml`
 // are relaxed for test builds alone. A build without the HTTP API leaves the items only it reads
@@ -25,11 +25,9 @@
     )
 )]
 
-mod agent;
 mod cli;
 mod host;
 mod installation;
-mod prompt;
 mod relay;
 mod render;
 mod runtime;

@@ -9,7 +9,7 @@ use meka_store::Store;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::agent::{TurnCancellation, TurnInput, TurnOutcome, tests::build_test_agent_on};
+use crate::{TurnCancellation, TurnInput, TurnOutcome, testing::build_test_agent_on};
 
 /// A profile `main` with `backup` as its one fallback, each on a scripted provider of its own.
 struct Family {
@@ -312,7 +312,7 @@ async fn the_named_profile_coming_back_after_a_fallback_is_no_switch() {
             &family.agent
         };
         ask(agent, &mut messages, "look", vec![
-            crate::agent::tests::image_source(),
+            crate::tests::image_source(),
         ])
         .await
         .expect("the degraded retry answers");
@@ -355,13 +355,13 @@ async fn a_fallback_serving_after_a_switch_leaves_the_switch_ahead() {
     assert_eq!(last_turn_profile(&family).await.as_deref(), Some("backup"));
     family.providers.mark_available("main");
     ask(&family.agent, &mut messages, "look", vec![
-        crate::agent::tests::image_source(),
+        crate::tests::image_source(),
     ])
     .await
     .expect_err("rejected");
     assert_eq!(family.main.streams().len(), 2, "no degraded retry");
     assert!(
-        notices(&family).contains(&crate::agent::recovery::switch_rejected_notice("backup")),
+        notices(&family).contains(&crate::recovery::switch_rejected_notice("backup")),
         "{:?}",
         notices(&family)
     );
@@ -378,7 +378,7 @@ async fn a_rejection_a_fallback_serves_is_not_degraded_and_names_no_switch() {
     .await;
     let mut messages = Conversation::new();
     ask(&family.agent, &mut messages, "look", vec![
-        crate::agent::tests::image_source(),
+        crate::tests::image_source(),
     ])
     .await
     .expect_err("rejected");
@@ -677,10 +677,9 @@ impl meka_provider::Provider for StreamingRecorder {
 #[tokio::test]
 async fn a_completion_asks_as_the_session_s_turns_do() {
     let recorder = Arc::new(StreamingRecorder::default());
-    let (mut agent, _store) = crate::agent::tests::agent_for_test(
-        Arc::clone(&recorder) as Arc<dyn meka_provider::Provider>
-    )
-    .await;
+    let (mut agent, _store) =
+        crate::testing::agent_for_test(Arc::clone(&recorder) as Arc<dyn meka_provider::Provider>)
+            .await;
     let token = CancellationToken::new();
     for streaming in [true, false] {
         agent.options.streaming = streaming;

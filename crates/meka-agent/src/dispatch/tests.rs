@@ -1,5 +1,8 @@
 use super::*;
-use crate::agent::tests::{SendFileFixture, agent_with_registry_for_test, send_file_registry};
+use crate::{
+    testing::agent_with_registry_for_test,
+    tests::{SendFileFixture, send_file_registry},
+};
 
 /// A result with nothing in it, as an MCP server's empty `content` arrives, is said as one,
 /// with the failure flag it came with; a result with words in it is left alone.
@@ -1213,8 +1216,8 @@ async fn run_a_turn(agent: &Agent) -> Conversation {
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");

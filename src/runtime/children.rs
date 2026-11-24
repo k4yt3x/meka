@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
+use meka_agent::Agent;
 use meka_base::{
     config::InstructionAccess,
     conversation::Conversation,
@@ -21,8 +22,6 @@ use meka_tools::{
 };
 use uuid::Uuid;
 
-use crate::agent::Agent;
-
 /// [`ChildSessions`] as workers built by [`build_subagent`] and run inside the call that asked for
 /// them.
 pub(crate) struct ChildAgents;
@@ -37,7 +36,7 @@ impl ChildSessions for ChildAgents {
         task: meka_base::conversation::ContentBlock,
         call: &meka_tools::ToolContext,
     ) -> Result<StartedChild> {
-        let turn = crate::agent::TurnInput::sent(vec![task], Vec::new()).map_err(|empty| {
+        let turn = meka_agent::TurnInput::sent(vec![task], Vec::new()).map_err(|empty| {
             MekaError::ToolExecution {
                 tool_name: "agent_spawn".to_string(),
                 message: empty.to_string(),
@@ -156,7 +155,7 @@ impl ChildSessions for ChildAgents {
                             .run_turn(
                                 &mut messages,
                                 turn,
-                                crate::agent::TurnCancellation::child_of(
+                                meka_agent::TurnCancellation::child_of(
                                     &context.cancellation,
                                     meka_base::turn::CancelReason::Parent,
                                 ),
@@ -181,7 +180,7 @@ impl ChildSessions for ChildAgents {
         prompt: String,
         call: &meka_tools::ToolContext,
     ) -> Result<StartedChild> {
-        let turn = crate::agent::TurnInput::from_parts(prompt, Vec::new()).map_err(|empty| {
+        let turn = meka_agent::TurnInput::from_parts(prompt, Vec::new()).map_err(|empty| {
             MekaError::ToolExecution {
                 tool_name: "agent_followup".to_string(),
                 message: empty.to_string(),
@@ -335,7 +334,7 @@ impl ChildSessions for ChildAgents {
                             .run_turn(
                                 &mut messages,
                                 turn,
-                                crate::agent::TurnCancellation::child_of(
+                                meka_agent::TurnCancellation::child_of(
                                     &context.cancellation,
                                     meka_base::turn::CancelReason::Parent,
                                 ),
@@ -540,18 +539,18 @@ async fn build_subagent(
         })?;
     }
 
-    let available = crate::prompt::AvailableTools::new(sub_registry.registered_tool_names());
+    let available = meka_agent::prompt::AvailableTools::new(sub_registry.registered_tool_names());
     let sub_system_prompt = build_subagent_system_prompt(
-        crate::prompt::SystemPromptInputs {
+        meka_agent::prompt::SystemPromptInputs {
             sandboxed_shell: parent_options.sandboxed_shell,
             user_instructions: granted_instructions.as_deref(),
             one_shot: parent_options.one_shot,
-            background: sub_registry
-                .background_enabled()
-                .then(|| crate::prompt::BackgroundTools {
+            background: sub_registry.background_enabled().then(|| {
+                meka_agent::prompt::BackgroundTools {
                     task_list: available.is_available("task_list"),
                     task_cancel: available.is_available("task_cancel"),
-                }),
+                }
+            }),
             scheduling: available.is_available("schedule_create"),
             auto_compact: parent_options.auto_compact,
             turn_retention: parent_options.turn_retention,
@@ -575,7 +574,7 @@ async fn build_subagent(
         sub_registry,
         &parent_options,
         sub_system_prompt,
-        crate::agent::WorkerLineage {
+        meka_agent::WorkerLineage {
             prompt_id: call.prompt_id,
             parent_agent_id,
             root_session_id: params.root_session.get(),
@@ -586,15 +585,15 @@ async fn build_subagent(
 /// A worker's role and granted standing instructions. Live state uses the same per-turn renderer as
 /// the root.
 fn build_subagent_system_prompt(
-    inputs: crate::prompt::SystemPromptInputs<'_>,
-    available: &crate::prompt::AvailableTools,
+    inputs: meka_agent::prompt::SystemPromptInputs<'_>,
+    available: &meka_agent::prompt::AvailableTools,
     inherited_scratchpad: &[String],
 ) -> String {
     let has_instructions = inputs
         .user_instructions
         .map(str::trim)
         .is_some_and(|text| !text.is_empty());
-    let mut prompt = crate::prompt::build_system_prompt(inputs);
+    let mut prompt = meka_agent::prompt::build_system_prompt(inputs);
     prompt.push_str(
         "\n## Assignment\n\n\
          You were spawned by a parent agent, which receives your final reply as a report; nothing \

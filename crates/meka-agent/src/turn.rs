@@ -10,16 +10,16 @@ use super::*;
 /// on a refusal the model's own words. A stop is `Err(MekaError::Interrupted)` instead, so the
 /// success path holds only turns that ran to an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TurnOutcome {
-    pub(crate) stop_reason: StopReason,
+pub struct TurnOutcome {
+    pub stop_reason: StopReason,
     /// On a refusal, the words the model refused in: the refusal it returned, else the text it
     /// wrote before the stop. `None` when it wrote nothing.
-    pub(crate) refusal_text: Option<String>,
+    pub refusal_text: Option<String>,
 }
 
 impl TurnOutcome {
     /// A turn whose last reply stopped as `stop_reason` and carried no refusal.
-    pub(crate) const fn of(stop_reason: StopReason) -> Self {
+    pub const fn of(stop_reason: StopReason) -> Self {
         Self {
             stop_reason,
             refusal_text: None,
@@ -42,11 +42,11 @@ impl TurnOutcome {
 /// What a stop or a failure deals with afterwards is what the opening took, not what the driver
 /// read. Empty until the turn opens, and for one that ends before it does.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct OpenedOn(Arc<std::sync::Mutex<Vec<Uuid>>>);
+pub struct OpenedOn(Arc<std::sync::Mutex<Vec<Uuid>>>);
 
 impl OpenedOn {
     /// The ids the opening took, in the order its message carries them.
-    pub(crate) fn ids(&self) -> Vec<Uuid> {
+    pub fn ids(&self) -> Vec<Uuid> {
         meka_base::sync::lock(&self.0).clone()
     }
 
@@ -59,7 +59,7 @@ impl OpenedOn {
 /// among them under the id an occurrence that joined it has given it since. A join keeps the item's
 /// age, so the same schedule and the same `created_at` are the same fire; one queued after the fire
 /// handed in was withdrawn is another fire, which the turn was not opened on.
-pub(crate) fn stands_for_any(
+pub fn stands_for_any(
     item: &meka_base::inbox::InboxItem,
     handed_in: &[meka_base::inbox::InboxItem],
 ) -> bool {
@@ -80,7 +80,7 @@ pub(crate) fn stands_for_any(
 /// own, with the images attached, whether the prompt is withdrawn if the turn fails, and the
 /// outcomes riding ahead of it. Built by every host and every out-of-band driver alike, so the
 /// join into one user message and the retention rule live here and nowhere else.
-pub(crate) struct TurnInput {
+pub struct TurnInput {
     prompt: Prompt,
     images: Vec<ImageSource>,
     retention: PromptRetention,
@@ -112,10 +112,7 @@ impl TurnInput {
     /// A typed prompt. Blank text with no image is refused with [`MekaError::EmptyPrompt`]: it
     /// costs a provider round-trip to produce nothing, and the model cannot tell it from a prompt
     /// whose content went missing. This is the one check; no host repeats it ahead of the call.
-    pub(crate) fn from_parts(
-        prompt: String,
-        images: Vec<ImageSource>,
-    ) -> meka_base::error::Result<Self> {
+    pub fn from_parts(prompt: String, images: Vec<ImageSource>) -> meka_base::error::Result<Self> {
         if prompt.trim().is_empty() && images.is_empty() {
             return Err(MekaError::EmptyPrompt);
         }
@@ -143,7 +140,7 @@ impl TurnInput {
     /// order, an invocation from [`meka_base::skills::invocation`] or an MCP prompt. Refused when
     /// it holds nothing but blank words and no image, for the reason [`Self::from_parts`] refuses
     /// blank text.
-    pub(crate) fn sent(
+    pub fn sent(
         parts: Vec<ContentBlock>,
         images: Vec<ImageSource>,
     ) -> meka_base::error::Result<Self> {
@@ -169,7 +166,7 @@ impl TurnInput {
     /// A turn opened on inbox items alone, by a driver that found the session idle with them
     /// waiting: a schedule's turn when every item is a fire, a peer's otherwise. Refused empty for
     /// the reason [`Self::from_parts`] refuses blank words.
-    pub(crate) fn inbox(items: Vec<meka_base::inbox::InboxItem>) -> meka_base::error::Result<Self> {
+    pub fn inbox(items: Vec<meka_base::inbox::InboxItem>) -> meka_base::error::Result<Self> {
         if items.is_empty() {
             return Err(MekaError::EmptyPrompt);
         }
@@ -192,7 +189,7 @@ impl TurnInput {
     /// What was sent after a host expanded a slash command in it. The prompt was admitted on what
     /// was sent, ahead of the session being taken, and an expansion only adds to it; nothing to
     /// replace on a batch of outcomes, which no host expands.
-    pub(crate) fn expanded(mut self, parts: Vec<ContentBlock>) -> Self {
+    pub fn expanded(mut self, parts: Vec<ContentBlock>) -> Self {
         if let Prompt::Sent(sent) = &mut self.prompt {
             *sent = parts;
         }
@@ -202,7 +199,7 @@ impl TurnInput {
     /// A batch of outcomes that earned a turn of its own. Always kept: the rows are stamped
     /// delivered before the turn starts, and handed out again only if the turn is refused before
     /// it opens or cannot store them.
-    pub(crate) fn outcomes(outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
+    pub fn outcomes(outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
         Self {
             prompt: Prompt::Outcomes(outcomes),
             images: Vec::new(),
@@ -216,27 +213,27 @@ impl TurnInput {
     }
 
     /// Run the turn under the id a host has already announced it by.
-    pub(crate) fn identified(mut self, turn_id: Uuid) -> Self {
+    pub fn identified(mut self, turn_id: Uuid) -> Self {
         self.turn_id = turn_id;
         self
     }
 
     /// Tell `opened_on` which inbox items the opening takes; see [`OpenedOn`].
-    pub(crate) fn telling(mut self, opened_on: OpenedOn) -> Self {
+    pub fn telling(mut self, opened_on: OpenedOn) -> Self {
         self.opened_on = opened_on;
         self
     }
 
     /// What becomes of the prompt if the turn ends unanswered: the inbox driver's answer for its
     /// items, the HTTP client's per turn; see [`PromptRetention`].
-    pub(crate) fn retaining(mut self, retention: PromptRetention) -> Self {
+    pub fn retaining(mut self, retention: PromptRetention) -> Self {
         self.retention = retention;
         self
     }
 
     /// Fold claimed outcomes in ahead of the prompt. A prompt carrying outcomes is kept whatever
     /// its own retention says, because the rows exist nowhere else once stamped.
-    pub(crate) fn riding(mut self, outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
+    pub fn riding(mut self, outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
         self.retention = meka_tools::background::retention_carrying(&outcomes, self.retention);
         self.riding = outcomes;
         self
@@ -680,10 +677,7 @@ impl Agent {
     /// session; never by a fallback, since a chain's profiles share their `vision`
     /// (`config::validate_fallback_chains`). Asked ahead of the session row and `TurnStarted`, as
     /// the MCP gate is, so the refusal leaves no trace.
-    pub(crate) fn refuse_images_the_profile_cannot_read(
-        &self,
-        messages: &Conversation,
-    ) -> Result<()> {
+    pub fn refuse_images_the_profile_cannot_read(&self, messages: &Conversation) -> Result<()> {
         let serving = self.cells.profile.current();
         if serving.vision {
             return Ok(());
@@ -940,7 +934,7 @@ struct TurnOpening {
 /// event report. Firing takes a reason, so no site can stop a turn without saying why; a turn
 /// stopped through a token it was derived from reports the reason that token stands for.
 #[derive(Clone, Default)]
-pub(crate) struct TurnCancellation {
+pub struct TurnCancellation {
     token: CancellationToken,
     reason: Arc<std::sync::OnceLock<CancelReason>>,
     /// What a stop that came down from the parent token means.
@@ -948,13 +942,13 @@ pub(crate) struct TurnCancellation {
 }
 
 impl TurnCancellation {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// A signal that fires with `parent` and then means `reason`: a sub-agent's turn stops with
     /// its parent's, a server's out-of-band turn with the server.
-    pub(crate) fn child_of(parent: &CancellationToken, reason: CancelReason) -> Self {
+    pub fn child_of(parent: &CancellationToken, reason: CancelReason) -> Self {
         Self {
             token: parent.child_token(),
             reason: Arc::default(),
@@ -964,24 +958,24 @@ impl TurnCancellation {
 
     /// Stop the turn, for `reason`. The first reason given is the one kept: a second stop on a
     /// turn already stopping changes nothing about why.
-    pub(crate) fn cancel(&self, reason: CancelReason) {
+    pub fn cancel(&self, reason: CancelReason) {
         // A slot already taken is the earlier stop's; this one fires the same token.
         self.reason.get_or_init(|| reason);
         self.token.cancel();
     }
 
     /// The token itself, for the work the turn hands it to and the selects that race it.
-    pub(crate) fn token(&self) -> &CancellationToken {
+    pub fn token(&self) -> &CancellationToken {
         &self.token
     }
 
-    pub(crate) fn is_canceled(&self) -> bool {
+    pub fn is_canceled(&self) -> bool {
         self.token.is_cancelled()
     }
 
     /// Why the turn was stopped, once it has been: the reason it was fired with, else the one its
     /// parent token stands for. `None` while it runs.
-    pub(crate) fn reason(&self) -> Option<CancelReason> {
+    pub fn reason(&self) -> Option<CancelReason> {
         self.reason
             .get()
             .copied()
@@ -1180,7 +1174,7 @@ impl Agent {
     /// [`Self::run_turn`] gates on this itself, deliberately before it touches the conversation, so
     /// a refused turn leaves no trace and puts back the outcomes it was to carry. A claimer asks it
     /// first so as not to claim a batch only for it to go back, which is why the answer is public.
-    pub(crate) async fn ensure_ready_for_turn(&self) -> Result<()> {
+    pub async fn ensure_ready_for_turn(&self) -> Result<()> {
         self.await_mcp_ready().await
     }
 
@@ -1227,7 +1221,7 @@ impl Agent {
 
     /// One turn on behalf of whoever asked for it; what becomes of its prompt if it fails is the
     /// input's retention.
-    pub(crate) async fn run_turn(
+    pub async fn run_turn(
         &self,
         messages: &mut Conversation,
         input: TurnInput,

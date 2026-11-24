@@ -17,6 +17,7 @@ pub(crate) mod tui;
 use std::sync::Arc;
 
 pub(crate) use assembly::*;
+use meka_agent::Agent;
 use meka_base::{config::ResolvedConfig, error::AlreadyReported, permission::SharedPermission};
 use meka_store::{Store, TokenStore};
 use meka_tools::{
@@ -24,8 +25,6 @@ use meka_tools::{
     session::{AgentOptions, CoreMaterials, SessionCells, SessionMaterials},
 };
 pub(crate) use session::*;
-
-use crate::agent::Agent;
 
 /// Render a `--skill <name>` invocation into the block that opens the first turn, `--prompt` as its
 /// directive, through [`meka_base::skills::invocation`]. Returns `Ok(None)` when `--skill` is not

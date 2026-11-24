@@ -1,7 +1,9 @@
-use meka_base::{conversation::ToolResultContent, permission::SharedPermission};
-use meka_provider::PublishedProfile;
+use meka_base::conversation::ToolResultContent;
 
-use super::*;
+use super::{
+    testing::{agent_for_test, build_test_agent},
+    *,
+};
 
 /// The switch has to reach the collaborators that outlive a turn, not just the agent's own
 /// fields: `agent_spawn` and `context_check` hold the published cell, and a provider cloned
@@ -53,10 +55,6 @@ pub(super) async fn agent_at_for_test(
         build_test_agent(provider, meka_tools::ToolRegistry::new(), &store),
         store,
     )
-}
-
-pub(super) async fn agent_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
-    agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await
 }
 
 /// A round the store failed to save is in memory alone; before a rewind counts on either
@@ -300,95 +298,6 @@ async fn the_auto_compaction_ceiling_is_the_configured_percent_of_the_window() {
         None,
         "the config switch must win over any window"
     );
-}
-
-/// A harness that can reach the emergency-compaction arm.
-///
-/// The default one cannot: it sets `auto_compact: false` and a zero window, and the guard
-/// requires both, so a test driving `FailContextOverflow` through `agent_for_test` proves only
-/// that the guard short-circuits.
-pub(super) async fn agent_that_compacts_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
-    let (mut agent, store) =
-        agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await;
-    agent.options.auto_compact = true;
-    agent.set_context_window_for_test(200_000);
-    (agent, store)
-}
-
-pub(super) async fn agent_with_registry_for_test(
-    provider: Arc<dyn Provider>,
-    registry: meka_tools::ToolRegistry,
-) -> (Agent, Store) {
-    let store = Store::for_test().await;
-    let agent = build_test_agent(provider, registry, &store);
-    (agent, store)
-}
-
-/// The agent every test harness here builds, separated so one can hand it a different store.
-pub(super) fn build_test_agent(
-    provider: Arc<dyn Provider>,
-    registry: meka_tools::ToolRegistry,
-    store: &Store,
-) -> Agent {
-    build_test_agent_on(
-        meka_tools::session::SessionMaterials::for_test(store.clone()),
-        ResolvedProfile {
-            provider,
-            profile: "test-profile".to_string(),
-            context_window: 0,
-            vision: true,
-            max_output_tokens: None,
-        },
-        Arc::new(meka_base::frontend::SilentFrontend),
-        registry,
-    )
-}
-
-/// [`build_test_agent`] over the materials, the profile and the frontend a test chooses: the
-/// one constructor behind every harness, so a test on another registry builds the same agent.
-pub(super) fn build_test_agent_on(
-    materials: meka_tools::session::SessionMaterials,
-    resolved: ResolvedProfile,
-    frontend: Arc<dyn meka_base::frontend::Frontend>,
-    registry: meka_tools::ToolRegistry,
-) -> Agent {
-    let options = AgentOptions {
-        streaming: true,
-        one_shot: false,
-        sandboxed_shell: false,
-        gate_tools: None,
-        // 80 rather than the shipped default so the tests that switch compaction on keep
-        // their round numbers: 160k of a 200k window.
-        context_ceiling_percent: 80,
-        auto_compact: false,
-        compact_checkpoint: false,
-        turn_retention: None,
-        user_instructions: None,
-        user_instructions_count: 0,
-        mcp_grace: std::time::Duration::from_secs(0),
-        system_prompt_override: Some("test".to_string()),
-    };
-    Agent::new(
-        &meka_tools::session::SessionMaterials {
-            skills: meka_base::skills::SkillCache::disabled(),
-            memories: meka_store::memory::MemoryStore::disabled(),
-            ..materials
-        },
-        meka_tools::session::SessionCells::new(
-            SharedPermission::new(
-                meka_base::permission::Permission::Read,
-                meka_base::permission::EnabledPermissions::ALL,
-            ),
-            meka_base::workspace::SharedCwd::new(std::env::temp_dir()),
-            meka_base::workspace::SharedRoots::default(),
-            PublishedProfile::detached(&resolved),
-            frontend,
-            &meka_base::paths::Directories::new(None, None),
-        ),
-        registry,
-        options,
-        AgentRole::Root,
-    )
 }
 
 pub(super) fn image_source() -> ImageSource {

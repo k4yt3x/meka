@@ -327,7 +327,7 @@ fn child_spawn_depth_absolute_cap_forces_leaf() {
 }
 
 // (Permission gating and "Unknown tool" fold-into-ToolOutput semantics belong to the shared
-// `Agent::run_turn` tool-dispatch path, covered by the `src/agent.rs` and
+// `Agent::run_turn` tool-dispatch path, covered by the `crates/meka-agent/src/agent.rs` and
 // `crates/meka-tools/src/tools.rs` suites.)
 
 #[tokio::test]

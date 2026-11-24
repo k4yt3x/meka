@@ -27,7 +27,7 @@ fn a_nudge_starts_a_paragraph_in_the_report() {
             },
             FrontendEvent::AssistantTextDelta("Done.".to_string()),
         ],
-        Some(crate::agent::TurnOutcome::of(StopReason::EndTurn)),
+        Some(meka_agent::TurnOutcome::of(StopReason::EndTurn)),
         None,
         "work".to_string(),
     );
@@ -83,7 +83,7 @@ fn a_report_gathers_the_turns_calls_usage_and_notices() {
             FrontendEvent::AssistantTextDelta("Missing.".to_string()),
             FrontendEvent::TokenUsage(usage(5, 4)),
         ],
-        Some(crate::agent::TurnOutcome::of(StopReason::EndTurn)),
+        Some(meka_agent::TurnOutcome::of(StopReason::EndTurn)),
         None,
         "work".to_string(),
     );

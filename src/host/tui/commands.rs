@@ -15,11 +15,11 @@ use meka_base::{conversation, skills, streams::capture};
 use meka_store::Store;
 
 use super::frontend::Ui;
-use crate::{agent, cli, render};
+use crate::{cli, render};
 
 /// What answering a command needs from the host loop.
 pub(crate) struct HostCommandContext<'a> {
-    pub(crate) agent: &'a agent::Agent,
+    pub(crate) agent: &'a meka_agent::Agent,
     /// What a `/profile` switch resolves against.
     pub(crate) shared: &'a crate::host::SharedDeps,
     /// Where a turn this command runs publishes its token for Ctrl+C.
@@ -49,7 +49,7 @@ pub(crate) struct HostCommandContext<'a> {
 /// remedy for a sub-agent is the screen's second Ctrl+C, which stops every background task of the
 /// process; `/task cancel --all` reaches only this session's, not one a sub-agent started.
 async fn refuse_a_switch_while_background_work_runs(
-    agent: &agent::Agent,
+    agent: &meka_agent::Agent,
     shared: &crate::host::SharedDeps,
 ) -> anyhow::Result<()> {
     let running = shared.running_subagents.running_ids().len();
@@ -78,7 +78,7 @@ async fn refuse_a_switch_while_background_work_runs(
 /// and the new lock drops with it. `None` when `value` names the session on screen.
 async fn open_resumed_session(
     value: &str,
-    agent: &agent::Agent,
+    agent: &meka_agent::Agent,
     shared: &crate::host::SharedDeps,
     session_id: Option<uuid::Uuid>,
     cancel: &crate::host::CancelCell,
@@ -236,12 +236,12 @@ pub(crate) async fn answer(
                 ui.reply("Nothing to rewind: /rewind takes a turn count of 1 or more");
             } else if let Some(id) = session_id {
                 match agent
-                    .rewind_resident(id, messages, crate::agent::RewindCut::Turns(turns))
+                    .rewind_resident(id, messages, meka_agent::RewindCut::Turns(turns))
                     .await
                 {
                     // The log's own rewind row says so once the screen reads it again.
-                    Ok(crate::agent::ResidentRewind { event: Some(_), .. }) => ui.reload(),
-                    Ok(crate::agent::ResidentRewind {
+                    Ok(meka_agent::ResidentRewind { event: Some(_), .. }) => ui.reload(),
+                    Ok(meka_agent::ResidentRewind {
                         event: None,
                         matched,
                     }) => {
@@ -540,7 +540,7 @@ pub(crate) async fn answer(
                             directive: args.join(" "),
                             text: user_input,
                         };
-                        let Ok(input) = crate::agent::TurnInput::sent(vec![invocation], images)
+                        let Ok(input) = meka_agent::TurnInput::sent(vec![invocation], images)
                         else {
                             ui.reply("Nothing to send");
                             break 'prompt;
@@ -653,7 +653,7 @@ pub(crate) async fn answer(
             // The body is the model's to read; the screen says what the person did when the
             // message is appended, as a replay does.
             let invocation = skills::invocation(&name, extra, body);
-            let Ok(input) = crate::agent::TurnInput::sent(vec![invocation], images) else {
+            let Ok(input) = meka_agent::TurnInput::sent(vec![invocation], images) else {
                 ui.reply("Nothing to send");
                 break 'invoke;
             };

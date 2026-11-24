@@ -3,9 +3,11 @@ use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 use meka_tools::session::CompactRequest;
 
 use super::*;
-use crate::agent::tests::{
-    agent_for_test, agent_with_registry_for_test, alternating_turns, assistant_message,
-    assistant_tool_use, tool_result_message, user_message,
+use crate::{
+    testing::{agent_for_test, agent_with_registry_for_test},
+    tests::{
+        alternating_turns, assistant_message, assistant_tool_use, tool_result_message, user_message,
+    },
 };
 
 /// A compaction's message as the boundary records it.
@@ -654,7 +656,7 @@ async fn a_compaction_whose_boundary_cannot_be_saved_keeps_its_rounds() {
             stop_reason: MockStopReason::ToolUse,
         },
     ]]));
-    let (mut agent, store) = crate::agent::tests::agent_at_for_test(provider, &path).await;
+    let (mut agent, store) = crate::tests::agent_at_for_test(provider, &path).await;
     agent.options.compact_checkpoint = true;
     agent.set_context_window_for_test(40_000);
     let session_id = store
@@ -2520,8 +2522,8 @@ async fn a_compaction_arms_the_response_before_it_for_the_main_requests_after() 
     agent
         .run_turn(
             &mut messages,
-            crate::agent::TurnInput::from_parts("after".into(), Vec::new()).expect("a prompt"),
-            crate::agent::TurnCancellation::new(),
+            crate::TurnInput::from_parts("after".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
         )
         .await
         .expect("the turn runs");
@@ -3788,7 +3790,7 @@ async fn an_interrupt_drops_a_checkpoint_reply_still_being_generated() {
             .expect("create session"),
     );
 
-    let cancellation = crate::agent::TurnCancellation::new();
+    let cancellation = crate::TurnCancellation::new();
     let stop = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
@@ -4070,8 +4072,7 @@ async fn every_compaction_restores_live_state_only_after_its_save_succeeds() {
                 ])
                 .collect(),
         ));
-        let (mut agent, store) =
-            crate::agent::tests::agent_at_for_test(provider.clone(), &path).await;
+        let (mut agent, store) = crate::tests::agent_at_for_test(provider.clone(), &path).await;
         agent
             .tool_registry
             .register(Arc::new(StubTool {
@@ -4101,7 +4102,7 @@ async fn every_compaction_restores_live_state_only_after_its_save_succeeds() {
                 .run_turn(
                     &mut messages,
                     TurnInput::from_parts(body.clone(), Vec::new()).expect("prompt"),
-                    crate::agent::TurnCancellation::new(),
+                    crate::TurnCancellation::new(),
                 )
                 .await
                 .expect("turn");
@@ -4193,7 +4194,7 @@ async fn every_compaction_restores_live_state_only_after_its_save_succeeds() {
             .run_turn(
                 &mut messages,
                 TurnInput::from_parts("continue".into(), Vec::new()).expect("prompt"),
-                crate::agent::TurnCancellation::new(),
+                crate::TurnCancellation::new(),
             )
             .await
             .expect("next turn");

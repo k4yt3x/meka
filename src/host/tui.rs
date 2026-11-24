@@ -544,7 +544,7 @@ pub(crate) async fn run_interactive(
                 // Admitted here, before anything below can wait, so a Ctrl+C in the window counts
                 // against this turn rather than climbing the ladder past it.
                 let admission = cancel.admit();
-                let input = match crate::agent::TurnInput::sent(parts, images) {
+                let input = match meka_agent::TurnInput::sent(parts, images) {
                     Ok(input) => input,
                     Err(empty) => {
                         ui.error(&empty);
@@ -898,11 +898,11 @@ impl crate::host::scheduler::HostHooks for TuiHooks {
         Ok((self.entry.id == session_id).then(|| self.entry.clone()))
     }
 
-    fn cancellation(&self) -> crate::agent::TurnCancellation {
+    fn cancellation(&self) -> meka_agent::TurnCancellation {
         // Published through the resident's cell by the driver, where Ctrl+C reaches it; the
         // escalation count starts over for the same reason a typed turn's does.
         crate::host::terminal::reset_interrupt_escalation();
-        crate::agent::TurnCancellation::new()
+        meka_agent::TurnCancellation::new()
     }
 
     async fn inbox_deferred(
