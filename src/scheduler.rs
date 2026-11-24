@@ -10,8 +10,7 @@ use chrono::{DateTime, Utc};
 // how `meka_base::config` gets at it. One duration syntax, one copy of the parser.
 use humantime_serde::re::humantime;
 use meka_base::{inbox::Fire, schedule::*};
-
-use crate::store::{
+use meka_store::{
     inbox::QueuedFire,
     schedule::{ClaimClosed, ScheduleStore},
 };
@@ -112,7 +111,7 @@ impl SchedulerScope {
 /// work to a host-supplied callback. Schedules are prepared one at a time, so a process with
 /// several due runs one gate at a time; the turns the fires open are the inbox's.
 pub(crate) fn spawn<Callback, Told>(
-    store: std::sync::Arc<crate::store::Store>,
+    store: std::sync::Arc<meka_store::Store>,
     config: meka_base::config::ResolvedScheduleConfig,
     tools: Option<std::sync::Arc<dyn GateTools>>,
     residents: std::sync::Arc<dyn ResidentPermissions>,
@@ -170,7 +169,7 @@ where
 /// its next pause and an idle session gets a turn for it from its host's driver, so a check runs
 /// when it is due whatever its session is doing.
 pub(crate) async fn run_due<Callback, Told>(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     config: &meka_base::config::ResolvedScheduleConfig,
     tools: Option<&dyn GateTools>,
     residents: &dyn ResidentPermissions,
@@ -235,7 +234,7 @@ pub(crate) struct Claim {
 /// host's level on a `SQLITE_BUSY`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SessionLookup<'a> {
-    Read(Option<&'a crate::store::SessionSummary>),
+    Read(Option<&'a meka_store::SessionSummary>),
     Failed,
 }
 /// What a session's permission is *now* according to its row, as opposed to what it was when a
@@ -278,7 +277,7 @@ pub(crate) fn live_permission(
 /// Decide what to do with one due schedule: retire it, reschedule it quietly, or queue its fire,
 /// answering the schedule and where its fire is now when it queued one.
 pub(crate) async fn prepare(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     config: &meka_base::config::ResolvedScheduleConfig,
     tools: Option<&dyn GateTools>,
     residents: &dyn ResidentPermissions,

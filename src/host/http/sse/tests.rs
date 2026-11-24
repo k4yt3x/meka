@@ -61,7 +61,7 @@ fn translate_message_appended_as_the_messages_endpoint_types_it() {
     assert_eq!(data["content"][2]["media_type"], "image/png");
     assert_eq!(
         data["content"][2]["hash"],
-        crate::store::content_hash(bytes),
+        meka_store::content_hash(bytes),
         "{data}"
     );
 }

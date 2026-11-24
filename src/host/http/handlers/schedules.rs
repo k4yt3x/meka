@@ -368,7 +368,7 @@ pub(crate) async fn create(
             ProblemDetail::internal_sanitized("failed to create schedule", error)
                 .with("session_id", id.to_string())
         })?;
-    if let crate::store::schedule::ScheduleCreation::AtCapacity { existing } = created {
+    if let meka_store::schedule::ScheduleCreation::AtCapacity { existing } = created {
         return Err(ProblemDetail::new(
             ErrorKind::InvalidBody,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -495,12 +495,12 @@ fn withheld_for_scope(reason: Option<String>, reveal_command: bool) -> Option<St
 /// reads as "resend with a corrected payload"; the sibling doors that refuse the same id answer the
 /// same `type`. [`create`] routes its gate refusals by the same rule.
 ///
-/// Takes [`crate::store::SpawnTerms`] rather than a parent, so it asks the question
+/// Takes [`meka_store::SpawnTerms`] rather than a parent, so it asks the question
 /// [`crate::host::refuse_a_spawned_session`] asks; keyed on the parent alone it admits a schedule
 /// on an imported sub-agent, which then fails on every fire at the poll cadence.
 fn refuse_subagent_session(
     id: Uuid,
-    spawned: Option<crate::store::SpawnTerms>,
+    spawned: Option<meka_store::SpawnTerms>,
 ) -> Option<ProblemDetail> {
     let terms = spawned?;
     let remedy = match terms.parent {
@@ -528,7 +528,7 @@ fn refuse_subagent_session(
 fn permission_from_summary(
     state: &ServerState,
     id: Uuid,
-    summary: Option<&crate::store::SessionSummary>,
+    summary: Option<&meka_store::SessionSummary>,
 ) -> Permission {
     crate::scheduler::live_permission(
         crate::scheduler::SessionLookup::Read(summary),

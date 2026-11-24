@@ -2121,10 +2121,10 @@ fn multi_turn_prefix_is_stable() {
 #[tokio::test]
 async fn permission_toggle_preserves_cache_prefix() {
     use meka_base::permission::{Permission, SharedPermission};
+    use meka_store::Store;
 
     use crate::{
         prompt::{TurnContext, build_system_prompt, build_turn_context},
-        store::Store,
         tools::ToolRegistry,
     };
 
@@ -2156,7 +2156,7 @@ async fn permission_toggle_preserves_cache_prefix() {
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
@@ -2292,10 +2292,10 @@ async fn permission_toggle_preserves_cache_prefix() {
 #[tokio::test]
 async fn load_tool_preserves_system_prompt_cache() {
     use meka_base::permission::{Permission, SharedPermission};
+    use meka_store::Store;
 
     use crate::{
         prompt::{build_system_prompt, build_turn_context},
-        store::Store,
         tools::ToolRegistry,
     };
 
@@ -2327,7 +2327,7 @@ async fn load_tool_preserves_system_prompt_cache() {
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
@@ -2472,8 +2472,9 @@ async fn load_tool_preserves_system_prompt_cache() {
 #[tokio::test]
 async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
     use meka_base::permission::{Permission, SharedPermission};
+    use meka_store::Store;
 
-    use crate::{prompt::build_system_prompt, store::Store, tools::ToolRegistry};
+    use crate::{prompt::build_system_prompt, tools::ToolRegistry};
 
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
@@ -2501,7 +2502,7 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
@@ -2608,11 +2609,9 @@ async fn compaction_preserves_loaded_tools_active_set() {
         conversation::{Conversation, Event},
         permission::{Permission, SharedPermission},
     };
+    use meka_store::Store;
 
-    use crate::{
-        store::Store,
-        tools::{ToolRegistry, load_tool::extract_loaded_tool_names_from_events},
-    };
+    use crate::tools::{ToolRegistry, load_tool::extract_loaded_tool_names_from_events};
 
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
@@ -2642,7 +2641,7 @@ async fn compaction_preserves_loaded_tools_active_set() {
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
@@ -2745,8 +2744,9 @@ async fn compaction_preserves_loaded_tools_active_set() {
 #[tokio::test]
 async fn permission_independence_all_levels() {
     use meka_base::permission::{Permission, SharedPermission};
+    use meka_store::Store;
 
-    use crate::{prompt::build_system_prompt, store::Store, tools::ToolRegistry};
+    use crate::{prompt::build_system_prompt, tools::ToolRegistry};
 
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
@@ -2776,7 +2776,7 @@ async fn permission_independence_all_levels() {
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)

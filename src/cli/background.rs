@@ -8,8 +8,7 @@ use meka_base::{
     error::{MekaError, Result},
     task::TaskStatus,
 };
-
-use crate::store::Store;
+use meka_store::Store;
 
 /// `/task show <id>`: one task, with the id in full.
 ///

@@ -257,7 +257,7 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
         self.state.shared.config.background.enabled
     }
 
-    fn store(&self) -> &crate::store::Store {
+    fn store(&self) -> &meka_store::Store {
         &self.state.shared.store
     }
 }

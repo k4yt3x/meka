@@ -1,8 +1,9 @@
 //! `meka tool`: the built-in tool catalog as the model would see it, and any one built-in's schema.
 
 use meka_base::{config::ResolvedConfig, error::MekaError, permission::SharedPermission};
+use meka_store::Store;
 
-use crate::{store::Store, tools::ToolRegistry, view::ToolDefinitionView};
+use crate::{tools::ToolRegistry, view::ToolDefinitionView};
 
 /// The columns of both tool tables, `meka tool list` and `meka mcp tools`: they answer the same
 /// questions about a tool and are read side by side. The name is what the reader retypes into
@@ -130,9 +131,9 @@ impl ReferenceTools {
             },
             skills_agent_managed: config.skills_agent_managed,
             memories: if config.memory_enabled {
-                crate::store::memory::MemoryStore::detached()
+                meka_store::memory::MemoryStore::detached()
             } else {
-                crate::store::memory::MemoryStore::disabled()
+                meka_store::memory::MemoryStore::disabled()
             },
             store,
             providers,

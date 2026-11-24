@@ -8,9 +8,10 @@ use meka_base::{
     image::classify_bytes,
     permission::Permission,
 };
+use meka_store::Store;
 
 use super::{Tool, ToolOutput, util::optional_str};
-use crate::{provider::ToolDefinition, store::Store, tools::util::build_image_tool_output};
+use crate::{provider::ToolDefinition, tools::util::build_image_tool_output};
 
 pub(super) struct RenderImageTool {
     pub(crate) site: crate::session::ToolSite,

@@ -5,7 +5,7 @@ use super::*;
 #[tokio::test]
 async fn a_summary_is_numbered_by_the_compactions_below_it() {
     use meka_base::conversation::Event;
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -47,7 +47,7 @@ async fn a_summary_is_numbered_by_the_compactions_below_it() {
 #[tokio::test]
 async fn a_kept_message_shows_the_turn_and_time_it_was_said() {
     use meka_base::conversation::Event;
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -72,7 +72,7 @@ async fn a_kept_message_shows_the_turn_and_time_it_was_said() {
             .expect("save");
     }
     let history = store
-        .history_page(id, crate::store::HistoryEdge::Before(None), 10)
+        .history_page(id, meka_store::HistoryEdge::Before(None), 10)
         .await
         .expect("history");
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -124,7 +124,7 @@ async fn a_kept_message_shows_the_turn_and_time_it_was_said() {
 #[tokio::test]
 async fn a_message_a_retry_rewrote_shows_the_turn_that_said_it() {
     use meka_base::conversation::Event;
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -154,7 +154,7 @@ async fn a_message_a_retry_rewrote_shows_the_turn_that_said_it() {
             .expect("save");
     }
     let history = store
-        .history_page(id, crate::store::HistoryEdge::Before(None), 10)
+        .history_page(id, meka_store::HistoryEdge::Before(None), 10)
         .await
         .expect("history");
     store

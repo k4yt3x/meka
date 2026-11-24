@@ -769,7 +769,7 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
             // block it is dropped below, wherever it was stored for.
             let bearer = match token_store {
                 Some(store) if config.auth.is_some() => store
-                    .load_mcp_credentials(server_name, crate::store::McpCredentialKind::Bearer)
+                    .load_mcp_credentials(server_name, meka_store::McpCredentialKind::Bearer)
                     .await?
                     .map(|stored| stored.secret),
                 Some(store) => {

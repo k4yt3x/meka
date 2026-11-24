@@ -864,7 +864,7 @@ async fn export_writes_one_parseable_file_per_memory() {
 /// and a manifest at a version this build does not read, are refused before anything moves.
 #[tokio::test]
 async fn an_export_imports_back_as_it_was() {
-    let source_database = crate::store::Store::for_test().await;
+    let source_database = meka_store::Store::for_test().await;
     source_database.add_project("ops").await.expect("project");
     let source =
         source_database.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
@@ -895,7 +895,7 @@ async fn an_export_imports_back_as_it_was() {
     );
     assert!(directory.join("ops").join("deploy.md").is_file());
 
-    let target_database = crate::store::Store::for_test().await;
+    let target_database = meka_store::Store::for_test().await;
     target_database.add_project("ops").await.expect("project");
     let target =
         target_database.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);

@@ -127,7 +127,7 @@ fn a_reply_carries_its_notices_and_only_a_refusal_its_words() {
 #[tokio::test]
 async fn a_turn_whose_row_is_missing_answers_from_its_run() {
     use meka_base::turn::{TurnEnding, TurnRecord, TurnSource, TurnStatus, TurnUsage};
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let (session, turn) = (Uuid::new_v4(), Uuid::new_v4());
     let opened = TurnRecord {
         id: turn,
@@ -213,7 +213,7 @@ async fn resolve(
     vision: bool,
 ) -> Result<Vec<meka_base::image::ImageSource>, ProblemDetail> {
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = crate::store::Store::open(
+    let store = meka_store::Store::open(
         &dir.path().join("meka.db"),
         &Default::default(),
         meka_base::clock::Clock::system(),

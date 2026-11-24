@@ -1120,7 +1120,7 @@ pub(crate) const AGENT_TOOL_NAMES: [&str; 5] = [
 async fn direct_children(
     params: &ToolBuilderParams,
     tool_name: &'static str,
-) -> Result<(Uuid, Vec<crate::store::SessionMetaRow>)> {
+) -> Result<(Uuid, Vec<meka_store::SessionMetaRow>)> {
     let parent_sid = current_session_id(params, tool_name)?;
     let rows = params
         .materials
@@ -1150,12 +1150,12 @@ async fn direct_children(
 /// workers. The same scope keeps a prefix honest: another session's worker can neither make it
 /// ambiguous nor be what it resolves to.
 fn match_child(
-    children: Vec<crate::store::SessionMetaRow>,
+    children: Vec<meka_store::SessionMetaRow>,
     wanted: &str,
     tool_name: &'static str,
-) -> Result<crate::store::SessionMetaRow> {
+) -> Result<meka_store::SessionMetaRow> {
     let wanted = wanted.trim();
-    let mut matches: Vec<crate::store::SessionMetaRow> = if let Ok(id) = Uuid::parse_str(wanted) {
+    let mut matches: Vec<meka_store::SessionMetaRow> = if let Ok(id) = Uuid::parse_str(wanted) {
         children.into_iter().filter(|row| row.id == id).collect()
     } else if meka_base::text::is_usable_id_prefix(wanted) {
         let prefix = meka_base::text::id_prefix_for_matching(wanted);
@@ -1191,7 +1191,7 @@ async fn resolve_child_session(
     params: &ToolBuilderParams,
     tool_name: &'static str,
     wanted: &str,
-) -> Result<(Uuid, crate::store::SessionMetaRow)> {
+) -> Result<(Uuid, meka_store::SessionMetaRow)> {
     let (parent_sid, children) = direct_children(params, tool_name).await?;
     Ok((parent_sid, match_child(children, wanted, tool_name)?))
 }
@@ -1201,7 +1201,7 @@ async fn require_child_session(
     params: &ToolBuilderParams,
     tool_name: &'static str,
     input: &serde_json::Value,
-) -> Result<(Uuid, crate::store::SessionMetaRow)> {
+) -> Result<(Uuid, meka_store::SessionMetaRow)> {
     let raw = super::util::require_str(input, "id", tool_name)?;
     resolve_child_session(params, tool_name, &raw).await
 }
@@ -1433,11 +1433,11 @@ impl Tool for AgentSteerTool {
         let (_parent_sid, row) =
             require_child_session(&self.tool_builder_params, "agent_steer", &input).await?;
         let class = if interrupt {
-            crate::store::inbox::InboxClass::Interrupt
+            meka_store::inbox::InboxClass::Interrupt
         } else {
-            crate::store::inbox::InboxClass::Steer
+            meka_store::inbox::InboxClass::Steer
         };
-        let item = crate::store::inbox::NewInboxItem::from_parts(
+        let item = meka_store::inbox::NewInboxItem::from_parts(
             row.id,
             class,
             Some("your parent agent".to_string()),

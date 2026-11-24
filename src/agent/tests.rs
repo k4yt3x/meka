@@ -371,7 +371,7 @@ pub(super) fn build_test_agent_on(
     Agent::new(
         &crate::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
-            memories: crate::store::memory::MemoryStore::disabled(),
+            memories: meka_store::memory::MemoryStore::disabled(),
             ..materials
         },
         crate::session::SessionCells::new(

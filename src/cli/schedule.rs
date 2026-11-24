@@ -5,8 +5,9 @@
 //! agent creates schedules through `schedule_create`, where the session is unambiguous.
 
 use meka_base::error::{MekaError, Result};
+use meka_store::Store;
 
-use crate::{cli::ScheduleAction, store::Store};
+use crate::cli::ScheduleAction;
 
 /// Ceiling on the timing column: a spec is shown for information, and `show` has the whole one.
 const TIMING_TRUNCATE: usize = 24;

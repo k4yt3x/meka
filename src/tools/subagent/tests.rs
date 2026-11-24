@@ -7,18 +7,16 @@ fn the_spec_records_its_profile_under_the_key_the_store_renames() {
             .expect("a pinned spec");
     let document = serde_json::to_value(&spec).expect("serialize");
     assert_eq!(
-        document[crate::store::Store::SUBAGENT_SPEC_PROFILE_KEY],
+        document[meka_store::Store::SUBAGENT_SPEC_PROFILE_KEY],
         "work"
     );
 }
 
+use meka_store::Store;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::{
-    provider::{Provider, mock::text_round},
-    store::Store,
-};
+use crate::provider::{Provider, mock::text_round};
 
 #[test]
 fn compose_subagent_task_combinations() {
@@ -364,7 +362,7 @@ async fn subagent_registry_has_an_independent_checklist() {
                 directories: meka_base::paths::Directories::new(None, None),
             },
             skills: meka_base::skills::SkillCache::for_root(None),
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             ..crate::session::SessionMaterials::for_test(store_for_test().await)
         },
         &crate::session::SessionCells {
@@ -438,7 +436,7 @@ async fn a_worker_registry_carries_tool_search() {
                 directories: meka_base::paths::Directories::new(None, None),
             },
             skills: meka_base::skills::SkillCache::for_root(None),
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             ..crate::session::SessionMaterials::for_test(store_for_test().await)
         },
         &crate::session::SessionCells::for_test(
@@ -3393,8 +3391,8 @@ async fn followup_and_delete_refuse_a_session_that_is_not_the_parent() {
     );
 }
 
-fn child_row_for_test(id: Uuid, parent: Uuid) -> crate::store::SessionMetaRow {
-    crate::store::SessionMetaRow {
+fn child_row_for_test(id: Uuid, parent: Uuid) -> meka_store::SessionMetaRow {
+    meka_store::SessionMetaRow {
         id,
         parent_id: Some(parent),
         created_at: String::new(),
@@ -4110,7 +4108,7 @@ async fn a_pinned_workers_row_moved_by_an_explicit_act_is_where_it_runs() {
     .await;
 
     store
-        .update_session(worker, crate::store::SessionPatch {
+        .update_session(worker, meka_store::SessionPatch {
             profile: Some("test-profile".to_string()),
             ..Default::default()
         })
@@ -5454,7 +5452,7 @@ async fn a_followup_records_the_level_the_worker_ran_at_on_its_row() {
         .await
         .expect("spawn succeeds");
     let agent_id = agent_id_in(&output.text_content());
-    let recorded_level = |rows: Vec<crate::store::SessionMetaRow>| {
+    let recorded_level = |rows: Vec<meka_store::SessionMetaRow>| {
         rows.into_iter()
             .find(|row| row.id == agent_id)
             .expect("the worker's row")
@@ -5526,14 +5524,14 @@ async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
     params
         .materials
         .memories
-        .write(crate::store::memory::WriteRequest {
+        .write(meka_store::memory::WriteRequest {
             name: "worker-note".into(),
             description: Some("Review constraints".into()),
             priority: Some(0),
             tags: None,
             body: Some("Keep the fixture unchanged.".into()),
             load: Some(meka_base::memory::Load::Inline),
-            ..crate::store::memory::WriteRequest::default()
+            ..meka_store::memory::WriteRequest::default()
         })
         .await
         .expect("memory");

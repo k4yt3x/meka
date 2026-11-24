@@ -29,6 +29,7 @@ use meka_base::{
     config::ResolvedConfig,
     error::{MekaError, Result},
 };
+use meka_store::{Store, TokenStore};
 pub(crate) use openai::{
     ChatGptSubscriptionProvider, OpenAiChatCompletionsProvider, OpenAiResponsesProvider,
 };
@@ -36,8 +37,6 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-use crate::store::{Store, TokenStore};
 
 mod registry;
 mod types;
@@ -50,9 +49,9 @@ use meka_base::{
     frontend::Notice,
     stats::TokenUsage,
 };
+use meka_store::AuthCredential;
 
 pub(crate) use self::{registry::*, types::*};
-use crate::store::AuthCredential;
 
 /// Claude Code's OAuth client id, which the `claude-subscription` backend authenticates as.
 pub(crate) const DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID: &str =

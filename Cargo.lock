@@ -2459,6 +2459,7 @@ dependencies = [
  "infer",
  "libc",
  "meka-base",
+ "meka-store",
  "open",
  "os_info",
  "percent-encoding",
@@ -2535,6 +2536,25 @@ dependencies = [
  "yaml_serde",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "meka-store"
+version = "0.96.2"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "image",
+ "meka-base",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "yaml_serde",
 ]
 
 [[package]]

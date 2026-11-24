@@ -362,7 +362,7 @@ fn a_log_line_becomes_the_row_its_level_asks_for() {
 /// decodes each, so the screen draws a resumed session's images as the live one did.
 #[tokio::test]
 async fn a_page_s_pictures_are_read_from_the_store() {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let session = store
         .create_session(None, "test-profile".to_string())
         .await

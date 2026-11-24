@@ -579,7 +579,7 @@ pub(crate) async fn rewind(
 /// compaction wrote it, so it is never where a turn starts, and a copy a compaction kept or a
 /// message a retry rewrote names the turn that said it, never the turn that wrote its row.
 pub(crate) async fn messages_from_turn(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     id: Uuid,
     turn: Uuid,
 ) -> Result<usize, ProblemDetail> {
@@ -906,7 +906,7 @@ pub(crate) async fn export(
     // Read-only: never revive the runtime. Exporting a spawn tree would otherwise rebuild an agent
     // per sub-agent session just to read rows back out of SQLite.
     require_session_exists(&state, id).await?;
-    let export = crate::store::export::build_session_export(&state.shared.store, id)
+    let export = meka_store::export::build_session_export(&state.shared.store, id)
         .await
         .map_err(|error| {
             ProblemDetail::internal_sanitized("failed to build session export", error)
@@ -933,7 +933,7 @@ fn store_too_large(count: usize) -> ProblemDetail {
             "session export contains {} sessions, more than the {} this server imports in one \
              request; import it with `meka session import`",
             count,
-            crate::store::export::MAX_IMPORT_SESSIONS
+            meka_store::export::MAX_IMPORT_SESSIONS
         ),
     )
 }
@@ -959,9 +959,9 @@ pub(crate) async fn import(
     _scoped: scope::Scoped<scope::SessionsWrite>,
     raw_body: Bytes,
 ) -> Result<(StatusCode, Json<ImportResponse>), ProblemDetail> {
-    let export = crate::store::export::parse_session_export(&raw_body)
+    let export = meka_store::export::parse_session_export(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("session import", error))?;
-    if export.sessions.len() > crate::store::export::MAX_IMPORT_SESSIONS {
+    if export.sessions.len() > meka_store::export::MAX_IMPORT_SESSIONS {
         return Err(store_too_large(export.sessions.len()));
     }
     // Version mismatch, an empty session list and a profile this server does not configure all
@@ -970,12 +970,12 @@ pub(crate) async fn import(
     // a root session this server's level and every session its approvals switch, which are the
     // ones `POST /v1/sessions` gives a body that names none.
     let catalog = state.shared.providers.catalog();
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs,
         root_new_id,
     } =
-        crate::store::export::plan_import(export, crate::store::export::ImportInstallation {
+        meka_store::export::plan_import(export, meka_store::export::ImportInstallation {
             selected: None,
             default: catalog.default_profile.as_deref().ok(),
             configured: Some(&catalog.profiles),

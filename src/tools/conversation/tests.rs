@@ -102,7 +102,7 @@ async fn a_dropped_call_right_after_a_summary_moves_no_message() {
 }
 
 /// A history as `conversation_read` reads it, with no reply records.
-fn unrecorded(messages: Vec<Message>) -> Vec<crate::store::HistoryReply> {
+fn unrecorded(messages: Vec<Message>) -> Vec<meka_store::HistoryReply> {
     messages
         .into_iter()
         .map(|message| (message, None))

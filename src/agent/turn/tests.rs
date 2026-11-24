@@ -1,4 +1,5 @@
 use meka_base::{conversation::ToolResultContent, inbox::InboxState};
+use meka_store::inbox::{InboxClass, NewInboxItem};
 
 use super::*;
 use crate::{
@@ -7,7 +8,6 @@ use crate::{
         alternating_turns, build_test_agent, image_source, send_file_registry,
     },
     provider::mock::text_round,
-    store::inbox::{InboxClass, NewInboxItem},
 };
 
 /// A tool that enqueues an inbox item for its own session while it runs: the one way to land
@@ -4078,7 +4078,7 @@ async fn run_a_whole_read(
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
-            memories: crate::store::memory::MemoryStore::disabled(),
+            memories: meka_store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
@@ -4318,7 +4318,7 @@ async fn a_requested_compaction_inside_a_turn_quotes_the_request() {
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
-            memories: crate::store::memory::MemoryStore::disabled(),
+            memories: meka_store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
@@ -5302,13 +5302,13 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
         .expect("first turn");
 
     memories
-        .write(crate::store::memory::WriteRequest {
+        .write(meka_store::memory::WriteRequest {
             name: "deploy-policy".to_string(),
             description: Some("Never deploy on Fridays".to_string()),
             tags: None,
             body: None,
             priority: Some(3),
-            ..crate::store::memory::WriteRequest::default()
+            ..meka_store::memory::WriteRequest::default()
         })
         .await
         .expect("write");
@@ -5938,13 +5938,13 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
     .expect("open");
     let memories = store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     memories
-        .write(crate::store::memory::WriteRequest {
+        .write(meka_store::memory::WriteRequest {
             name: "deploy-policy".to_string(),
             description: Some("Never deploy on Fridays".to_string()),
             tags: None,
             body: None,
             priority: Some(3),
-            ..crate::store::memory::WriteRequest::default()
+            ..meka_store::memory::WriteRequest::default()
         })
         .await
         .expect("write");
@@ -5989,7 +5989,7 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
         .expect("drop the table");
     assert!(
         memories
-            .index(&crate::store::memory::MemoryView::All)
+            .index(&meka_store::memory::MemoryView::All)
             .await
             .is_err(),
         "the premise: the store now fails to read"
@@ -9258,7 +9258,7 @@ async fn a_background_call_whose_tool_keeps_its_result_inline_is_not_redirected(
     let production = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
-            memories: crate::store::memory::MemoryStore::disabled(),
+            memories: meka_store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
@@ -12795,7 +12795,7 @@ async fn a_failed_turn_persists_the_spend_of_its_compaction() {
 /// way in, still has a row: the one that compaction's boundary names, with its spend.
 #[tokio::test]
 async fn a_turn_left_with_nothing_to_say_keeps_the_row_its_compaction_names() {
-    use crate::store::inbox::{InboxClass, NewInboxItem};
+    use meka_store::inbox::{InboxClass, NewInboxItem};
     let spent = |input_tokens: u64, text: &str| {
         let mut round = vec![MockEvent::Usage { input_tokens }];
         round.extend(text_round(text));
@@ -12851,12 +12851,12 @@ async fn a_turn_left_with_nothing_to_say_keeps_the_row_its_compaction_names() {
     let spent_on_rows: u64 = rows.iter().map(|row| row.usage.input_tokens).sum();
     assert_eq!(spent_on_rows, 510);
     let named: Vec<Option<Uuid>> = store
-        .history_page(session, crate::store::HistoryEdge::Before(None), 100)
+        .history_page(session, meka_store::HistoryEdge::Before(None), 100)
         .await
         .expect("the history")
         .entries
         .iter()
-        .filter(|entry| matches!(entry.kind, crate::store::HistoryKind::Compaction { .. }))
+        .filter(|entry| matches!(entry.kind, meka_store::HistoryKind::Compaction { .. }))
         .map(|entry| entry.turn_id)
         .collect();
     assert!(
@@ -12939,13 +12939,13 @@ async fn every_compaction_is_spent_on_a_turn_row() {
         (TurnSource::Client, Some(TurnStatus::Succeeded), 530),
     ]);
     let history = store
-        .history_page(session, crate::store::HistoryEdge::Before(None), 100)
+        .history_page(session, meka_store::HistoryEdge::Before(None), 100)
         .await
         .expect("the history");
     let compactions: Vec<Option<Uuid>> = history
         .entries
         .iter()
-        .filter(|entry| matches!(entry.kind, crate::store::HistoryKind::Compaction { .. }))
+        .filter(|entry| matches!(entry.kind, meka_store::HistoryKind::Compaction { .. }))
         .map(|entry| entry.turn_id)
         .collect();
     assert_eq!(compactions, [Some(rows[1].id), Some(rows[3].id)]);

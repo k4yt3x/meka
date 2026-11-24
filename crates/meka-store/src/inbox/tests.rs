@@ -1,0 +1,865 @@
+use meka_base::inbox::InboxState;
+
+use super::*;
+
+/// One row this build cannot decode is quarantined, not the whole read: withdrawn with the
+/// reason, so it leaves the pending count the driver re-wakes on, while the session's other
+/// items still read and drain.
+#[tokio::test]
+async fn an_unreadable_inbox_row_is_withdrawn_and_the_rest_still_read() {
+    let store = crate::Store::for_test().await;
+    let session = store
+        .create_session(None, "p".to_string())
+        .await
+        .expect("create");
+    store
+        .inbox_store()
+        .enqueue(item(session, InboxClass::Followup, "hello"))
+        .await
+        .expect("enqueue");
+    let bad_id = Uuid::new_v4().to_string();
+    let bad_for_insert = bad_id.clone();
+    let session_text = session.to_string();
+    store
+        .connection
+        .call(move |connection| -> rusqlite::Result<()> {
+            connection.execute(
+                "INSERT INTO inbox_items (id, session_id, class, source, body, created_at) \
+                     VALUES (?1, ?2, 'bogus', 'test', 'unreadable', ?3)",
+                rusqlite::params![bad_for_insert, session_text, Utc::now().to_rfc3339()],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("a row no build decodes");
+
+    let items = store
+        .inbox_store()
+        .take_pending(session, &[], Utc::now())
+        .await
+        .expect("the read survives the row");
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].body, "hello");
+
+    let (withdrawn_at, failure): (Option<String>, Option<String>) = store
+        .connection
+        .call(move |connection| {
+            connection.query_row(
+                "SELECT withdrawn_at, failure FROM inbox_items WHERE id = ?1",
+                [bad_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .await
+        .expect("the row");
+    assert!(
+        withdrawn_at.is_some(),
+        "the row is out of the pending count"
+    );
+    assert!(
+        failure
+            .as_deref()
+            .is_some_and(|why| why.starts_with("unreadable")),
+        "{failure:?}"
+    );
+}
+
+/// The delivery mark takes the write lock up front. A deferred transaction that read while
+/// another process wrote cannot upgrade, and SQLite answers that with `SQLITE_BUSY` at once,
+/// past the busy timeout; a screen beside `serve` then leaves the items appended, and a rewind
+/// delivers them again. A second connection stands in for the other process, writing and
+/// committing while the mark would sit between its read and its write.
+#[tokio::test]
+async fn mark_delivered_waits_for_a_writer_beside_it_instead_of_failing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("meka.db");
+    let store = crate::Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
+    let session = store
+        .create_session(None, "p".to_string())
+        .await
+        .expect("create");
+    let now = Utc::now().to_rfc3339();
+    let other = rusqlite::Connection::open(&path).expect("second connection");
+    other
+        .execute(
+            "INSERT INTO inbox_items (id, session_id, class, source, body, created_at, \
+                 appended_at) VALUES (?1, ?2, 'followup', 'test', 'hello', ?3, ?3)",
+            rusqlite::params![Uuid::new_v4().to_string(), session.to_string(), now],
+        )
+        .expect("an appended item");
+    let writer = std::thread::spawn({
+        let session = session.to_string();
+        move || {
+            other.execute_batch("BEGIN IMMEDIATE").expect("begin");
+            other
+                .execute(
+                    "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                    rusqlite::params!["2026-01-01T00:00:00Z", session],
+                )
+                .expect("write");
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            other.execute_batch("COMMIT").expect("commit");
+        }
+    });
+    // The writer holds the lock by now, and commits while the mark is waiting on it.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let delivered = store
+        .inbox_store()
+        .mark_delivered(session)
+        .await
+        .expect("the mark waits for the writer rather than failing on a stale snapshot");
+    assert_eq!(delivered.len(), 1);
+    writer.join().expect("the writer committed");
+}
+
+async fn store_with_session() -> (Store, Uuid) {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    (store, session_id)
+}
+
+fn item(session_id: Uuid, class: InboxClass, body: &str) -> NewInboxItem {
+    NewInboxItem::from_parts(session_id, class, Some("test".to_string()), body)
+        .expect("a non-blank body")
+}
+
+#[tokio::test]
+async fn a_replayed_key_answers_the_first_row_and_enqueues_nothing() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let first = inbox
+        .enqueue(
+            item(session_id, InboxClass::Steer, "hello")
+                .idempotent("token".to_string(), "k1".to_string()),
+        )
+        .await
+        .expect("enqueue");
+    let again = inbox
+        .enqueue(
+            item(session_id, InboxClass::Steer, "hello")
+                .idempotent("token".to_string(), "k1".to_string()),
+        )
+        .await
+        .expect("enqueue again");
+    assert_eq!(again.id, first.id);
+    assert!(again.replayed && !first.replayed);
+    assert_eq!(inbox.list_open(session_id).await.expect("list").len(), 1);
+
+    // The same key from another token is another submission.
+    let other = inbox
+        .enqueue(
+            item(session_id, InboxClass::Steer, "hello")
+                .idempotent("other".to_string(), "k1".to_string()),
+        )
+        .await
+        .expect("enqueue from another token");
+    assert_ne!(other.id, first.id);
+}
+
+/// The column holds an empty string for an item nobody was named on, and only this module
+/// knows that: a reader gets `None` back, never the empty name.
+#[tokio::test]
+async fn an_item_named_by_nobody_reads_back_with_no_source() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let unnamed = inbox
+        .enqueue(
+            NewInboxItem::from_parts(session_id, InboxClass::Steer, None, "who's there?")
+                .expect("item"),
+        )
+        .await
+        .expect("enqueue");
+    let named = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "me"))
+        .await
+        .expect("enqueue");
+    let unnamed = inbox.get(unnamed.id).await.expect("get").expect("row");
+    assert_eq!(unnamed.origin, InboxOrigin::Sent { source: None });
+    let named = inbox.get(named.id).await.expect("get").expect("row");
+    assert_eq!(named.origin, InboxOrigin::Sent {
+        source: Some("test".to_string())
+    });
+}
+
+/// A row that names a schedule reads back as that schedule's fire, with its facts; one whose
+/// count is not a count or that lacks a time is no fire, and is quarantined as any row this
+/// build cannot read is.
+#[tokio::test]
+async fn a_row_naming_a_schedule_reads_as_its_fire_and_one_missing_a_fact_is_quarantined() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let due_at = DateTime::parse_from_rfc3339("2026-11-15T14:03:00Z")
+        .expect("time")
+        .with_timezone(&Utc);
+    let fire = Fire {
+        schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
+        gate_output: Some("state: failed\n".to_string()),
+        occurrences: 3,
+        due_at,
+        fired_at: due_at + chrono::Duration::minutes(30),
+    };
+    let id = store
+        .schedule_store()
+        .queue_fire_for_test(session_id, "check the deploy", fire.clone())
+        .await
+        .expect("queue")
+        .item_id;
+    let read = inbox.get(id).await.expect("get").expect("row");
+    assert_eq!(read.origin, InboxOrigin::Fire(fire));
+    assert_eq!(
+        (read.class, read.body.as_str()),
+        (InboxClass::Steer, "check the deploy")
+    );
+
+    for (column, value) in [
+        ("occurrences", Some("0")),
+        ("occurrences", None),
+        ("due_at", None),
+        ("fired_at", None),
+    ] {
+        let broken = store
+            .schedule_store()
+            .queue_fire_for_test(session_id, "broken", Fire {
+                schedule_id: "5e6f7a8b".to_string(),
+                gate_output: None,
+                occurrences: 1,
+                due_at,
+                fired_at: due_at,
+            })
+            .await
+            .expect("queue")
+            .item_id;
+        store
+            .connection
+            .call(move |connection| -> rusqlite::Result<usize> {
+                connection.execute(
+                    &format!("UPDATE inbox_items SET {column} = ?2 WHERE id = ?1"),
+                    rusqlite::params![broken.to_string(), value],
+                )
+            })
+            .await
+            .expect("break the row");
+        let pending = inbox
+            .take_pending(session_id, &[], Utc::now())
+            .await
+            .expect("the read survives the row");
+        assert_eq!(
+            pending.iter().map(|item| item.id).collect::<Vec<_>>(),
+            [id],
+            "{column} = {value:?}"
+        );
+        let (withdrawn_at, failure): (Option<String>, Option<String>) = store
+            .connection
+            .call(move |connection| {
+                connection.query_row(
+                    "SELECT withdrawn_at, failure FROM inbox_items WHERE id = ?1",
+                    [broken.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })
+            .await
+            .expect("the row");
+        assert!(
+            withdrawn_at.is_some()
+                && failure
+                    .as_deref()
+                    .is_some_and(|why| why.starts_with("unreadable")),
+            "{column} = {value:?}: {failure:?}"
+        );
+    }
+}
+
+/// A turn's stamp by the id a fire had before an occurrence joined it touches nothing: the
+/// fire stays pending, and the next read takes it whole under its new id, so an occurrence can
+/// be read twice and never lost.
+#[tokio::test]
+async fn a_stamp_by_the_id_a_joined_fire_had_touches_nothing_and_the_fire_is_read_again() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let schedule = meka_base::schedule::Schedule {
+        attempts: 0,
+        id: Uuid::new_v4().to_string(),
+        session_id,
+        timing: meka_base::schedule::Timing::parse_every("1h").expect("parses"),
+        prompt: "check the deploy".to_string(),
+        gate: None,
+        created_at: Utc::now(),
+        last_fired_at: None,
+        next_fire_at: Utc::now(),
+    };
+    store
+        .schedule_store()
+        .create_schedule(&schedule, usize::MAX)
+        .await
+        .expect("create the schedule");
+    let fire = |schedule: &meka_base::schedule::Schedule| {
+        let store = store.clone();
+        let schedule = schedule.clone();
+        async move {
+            let now = Utc::now();
+            assert!(
+                store
+                    .schedule_store()
+                    .claim_occurrence(
+                        &schedule.id,
+                        schedule.next_fire_at,
+                        "host",
+                        now,
+                        now + chrono::Duration::hours(1),
+                    )
+                    .await
+                    .expect("claim")
+            );
+            store
+                .schedule_store()
+                .queue_fire(
+                    &schedule,
+                    "host",
+                    Some(schedule.next_fire_at + chrono::Duration::hours(1)),
+                    None,
+                    Fire {
+                        schedule_id: schedule.id.clone(),
+                        gate_output: None,
+                        occurrences: 1,
+                        due_at: schedule.next_fire_at,
+                        fired_at: now,
+                    },
+                )
+                .await
+                .expect("queue")
+        }
+    };
+    fire(&schedule).await;
+    let read = inbox
+        .take_pending(session_id, &[], Utc::now())
+        .await
+        .expect("a turn reads the inbox");
+    let [read] = read.as_slice() else {
+        panic!("one fire waits: {read:?}");
+    };
+
+    let advanced = store
+        .schedule_store()
+        .list_schedules(session_id)
+        .await
+        .expect("list")
+        .into_iter()
+        .next()
+        .expect("the schedule");
+    fire(&advanced).await;
+    store
+        .save_event_marking_inbox(
+            session_id,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
+                "",
+                "the fire as the turn read it",
+                Vec::new(),
+            )),
+            &[read.id],
+            None,
+        )
+        .await
+        .expect("the turn's stamp, by the id it read");
+
+    let again = inbox
+        .take_pending(session_id, &[], Utc::now())
+        .await
+        .expect("the next pause reads the inbox");
+    let [again] = again.as_slice() else {
+        panic!("the fire is still waiting: {again:?}");
+    };
+    assert_ne!(again.id, read.id);
+    let InboxOrigin::Fire(facts) = &again.origin else {
+        panic!("a fire: {again:?}");
+    };
+    assert_eq!(facts.occurrences, 2, "and it stands for both occurrences");
+}
+
+/// A deferred item shows when it runs next and why it waits, and both read back off the row.
+#[tokio::test]
+async fn a_deferred_item_shows_when_it_runs_next_and_why_it_waits() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let id = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "later"))
+        .await
+        .expect("enqueue")
+        .id;
+    let fresh = inbox.get(id).await.expect("get").expect("row");
+    assert_eq!(
+        (fresh.not_before, fresh.last_error.as_deref()),
+        (None, None)
+    );
+    let carried = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "already read"))
+        .await
+        .expect("enqueue")
+        .id;
+    inbox
+        .stamp_appended_after_rewrite(&[carried])
+        .await
+        .expect("stamp");
+    let not_before = Utc::now() + chrono::Duration::minutes(5);
+    let record = r#"{"type":"https://meka.bot/errors/provider-exhausted","status":503}"#;
+    let deferred = inbox
+        .defer_pending(&[id, carried], not_before, Some(record))
+        .await
+        .expect("defer");
+    assert_eq!(
+        deferred,
+        vec![id],
+        "a row already in the conversation is left alone and not named"
+    );
+    let waiting = inbox.get(id).await.expect("get").expect("row");
+    assert_eq!(waiting.attempts, 1);
+    assert_eq!(
+        waiting.not_before.map(|at| at.timestamp()),
+        Some(not_before.timestamp())
+    );
+    assert_eq!(waiting.last_error.as_deref(), Some(record));
+
+    inbox
+        .stamp_appended_after_rewrite(&[id])
+        .await
+        .expect("stamp");
+    let appended = inbox.get(id).await.expect("get").expect("row");
+    assert_eq!(
+        appended.last_error, None,
+        "a turn that carried it clears why the last one failed"
+    );
+    assert_eq!(
+        appended.not_before, None,
+        "and when it would have been tried next"
+    );
+}
+
+/// A withdrawal records the error its caller says decided it, and nothing otherwise: a
+/// give-up hands in the failed turn's, or the last attempt's when the ceiling decided, and a
+/// cancel hands in none, so an earlier attempt's error is not read as the reason.
+#[tokio::test]
+async fn a_give_up_keeps_the_error_that_decided_it() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let at_once = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "first"))
+        .await
+        .expect("enqueue")
+        .id;
+    let decided = r#"{"type":"https://meka.bot/errors/provider","status":502}"#;
+    inbox
+        .withdraw(
+            at_once,
+            Some("waiting would not change that".to_string()),
+            Some(decided.to_string()),
+        )
+        .await
+        .expect("withdraw");
+    let failed = inbox.get(at_once).await.expect("get").expect("row");
+    assert_eq!(failed.last_error.as_deref(), Some(decided));
+    assert_eq!(
+        failed.failure.as_deref(),
+        Some("waiting would not change that")
+    );
+
+    let at_the_ceiling = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "second"))
+        .await
+        .expect("enqueue")
+        .id;
+    let deferred_for = r#"{"type":"https://meka.bot/errors/provider-exhausted"}"#;
+    inbox
+        .defer_pending(&[at_the_ceiling], Utc::now(), Some(deferred_for))
+        .await
+        .expect("defer");
+    inbox
+        .withdraw(
+            at_the_ceiling,
+            Some("past the ceiling".to_string()),
+            Some(deferred_for.to_string()),
+        )
+        .await
+        .expect("withdraw");
+    let expired = inbox.get(at_the_ceiling).await.expect("get").expect("row");
+    assert_eq!(expired.last_error.as_deref(), Some(deferred_for));
+    assert_eq!(
+        expired.not_before, None,
+        "and no next attempt is scheduled for an item given up on"
+    );
+
+    let canceled = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "third"))
+        .await
+        .expect("enqueue")
+        .id;
+    inbox
+        .defer_pending(&[canceled], Utc::now(), Some(deferred_for))
+        .await
+        .expect("defer");
+    inbox
+        .withdraw(canceled, Some("canceled".to_string()), None)
+        .await
+        .expect("withdraw");
+    let canceled = inbox.get(canceled).await.expect("get").expect("row");
+    assert_eq!(
+        canceled.last_error, None,
+        "a cancel decided nothing about the error, so none is shown as the reason"
+    );
+}
+
+#[tokio::test]
+async fn a_blank_body_is_refused_before_it_reaches_the_store() {
+    let session_id = Uuid::new_v4();
+    assert!(matches!(
+        NewInboxItem::from_parts(session_id, InboxClass::Steer, None, "  \n"),
+        Err(MekaError::EmptyPrompt)
+    ));
+}
+
+#[tokio::test]
+async fn pending_items_come_oldest_first_and_honor_their_class_and_wait() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let steer = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "first"))
+        .await
+        .expect("enqueue")
+        .id;
+    let followup = inbox
+        .enqueue(item(session_id, InboxClass::Followup, "second"))
+        .await
+        .expect("enqueue")
+        .id;
+    let now = Utc::now();
+
+    let interrupt = inbox
+        .enqueue(item(session_id, InboxClass::Interrupt, "third"))
+        .await
+        .expect("enqueue")
+        .id;
+    let all = inbox
+        .take_pending(session_id, &[], now)
+        .await
+        .expect("pending");
+    assert_eq!(all.iter().map(|item| item.id).collect::<Vec<_>>(), vec![
+        steer, followup, interrupt
+    ]);
+    let boundary = inbox
+        .take_pending(session_id, &[InboxClass::Steer, InboxClass::Interrupt], now)
+        .await
+        .expect("pending at a boundary");
+    assert_eq!(
+        boundary.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![steer, interrupt]
+    );
+    assert!(
+        inbox
+            .has_pending(session_id, InboxClass::Interrupt, now, &[])
+            .await
+            .expect("has pending")
+    );
+    assert!(
+        !inbox
+            .has_pending(session_id, InboxClass::Interrupt, now, &[interrupt])
+            .await
+            .expect("has pending"),
+        "an item the turn already carries is not news"
+    );
+    inbox
+        .withdraw(interrupt, None, None)
+        .await
+        .expect("withdraw the interrupt");
+    assert!(
+        !inbox
+            .has_pending(session_id, InboxClass::Interrupt, now, &[])
+            .await
+            .expect("has pending")
+    );
+
+    // A deferred item waits out `not_before`, then is offered again with the attempt counted.
+    inbox
+        .defer_pending(&[steer], now + chrono::Duration::minutes(5), None)
+        .await
+        .expect("defer");
+    let soon = inbox
+        .take_pending(session_id, &[], now)
+        .await
+        .expect("pending");
+    assert_eq!(soon.iter().map(|item| item.id).collect::<Vec<_>>(), vec![
+        followup
+    ]);
+    let later = inbox
+        .take_pending(session_id, &[], now + chrono::Duration::minutes(6))
+        .await
+        .expect("pending later");
+    assert_eq!(later.len(), 2);
+    assert_eq!(later[0].attempts, 1, "the deferral counted an attempt");
+    // A session nobody can bring up defers everything it has pending now, counted the same
+    // way; the steer, already waiting on its own deferral, is not pending and is left alone.
+    inbox
+        .defer_session_pending(session_id, now + chrono::Duration::minutes(10))
+        .await
+        .expect("defer the session");
+    let soon = inbox
+        .take_pending(session_id, &[], now + chrono::Duration::minutes(6))
+        .await
+        .expect("pending");
+    assert_eq!(soon.iter().map(|item| item.id).collect::<Vec<_>>(), vec![
+        steer
+    ]);
+    let later = inbox
+        .take_pending(session_id, &[], now + chrono::Duration::minutes(11))
+        .await
+        .expect("pending");
+    assert_eq!(
+        later
+            .iter()
+            .map(|item| (item.id, item.attempts))
+            .collect::<Vec<_>>(),
+        vec![(steer, 1), (followup, 1)]
+    );
+}
+
+/// A withdrawal written with the reset, and a rewind, both take an item's text out of the log
+/// and offer the item again in the same write; a delivered item is history and stays.
+#[tokio::test]
+async fn taking_an_items_text_out_of_the_log_offers_it_again_in_the_same_write() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let carried = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "carried"))
+        .await
+        .expect("enqueue")
+        .id;
+    let prompt = meka_base::conversation::Message::user_turn("", "hello", Vec::new());
+    store
+        .save_event_marking_inbox(
+            session_id,
+            &meka_base::conversation::Event::Append(prompt),
+            &[carried],
+            None,
+        )
+        .await
+        .expect("save with stamp");
+    let not_before = Utc::now() + chrono::Duration::seconds(30);
+    store
+        .save_event_resetting_inbox(
+            session_id,
+            &meka_base::conversation::Event::Repair {
+                replaced_count: 1,
+                messages: Vec::new(),
+            },
+            &[carried],
+            not_before,
+            None,
+        )
+        .await
+        .expect("withdraw with reset");
+    let row = inbox.get(carried).await.expect("get").expect("row");
+    assert_eq!(row.state(), InboxState::Pending);
+    assert!(
+        inbox
+            .take_pending(session_id, &[], Utc::now())
+            .await
+            .expect("pending")
+            .is_empty(),
+        "held back until the driver's wait has passed"
+    );
+    assert_eq!(
+        store.load_events(session_id).await.expect("events").len(),
+        2,
+        "the withdrawal row is there"
+    );
+
+    // A rewind offers everything appended and undelivered again, and nothing delivered.
+    let delivered = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "delivered"))
+        .await
+        .expect("enqueue")
+        .id;
+    let undelivered = inbox
+        .enqueue(item(session_id, InboxClass::Followup, "undelivered"))
+        .await
+        .expect("enqueue")
+        .id;
+    store
+        .save_event_marking_inbox(
+            session_id,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
+                "",
+                "again",
+                Vec::new(),
+            )),
+            &[delivered],
+            None,
+        )
+        .await
+        .expect("save");
+    inbox.mark_delivered(session_id).await.expect("deliver");
+    store
+        .save_event_marking_inbox(
+            session_id,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
+                "",
+                "later",
+                Vec::new(),
+            )),
+            &[undelivered],
+            None,
+        )
+        .await
+        .expect("save");
+    store
+        .save_rewind(session_id, &meka_base::conversation::Event::Repair {
+            replaced_count: 1,
+            messages: Vec::new(),
+        })
+        .await
+        .expect("rewind");
+    assert_eq!(
+        inbox
+            .get(undelivered)
+            .await
+            .expect("get")
+            .expect("row")
+            .state(),
+        InboxState::Pending,
+        "its text left the log before any request carried it"
+    );
+    assert_eq!(
+        inbox
+            .get(delivered)
+            .await
+            .expect("get")
+            .expect("row")
+            .state(),
+        InboxState::Delivered,
+        "the model read it; a rewind does not unsay that"
+    );
+}
+
+#[tokio::test]
+async fn delivery_stamps_only_what_was_appended_and_withdrawal_only_what_was_not() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let appended = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "in the log"))
+        .await
+        .expect("enqueue")
+        .id;
+    let waiting = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "not yet"))
+        .await
+        .expect("enqueue")
+        .id;
+    // The stamp travels with a conversation write; here the write is a user message.
+    store
+        .save_event_marking_inbox(
+            session_id,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
+                "",
+                "in the log",
+                Vec::new(),
+            )),
+            &[appended],
+            None,
+        )
+        .await
+        .expect("save with stamp");
+    assert_eq!(
+        inbox
+            .get(appended)
+            .await
+            .expect("get")
+            .expect("row")
+            .state(),
+        InboxState::Appended
+    );
+    assert_eq!(
+        inbox.get(waiting).await.expect("get").expect("row").state(),
+        InboxState::Pending
+    );
+
+    let delivered = inbox.mark_delivered(session_id).await.expect("deliver");
+    assert_eq!(delivered, vec![appended]);
+    assert!(
+        inbox
+            .mark_delivered(session_id)
+            .await
+            .expect("deliver again")
+            .is_empty(),
+        "a delivered item is not delivered twice"
+    );
+    assert_eq!(inbox.pending_count(session_id).await.expect("count"), 1);
+
+    assert_eq!(
+        inbox
+            .withdraw(appended, None, None)
+            .await
+            .expect("withdraw"),
+        Withdrawal::Closed
+    );
+    assert_eq!(
+        inbox
+            .withdraw(waiting, Some("gave up".to_string()), None)
+            .await
+            .expect("withdraw"),
+        Withdrawal::Withdrawn
+    );
+    assert_eq!(
+        inbox
+            .withdraw(Uuid::new_v4(), None, None)
+            .await
+            .expect("withdraw"),
+        Withdrawal::Missing
+    );
+    let row = inbox.get(waiting).await.expect("get").expect("row");
+    assert_eq!(row.state(), InboxState::Withdrawn);
+    assert_eq!(row.failure.as_deref(), Some("gave up"));
+    assert!(inbox.list_open(session_id).await.expect("list").is_empty());
+}
+
+#[tokio::test]
+async fn only_root_sessions_with_pending_items_have_work_for_a_driver() {
+    let (store, root) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let (child, _lock) = store
+        .create_child_session_for_test(
+            root,
+            None,
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("create child");
+    inbox
+        .enqueue(item(child, InboxClass::Steer, "for the worker"))
+        .await
+        .expect("enqueue");
+    let now = Utc::now();
+    assert!(
+        inbox
+            .sessions_with_work(now)
+            .await
+            .expect("work")
+            .is_empty(),
+        "a worker's items wait for its parent, not a driver"
+    );
+    inbox
+        .enqueue(item(root, InboxClass::Followup, "for the root"))
+        .await
+        .expect("enqueue");
+    assert_eq!(inbox.sessions_with_work(now).await.expect("work"), vec![
+        root
+    ]);
+}

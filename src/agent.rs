@@ -13,6 +13,7 @@ use meka_base::{
     image::ImageSource,
     skills::SkillCache,
 };
+use meka_store::{Store, memory::MemoryStore};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -20,7 +21,6 @@ use uuid::Uuid;
 use crate::{
     prompt,
     provider::{CompletionRequest, Provider, ResolvedProfile, StreamEvent, ToolDefinition},
-    store::{Store, memory::MemoryStore},
     tools::ToolRegistry,
 };
 
@@ -512,7 +512,7 @@ impl Agent {
     /// The screen needs all three of what this allows: to leave the lock held between turns, to
     /// replace it when `/fork` moves the conversation to a copy, and to drop it after its last
     /// message rather than whenever the agent happens to fall out of scope.
-    pub(crate) fn session_lock_slot(&self) -> crate::store::SessionLockSlot {
+    pub(crate) fn session_lock_slot(&self) -> meka_store::SessionLockSlot {
         Arc::clone(&self.cells.session_lock)
     }
 

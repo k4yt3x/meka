@@ -11,13 +11,11 @@ use meka_base::{
     oauth::{Completion, LoginPrompt, Paste, generate_pkce_pair, generate_state},
     paths::Directories,
 };
+use meka_store::{AuthCredential, TokenStore};
 
-use crate::{
-    provider::{
-        DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
-        DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL,
-    },
-    store::{AuthCredential, TokenStore},
+use crate::provider::{
+    DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
+    DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL,
 };
 
 /// Claude Code 2.1.284's `MANUAL_REDIRECT_URL`: the hosted page that shows the code the user

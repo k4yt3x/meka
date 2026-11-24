@@ -332,11 +332,11 @@ async fn reopen_released(
 /// writes nothing and does not bump `updated_at`, which would reorder the client's own listing on
 /// every load.
 fn reopened_workspace(
-    summary: &crate::store::SessionSummary,
+    summary: &meka_store::SessionSummary,
     cwd: &std::path::Path,
     additional_roots: &[PathBuf],
-) -> crate::store::SessionPatch {
-    crate::store::SessionPatch {
+) -> meka_store::SessionPatch {
+    meka_store::SessionPatch {
         cwd: (summary.cwd.as_deref() != Some(cwd)).then(|| cwd.to_path_buf()),
         roots: (summary.additional_roots != additional_roots).then(|| additional_roots.to_vec()),
         ..Default::default()
@@ -572,7 +572,7 @@ pub(super) async fn handle_list_sessions(
     let (rows, next_cursor) = match state
         .shared
         .store
-        .list_sessions(PAGE_SIZE, cursor, &crate::store::SessionFilter {
+        .list_sessions(PAGE_SIZE, cursor, &meka_store::SessionFilter {
             cwd: cwd_filter.clone(),
             ..Default::default()
         })
@@ -860,7 +860,7 @@ pub(super) async fn handle_fork_session(
         .cloned();
     let (source_still, source_lock) = match &resident {
         Some(entry) => match entry.conversation.try_lock() {
-            Ok(still) => (Some(still), crate::store::SourceLock::HeldByCaller),
+            Ok(still) => (Some(still), meka_store::SourceLock::HeldByCaller),
             Err(_) => {
                 return responder.respond_with_error(acp_error_for(
                     &MekaError::TurnInFlight {
@@ -870,14 +870,14 @@ pub(super) async fn handle_fork_session(
                 ));
             }
         },
-        None => (None, crate::store::SourceLock::Probe),
+        None => (None, meka_store::SourceLock::Probe),
     };
     let (forked, forked_lock) = match state
         .shared
         .store
         .fork_session_locked(
             source_uuid,
-            crate::store::ForkOverrides {
+            meka_store::ForkOverrides {
                 cwd: Some(cwd.clone()),
                 // Always `Some`: per the spec an omitted or empty list means "no additional roots
                 // are activated", which is an override to none rather than a request to inherit.
@@ -1027,13 +1027,13 @@ pub(super) async fn handle_fork_session(
 const REPLAY_ROWS: usize = 2_000;
 
 /// The log `session/load` replays: its newest rows with images inlined, the session's stretches
-/// that say what a rewind took back ([`crate::store::Store::rewound`]), and the place the first
+/// that say what a rewind took back ([`meka_store::Store::rewound`]), and the place the first
 /// compaction among the rows has in the session's count of them. A failed read replays nothing
 /// rather than failing the load, which the resident session has already passed.
 async fn replay_log(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     session: uuid::Uuid,
-) -> (Vec<crate::store::LogRow>, Vec<crate::store::Rewound>, u64) {
+) -> (Vec<meka_store::LogRow>, Vec<meka_store::Rewound>, u64) {
     let page = match store.log_page_before(session, None, REPLAY_ROWS).await {
         Ok(page) => page,
         Err(error) => {
@@ -1171,7 +1171,7 @@ pub(super) async fn handle_set_session_mode(
     if let Err(error) = crate::host::record_session_change(
         &state.shared.store,
         session_uuid,
-        crate::store::SessionPatch {
+        meka_store::SessionPatch {
             permission: Some(permission),
             ..Default::default()
         },
@@ -1237,7 +1237,7 @@ pub(super) async fn handle_set_session_config_option(
         if let Err(error) = crate::host::record_session_change(
             &state.shared.store,
             session_uuid,
-            crate::store::SessionPatch {
+            meka_store::SessionPatch {
                 approvals: Some(approvals),
                 ..Default::default()
             },
@@ -1274,7 +1274,7 @@ pub(super) async fn handle_set_session_config_option(
             if let Err(error) = crate::host::record_session_change(
                 &state.shared.store,
                 session_uuid,
-                crate::store::SessionPatch {
+                meka_store::SessionPatch {
                     permission: Some(permission),
                     ..Default::default()
                 },

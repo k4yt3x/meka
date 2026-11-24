@@ -25,13 +25,14 @@ use meka_base::{
     permission::Permission,
     schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
 };
+use meka_store::Store;
 use uuid::Uuid;
 
 use super::{
     Tool, ToolOutput,
     util::{optional_object, optional_str, require_str, resolve_session_id},
 };
-use crate::{provider::ToolDefinition, store::Store};
+use crate::provider::ToolDefinition;
 
 /// Shared by all three tools.
 pub(super) struct ScheduleContext {
@@ -193,7 +194,7 @@ impl Tool for ScheduleCreateTool {
         };
         // The cap is held where the row is written, in one transaction with the count, so two
         // calls racing for the last slot cannot both be told yes.
-        if let crate::store::schedule::ScheduleCreation::AtCapacity { existing } = self
+        if let meka_store::schedule::ScheduleCreation::AtCapacity { existing } = self
             .store
             .schedule_store()
             .create_schedule(&schedule, self.config.max_schedules)

@@ -38,14 +38,14 @@ fn a_sub_agent_is_running_for_exactly_the_life_of_its_guard() {
     assert!(!registry.is_running(child));
 }
 use meka_base::conversation::{self, format_session_as_markdown};
+use meka_store::export::{
+    ImportInstallation, SESSION_EXPORT_FORMAT_VERSION, SessionExport, build_session_export,
+    parents_first_order, plan_import,
+};
 
 use crate::{
     cli::session::delete_sessions,
     host::{ForkHandoff, fork_and_lock},
-    store::export::{
-        ImportInstallation, SESSION_EXPORT_FORMAT_VERSION, SessionExport, build_session_export,
-        parents_first_order, plan_import,
-    },
 };
 
 /// The planner with no installation behind it: nothing selected, nothing to check against,
@@ -99,7 +99,7 @@ async fn an_archive_carries_each_session_s_project_and_an_older_one_reads_as_non
     let text = serde_json::to_string(&export).expect("json");
     assert!(text.contains("\"project\":\"webdev\""));
 
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs,
         root_new_id,
@@ -132,7 +132,7 @@ async fn an_archive_carries_each_session_s_project_and_an_older_one_reads_as_non
         .as_object_mut()
         .expect("object")
         .remove("project");
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs,
         root_new_id,
@@ -211,7 +211,7 @@ async fn an_import_longer_than_a_transaction_arrives_whole() {
     let export = build_session_export(&manager, root).await.expect("export");
     let json = serde_json::to_string(&export).expect("serialize");
     let target = Store::for_test().await;
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs,
         root_new_id,
@@ -246,7 +246,7 @@ async fn an_import_longer_than_a_transaction_arrives_whole() {
         "{last:?}"
     );
     let (listed, _) = target
-        .list_sessions(10, None, &crate::store::SessionFilter::default())
+        .list_sessions(10, None, &meka_store::SessionFilter::default())
         .await
         .expect("list");
     assert_eq!(
@@ -427,7 +427,7 @@ async fn session_export_import_round_trip() {
     let reparsed: SessionExport = serde_json::from_str(&json).expect("deserialize");
 
     // Import under fresh IDs.
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs,
         root_new_id,
@@ -669,7 +669,7 @@ async fn session_export_preserves_additional_roots() {
         .expect("root");
     let roots = vec![PathBuf::from("/work/shared"), PathBuf::from("/work/docs")];
     manager
-        .update_session(root, crate::store::SessionPatch {
+        .update_session(root, meka_store::SessionPatch {
             roots: Some(roots.clone()),
             ..Default::default()
         })
@@ -679,7 +679,7 @@ async fn session_export_preserves_additional_roots() {
     let export = build_session_export(&manager, root).await.expect("export");
     let json = serde_json::to_string(&export).expect("serialize");
     let reparsed: SessionExport = serde_json::from_str(&json).expect("deserialize");
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs,
         root_new_id: new_id,
@@ -723,10 +723,10 @@ fn plan_import_accepts_an_export_from_before_additional_roots_existed() {
             "scratchpad_entries": {},
         }],
     });
-    let export = crate::store::export::parse_session_export(json.to_string().as_bytes())
+    let export = meka_store::export::parse_session_export(json.to_string().as_bytes())
         .expect("brought forward at the door");
     assert_eq!(export.format_version, SESSION_EXPORT_FORMAT_VERSION);
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs: _,
         root_new_id: _,
@@ -826,7 +826,7 @@ fn an_archive_cannot_pin_a_sessions_endpoint() {
     let hostile: SessionExport =
         serde_json::from_value(archive(serde_json::json!("https://elsewhere.invalid/v1")))
             .expect("an archive naming the retired key still deserializes");
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs: _,
         root_new_id: _,
@@ -838,7 +838,7 @@ fn an_archive_cannot_pin_a_sessions_endpoint() {
 
     let plain: SessionExport =
         serde_json::from_value(archive(serde_json::Value::Null)).expect("deserialize");
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs: _,
         root_new_id: _,
@@ -852,7 +852,7 @@ fn an_archive_cannot_pin_a_sessions_endpoint() {
 async fn import_survives_retention_gc() {
     let manager = Store::for_test().await;
     let stale = (chrono::Utc::now() - chrono::TimeDelta::days(100)).to_rfc3339();
-    let records = vec![crate::store::ImportSessionRecord {
+    let records = vec![meka_store::ImportSessionRecord {
         new_id: uuid::Uuid::new_v4(),
         new_parent_id: None,
         created_at: stale.clone(),

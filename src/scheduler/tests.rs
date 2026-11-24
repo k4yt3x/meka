@@ -2,12 +2,9 @@ use meka_base::{
     inbox::InboxOrigin,
     schedule::testing::{FixedTools, StillConnecting, at, gate, probed, tool_probe},
 };
+use meka_store::inbox::{InboxStore, QueuedFire};
 
 use super::*;
-use crate::store::{
-    inbox::{InboxStore, QueuedFire},
-    schedule::*,
-};
 
 /// A gate command that creates `path`, in whichever shell the host will run it under.
 ///
@@ -222,7 +219,7 @@ async fn a_held_schedule_warns_once_not_once_per_sweep() {
         let harness = SchedulerHarness::new().await;
         harness
             .manager
-            .update_session(harness.session_id, crate::store::SessionPatch {
+            .update_session(harness.session_id, meka_store::SessionPatch {
                 permission: Some("read".parse().expect("a level")),
                 ..Default::default()
             })
@@ -468,7 +465,7 @@ async fn record_fire(
 }
 
 struct SchedulerHarness {
-    manager: std::sync::Arc<crate::store::Store>,
+    manager: std::sync::Arc<meka_store::Store>,
     session_id: uuid::Uuid,
     config: meka_base::config::ResolvedScheduleConfig,
     fired: std::sync::Arc<std::sync::Mutex<Vec<FiredRecord>>>,
@@ -484,12 +481,12 @@ impl SchedulerHarness {
     /// other test needs; a row with no level runs nothing, so the level has to be stated here
     /// rather than inherited by accident.
     async fn at_session_permission(permission: meka_base::permission::Permission) -> Self {
-        Self::over(crate::store::Store::for_test().await, permission).await
+        Self::over(meka_store::Store::for_test().await, permission).await
     }
 
     /// A harness over `manager`, whose session's row records `permission`.
     async fn over(
-        manager: crate::store::Store,
+        manager: meka_store::Store,
         permission: meka_base::permission::Permission,
     ) -> Self {
         let manager = std::sync::Arc::new(manager);
@@ -504,7 +501,7 @@ impl SchedulerHarness {
 
     /// A session whose row records `permission`, the way every host writes one.
     async fn session_at(
-        manager: &crate::store::Store,
+        manager: &meka_store::Store,
         permission: meka_base::permission::Permission,
     ) -> uuid::Uuid {
         let session_id = manager
@@ -512,7 +509,7 @@ impl SchedulerHarness {
             .await
             .expect("create session");
         manager
-            .update_session(session_id, crate::store::SessionPatch {
+            .update_session(session_id, meka_store::SessionPatch {
                 permission: Some(permission),
                 ..Default::default()
             })
@@ -832,7 +829,7 @@ async fn every_field_of_a_schedule_survives_the_round_trip() {
 async fn a_schedule_comes_due_when_the_store_s_clock_reaches_it() {
     let clock = meka_base::clock::Clock::following_tokio_for_test(at("2030-01-01T00:00:00Z"));
     let harness = SchedulerHarness::over(
-        crate::store::Store::with_clock_for_test(clock.clone()).await,
+        meka_store::Store::with_clock_for_test(clock.clone()).await,
         meka_base::permission::Permission::Unrestricted,
     )
     .await;
@@ -1407,7 +1404,7 @@ async fn an_unreadable_session_row_keeps_the_occurrence() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
     let manager = std::sync::Arc::new(
-        crate::store::Store::open(
+        meka_store::Store::open(
             &path,
             &Default::default(),
             meka_base::clock::Clock::system(),
@@ -1673,7 +1670,7 @@ async fn a_withdrawn_session_refuses_its_gate() {
     // The session has since been withdrawn to `read`: the row the screen now keeps current.
     harness
         .manager
-        .update_session(harness.session_id, crate::store::SessionPatch {
+        .update_session(harness.session_id, meka_store::SessionPatch {
             permission: Some("read".parse().expect("a level")),
             ..Default::default()
         })
@@ -1782,7 +1779,7 @@ async fn an_ungated_schedule_does_not_fire_on_a_session_at_none() {
     let harness = SchedulerHarness::new().await;
     harness
         .manager
-        .update_session(harness.session_id, crate::store::SessionPatch {
+        .update_session(harness.session_id, meka_store::SessionPatch {
             permission: Some("none".parse().expect("a level")),
             ..Default::default()
         })
@@ -1822,7 +1819,7 @@ async fn a_one_shot_held_for_authority_is_kept_rather_than_retired() {
         let harness = SchedulerHarness::new().await;
         harness
             .manager
-            .update_session(harness.session_id, crate::store::SessionPatch {
+            .update_session(harness.session_id, meka_store::SessionPatch {
                 permission: Some(level.parse().expect("a level")),
                 ..Default::default()
             })
@@ -1868,7 +1865,7 @@ async fn a_refused_one_shot_keeps_its_row_rather_than_being_deleted_and_restored
     let harness = SchedulerHarness::new().await;
     harness
         .manager
-        .update_session(harness.session_id, crate::store::SessionPatch {
+        .update_session(harness.session_id, meka_store::SessionPatch {
             permission: Some("read".parse().expect("a level")),
             ..Default::default()
         })
@@ -1931,7 +1928,7 @@ async fn a_gate_whose_probe_keeps_failing_is_reported_after_the_second_failure()
     let harness = SchedulerHarness::new().await;
     harness
         .manager
-        .update_session(harness.session_id, crate::store::SessionPatch {
+        .update_session(harness.session_id, meka_store::SessionPatch {
             permission: Some("unrestricted".parse().expect("a level")),
             ..Default::default()
         })
@@ -2201,7 +2198,7 @@ async fn a_refused_recurring_schedule_still_spends_its_occurrence() {
     let harness = SchedulerHarness::new().await;
     harness
         .manager
-        .update_session(harness.session_id, crate::store::SessionPatch {
+        .update_session(harness.session_id, meka_store::SessionPatch {
             permission: Some("read".parse().expect("a level")),
             ..Default::default()
         })
@@ -2235,7 +2232,7 @@ async fn an_ungated_schedule_fires_on_a_session_at_read() {
     let harness = SchedulerHarness::new().await;
     harness
         .manager
-        .update_session(harness.session_id, crate::store::SessionPatch {
+        .update_session(harness.session_id, meka_store::SessionPatch {
             permission: Some("read".parse().expect("a level")),
             ..Default::default()
         })
@@ -3330,9 +3327,9 @@ async fn a_late_write_does_not_land_on_another_hosts_occurrence() {
     );
 }
 
-/// The fallback arm of [`SAME_OCCURRENCE`]. Every writer in Meka renders the column with
-/// `to_rfc3339`, so the textual comparison matches in practice, but a row that reached the
-/// database any other way must still be claimable. The failure this guards against is the
+/// The fallback arm of `meka_store::schedule::SAME_OCCURRENCE`. Every writer in Meka renders the
+/// column with `to_rfc3339`, so the textual comparison matches in practice, but a row that reached
+/// the database any other way must still be claimable. The failure this guards against is the
 /// quietest one available: a compare-and-swap that matches nothing on every sweep, forever,
 /// with the schedule simply never firing again and not a line said about it.
 #[tokio::test]

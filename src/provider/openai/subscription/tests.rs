@@ -1216,7 +1216,7 @@ async fn a_late_rejection_of_an_old_token_keeps_a_live_rejection_of_the_current_
 async fn a_rejected_refresh_adopts_the_credential_a_sibling_stored() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let token_store = store.token_store();
     let stale = AuthCredential::OAuthToken {
         access_token: "stale".to_string(),
@@ -1356,7 +1356,7 @@ async fn a_stale_row_is_not_installed_over_a_newer_credential_in_memory() {
         Arc::clone(&grants),
     ));
 
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let token_store = Arc::new(store.token_store());
     let now = crate::provider::credential::now_epoch_millis();
     token_store

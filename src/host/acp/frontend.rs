@@ -1860,14 +1860,14 @@ pub(super) enum Replayed<'a> {
 
 /// A page of the log as a replay says it: each message, and each boundary as the compaction it
 /// recorded, numbered from `first_generation`, by the rules every surface that shows history reads
-/// a row by ([`crate::store::Said`]). The page is history, which holds no copy of the turns a
+/// a row by ([`meka_store::Said`]). The page is history, which holds no copy of the turns a
 /// compaction kept, so each is said once, where it was first said.
 pub(super) fn replay_entries<'a>(
-    rows: &'a [crate::store::LogRow],
-    rewound: &'a [crate::store::Rewound],
+    rows: &'a [meka_store::LogRow],
+    rewound: &'a [meka_store::Rewound],
     first_generation: u64,
 ) -> Vec<Replayed<'a>> {
-    use crate::store::Said;
+    use meka_store::Said;
     let mut entries: Vec<Replayed<'a>> = Vec::new();
     let mut generation = first_generation;
     for row in rows {

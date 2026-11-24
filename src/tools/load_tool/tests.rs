@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use meka_base::conversation::{CompactionRecord, Conversation, Role};
+use meka_store::Store;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -1190,4 +1191,85 @@ fn extract_loaded_tool_names_pending_use_wiped_at_boundary() {
         crate::provider::DeferredToolDelivery::Appended,
     );
     assert!(!loaded.iter().any(|name| name == "scratchpad_read"));
+}
+
+/// Resume reads the last boundary row and what follows, and nothing before it: the view it
+/// produces is the one the whole log produces, and the boundary's own tool snapshot rides
+/// along, since the rows that would have said which tools were loaded are exactly the ones
+/// left behind.
+#[tokio::test]
+async fn a_resume_reads_from_the_last_boundary_and_sees_the_same_view() {
+    use meka_base::conversation::{Conversation, Event, Message};
+
+    let store = Store::for_test().await;
+    let sid = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let boundary = |summary: &str, tools: &[&str]| Event::CompactBoundary {
+        summary: Message::user(summary),
+        replaced_count: 2,
+        record: meka_base::conversation::CompactionRecord::for_test(),
+        loaded_tools_snapshot: tools.iter().map(|tool| tool.to_string()).collect(),
+        checklist_snapshot: Default::default(),
+    };
+    for event in [
+        Event::Append(Message::user("first")),
+        Event::Append(Message::assistant_text("reply one")),
+        boundary("[summary one]", &["mcp__a__x"]),
+        Event::Append(Message::user("second")),
+        Event::Append(Message::assistant_text("reply two")),
+        boundary("[summary two]", &["mcp__b__y"]),
+        Event::Append(Message::user("third")),
+        Event::Append(Message::assistant_text("reply three")),
+    ] {
+        store
+            .save_event(sid, &event, None)
+            .await
+            .expect("save event");
+    }
+
+    let whole = store.load_events(sid).await.expect("load events");
+    let view = store.load_view_events(sid).await.expect("load view events");
+    assert_eq!(whole.len(), 8);
+    assert_eq!(view.len(), 3, "the last boundary and the two rows after it");
+    assert!(
+        matches!(&view[0], Event::CompactBoundary { summary, .. } if summary.text_content() == "[summary two]"),
+        "the view opens on the last boundary: {view:?}"
+    );
+    let texts = |conversation: &Conversation| -> Vec<String> {
+        conversation
+            .as_slice()
+            .iter()
+            .map(Message::text_content)
+            .collect()
+    };
+    assert_eq!(
+        texts(&Conversation::from_events(view.clone())),
+        texts(&Conversation::from_events(whole)),
+    );
+    assert_eq!(
+        crate::tools::load_tool::extract_loaded_tool_names_from_events(
+            &view,
+            crate::provider::DeferredToolDelivery::Appended
+        ),
+        vec!["mcp__b__y".to_string()],
+        "the boundary carries the loaded tools the dropped rows would have named"
+    );
+
+    // A session nobody has compacted reads whole.
+    let plain = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    for event in [
+        Event::Append(Message::user("only")),
+        Event::Append(Message::assistant_text("reply")),
+    ] {
+        store
+            .save_event(plain, &event, None)
+            .await
+            .expect("save event");
+    }
+    assert_eq!(store.load_view_events(plain).await.expect("view").len(), 2);
 }

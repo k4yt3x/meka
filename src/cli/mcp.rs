@@ -7,6 +7,7 @@ use meka_base::{
     config::{McpAuthConfig, McpServerConfig, McpTransport, ResolvedConfig},
     error::{MekaError, Result},
 };
+use meka_store::{Store, TokenStore};
 
 use super::TerminalLogin;
 use crate::{
@@ -19,7 +20,6 @@ use crate::{
         },
     },
     mcp::McpClientContext,
-    store::{Store, TokenStore},
     view::{McpServerView, McpToolView, McpToolsResponse},
 };
 
@@ -1191,7 +1191,7 @@ pub(crate) async fn run_mcp_subcommand(
             auth_token_stdin,
             client_secret_stdin,
         } => {
-            use crate::store::McpCredentialKind;
+            use meka_store::McpCredentialKind;
 
             // Clap refuses both flags at once, so at most one of these reads stdin.
             let stored = match (

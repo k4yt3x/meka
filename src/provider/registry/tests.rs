@@ -2,7 +2,7 @@
 /// through: a session that named a profile keeps it, whatever the process default now is.
 #[tokio::test]
 async fn a_recorded_binding_beats_the_process_default() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let id = manager
         .create_session(None, "openaiprof".to_string())
         .await
@@ -61,7 +61,7 @@ fn a_rename_reaches_every_name_a_cell_holds_and_keeps_its_provider() {
 /// A session that does not exist yet is the only case the configured default answers.
 #[tokio::test]
 async fn a_session_that_does_not_exist_yet_takes_the_default() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
 
     let resolved = crate::provider::resolve_session_profile(&manager, Ok("claudeprof"), None)
         .await
@@ -74,7 +74,7 @@ async fn a_session_that_does_not_exist_yet_takes_the_default() {
 /// silent redirection this door exists to prevent.
 #[tokio::test]
 async fn no_configured_profile_is_an_error_rather_than_an_empty_one() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
 
     let error = crate::provider::resolve_session_profile(
         &manager,
@@ -95,7 +95,7 @@ async fn no_configured_profile_is_an_error_rather_than_an_empty_one() {
 /// than a generic "nothing configured".
 #[tokio::test]
 async fn a_resume_that_needs_a_default_reports_why_there_is_none() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let ambiguous = "multiple profiles configured (personal, side); run \
                          `meka profile use <name>` to pick a default, or pass `--profile <name>`.";
 
@@ -115,12 +115,12 @@ async fn a_resume_that_needs_a_default_reports_why_there_is_none() {
 /// naming the accounts.
 #[tokio::test]
 async fn an_account_resolves_its_own_provider_without_a_profile() {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     store
         .token_store()
         .save_account_credential(
             "work",
-            &crate::store::AuthCredential::ApiKey("sk-test".to_string()),
+            &meka_store::AuthCredential::ApiKey("sk-test".to_string()),
         )
         .await
         .expect("save");
@@ -159,12 +159,12 @@ async fn an_account_resolves_its_own_provider_without_a_profile() {
 /// from the catalog served.
 #[tokio::test]
 async fn a_build_that_spans_a_catalog_swap_is_not_cached() {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     store
         .token_store()
         .save_account_credential(
             "work",
-            &crate::store::AuthCredential::ApiKey("sk-test".to_string()),
+            &meka_store::AuthCredential::ApiKey("sk-test".to_string()),
         )
         .await
         .expect("save");
@@ -257,10 +257,10 @@ async fn one_request_endpoint() -> (u16, tokio::sync::oneshot::Receiver<String>)
 /// first.
 async fn body_sent_for(
     file: &str,
-    credential: crate::store::AuthCredential,
+    credential: meka_store::AuthCredential,
     body_seen: tokio::sync::oneshot::Receiver<String>,
 ) -> serde_json::Value {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     store
         .token_store()
         .save_account_credential("work", &credential)
@@ -298,7 +298,7 @@ async fn a_profile_s_parameters_reach_the_wire() {
                  \"http://127.0.0.1:{port}/v1\"\n\n[profiles.p]\naccount = \"work\"\nmodel = \
                  \"m\"\n\n[profiles.p.parameters]\ntemperature = 0.3\n"
         ),
-        crate::store::AuthCredential::ApiKey("sk-test".to_string()),
+        meka_store::AuthCredential::ApiKey("sk-test".to_string()),
         body_seen,
     )
     .await;
@@ -316,7 +316,7 @@ async fn a_profile_s_cyber_access_program_reaches_the_wire() {
                  \"http://127.0.0.1:{port}\"\n\n[profiles.p]\naccount = \"work\"\nmodel = \
                  \"m\"\ncyber_access_program = \"daybreak_blue\"\n"
         ),
-        crate::store::AuthCredential::OAuthToken {
+        meka_store::AuthCredential::OAuthToken {
             access_token: "access-test".to_string(),
             refresh_token: Some("refresh-test".to_string()),
             // A day ahead, so nothing is refreshed.
@@ -338,7 +338,7 @@ async fn a_profile_s_cyber_access_program_reaches_the_wire() {
 /// profile held to the file is never run on the values the process started with.
 #[tokio::test]
 async fn a_served_file_s_fallbacks_are_the_ones_its_profiles_resolve_on() {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let file: meka_base::config::ConfigFile = toml::from_str(
         "[accounts.work]\nbackend = \"anthropic-messages\"\n\n[profiles.p]\naccount = \
              \"work\"\nmodel = \"m\"\nthinking = \"budgeted\"\n\n[thinking]\nbudget = 4000\n\n\

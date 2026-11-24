@@ -86,7 +86,7 @@ impl ProfileTuning {
 /// is the default by the selection rule.
 pub(crate) async fn remove_profile(
     name: &str,
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     directories: &Directories,
 ) -> meka_base::error::Result<()> {
     // `open_document` rather than the parsed config on purpose: `remove` must still run on a
@@ -170,7 +170,7 @@ pub(crate) async fn remove_profile(
 pub(crate) async fn rename_profile(
     name: &str,
     new_name: &str,
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     directories: &Directories,
 ) -> meka_base::error::Result<Vec<uuid::Uuid>> {
     super::refuse_an_unusable_name("profile", new_name)?;

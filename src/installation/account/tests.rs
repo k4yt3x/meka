@@ -81,7 +81,7 @@ fn an_unknown_account_hint_tells_configured_from_orphaned() {
 /// only thing that can name one.
 #[tokio::test]
 async fn orphaned_accounts_names_credentials_no_account_claims() {
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     for account in ["work", "archive"] {
         store
             .save_account_credential(account, &AuthCredential::ApiKey("key".to_string()))
@@ -113,7 +113,7 @@ async fn an_unknown_account_is_refused_naming_each_kind_of_name_the_door_takes()
         "[accounts.work]\nbackend = \"anthropic-messages\"\n",
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     for account in ["work", "old"] {
         store
             .save_account_credential(account, &AuthCredential::ApiKey("key".to_string()))
@@ -183,7 +183,7 @@ async fn a_closed_input_parks_the_paste_while_a_listener_may_answer() {
 async fn remove_deletes_a_credential_whose_account_is_gone() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("config.toml"), "").expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     store
         .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
         .await
@@ -216,7 +216,7 @@ async fn remove_is_refused_while_a_profile_names_the_account() {
              [profiles.other]\naccount = \"elsewhere\"\nmodel = \"m\"\n",
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     store
         .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
         .await
@@ -259,7 +259,7 @@ async fn rename_moves_the_credential_and_every_profile_on_the_account() {
              [profiles.side]\naccount = \"other\"\nmodel = \"m\"\n",
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     store
         .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
         .await
@@ -317,7 +317,7 @@ async fn rename_refuses_an_unknown_account_a_taken_name_and_a_leftover_credentia
              [accounts.other]\nbackend = \"openai-responses\"\n",
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     for account in ["work", "stale"] {
         store
             .save_account_credential(account, &AuthCredential::ApiKey("key".to_string()))
@@ -363,7 +363,7 @@ async fn rename_is_refused_while_the_credential_is_being_refreshed() {
         "[accounts.work]\nbackend = \"anthropic-messages\"\n",
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     store
         .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
         .await
@@ -418,7 +418,7 @@ async fn a_config_write_that_fails_moves_the_credential_back() {
     .expect("write config");
     std::os::unix::fs::symlink(managed.join("config.toml"), dir.path().join("config.toml"))
         .expect("link");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     store
         .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
         .await
@@ -487,7 +487,7 @@ async fn remove_refuses_a_name_with_neither_account_nor_credential() {
         "[accounts.work]\nbackend = \"anthropic-messages\"\n",
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_account("typo", &store, &directories).await;

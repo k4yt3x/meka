@@ -227,7 +227,7 @@ pub(crate) async fn run_interactive(
         // effect.
         let memories = shared
             .memories
-            .count(&crate::store::memory::MemoryView::for_session(
+            .count(&meka_store::memory::MemoryView::for_session(
                 agent.project().as_deref(),
             ))
             .await?;
@@ -305,7 +305,7 @@ pub(crate) async fn run_interactive(
 
     // Persistent, cross-session recall in the store. On failure the composer walks nothing rather
     // than the run failing.
-    let recall = match crate::store::recall::RecallStore::open(
+    let recall = match meka_store::recall::RecallStore::open(
         store.database_path(),
         RECALL_CAPACITY,
         store.clock().clone(),
@@ -485,7 +485,7 @@ pub(crate) async fn run_interactive(
                     continue;
                 };
                 if let Err(error) =
-                    crate::host::record_session_change(&store, id, crate::store::SessionPatch {
+                    crate::host::record_session_change(&store, id, meka_store::SessionPatch {
                         permission: Some(level),
                         ..Default::default()
                     })
@@ -499,7 +499,7 @@ pub(crate) async fn run_interactive(
                     continue;
                 };
                 if let Err(error) =
-                    crate::host::record_session_change(&store, id, crate::store::SessionPatch {
+                    crate::host::record_session_change(&store, id, meka_store::SessionPatch {
                         approvals: Some(approvals),
                         ..Default::default()
                     })
@@ -759,11 +759,11 @@ pub(crate) async fn run_interactive(
 /// The inbox class a configured send class names. Two enums for one set of words, because the
 /// config is read below the store; this is where they meet, and the test below holds them to the
 /// same spellings.
-fn inbox_class(class: meka_base::config::SendClass) -> crate::store::inbox::InboxClass {
+fn inbox_class(class: meka_base::config::SendClass) -> meka_store::inbox::InboxClass {
     match class {
-        meka_base::config::SendClass::Steer => crate::store::inbox::InboxClass::Steer,
-        meka_base::config::SendClass::Followup => crate::store::inbox::InboxClass::Followup,
-        meka_base::config::SendClass::Interrupt => crate::store::inbox::InboxClass::Interrupt,
+        meka_base::config::SendClass::Steer => meka_store::inbox::InboxClass::Steer,
+        meka_base::config::SendClass::Followup => meka_store::inbox::InboxClass::Followup,
+        meka_base::config::SendClass::Interrupt => meka_store::inbox::InboxClass::Interrupt,
     }
 }
 

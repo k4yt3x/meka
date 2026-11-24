@@ -25,6 +25,7 @@ use meka_base::{
     error::{MekaError, Result},
     permission::Permission,
 };
+use meka_store::TokenStore;
 use policy::*;
 pub(crate) use policy::{
     AdvertisedTool, PermissionSource, resolve_tool_permission, tool_exposure, tool_is_allowed,
@@ -40,8 +41,6 @@ use rmcp::{
 };
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
-
-use crate::store::TokenStore;
 
 /// Cap MCP-provided text (tool descriptions, resource/prompt descriptions) to this many characters
 /// so a chatty server can't blow up the system prompt. Mirrors Claude Code's

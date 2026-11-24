@@ -3,7 +3,7 @@
 //! sessions themselves.
 //!
 //! The conversation tools read a session's history as every surface shows it
-//! ([`crate::store::Said`]), including turns that compaction summarized away and removed from the
+//! ([`meka_store::Said`]), including turns that compaction summarized away and removed from the
 //! model's context. Compaction never deletes (it appends a boundary, [`meka_base::conversation`]),
 //! so every turn is still on disk in the `messages` table; these tools give the model a way back to
 //! detail the summary may have dropped. Which sessions a call may
@@ -20,6 +20,7 @@ use meka_base::{
     error::{MekaError, Result},
     permission::Permission,
 };
+use meka_store::{SessionFilter, SessionReach, Store};
 use uuid::Uuid;
 
 use super::{
@@ -29,10 +30,7 @@ use super::{
         string_or_list,
     },
 };
-use crate::{
-    provider::ToolDefinition,
-    store::{SessionFilter, SessionReach, Store},
-};
+use crate::provider::ToolDefinition;
 
 /// Default number of matches `conversation_search` returns when the caller doesn't set `limit`.
 const DEFAULT_CONVERSATION_SEARCH_LIMIT: usize = 20;
@@ -66,7 +64,7 @@ fn readable_sessions(
     // The level itself, not `allows`: `workspace` admits a tool that requires `unrestricted` to
     // the gate, and this is a boundary question, which only the top level disclaims.
     Ok(if site.permission.get() == Permission::Unrestricted {
-        SessionReach::Store(crate::store::SessionFilter {
+        SessionReach::Store(meka_store::SessionFilter {
             include_children,
             ..Default::default()
         })
@@ -426,7 +424,7 @@ fn search_named(
 /// `count` messages from `start`, headed by which session they are from when the call named one,
 /// a reply that did not end as an answer or a round of calls followed by how it stopped.
 fn read_messages(
-    messages: &[crate::store::HistoryReply],
+    messages: &[meka_store::HistoryReply],
     start: usize,
     count: usize,
     session: Option<Uuid>,
@@ -674,7 +672,7 @@ impl Tool for ConversationReadTool {
 }
 
 /// The parent a listing shows for a row: a sub-agent's parent id, or `-` for a root session.
-fn parent_cell(session: &crate::store::SessionSummary) -> String {
+fn parent_cell(session: &meka_store::SessionSummary) -> String {
     session
         .parent_id
         .map(|parent| parent.to_string())
@@ -713,7 +711,7 @@ impl Tool for SessionListTool {
         let (sessions, more) = match readable_sessions(&self.site, false, "session_list")? {
             SessionReach::Tree(root) => {
                 // The caller first, then its children in the listing's own order.
-                let mut sessions: Vec<crate::store::SessionSummary> =
+                let mut sessions: Vec<meka_store::SessionSummary> =
                     self.store.session_info(root).await?.into_iter().collect();
                 let (children, more) = self
                     .store

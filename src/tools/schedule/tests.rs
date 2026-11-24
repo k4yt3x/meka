@@ -400,7 +400,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
             .expect("claim"),
         "the occurrence is takeable"
     );
-    let crate::store::schedule::ClaimClosed::Yes(waiting) = schedules
+    let meka_store::schedule::ClaimClosed::Yes(waiting) = schedules
         .queue_fire(
             &schedule,
             "test",

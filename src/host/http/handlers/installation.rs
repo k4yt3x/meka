@@ -406,7 +406,7 @@ pub(crate) async fn create_account(
         oauth_token_url: body.oauth_token_url,
         client_id: body.client_id,
     };
-    let credential = body.api_key.map(crate::store::AuthCredential::ApiKey);
+    let credential = body.api_key.map(meka_store::AuthCredential::ApiKey);
     let token_store = state.shared.store.token_store();
     write_installation(&state, async |_| {
         account::add_account(
@@ -439,7 +439,7 @@ pub(crate) async fn create_account(
 /// One account's view from the served catalog, or the 404 naming the accounts it holds.
 async fn account_view(
     catalog: &meka_base::config::ProfileCatalog,
-    token_store: &crate::store::TokenStore,
+    token_store: &meka_store::TokenStore,
     name: &str,
 ) -> Result<AccountView, ProblemDetail> {
     let Some(config) = catalog.accounts.get(name) else {
@@ -1018,7 +1018,7 @@ pub(crate) async fn login_account(
     };
     let token_store = state.shared.store.token_store();
     if let Some(key) = body.api_key {
-        let credential = crate::store::AuthCredential::ApiKey(key);
+        let credential = meka_store::AuthCredential::ApiKey(key);
         write_installation(&state, async |config_file| {
             if !config_file.accounts.contains_key(&name) {
                 return Err(not_found("account", &name, config_file.accounts.keys()));
@@ -2352,7 +2352,7 @@ fn require_file_server(
 async fn refuse_a_name_nothing_holds(
     config_file: &meka_base::config::ConfigFile,
     name: &str,
-    token_store: &crate::store::TokenStore,
+    token_store: &meka_store::TokenStore,
 ) -> Result<(), ProblemDetail> {
     let Err(missing) = require_file_server(config_file, name) else {
         return Ok(());
@@ -2443,8 +2443,8 @@ pub(crate) async fn login_mcp_server(
                 "`auth_token` and `client_secret` are two credentials; store one per request",
             ));
         }
-        (Some(token), None) => Some((crate::store::McpCredentialKind::Bearer, token)),
-        (None, Some(secret)) => Some((crate::store::McpCredentialKind::ClientSecret, secret)),
+        (Some(token), None) => Some((meka_store::McpCredentialKind::Bearer, token)),
+        (None, Some(secret)) => Some((meka_store::McpCredentialKind::ClientSecret, secret)),
         (None, None) => None,
     };
     if let Some((kind, secret)) = secret {

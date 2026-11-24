@@ -14,6 +14,7 @@ use meka_base::{
     conversation::Message,
     error::{MekaError, Result},
 };
+use meka_store::AuthCredential;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -24,12 +25,9 @@ use super::shared::{
     model_is_haiku, model_supports_effort, model_supports_mid_conversation_tool_changes,
     model_supports_modern_features, model_supports_per_turn_effort, model_supports_temperature,
 };
-use crate::{
-    provider::{
-        AccountIdentity, AccountUsage, CompletionRequest, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
-        ExtraUsage, Provider, StreamEvent, ToolDefinition, UsageStats, UsageWindow,
-    },
-    store::AuthCredential,
+use crate::provider::{
+    AccountIdentity, AccountUsage, CompletionRequest, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
+    ExtraUsage, Provider, StreamEvent, ToolDefinition, UsageStats, UsageWindow,
 };
 
 /// Claude Code system prompt prefix.

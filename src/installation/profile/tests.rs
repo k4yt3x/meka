@@ -122,7 +122,7 @@ async fn remove_of_the_default_unsets_it_and_keeps_the_siblings() {
         ),
     )
     .expect("write config");
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_profile("work", &manager, &directories).await;
@@ -153,7 +153,7 @@ async fn rename_moves_the_default_and_every_session_and_keeps_the_table_in_place
         ),
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let root = store
         .create_session(None, "work".to_string())
         .await
@@ -251,7 +251,7 @@ async fn rename_leaves_a_default_that_names_another_profile_alone() {
         ),
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = rename_profile("work", "main", &store, &directories).await;
@@ -276,7 +276,7 @@ async fn rename_refuses_a_name_that_sessions_already_record() {
         format!("{TWO_ACCOUNTS}[profiles.work]\naccount = \"work\"\nmodel = \"m\"\n"),
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let on_work = store
         .create_session(None, "work".to_string())
         .await
@@ -318,7 +318,7 @@ async fn rename_refuses_an_unknown_profile_and_a_taken_name_without_moving_a_row
         ),
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let root = store
         .create_session(None, "work".to_string())
         .await
@@ -367,7 +367,7 @@ async fn a_config_write_that_fails_moves_the_sessions_back() {
     .expect("write config");
     std::os::unix::fs::symlink(managed.join("config.toml"), dir.path().join("config.toml"))
         .expect("link");
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let root = store
         .create_session(None, "work".to_string())
         .await
@@ -398,7 +398,7 @@ async fn remove_refuses_a_name_that_is_not_a_profile() {
         format!("{TWO_ACCOUNTS}[profiles.work]\naccount = \"work\"\nmodel = \"m\"\n"),
     )
     .expect("write config");
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_profile("typo", &manager, &directories).await;

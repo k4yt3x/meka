@@ -4,8 +4,7 @@
 use std::{sync::Arc, time::Duration};
 
 use meka_base::error::{MekaError, ProviderRequest, Result};
-
-use crate::store::{AuthCredential, TokenStore};
+use meka_store::{AuthCredential, TokenStore};
 
 /// How long before an access token's stated expiry to refresh it, so a token cannot expire between
 /// the header being built and the request arriving.
@@ -389,10 +388,10 @@ pub(crate) async fn store_refreshed_credential(
         .replace_account_credential(account, &version, &refreshed)
         .await
     {
-        Ok(crate::store::CredentialWrite::Stored) => refreshed,
+        Ok(meka_store::CredentialWrite::Stored) => refreshed,
         // Adopted only when it is worth adopting: "newer" here means newer in *write order*, which
         // is neither "unexpired" nor "the same kind of credential". See [`is_worth_adopting`].
-        Ok(crate::store::CredentialWrite::Superseded(current))
+        Ok(meka_store::CredentialWrite::Superseded(current))
             if is_worth_adopting(&refreshed, &current.credential) =>
         {
             tracing::info!(
@@ -401,7 +400,7 @@ pub(crate) async fn store_refreshed_credential(
             );
             current.credential
         }
-        Ok(crate::store::CredentialWrite::Superseded(_)) => {
+        Ok(meka_store::CredentialWrite::Superseded(_)) => {
             tracing::warn!(
                 "'{account}' was rewritten during this refresh with a credential this session cannot \
                  use; continuing on the refreshed token"
@@ -411,7 +410,7 @@ pub(crate) async fn store_refreshed_credential(
         // The account's credential was removed mid-refresh, which is `meka account remove` or a
         // `logout`. Writing this token back would resurrect an account the user just disconnected;
         // this process finishes its turn on what it has and the next launch asks for a login.
-        Ok(crate::store::CredentialWrite::Gone) => {
+        Ok(meka_store::CredentialWrite::Gone) => {
             tracing::warn!(
                 "'{account}' no longer has a stored credential; the refreshed token was not persisted"
             );
@@ -616,7 +615,7 @@ impl SubscriptionCredential {
         // advisory: the compare-and-swap on the write is what makes the outcome correct whether or
         // not this is held.
         let _across_processes = match &self.token_store {
-            Some(store) => crate::store::await_credential_lock(store, &self.account).await,
+            Some(store) => meka_store::await_credential_lock(store, &self.account).await,
             None => None,
         };
 
@@ -636,7 +635,7 @@ impl SubscriptionCredential {
         if let Some(store) = &self.token_store {
             match store.load_account_credential_versioned(&self.account).await {
                 Ok(Some(latest)) => {
-                    let crate::store::StoredCredential {
+                    let meka_store::StoredCredential {
                         credential: latest,
                         version,
                     } = latest;

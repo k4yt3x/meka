@@ -72,13 +72,14 @@ use meka_base::{
     skills::SkillCache,
     workspace::{SharedCwd, SharedRoots, resolve_against_cwd},
 };
+use meka_store::Store;
 use tokio_util::{
     compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt},
     sync::CancellationToken,
 };
 
 use self::{frontend::*, prompt::*, session::*};
-use crate::{mcp, store::Store};
+use crate::mcp;
 
 /// An internal error (`-32603`) whose data is `message`.
 pub(super) fn internal_error(message: impl ToString) -> agent_client_protocol::Error {
@@ -394,7 +395,7 @@ pub(crate) async fn run_acp(
                         && let Err(error) = crate::host::record_session_change(
                             &state.shared.store,
                             session_uuid,
-                            crate::store::SessionPatch {
+                            meka_store::SessionPatch {
                                 roots: Some(request.additional_directories.clone()),
                                 ..Default::default()
                             },

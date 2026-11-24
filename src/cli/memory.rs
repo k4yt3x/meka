@@ -8,8 +8,7 @@ use meka_base::{
     error::{MekaError, Result},
     memory,
 };
-
-use crate::store::{
+use meka_store::{
     Store,
     memory::{MemoryFilter, MemoryStore, MemoryView, WriteRequest},
 };
@@ -433,12 +432,12 @@ pub(crate) async fn run_edit(store: &MemoryStore, name: &str, project: Option<&s
         .write_body(&entry.name, &view, &original, edited, false)
         .await
     {
-        Ok(crate::store::memory::BodyWrite::Saved) => {
+        Ok(meka_store::memory::BodyWrite::Saved) => {
             discard_scratch(&directory);
             tracing::info!("updated the body of memory '{name}'");
             Ok(())
         }
-        Ok(crate::store::memory::BodyWrite::Gone) => Err(unsaved_edit(
+        Ok(meka_store::memory::BodyWrite::Gone) => Err(unsaved_edit(
             &directory,
             &scratch,
             &original,
@@ -446,7 +445,7 @@ pub(crate) async fn run_edit(store: &MemoryStore, name: &str, project: Option<&s
         )),
         // Refused rather than merged or overwritten: Meka cannot know which version is right, so it
         // keeps both and says where each one is.
-        Ok(crate::store::memory::BodyWrite::ChangedUnderneath) => Err(unsaved_edit(
+        Ok(meka_store::memory::BodyWrite::ChangedUnderneath) => Err(unsaved_edit(
             &directory,
             &scratch,
             &original,
@@ -817,7 +816,7 @@ pub(crate) async fn run_import(store: &MemoryStore, directory: &Path, force: boo
         // Only the migration module knows what an older Meka wrote, so a snapshot at another
         // version is handed over file by file and read back brought forward, or refused.
         if version != memory::MEMORY_EXPORT_FORMAT_VERSION
-            && !crate::store::migrations::bring_memory_file_forward(
+            && !meka_store::migrations::bring_memory_file_forward(
                 &mut frontmatter,
                 version,
                 memory::MEMORY_EXPORT_FORMAT_VERSION,

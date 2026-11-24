@@ -21,7 +21,7 @@ fn provider_with_base(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::AnthropicMessages,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 model.to_string(),
             )
             .base_url(base_url.map(str::to_string))
@@ -222,7 +222,7 @@ fn an_account_that_withholds_the_beta_sends_no_beta_header() {
             "test-key".to_string(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::AnthropicMessages,
-                crate::store::AuthCredential::ApiKey("test-key".to_string()),
+                meka_store::AuthCredential::ApiKey("test-key".to_string()),
                 "claude-opus-5-5".to_string(),
             )
             .thinking(meka_base::config::ThinkingMode::Adaptive, 0)
@@ -280,7 +280,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
             meka_base::config::Backend::AnthropicMessages,
-            crate::store::AuthCredential::ApiKey("test-key".to_string()),
+            meka_store::AuthCredential::ApiKey("test-key".to_string()),
             "claude-opus-5-5".to_string(),
         )
         .thinking(ThinkingMode::Budgeted, 10_000)
@@ -313,7 +313,7 @@ fn betas_omit_context_1m() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::AnthropicMessages,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "claude-opus-4-8".to_string(),
             )
             .base_url(None)
@@ -446,7 +446,7 @@ fn a_profile_that_withholds_the_breakpoint_sends_no_cache_control() {
             "test-key".to_string(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::AnthropicMessages,
-                crate::store::AuthCredential::ApiKey("test-key".to_string()),
+                meka_store::AuthCredential::ApiKey("test-key".to_string()),
                 "google/gemini-3.8-flash".to_string(),
             )
             .cache_control(cache_control),

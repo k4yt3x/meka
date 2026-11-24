@@ -31,6 +31,7 @@ use axum::{
     routing::{delete, get, patch, post, put},
 };
 use meka_base::config::ResolvedConfig;
+use meka_store::Store;
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 
 use crate::{
@@ -41,7 +42,6 @@ use crate::{
         state::ServerState,
     },
     mcp,
-    store::Store,
 };
 
 /// `[serve]` as `meka serve` runs it, or why it cannot start on it: the one check its startup asks

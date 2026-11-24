@@ -14,7 +14,7 @@ async fn recall_is_swept_by_the_shorter_window() {
     .await
     .expect("a migrated store");
     let recall =
-        crate::store::recall::RecallStore::open(&path, 100, store.clock().clone()).expect("recall");
+        meka_store::recall::RecallStore::open(&path, 100, store.clock().clone()).expect("recall");
     recall.append("ten days ago").expect("append");
     recall.append("three days ago").expect("append");
     let raw = rusqlite::Connection::open(&path).expect("open");

@@ -12,9 +12,10 @@
 use std::sync::Arc;
 
 use meka_base::{conversation, skills, streams::capture};
+use meka_store::Store;
 
 use super::frontend::Ui;
-use crate::{agent, cli, mcp, provider, render, store::Store};
+use crate::{agent, cli, mcp, provider, render};
 
 /// What answering a command needs from the host loop.
 pub(crate) struct HostCommandContext<'a> {
@@ -33,9 +34,9 @@ pub(crate) struct HostCommandContext<'a> {
     pub(crate) providers: &'a Arc<provider::ProviderRegistry>,
     /// `/fork` moves the session the loop is serving, so this is the loop's own cell.
     pub(crate) session_id: &'a mut Option<uuid::Uuid>,
-    pub(crate) session_lock: &'a crate::store::SessionLockSlot,
+    pub(crate) session_lock: &'a meka_store::SessionLockSlot,
     pub(crate) store: &'a Store,
-    pub(crate) token_store: &'a crate::store::TokenStore,
+    pub(crate) token_store: &'a meka_store::TokenStore,
     /// Where the shell was, for a resumed session whose recorded directory is gone.
     pub(crate) launch_cwd: &'a std::path::Path,
 }
@@ -170,17 +171,13 @@ pub(crate) async fn answer(
     match command {
         SlashCommand::Title(text) => match (&session_id, text) {
             (None, _) => ui.reply("No active session yet"),
-            (Some(id), Some(text)) => match crate::store::normalize_title(&text) {
+            (Some(id), Some(text)) => match meka_store::normalize_title(&text) {
                 Ok(title) => {
                     let shown = title.clone().unwrap_or_default();
-                    match crate::host::record_session_change(
-                        store,
-                        *id,
-                        crate::store::SessionPatch {
-                            title: Some(title),
-                            ..Default::default()
-                        },
-                    )
+                    match crate::host::record_session_change(store, *id, meka_store::SessionPatch {
+                        title: Some(title),
+                        ..Default::default()
+                    })
                     .await
                     {
                         Ok(()) => ui.note(format!(
@@ -1289,7 +1286,7 @@ fn served_servers(
 async fn log_in_and_serve(
     shared: &crate::host::SharedDeps,
     overlay: &meka_base::config::McpOverlay,
-    token_store: &crate::store::TokenStore,
+    token_store: &meka_store::TokenStore,
     server: &str,
     prompt: Arc<dyn meka_base::oauth::LoginPrompt>,
 ) -> meka_base::error::Result<()> {

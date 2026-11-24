@@ -18,6 +18,7 @@ use meka_base::{
     frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
     streams::capture,
 };
+use meka_store::inbox::InboxClass;
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Position, Rect},
@@ -40,7 +41,6 @@ use super::{
 use crate::{
     host::terminal::{Escalation, INTERRUPT_RELAY, escalation_for},
     render::tui::{self as draw, TEXT_EDGE, gray},
-    store::inbox::InboxClass,
 };
 
 /// Log lines kept for `/log`: enough to read back a turn's worth, little enough to hold.
@@ -143,12 +143,12 @@ pub(crate) struct ScreenLaunch {
     pub(crate) launch_cwd: PathBuf,
     /// What the status row shows, in order.
     pub(crate) status_row: Vec<meka_base::config::StatusFact>,
-    pub(crate) recall: Option<crate::store::recall::RecallStore>,
+    pub(crate) recall: Option<meka_store::recall::RecallStore>,
     pub(crate) completer: Completer,
     pub(crate) skill_roots: Vec<PathBuf>,
     pub(crate) configured_profiles: Vec<meka_base::config::ProfileSummary>,
     pub(crate) schedule: meka_base::config::ResolvedScheduleConfig,
-    pub(crate) store: crate::store::Store,
+    pub(crate) store: meka_store::Store,
     /// The session on screen, whose cells the status row, the pickers and the commands the screen
     /// answers read and move.
     pub(crate) agent: super::SharedAgent,
@@ -591,7 +591,7 @@ impl Screen {
                 Ok(page) => page,
                 Err(error) => {
                     tracing::warn!("failed to read the log: {error}");
-                    crate::store::LogPage::default()
+                    meka_store::LogPage::default()
                 }
             };
             let tasks = match store
@@ -655,7 +655,7 @@ impl Screen {
                 Ok(page) => page,
                 Err(error) => {
                     tracing::warn!("failed to read the log: {error}");
-                    crate::store::LogPage::default()
+                    meka_store::LogPage::default()
                 }
             };
             let tasks = match store
@@ -737,13 +737,13 @@ impl Screen {
                         .await
                         .unwrap_or_else(|error| {
                             tracing::warn!("failed to read the log: {error}");
-                            crate::store::LogPage::default()
+                            meka_store::LogPage::default()
                         });
                     (end, page)
                 }
                 Err(error) => {
                     tracing::warn!("failed to read the log's end: {error}");
-                    (None, crate::store::LogPage::default())
+                    (None, meka_store::LogPage::default())
                 }
             };
             let turns = store
@@ -878,7 +878,7 @@ impl Screen {
             .list_sessions_titled_within(
                 SESSION_PICKER_ROWS,
                 None,
-                &crate::store::SessionFilter {
+                &meka_store::SessionFilter {
                     project,
                     ..Default::default()
                 },
@@ -894,7 +894,7 @@ impl Screen {
         };
         let current = self.launch.agent.get().session_id();
         let now = chrono::Utc::now();
-        let offered: Vec<(&crate::store::SessionSummary, String, String, String)> = sessions
+        let offered: Vec<(&meka_store::SessionSummary, String, String, String)> = sessions
             .iter()
             .filter(|session| Some(session.id) != current)
             .map(|session| {
@@ -2171,7 +2171,7 @@ impl Screen {
             self.reply("No active session yet");
             return;
         };
-        let item = match crate::store::inbox::NewInboxItem::from_parts(
+        let item = match meka_store::inbox::NewInboxItem::from_parts(
             session_id,
             class,
             Some("terminal".to_string()),
@@ -2400,7 +2400,7 @@ impl Screen {
             }
             SlashCommand::MemoryList => {
                 let store = Arc::clone(self.launch.agent.get().memories());
-                let view = crate::store::memory::MemoryView::for_session(
+                let view = meka_store::memory::MemoryView::for_session(
                     self.launch.agent.get().project().as_deref(),
                 );
                 match store.index(&view).await {
@@ -2423,7 +2423,7 @@ impl Screen {
             }
             SlashCommand::MemoryShow { name } => {
                 let store = Arc::clone(self.launch.agent.get().memories());
-                let view = crate::store::memory::MemoryView::for_session(
+                let view = meka_store::memory::MemoryView::for_session(
                     self.launch.agent.get().project().as_deref(),
                 );
                 let (outcome, printed) =
@@ -3556,8 +3556,8 @@ fn text_between(rows: &[(Vec<String>, draw::RowCopy)], from: usize, to: usize) -
 /// screen's thread, since a decode takes longer than a frame. One at a time: each decode may take
 /// the whole ceiling an image's decode is held to, and a page can hold hundreds.
 async fn page_pictures(
-    store: &crate::store::Store,
-    page: &crate::store::LogPage,
+    store: &meka_store::Store,
+    page: &meka_store::LogPage,
 ) -> std::collections::HashMap<String, draw::Picture> {
     let hashes: std::collections::BTreeSet<String> = page
         .rows

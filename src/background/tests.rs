@@ -1,4 +1,5 @@
 use meka_base::task::TaskStatus;
+use meka_store::{Store, background::testing::task_fixture};
 
 use super::*;
 
@@ -167,7 +168,7 @@ async fn canceling_every_task_and_waiting_lets_them_run_their_cleanup() {
 async fn a_stop_records_its_word_before_the_work_records_a_failure() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
-    let store = crate::store::Store::open(
+    let store = meka_store::Store::open(
         &path,
         &Default::default(),
         meka_base::clock::Clock::system(),
@@ -235,7 +236,7 @@ async fn a_stop_records_its_word_before_the_work_records_a_failure() {
 /// its outcome.
 #[tokio::test]
 async fn a_task_stopped_before_its_row_landed_reports_the_stop() {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let session_id = store
         .create_session(None, "p".to_string())
         .await
@@ -610,5 +611,145 @@ fn the_mid_turn_form_tells_the_model_to_carry_on() {
             && !mid_turn.contains("answer what follows")
             && !mid_turn.contains("Pick the work back up"),
         "{mid_turn}"
+    );
+}
+
+/// Two claimers, one row, exactly one winner.
+///
+/// Listing and stamping are two statements, and there are now two claimers per host: a poller
+/// and whichever turn the user sends. Both can read the same row as undelivered before either
+/// writes, so the `WHERE delivered_at IS NULL` on the stamp is the only arbiter -- without it
+/// both render the same outcome and the model is told twice.
+///
+/// Two managers over one file on disk, not two clones of one store: a clone shares an
+/// `Arc<Connection>` and therefore one worker thread, so the two claims cannot interleave and
+/// the test proves only that the statement is atomic against itself. Separate connections are
+/// what a second Meka process actually is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_one_of_two_racing_claimers_takes_each_outcome() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("meka.db");
+    let store = Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
+    let rival = Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("a second connection to the same file");
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    const ROWS: usize = 24;
+    for index in 0..ROWS {
+        let task = task_fixture(&store, session_id, &format!("job {index}")).await;
+        store
+            .background_store()
+            .finish_background_task(&task.id, meka_base::task::TaskStatus::Completed, None, None)
+            .await
+            .expect("finish");
+    }
+
+    let first = {
+        let store = store.clone();
+        tokio::spawn(async move { crate::background::claim_outcomes_now(&store, session_id).await })
+    };
+    let second = {
+        let store = rival;
+        tokio::spawn(async move { crate::background::claim_outcomes_now(&store, session_id).await })
+    };
+    let (first, second) = (first.await.expect("join"), second.await.expect("join"));
+
+    let mut seen: Vec<String> = first
+        .iter()
+        .chain(second.iter())
+        .map(|task| task.id.clone())
+        .collect();
+    let total = seen.len();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(
+        total, ROWS,
+        "every outcome must be claimed exactly once across both claimers, not {total}"
+    );
+    assert_eq!(
+        seen.len(),
+        ROWS,
+        "and no id may appear in both claims: that is one outcome delivered twice"
+    );
+    assert!(
+        store
+            .background_store()
+            .list_undelivered_background_tasks(session_id)
+            .await
+            .expect("list undelivered")
+            .is_empty(),
+        "and nothing may be left behind"
+    );
+}
+
+/// A task that goes terminal between the poller's two queries is still announced.
+///
+/// The sweep asks `list_unannounced_background_tasks` and then, separately,
+/// `list_undelivered_background_tasks`. A task finishing in the gap is absent from the first
+/// and present in the second, so it was delivered and then unannounceable forever -- both
+/// pools exclude a delivered row. Announcing the claimed batch as well closes it, and is
+/// idempotent because the stamp is a compare-and-swap.
+#[tokio::test]
+async fn a_task_finishing_between_the_two_queries_is_still_announced() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+
+    // The announce pass runs first and sees nothing: the task is still running.
+    let early = store
+        .background_store()
+        .list_unannounced_background_tasks(session_id)
+        .await
+        .expect("list unannounced");
+    let task = task_fixture(&store, session_id, "cargo build").await;
+    assert!(
+        early.iter().all(|seen| seen.id != task.id),
+        "the task must not be in the earlier snapshot"
+    );
+
+    // It finishes in the gap, so the delivery pass is the first to see it.
+    store
+        .background_store()
+        .finish_background_task(&task.id, meka_base::task::TaskStatus::Completed, None, None)
+        .await
+        .expect("finish");
+    let claimed = crate::background::claim_outcomes_now(&store, session_id).await;
+    assert_eq!(claimed.len(), 1, "the delivery pass claims it");
+    assert!(
+        claimed[0].announced_at.is_none(),
+        "and it is still unannounced at the point the caller must act on"
+    );
+
+    // Which is why the claimed batch is announced too: nothing else ever can.
+    let ids: Vec<String> = claimed.iter().map(|task| task.id.clone()).collect();
+    let won = store
+        .background_store()
+        .mark_background_tasks_announced(&ids)
+        .await
+        .expect("announce");
+    assert_eq!(won, ids, "the claim is the last chance to announce it");
+    assert!(
+        store
+            .background_store()
+            .list_unannounced_background_tasks(session_id)
+            .await
+            .expect("list unannounced")
+            .is_empty(),
+        "and afterwards no pool can return it: a delivered row is excluded from both"
     );
 }

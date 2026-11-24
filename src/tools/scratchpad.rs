@@ -12,6 +12,7 @@ use meka_base::{
     permission::Permission,
     text::format_size,
 };
+use meka_store::{ScratchpadEntry, Store};
 use uuid::Uuid;
 
 use super::{
@@ -23,10 +24,7 @@ use super::{
         string_or_list,
     },
 };
-use crate::{
-    provider::ToolDefinition,
-    store::{ScratchpadEntry, Store},
-};
+use crate::provider::ToolDefinition;
 
 /// Number of bytes included in the inline preview.
 const PREVIEW_BYTES: usize = 2_000;
@@ -1229,15 +1227,15 @@ impl Tool for ScratchpadRenameTool {
             .await?;
 
         match outcome {
-            crate::store::RenameOutcome::Renamed => Ok(ToolOutput::text(
+            meka_store::RenameOutcome::Renamed => Ok(ToolOutput::text(
                 format!("Renamed scratchpad entry '{old}' to '{new}'"),
                 false,
             )),
-            crate::store::RenameOutcome::NotFound => Ok(ToolOutput::text(
+            meka_store::RenameOutcome::NotFound => Ok(ToolOutput::text(
                 format!("Scratchpad entry '{old}' not found"),
                 true,
             )),
-            crate::store::RenameOutcome::TargetExists => Ok(ToolOutput::text(
+            meka_store::RenameOutcome::TargetExists => Ok(ToolOutput::text(
                 format!(
                     "Scratchpad entry '{new}' already exists; delete it first or pick a \
                      different name",

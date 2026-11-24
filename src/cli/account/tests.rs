@@ -99,7 +99,7 @@ fn a_view_asks_the_named_account_else_the_default_profiles_else_the_only_one() {
 
 #[test]
 fn auth_status_from_credential() {
-    let future = crate::store::AuthCredential::OAuthToken {
+    let future = meka_store::AuthCredential::OAuthToken {
         access_token: "t".into(),
         refresh_token: None,
         // 1 hour out, in epoch millis.
@@ -110,7 +110,7 @@ fn auth_status_from_credential() {
     assert!(status.valid);
     assert!(status.expires_in_seconds.unwrap() > 3000);
 
-    let expired = crate::store::AuthCredential::OAuthToken {
+    let expired = meka_store::AuthCredential::OAuthToken {
         access_token: "t".into(),
         refresh_token: None,
         expires_at: Some((chrono::Utc::now().timestamp() - 60) * 1000),
@@ -119,7 +119,7 @@ fn auth_status_from_credential() {
     assert!(!AuthStatus::from_credential(&expired).valid);
 
     // API keys never expire.
-    let api = crate::store::AuthCredential::ApiKey("k".into());
+    let api = meka_store::AuthCredential::ApiKey("k".into());
     let status = AuthStatus::from_credential(&api);
     assert!(status.valid);
     assert_eq!(status.expires_at, None);
@@ -133,7 +133,7 @@ fn auth_status_from_credential() {
 async fn add_refuses_a_setting_the_backend_never_reads_ahead_of_the_prompts() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("config.toml"), "").expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let thinking = run_add(
@@ -187,7 +187,7 @@ async fn add_refuses_a_setting_the_backend_never_reads_ahead_of_the_prompts() {
 async fn add_refuses_a_piped_key_for_a_browser_backend() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("config.toml"), "").expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = run_add(
@@ -221,7 +221,7 @@ async fn add_refuses_a_piped_key_for_a_browser_backend() {
 async fn add_refuses_a_chatgpt_base_url_of_neither_shape() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("config.toml"), "").expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = run_add(
@@ -259,7 +259,7 @@ async fn login_refuses_a_piped_key_for_a_browser_backend() {
         "[accounts.sub]\nbackend = \"claude-subscription\"\n",
     )
     .expect("write config");
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = run_login("sub", true, &store, &directories).await;
@@ -278,7 +278,7 @@ async fn login_refuses_a_piped_key_for_a_browser_backend() {
 async fn an_introspection_command_reports_an_unreadable_config_rather_than_a_missing_account() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("config.toml"), "bogus = 1\n").expect("write config");
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let cli = <crate::cli::Cli as clap::Parser>::parse_from(["meka"]);
     let action = crate::cli::AccountAction::Whoami {
         name: None,

@@ -654,7 +654,7 @@ enum PendingImage {
 async fn resolve_turn_images(
     images: &[ImageInput],
     vision: bool,
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     session_id: Uuid,
 ) -> Result<Vec<meka_base::image::ImageSource>, ProblemDetail> {
     if images.is_empty() {
@@ -703,7 +703,7 @@ async fn resolve_turn_images(
 /// read. The bytes were prepared when first stored, so they are not decoded again. A hash the
 /// session holds no image for is refused like any other bad entry.
 async fn stored_image(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     session_id: Uuid,
     index: usize,
     hash: &str,
@@ -1364,7 +1364,7 @@ pub(crate) fn terminal_event_parts(
 /// The fallback profile that served a turn, off its row, or `None` when the session's own did or
 /// the store could not say. Never fails the turn: the terminal still has to be recorded.
 pub(crate) async fn served_by_for_terminal(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     session_id: Uuid,
     turn_id: Uuid,
 ) -> Option<String> {
@@ -1381,7 +1381,7 @@ pub(crate) async fn served_by_for_terminal(
 /// client then re-reads as it does for any event that lacks it. Never fails the turn: the terminal
 /// still has to be recorded.
 pub(crate) async fn position_for_terminal(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     session_id: Uuid,
 ) -> Option<i64> {
     match store.last_log_row(session_id).await {
@@ -1554,7 +1554,7 @@ pub(crate) fn message_withdrawn(facts: &TurnFacts) -> Option<bool> {
 /// What a held turn answers with once it has ended: its record and what it wrote, read back from
 /// the store, beside what only the run knows, the refusal's words and the notices Meka said.
 async fn turn_response(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     session_id: Uuid,
     turn_id: Uuid,
     opened: Option<meka_base::turn::TurnRecord>,

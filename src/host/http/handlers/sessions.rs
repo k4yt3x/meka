@@ -15,6 +15,7 @@ use meka_base::{
     permission::{EnabledPermissions, Permission, SharedPermission},
     workspace::SharedCwd,
 };
+use meka_store::Store;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -30,7 +31,6 @@ use crate::{
         scope,
         state::{ServerState, SessionEntry},
     },
-    store::Store,
     view::SessionView,
 };
 
@@ -689,7 +689,7 @@ pub(crate) async fn fork_session(
         .store
         .fork_session_locked(
             id,
-            crate::store::ForkOverrides {
+            meka_store::ForkOverrides {
                 cwd,
                 // The HTTP API is single-root, but the copy keeps whatever the source recorded so
                 // a later ACP `session/load` still sees the workspace shape. HTTP runtimes ignore
@@ -701,8 +701,8 @@ pub(crate) async fn fork_session(
                 token_id: Some(principal.token_id.clone()),
             },
             match probed {
-                Some(probed) => crate::store::SourceLock::Probed(probed),
-                None => crate::store::SourceLock::HeldByCaller,
+                Some(probed) => meka_store::SourceLock::Probed(probed),
+                None => meka_store::SourceLock::HeldByCaller,
             },
         )
         .await
@@ -838,7 +838,7 @@ pub(crate) async fn list_sessions(
     _scoped: scope::Scoped<scope::SessionsRead>,
     Query(query): Query<ListSessionsQuery>,
 ) -> Result<Json<ListSessionsResponse>, ProblemDetail> {
-    let filter = crate::store::SessionFilter {
+    let filter = meka_store::SessionFilter {
         project: query.project,
         include_children: query.include_children.unwrap_or(false),
         cwd: query
@@ -866,7 +866,7 @@ pub(crate) async fn list_sessions(
             .search_sessions(
                 &words,
                 limit as usize,
-                crate::store::SessionReach::Store(filter),
+                meka_store::SessionReach::Store(filter),
             )
             .await
             .map_err(|error| {
@@ -1054,7 +1054,7 @@ pub(crate) async fn announce_subagent_runs(state: ServerState) {
 /// session is resident. The row answers for an evicted session; a resident one is reported from
 /// its cells and clock, which are what its next turn runs against.
 pub(crate) fn listed_session(
-    row: &crate::store::SessionSummary,
+    row: &meka_store::SessionSummary,
     live: Option<&SessionEntry>,
     running_as_subagent: bool,
 ) -> SessionResponse {
@@ -1225,7 +1225,7 @@ async fn patch_dormant_session(
             })?;
     }
     if title.is_some() || pinned.is_some() {
-        crate::host::record_session_change(&state.shared.store, id, crate::store::SessionPatch {
+        crate::host::record_session_change(&state.shared.store, id, meka_store::SessionPatch {
             title,
             pinned,
             ..Default::default()
@@ -1299,7 +1299,7 @@ pub(crate) async fn resident_record(
 async fn stored_record_parts(
     state: &ServerState,
     id: Uuid,
-) -> meka_base::error::Result<(crate::store::SessionSummary, u64)> {
+) -> meka_base::error::Result<(meka_store::SessionSummary, u64)> {
     let info = state
         .shared
         .store
@@ -1313,7 +1313,7 @@ async fn stored_record_parts(
 /// [`resident_record`] from what the store holds of the session, already read.
 fn resident_record_from(
     entry: &SessionEntry,
-    info: crate::store::SessionSummary,
+    info: meka_store::SessionSummary,
     inbox_pending: u64,
 ) -> SessionResponse {
     let updated_at = entry
@@ -1437,7 +1437,7 @@ pub(crate) async fn patch_session(
     // so a refusal leaves the row and the live cells alone.
     let new_title = match body.title.as_deref() {
         Some(raw) => Some(
-            crate::store::normalize_title(raw)
+            meka_store::normalize_title(raw)
                 .map_err(|error| ProblemDetail::for_error(&error, false))?,
         ),
         None => None,
@@ -1635,7 +1635,7 @@ pub(crate) async fn patch_session(
         }
         None => false,
     };
-    let patch = crate::store::SessionPatch {
+    let patch = meka_store::SessionPatch {
         permission: permission_change,
         approvals: approvals_change,
         cwd: cwd_change.clone(),

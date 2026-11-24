@@ -308,7 +308,7 @@ impl ChildSessions for ChildAgents {
         parent
             .materials
             .store
-            .update_session(child, crate::store::SessionPatch {
+            .update_session(child, meka_store::SessionPatch {
                 profile: Some(ran_on.clone()),
                 // The project the same way: the worker reads it off its parent's cell at each
                 // follow-up, as it reads the profile, so the row says which tier this turn's
@@ -446,7 +446,7 @@ pub(crate) async fn build_subagent(
         frontend: sub_frontend,
         // Fresh per worker for the same reason the id is: a lock belongs to the session that
         // was created, and every agent creates at most its own.
-        session_lock: crate::store::SessionLockSlot::default(),
+        session_lock: meka_store::SessionLockSlot::default(),
         pending_compaction: crate::session::PendingCompaction::default(),
     };
 

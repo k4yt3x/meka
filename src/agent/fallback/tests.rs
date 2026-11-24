@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use meka_base::conversation::{Conversation, StopReason};
+use meka_store::Store;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -10,7 +11,6 @@ use crate::{
         ProviderRegistry,
         mock::{MockEvent, MockProvider, MockStopReason},
     },
-    store::Store,
 };
 
 /// A profile `main` with `backup` as its one fallback, each on a scripted provider of its own.

@@ -1,4 +1,5 @@
 use meka_base::{memory::Memory, skills::Skill};
+use meka_store::{SessionFilter, Store};
 
 use super::*;
 
@@ -2365,11 +2366,11 @@ fn what_the_store_admits_the_band_shows_whole() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let store = crate::store::memory::MemoryStore::for_test()
+        let store = meka_store::memory::MemoryStore::for_test()
             .await
             .expect("store")
             .with_inline_max_bytes_for_test(100);
-        let inline = |name: &str, priority: u8, body: &str| crate::store::memory::WriteRequest {
+        let inline = |name: &str, priority: u8, body: &str| meka_store::memory::WriteRequest {
             name: name.to_string(),
             description: Some(format!("About {name}")),
             body: Some(body.to_string()),
@@ -2398,7 +2399,7 @@ fn what_the_store_admits_the_band_shows_whole() {
         );
 
         let memories = store
-            .index(&crate::store::memory::MemoryView::All)
+            .index(&meka_store::memory::MemoryView::All)
             .await
             .expect("index");
         let snapshot = |max_bytes: usize| {
@@ -4048,7 +4049,7 @@ fn an_item_from_nobody_is_headed_by_its_arrival_alone() {
     let mut item = meka_base::inbox::InboxItem {
         id: uuid::Uuid::nil(),
         session_id: uuid::Uuid::nil(),
-        class: crate::store::inbox::InboxClass::Steer,
+        class: meka_store::inbox::InboxClass::Steer,
         origin: meka_base::inbox::InboxOrigin::Sent { source: None },
         body: "what's your workspace?".to_string(),
         created_at,
@@ -4382,4 +4383,448 @@ fn the_demoted_list_stops_at_the_index_byte_ceiling_and_counts_the_rest() {
         few.contains("shown by description only") && !few.contains("more inline memor"),
         "{few}"
     );
+}
+
+/// Reconstructs what `agent::Agent::run_turn` appends for a fresh user turn: the context block
+/// and the user's raw prompt, as `Message::user_turn` shapes them.
+fn mock_run_turn_user_message(
+    permission: meka_base::permission::Permission,
+    user_input: &str,
+) -> meka_base::conversation::Message {
+    let block = crate::prompt::build_turn_context(crate::prompt::TurnContext {
+        vision: true,
+        one_shot: false,
+        permission,
+        approvals: false,
+        cwd: std::path::Path::new("."),
+        roots: &[],
+        readable: None,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
+        shell_confines_reads: true,
+        directories: &meka_base::paths::Directories::new(None, None),
+        world_state: "",
+        budget: Some(crate::prompt::ContextBudget {
+            used: 42_000,
+            window: 200_000,
+            compact_at_percent: Some(80),
+            generation: 0,
+        }),
+        turn_retention: None,
+        background: &[],
+        resumed: true,
+    });
+    meka_base::conversation::Message::user_turn(block, user_input, Vec::new())
+}
+
+#[tokio::test]
+async fn list_sessions_title_is_user_prompt_not_context_wrapper() {
+    // The canonical regression: user types a prompt, turn runs, `meka session list` must show
+    // the prompt, not `<context>`, not the permission/environment metadata.
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+
+    let user_prompt = "find all Rust files under src/";
+    let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, user_prompt);
+    store
+        .save_event(
+            session_id,
+            &meka_base::conversation::Event::Append(stored),
+            None,
+        )
+        .await
+        .expect("save_message");
+
+    let (summaries, _next_cursor) = store
+        .list_sessions(10, None, &SessionFilter::default())
+        .await
+        .expect("list_sessions");
+    let summary = summaries
+        .iter()
+        .find(|s| s.id == session_id)
+        .expect("session missing from list");
+
+    assert_eq!(
+        summary.title, user_prompt,
+        "title regressed: expected user prompt, got {:?}",
+        summary.title
+    );
+    assert!(
+        !summary.title.contains("<context>"),
+        "wrapper leaked into the title: {:?}",
+        summary.title
+    );
+    assert!(
+        !summary.title.contains("[Permission context]"),
+        "permission metadata leaked into the title: {:?}",
+        summary.title
+    );
+}
+
+#[tokio::test]
+async fn list_sessions_title_covers_all_permission_levels() {
+    // The context block's shape differs per permission level (`none` omits the [Environment
+    // context] entirely, `workspace` adds a write-boundary paragraph to it). Every level should
+    // still surface the user's prompt cleanly. "all permission levels" in the name is a claim,
+    // so the list has to actually hold all of them: `workspace` was missing here, and it is the
+    // level whose block grew a new section.
+    let store = Store::for_test().await;
+    for (label, permission) in &[
+        ("none", meka_base::permission::Permission::None),
+        ("read", meka_base::permission::Permission::Read),
+        ("workspace", meka_base::permission::Permission::Workspace),
+        (
+            "unrestricted",
+            meka_base::permission::Permission::Unrestricted,
+        ),
+    ] {
+        let session_id = store
+            .create_session(None, "test-profile".to_string())
+            .await
+            .expect("create_session");
+        let prompt = format!("ask at {label} level");
+        let stored = mock_run_turn_user_message(*permission, &prompt);
+        store
+            .save_event(
+                session_id,
+                &meka_base::conversation::Event::Append(stored),
+                None,
+            )
+            .await
+            .expect("save_message");
+
+        let (summaries, _next_cursor) = store
+            .list_sessions(100, None, &SessionFilter::default())
+            .await
+            .expect("list_sessions");
+        let summary = summaries
+            .iter()
+            .find(|s| s.id == session_id)
+            .unwrap_or_else(|| panic!("session missing for level {label}"));
+        assert_eq!(
+            summary.title, prompt,
+            "title mismatch at permission level {label}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_sessions_title_truncates_long_prompt_with_ellipsis() {
+    // The cap must apply to the user's prompt, not the wrapper around it.
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+
+    let long_prompt = "a".repeat(meka_base::conversation::TITLE_CHARS + 70);
+    let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, &long_prompt);
+    store
+        .save_event(
+            session_id,
+            &meka_base::conversation::Event::Append(stored),
+            None,
+        )
+        .await
+        .expect("save_message");
+
+    let (summaries, _next_cursor) = store
+        .list_sessions(10, None, &SessionFilter::default())
+        .await
+        .expect("list_sessions");
+    let summary = summaries.iter().find(|s| s.id == session_id).unwrap();
+
+    assert!(
+        summary.title.starts_with("aaa"),
+        "the title should start with the user's content, not the wrapper: {:?}",
+        summary.title
+    );
+    assert!(
+        summary.title.ends_with('…'),
+        "a long title should end with an ellipsis: {:?}",
+        summary.title
+    );
+    assert_eq!(
+        summary.title.chars().count(),
+        meka_base::conversation::TITLE_CHARS
+    );
+}
+
+#[tokio::test]
+async fn list_sessions_title_is_first_user_turn_not_later() {
+    // Multiple turns in one session: the title must be the FIRST user prompt, not a later one.
+    // `ORDER BY id ASC LIMIT 1` guarantees this; guard against that being changed.
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+
+    for (i, prompt) in ["first prompt", "second prompt", "third prompt"]
+        .iter()
+        .enumerate()
+    {
+        let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, prompt);
+        store
+            .save_event(
+                session_id,
+                &meka_base::conversation::Event::Append(stored),
+                None,
+            )
+            .await
+            .expect("save_message");
+        // Interleave an assistant reply: real sessions alternate.
+        store
+            .save_message(session_id, "assistant", &format!("reply {i}"))
+            .await
+            .expect("save_message");
+    }
+
+    let (summaries, _next_cursor) = store
+        .list_sessions(10, None, &SessionFilter::default())
+        .await
+        .expect("list_sessions");
+    let summary = summaries.iter().find(|s| s.id == session_id).unwrap();
+    assert_eq!(summary.title, "first prompt");
+}
+
+#[tokio::test]
+async fn list_sessions_title_collapses_a_multiline_prompt_to_one_line() {
+    // Multi-line user prompts become one line in the list view, keeping every word: the same
+    // `Conversation::title` every other surface shows.
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+
+    let stored = mock_run_turn_user_message(
+        meka_base::permission::Permission::Read,
+        "line one of the title\nline two joins it\n\n  line three too",
+    );
+    store
+        .save_event(
+            session_id,
+            &meka_base::conversation::Event::Append(stored),
+            None,
+        )
+        .await
+        .expect("save_message");
+
+    let (summaries, _next_cursor) = store
+        .list_sessions(10, None, &SessionFilter::default())
+        .await
+        .expect("list_sessions");
+    let summary = summaries.iter().find(|s| s.id == session_id).unwrap();
+    assert_eq!(
+        summary.title,
+        "line one of the title line two joins it line three too"
+    );
+}
+
+#[tokio::test]
+async fn list_sessions_title_skips_a_first_turn_that_carried_no_words() {
+    // An image sent alone is a `user_blocks` row with no `text` block. The title is the first
+    // user *words*, as `Conversation::title` defines it, so the next turn's prompt labels the
+    // session rather than leaving it blank forever.
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+    let image_only = meka_base::conversation::Message::user_turn("<context/>", "", vec![
+        meka_base::image::ImageSource::Base64 {
+            media_type: "image/png".to_string(),
+            data: "AAAA".to_string(),
+        },
+    ]);
+    store
+        .save_event(
+            session_id,
+            &meka_base::conversation::Event::Append(image_only),
+            None,
+        )
+        .await
+        .expect("save the image-only turn");
+    let words = mock_run_turn_user_message(
+        meka_base::permission::Permission::Read,
+        "what is in this picture?",
+    );
+    store
+        .save_event(
+            session_id,
+            &meka_base::conversation::Event::Append(words),
+            None,
+        )
+        .await
+        .expect("save the worded turn");
+
+    let (summaries, _next_cursor) = store
+        .list_sessions(10, None, &SessionFilter::default())
+        .await
+        .expect("list_sessions");
+    let summary = summaries.iter().find(|s| s.id == session_id).unwrap();
+    assert_eq!(summary.title, "what is in this picture?");
+    let info = store
+        .session_info(session_id)
+        .await
+        .expect("session_info")
+        .expect("row");
+    assert_eq!(
+        info.title, summary.title,
+        "both readers select the same row"
+    );
+}
+
+/// The SQL twin of `Conversation::title` skips what it skips: a turn whose only other block is
+/// a note Meka wrote, and a compaction summary, so the title is the first words a user said
+/// even when the store replays a redacted, compacted session.
+#[tokio::test]
+async fn list_sessions_title_skips_a_note_and_a_compaction_summary() {
+    use meka_base::conversation::{ContentBlock, Event, Message, Role};
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+    let placeholder_only = Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::TurnContext {
+                text: "<context/>".to_string(),
+            },
+            ContentBlock::HarnessNote {
+                note: meka_base::conversation::BUDGET_REDACTION_NOTE.to_string(),
+            },
+        ],
+        provider_fields: None,
+    };
+    let events = [
+        Event::Append(placeholder_only),
+        Event::Append(Message {
+            role: Role::User,
+            content: vec![ContentBlock::HarnessNote {
+                note: "An image here was removed.".to_string(),
+            }],
+            provider_fields: None,
+        }),
+        Event::CompactBoundary {
+            summary: Message {
+                role: Role::User,
+                content: vec![ContentBlock::Summary {
+                    text: "[Conversation summary from session compaction] nothing".to_string(),
+                }],
+                provider_fields: None,
+            },
+            replaced_count: 2,
+            record: meka_base::conversation::CompactionRecord::for_test(),
+            loaded_tools_snapshot: Default::default(),
+            checklist_snapshot: Default::default(),
+        },
+        Event::Append(mock_run_turn_user_message(
+            meka_base::permission::Permission::Read,
+            "what is in this picture?",
+        )),
+    ];
+    for event in &events {
+        store
+            .save_event(session_id, event, None)
+            .await
+            .expect("save");
+    }
+
+    let (summaries, _next_cursor) = store
+        .list_sessions(10, None, &SessionFilter::default())
+        .await
+        .expect("list_sessions");
+    let summary = summaries.iter().find(|s| s.id == session_id).unwrap();
+    assert_eq!(summary.title, "what is in this picture?");
+    let info = store
+        .session_info(session_id)
+        .await
+        .expect("session_info")
+        .expect("row");
+    assert_eq!(
+        info.title, summary.title,
+        "both readers select the same row"
+    );
+}
+
+/// Words a person typed are words in the SQL twin too: a prompt that opens with Meka's label,
+/// or spells a note's sentence, titles its session.
+#[tokio::test]
+async fn list_sessions_titles_a_prompt_that_looks_like_a_note() {
+    use meka_base::conversation::{BUDGET_REDACTION_NOTE, Event, harness_note_text};
+    let store = Store::for_test().await;
+    for words in [
+        harness_note_text("what does this label mean?"),
+        BUDGET_REDACTION_NOTE.to_string(),
+    ] {
+        let session_id = store
+            .create_session(None, "test-profile".to_string())
+            .await
+            .expect("create_session");
+        store
+            .save_event(
+                session_id,
+                &Event::Append(mock_run_turn_user_message(
+                    meka_base::permission::Permission::Read,
+                    &words,
+                )),
+                None,
+            )
+            .await
+            .expect("save");
+        let info = store
+            .session_info(session_id)
+            .await
+            .expect("session_info")
+            .expect("row");
+        assert_eq!(info.title, words);
+    }
+}
+
+#[tokio::test]
+async fn list_sessions_title_independent_per_session() {
+    // Each session's title is its own first user turn: no cross-contamination from neighbor
+    // sessions.
+    let store = Store::for_test().await;
+    let a = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+    let b = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+    let c = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create_session");
+
+    for (sid, prompt) in [(a, "alpha"), (b, "beta"), (c, "gamma")] {
+        let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, prompt);
+        store
+            .save_event(sid, &meka_base::conversation::Event::Append(stored), None)
+            .await
+            .expect("save_message");
+    }
+
+    let (summaries, _next_cursor) = store
+        .list_sessions(10, None, &SessionFilter::default())
+        .await
+        .expect("list_sessions");
+    let title_of = |id: uuid::Uuid| {
+        summaries
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.title.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(title_of(a), "alpha");
+    assert_eq!(title_of(b), "beta");
+    assert_eq!(title_of(c), "gamma");
 }

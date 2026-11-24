@@ -1,7 +1,7 @@
 use super::*;
 
 async fn memory_token_store() -> TokenStore {
-    crate::store::Store::for_test().await.token_store()
+    meka_store::Store::for_test().await.token_store()
 }
 
 /// A running server takes a change to its tool policy on the connection it holds; any key the
@@ -35,7 +35,7 @@ fn the_same_connection_sets_the_tool_policy_aside_and_nothing_else() {
 /// on that origin leaves both where they are.
 #[tokio::test]
 async fn an_edit_that_moves_the_endpoint_clears_the_tokens_issued_for_the_old_one() {
-    use crate::store::McpCredentialKind;
+    use meka_store::McpCredentialKind;
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("config.toml"),
@@ -97,7 +97,7 @@ async fn an_edit_that_moves_the_endpoint_clears_the_tokens_issued_for_the_old_on
 /// meant for the new provider never reaches the old one.
 #[tokio::test]
 async fn an_edit_revokes_the_old_grant_with_the_old_client_s_secret() {
-    use crate::store::McpCredentialKind;
+    use meka_store::McpCredentialKind;
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("config.toml"),
@@ -176,7 +176,7 @@ async fn a_secret_is_never_bound_to_a_url_the_environment_leaves_unresolved() {
         std::slice::from_ref(&server),
         &store,
         "x",
-        crate::store::McpCredentialKind::Bearer,
+        meka_store::McpCredentialKind::Bearer,
         "b",
     )
     .await
@@ -292,7 +292,7 @@ fn server_named(name: &str) -> McpServerConfig {
 /// in the store and a server that still says it is unauthorized.
 #[tokio::test]
 async fn a_bearer_is_refused_for_a_server_that_authenticates_by_flow() {
-    use crate::store::McpCredentialKind;
+    use meka_store::McpCredentialKind;
 
     let store = memory_token_store().await;
     let mut server = server_named("api");
@@ -332,7 +332,7 @@ async fn a_client_secret_is_refused_without_an_auth_block() {
         std::slice::from_ref(&server_named("api")),
         &store,
         "api",
-        crate::store::McpCredentialKind::ClientSecret,
+        meka_store::McpCredentialKind::ClientSecret,
         "cs-not-a-real-secret",
     )
     .await
@@ -359,7 +359,7 @@ async fn a_client_secret_is_refused_for_a_jwt_client() {
         std::slice::from_ref(&server),
         &store,
         "api",
-        crate::store::McpCredentialKind::ClientSecret,
+        meka_store::McpCredentialKind::ClientSecret,
         "cs-not-a-real-secret",
     )
     .await
@@ -383,7 +383,7 @@ async fn a_secret_is_refused_for_a_stdio_server() {
         std::slice::from_ref(&stdio),
         &store,
         "pg",
-        crate::store::McpCredentialKind::Bearer,
+        meka_store::McpCredentialKind::Bearer,
         "bearer-not-a-real-token",
     )
     .await
@@ -406,7 +406,7 @@ async fn a_secret_is_refused_for_a_server_that_is_not_configured() {
         std::slice::from_ref(&server_named("api")),
         &store,
         "apo",
-        crate::store::McpCredentialKind::Bearer,
+        meka_store::McpCredentialKind::Bearer,
         "bearer-not-a-real-token",
     )
     .await
@@ -430,7 +430,7 @@ async fn a_secret_is_refused_for_a_server_that_is_not_configured() {
 /// to the provider with nothing on screen to explain why.
 #[tokio::test]
 async fn logout_clears_every_kind_and_names_them() {
-    use crate::store::McpCredentialKind;
+    use meka_store::McpCredentialKind;
 
     let store = memory_token_store().await;
     for (kind, secret) in [
@@ -483,7 +483,7 @@ async fn remove_clears_credentials_for_a_server_no_longer_in_config() {
     store
         .save_mcp_credentials(
             "retired",
-            crate::store::McpCredentialKind::OAuth,
+            meka_store::McpCredentialKind::OAuth,
             r#"{"client_id":"c","token_response":{"access_token":"at","token_type":"bearer"}}"#,
             "",
         )
@@ -497,7 +497,7 @@ async fn remove_clears_credentials_for_a_server_no_longer_in_config() {
 
     assert!(
         store
-            .load_mcp_credentials("retired", crate::store::McpCredentialKind::OAuth)
+            .load_mcp_credentials("retired", meka_store::McpCredentialKind::OAuth)
             .await
             .expect("load")
             .is_none(),

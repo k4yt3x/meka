@@ -20,13 +20,11 @@
 mod world;
 
 use meka_base::permission::Permission;
+use meka_store::ScratchpadEntry;
 
 pub(crate) use self::world::render_world_state;
 use self::world::*;
-use crate::{
-    provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME, is_discovery_tool, load_door},
-    store::ScratchpadEntry,
-};
+use crate::provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME, is_discovery_tool, load_door};
 
 /// A tool's entry in the catalog rendered into the per-turn `<context>` block. Tuple:
 /// `(name, description, required_permission, is_deferred)`. Produced by
@@ -237,7 +235,7 @@ pub(crate) struct WorldSnapshot {
     skipped_skills: Vec<meka_base::skills::SkippedSkill>,
     /// Schedules for this session, soonest first.
     scheduled: Vec<ScheduledIndexEntry>,
-    /// Memory name → index entry, in the order [`crate::store::memory::MemoryStore::index`]
+    /// Memory name → index entry, in the order [`meka_store::memory::MemoryStore::index`]
     /// produced.
     ///
     /// A `Vec`, not a map, because the order *is* the ranking and the budget cuts from the end.

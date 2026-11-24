@@ -8,6 +8,6 @@ fn the_send_classes_spell_the_inbox_classes() {
     }
     assert_eq!(
         meka_base::config::SendClass::ALL.len(),
-        crate::store::inbox::InboxClass::ALL.len()
+        meka_store::inbox::InboxClass::ALL.len()
     );
 }

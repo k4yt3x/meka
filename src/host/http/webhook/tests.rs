@@ -52,7 +52,7 @@ fn signature_is_stable_for_the_same_inputs() {
 async fn a_batch_whose_announcement_cannot_be_recorded_is_held() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
-    let manager = crate::store::Store::open(
+    let manager = meka_store::Store::open(
         &path,
         &Default::default(),
         meka_base::clock::Clock::system(),
@@ -129,7 +129,7 @@ async fn a_batch_whose_announcement_cannot_be_recorded_is_held() {
 async fn a_claimed_outcome_is_announced_past_a_failed_stamp() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
-    let store = crate::store::Store::open(
+    let store = meka_store::Store::open(
         &path,
         &Default::default(),
         meka_base::clock::Clock::system(),

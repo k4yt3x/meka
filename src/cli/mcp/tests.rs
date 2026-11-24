@@ -2,7 +2,7 @@ use super::*;
 use crate::installation::mcp::{server_config_to_table, store_secrets};
 
 async fn memory_token_store() -> TokenStore {
-    crate::store::Store::for_test().await.token_store()
+    meka_store::Store::for_test().await.token_store()
 }
 
 fn bare_add(name: &str, location: Option<&str>) -> AddArgs {
@@ -338,7 +338,7 @@ fn server_named(name: &str) -> McpServerConfig {
 /// unauthenticated, with the secret gone from stdin and from anywhere else.
 #[tokio::test]
 async fn add_carries_both_secrets_to_the_store_under_their_own_kinds() {
-    use crate::store::McpCredentialKind;
+    use meka_store::McpCredentialKind;
 
     let store = memory_token_store().await;
     let mut args = bare_add("api", Some("https://example.test/mcp"));
@@ -420,7 +420,7 @@ async fn login_is_refused_for_a_server_that_has_a_stored_bearer() {
         store
             .save_mcp_credentials(
                 "api",
-                crate::store::McpCredentialKind::Bearer,
+                meka_store::McpCredentialKind::Bearer,
                 "bearer-not-a-real-token",
                 "https://example.test/mcp",
             )
@@ -447,7 +447,7 @@ async fn login_is_refused_for_a_server_that_has_a_stored_bearer() {
         );
         assert_eq!(
             store
-                .load_mcp_credentials("api", crate::store::McpCredentialKind::Bearer)
+                .load_mcp_credentials("api", meka_store::McpCredentialKind::Bearer)
                 .await
                 .expect("load")
                 .map(|stored| stored.secret)
@@ -468,7 +468,7 @@ async fn orphaned_credentials_names_bundles_no_server_claims() {
         store
             .save_mcp_credentials(
                 name,
-                crate::store::McpCredentialKind::OAuth,
+                meka_store::McpCredentialKind::OAuth,
                 r#"{"client_id":"c","token_response":{"access_token":"at","token_type":"bearer"}}"#,
                 "",
             )
@@ -500,7 +500,7 @@ async fn add_refuses_a_name_whose_credential_outlived_its_config_entry() {
     store
         .save_mcp_credentials(
             "api",
-            crate::store::McpCredentialKind::Bearer,
+            meka_store::McpCredentialKind::Bearer,
             "bearer-not-a-real-token",
             "",
         )
@@ -531,7 +531,7 @@ async fn add_refuses_a_name_whose_credential_outlived_its_config_entry() {
     );
     assert_eq!(
         store
-            .load_mcp_credentials("api", crate::store::McpCredentialKind::Bearer)
+            .load_mcp_credentials("api", meka_store::McpCredentialKind::Bearer)
             .await
             .expect("load")
             .map(|stored| stored.secret)

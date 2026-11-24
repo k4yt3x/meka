@@ -2724,7 +2724,7 @@ fn a_stated_ceiling_redacts_old_images_on_responses() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiResponses,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-5".to_string(),
             )
             .base_url(None)

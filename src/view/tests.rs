@@ -1,3 +1,6 @@
+use meka_base::turn::{TurnEnding, TurnUsage};
+use meka_store::{ForkOverrides, SourceLock, Store, testing::plain_session};
+
 use super::*;
 
 fn summary(cwd: Option<PathBuf>, parent_id: Option<Uuid>) -> SessionSummary {
@@ -132,4 +135,102 @@ fn a_schedule_view_withholds_the_gate_command_unless_told_to_reveal_it() {
     assert!(hidden.get("withheld").is_none(), "{hidden}");
     let shown = serde_json::to_value(ScheduleView::new(&schedule, true, None)).expect("json");
     assert_eq!(shown["gate"]["check"], "curl -s https://example.test");
+}
+
+/// A turn a fallback served says so on its row, in its archive form, and on a fork's copy;
+/// one the session's own profile served says nothing.
+#[tokio::test]
+async fn a_turn_records_the_profile_that_served_it() {
+    let store = Store::for_test().await;
+    let id = plain_session(&store, "words").await;
+    let turn = Uuid::new_v4();
+    store
+        .turn_store()
+        .open_turn(
+            id,
+            turn,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
+            "2026-10-17T10:00:00+00:00",
+        )
+        .await
+        .expect("open");
+    store
+        .turn_store()
+        .close_turn(
+            turn,
+            &TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                TurnUsage::default(),
+            )
+            .served_by(Some("backup".to_string())),
+        )
+        .await
+        .expect("close");
+    let own = Uuid::new_v4();
+    store
+        .turn_store()
+        .open_turn(
+            id,
+            own,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
+            "2026-10-17T10:01:00+00:00",
+        )
+        .await
+        .expect("open");
+    store
+        .turn_store()
+        .close_turn(
+            own,
+            &TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                TurnUsage::default(),
+            ),
+        )
+        .await
+        .expect("close");
+    let record = store
+        .turn_store()
+        .get_turn(id, turn)
+        .await
+        .expect("get")
+        .expect("the row");
+    assert_eq!(record.profile.as_deref(), Some("backup"));
+    let view = |record| crate::view::TurnView::new(record, MekaError::sentence);
+    let json = serde_json::to_value(view(&record)).expect("json");
+    assert_eq!(json["profile"], "backup");
+    let own_record = store
+        .turn_store()
+        .get_turn(id, own)
+        .await
+        .expect("get")
+        .expect("the row");
+    assert_eq!(own_record.profile, None);
+    assert!(
+        serde_json::to_value(view(&own_record))
+            .expect("json")
+            .get("profile")
+            .is_none(),
+        "absent, not null, on a turn the session's profile served"
+    );
+    assert_eq!(
+        meka_store::export::ExportedTurn::from(record)
+            .profile
+            .as_deref(),
+        Some("backup")
+    );
+
+    let (forked, _lock) = store
+        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe)
+        .await
+        .expect("fork")
+        .expect("the source exists");
+    let copied = store
+        .turn_store()
+        .load_turns(forked.id)
+        .await
+        .expect("turns");
+    assert_eq!(copied[0].profile.as_deref(), Some("backup"));
+    assert_eq!(copied[1].profile, None);
 }

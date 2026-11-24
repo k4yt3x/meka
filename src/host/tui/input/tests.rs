@@ -427,7 +427,7 @@ fn accepting_a_completion_replaces_the_token_it_completes() {
 /// be opened on it.
 async fn recall_in(temp: &tempfile::TempDir) -> RecallStore {
     let path = temp.path().join("meka.db");
-    crate::store::Store::open(
+    meka_store::Store::open(
         &path,
         &Default::default(),
         meka_base::clock::Clock::system(),

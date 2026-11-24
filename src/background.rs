@@ -14,7 +14,7 @@
 //! agent has usually already told someone it would report back. So a task that cannot finish is
 //! [`meka_base::task::TaskStatus::Interrupted`] and is delivered as such, and the lease that
 //! decides *when* a task counts as dead is the session lock itself
-//! ([`crate::store::Store::lock_session`]): holding it means nothing else can still be running that
+//! ([`meka_store::Store::lock_session`]): holding it means nothing else can still be running that
 //! session's tasks.
 
 use chrono::Utc;
@@ -152,7 +152,7 @@ impl BackgroundTasks {
     /// is lost.
     pub(crate) async fn stop_all(
         &self,
-        store: &crate::store::background::BackgroundStore,
+        store: &meka_store::background::BackgroundStore,
         status: meka_base::task::TaskStatus,
     ) -> usize {
         let ids: Vec<String> = self.inner.lock().await.keys().cloned().collect();
@@ -286,7 +286,7 @@ pub(crate) fn only_what_was_won(
 /// cannot store the message that carries it, so a caller that might not run a turn after all asks
 /// the host layer's gated form, which first asks whether one can start.
 pub(crate) async fn claim_outcomes_now(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     session_id: Uuid,
 ) -> Vec<BackgroundTask> {
     let store = store.background_store();

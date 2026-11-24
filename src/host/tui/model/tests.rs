@@ -2,9 +2,9 @@ use meka_base::{
     conversation::{Event, Message},
     frontend::Notice,
 };
+use meka_store::{LogPage, LogRow};
 
 use super::*;
-use crate::store::{LogPage, LogRow};
 
 /// A replayed image draws the picture its page's loader read from the store, by the hash it
 /// rests under; one whose bytes were not read stands as its label.
@@ -1465,7 +1465,7 @@ fn a_boundary_and_a_rewind_are_rows_and_a_repair_is_not() {
     };
     let mut transcript = transcript();
     transcript.set_log_end(Some(3));
-    transcript.set_rewound(vec![crate::store::Rewound {
+    transcript.set_rewound(vec![meka_store::Rewound {
         rows: Vec::new(),
         at: 2,
         joined: false,
@@ -1841,7 +1841,7 @@ fn a_replay_shows_what_meka_relayed_as_the_live_screen_did() {
 )]
 #[test]
 fn a_replay_leaves_out_what_a_rewind_took() {
-    use crate::store::Rewound;
+    use meka_store::Rewound;
     let turns = [
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -1980,7 +1980,7 @@ fn a_kept_prompt_standing_alone_shows_the_level_it_was_said_under() {
         said_record,
         closed_turn(compacting, TurnStatus::Succeeded),
     ]);
-    let said = crate::store::SaidStamp {
+    let said = meka_store::SaidStamp {
         turn_id: Some(said_in),
         created_at: "2026-10-12T12:00:00+00:00".to_string(),
     };

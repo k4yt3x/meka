@@ -4,7 +4,7 @@ use super::*;
 /// which the session's next turn would save over the row.
 #[tokio::test]
 async fn a_session_whose_counters_cannot_be_read_is_refused() {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -28,7 +28,7 @@ async fn a_session_whose_counters_cannot_be_read_is_refused() {
 /// tried to read a row for it would refuse the case it exists to allow.
 #[tokio::test]
 async fn a_session_another_one_spawned_cannot_be_built_as_a_plain_agent() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let parent = manager
         .create_session(None, "profile")
         .await
@@ -85,14 +85,14 @@ async fn a_session_another_one_spawned_cannot_be_built_as_a_plain_agent() {
 /// under is a sub-agent's conversation whether or not the link survived.
 #[tokio::test]
 async fn spawn_terms_without_a_parent_are_still_a_sub_agent() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     // Written through the real importer, because that is the only door that produces this
     // shape: `plan_import` resolves a parent outside the archive to `None` and carries
     // `subagent_spec_json` regardless.
     let orphaned = uuid::Uuid::new_v4();
     manager
         .import_sessions(
-            vec![crate::store::ImportSessionRecord {
+            vec![meka_store::ImportSessionRecord {
                 new_id: orphaned,
                 new_parent_id: None,
                 created_at: "2026-08-31T00:00:00Z".to_string(),
@@ -138,7 +138,7 @@ async fn spawn_terms_without_a_parent_are_still_a_sub_agent() {
 /// the event needs a terminal, so a test cannot drive `/cd` itself.
 #[tokio::test]
 async fn a_cd_records_the_directory_on_the_session_row() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let temp = tempfile::tempdir().expect("tempdir");
     let moved = meka_base::workspace::canonical_for_test(temp.path());
     let id = manager
@@ -169,7 +169,7 @@ async fn a_cd_records_the_directory_on_the_session_row() {
 /// plenty to choose from.
 #[tokio::test]
 async fn a_cd_before_the_first_turn_writes_nobody_elses_row() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let temp = tempfile::tempdir().expect("tempdir");
     let bystander = manager
         .create_session(

@@ -37,7 +37,6 @@ mod render;
 mod runtime;
 mod scheduler;
 mod session;
-mod store;
 mod tools;
 mod view;
 
@@ -45,8 +44,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use meka_base::config::ResolvedConfig;
-
-use crate::store::Store;
+use meka_store::Store;
 
 fn main() -> anyhow::Result<()> {
     let mut cli = cli::Cli::parse();
@@ -227,7 +225,7 @@ fn run_on_runtime(
                             meka_base::config::MemoryConfig::inline_max_bytes(file.memory.as_ref());
                         let context = match meka_base::config::default_permission_on_disk(directories) {
                             Ok(permission) => {
-                                store::migrations::Context::adopting(adopted.as_deref())
+                                meka_store::migrations::Context::adopting(adopted.as_deref())
                                     .starting_at(&permission.to_string())
                                     .binding_mcp_credentials_to(installation::mcp::endpoints_of(
                                         &file.mcp_servers(),
@@ -245,7 +243,7 @@ fn run_on_runtime(
                             // commands that read the settings refuse it themselves.
                             Err(error) => {
                                 tracing::warn!("{error}");
-                                store::migrations::Context::on_unreadable_config()
+                                meka_store::migrations::Context::on_unreadable_config()
                             }
                         };
                         (context, memory_inline_max_bytes)
@@ -256,7 +254,7 @@ fn run_on_runtime(
                              profile is adopted for older sessions: {error}"
                         );
                         (
-                            store::migrations::Context::on_unreadable_config(),
+                            meka_store::migrations::Context::on_unreadable_config(),
                             meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
                         )
                     }
@@ -541,7 +539,7 @@ async fn async_main(
     // The file's default rather than this run's level: a row the migration stamps is read by every
     // later process, and a `--permission` given once must not become what old sessions run at.
     let context =
-        store::migrations::Context::adopting(config.configured_default_profile.as_deref())
+        meka_store::migrations::Context::adopting(config.configured_default_profile.as_deref())
             .starting_at(
                 &meka_base::config::default_permission_on_disk(&config.directories)?.to_string(),
             )

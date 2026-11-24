@@ -4,14 +4,13 @@
 use std::{path::PathBuf, sync::Arc};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use meka_store::recall::{CommandLineMatch, RecallFilter, RecallOrder, RecallStore};
 use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
 };
 use ratatui_textarea::{CursorMove, TextArea, WrapMode};
-
-use crate::store::recall::{CommandLineMatch, RecallFilter, RecallOrder, RecallStore};
 
 /// The composer's background: a dark block that reads as "type here" on a dark theme and stays
 /// quiet on a light one.

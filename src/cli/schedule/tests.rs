@@ -14,9 +14,9 @@ use super::*;
 /// everything, because there the operator has an id and no session.
 #[tokio::test]
 async fn the_repl_resolves_a_schedule_only_inside_its_own_session() {
-    let manager = crate::store::Store::open(
+    let manager = meka_store::Store::open(
         std::path::Path::new(":memory:"),
-        &crate::store::migrations::Context::adopting(None),
+        &meka_store::migrations::Context::adopting(None),
         meka_base::clock::Clock::system(),
     )
     .await
@@ -64,7 +64,7 @@ async fn the_repl_resolves_a_schedule_only_inside_its_own_session() {
 /// the store's warning about it names this command as the way to cancel it.
 #[tokio::test]
 async fn the_cli_cancels_a_schedule_this_build_cannot_decode() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let session = manager
         .create_session(None, "p".to_string())
         .await
@@ -182,7 +182,7 @@ fn no_cell_can_carry_an_escape_or_forge_a_row() {
 /// either way.
 #[tokio::test]
 async fn a_level_the_enabled_set_excludes_is_not_treated_as_the_session_level() {
-    let manager = crate::store::Store::open(
+    let manager = meka_store::Store::open(
         std::path::Path::new(":memory:"),
         &Default::default(),
         meka_base::clock::Clock::system(),
@@ -194,7 +194,7 @@ async fn a_level_the_enabled_set_excludes_is_not_treated_as_the_session_level() 
         .await
         .expect("create session");
     manager
-        .update_session(session, crate::store::SessionPatch {
+        .update_session(session, meka_store::SessionPatch {
             permission: Some(Permission::Unrestricted),
             ..Default::default()
         })

@@ -5,7 +5,7 @@ use super::*;
 /// bearer and a client secret anywhere on their origin, and never across one.
 #[test]
 fn a_credential_is_presented_where_it_was_given_and_nowhere_else() {
-    use crate::store::McpCredentialKind::{Bearer, ClientSecret, OAuth};
+    use meka_store::McpCredentialKind::{Bearer, ClientSecret, OAuth};
     assert_eq!(
         canonical_endpoint(" HTTPS://Mcp.Example.com:443/mcp/#frag "),
         "https://mcp.example.com/mcp"
@@ -45,8 +45,8 @@ fn a_credential_is_presented_where_it_was_given_and_nowhere_else() {
 /// grant's own origin and so belongs to the client the grant was minted for.
 #[tokio::test]
 async fn a_revocation_reads_the_grant_as_rmcp_stores_it() {
-    use crate::store::McpCredentialKind;
-    let manager = crate::store::Store::for_test().await;
+    use meka_store::McpCredentialKind;
+    let manager = meka_store::Store::for_test().await;
     let token_store = manager.token_store();
     let request = |revocation: Revocation| revocation.0;
     assert!(
@@ -177,7 +177,7 @@ fn same_origin_compares_who_receives_the_token() {
 /// different server's is not held up.
 #[tokio::test]
 async fn a_refresh_holds_the_server_s_credential_lock() {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let token_store = store.token_store();
     let adapter = SqliteCredentialStore {
         token_store: token_store.clone(),
@@ -222,7 +222,7 @@ async fn a_refresh_holds_the_server_s_credential_lock() {
 /// credential never moves backwards -- held only until the first race.
 #[tokio::test]
 async fn a_lost_swap_does_not_return_the_adapter_to_blind_writes() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let token_store = manager.token_store();
     // Built by deserializing rather than by a struct literal: `StoredCredentials` is
     // `#[non_exhaustive]`, so rmcp reserves the right to add a field and only its own crate may
@@ -235,7 +235,7 @@ async fn a_lost_swap_does_not_return_the_adapter_to_blind_writes() {
     token_store
         .save_mcp_credentials(
             "docs",
-            crate::store::McpCredentialKind::OAuth,
+            meka_store::McpCredentialKind::OAuth,
             &json("original"),
             "https://docs.example/mcp",
         )
@@ -254,7 +254,7 @@ async fn a_lost_swap_does_not_return_the_adapter_to_blind_writes() {
     token_store
         .save_mcp_credentials(
             "docs",
-            crate::store::McpCredentialKind::OAuth,
+            meka_store::McpCredentialKind::OAuth,
             &json("theirs"),
             "https://docs.example/mcp",
         )
@@ -267,7 +267,7 @@ async fn a_lost_swap_does_not_return_the_adapter_to_blind_writes() {
         .expect("a lost swap is reported, not raised");
     assert_eq!(
         token_store
-            .load_mcp_credentials("docs", crate::store::McpCredentialKind::OAuth)
+            .load_mcp_credentials("docs", meka_store::McpCredentialKind::OAuth)
             .await
             .expect("load")
             .map(|stored| stored.secret)
@@ -281,7 +281,7 @@ async fn a_lost_swap_does_not_return_the_adapter_to_blind_writes() {
     adapter.save(credentials("ours-again")).await.expect("save");
     assert_eq!(
         token_store
-            .load_mcp_credentials("docs", crate::store::McpCredentialKind::OAuth)
+            .load_mcp_credentials("docs", meka_store::McpCredentialKind::OAuth)
             .await
             .expect("load")
             .map(|stored| stored.secret)
@@ -300,9 +300,9 @@ async fn a_lost_swap_does_not_return_the_adapter_to_blind_writes() {
 /// fails for want of it.
 #[tokio::test]
 async fn the_adapter_clears_only_the_bundle_it_owns() {
-    use crate::store::McpCredentialKind;
+    use meka_store::McpCredentialKind;
 
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let token_store = manager.token_store();
     for (kind, secret) in [
         (McpCredentialKind::ClientSecret, "cs-not-a-real-secret"),
@@ -361,7 +361,7 @@ async fn the_adapter_clears_only_the_bundle_it_owns() {
 /// refresh, expired.
 #[tokio::test]
 async fn a_save_that_should_land_reaches_the_store() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let token_store = manager.token_store();
     let credentials = |client_id: &str| -> StoredCredentials {
         serde_json::from_value(serde_json::json!({ "client_id": client_id }))
@@ -370,7 +370,7 @@ async fn a_save_that_should_land_reaches_the_store() {
     let json = |client_id: &str| serde_json::to_string(&credentials(client_id)).expect("serialize");
     let stored = async || {
         token_store
-            .load_mcp_credentials("docs", crate::store::McpCredentialKind::OAuth)
+            .load_mcp_credentials("docs", meka_store::McpCredentialKind::OAuth)
             .await
             .expect("load")
             .map(|stored| stored.secret)
@@ -406,11 +406,11 @@ async fn a_save_that_should_land_reaches_the_store() {
 /// its own signing, and refuses over that, never over the secret it does not send.
 #[tokio::test]
 async fn a_jwt_client_is_not_held_to_a_secret_it_never_sends() {
-    let store = crate::store::Store::for_test().await.token_store();
+    let store = meka_store::Store::for_test().await.token_store();
     store
         .save_mcp_credentials(
             "jwt",
-            crate::store::McpCredentialKind::ClientSecret,
+            meka_store::McpCredentialKind::ClientSecret,
             "cs",
             "https://other.example/mcp",
         )

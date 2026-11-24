@@ -1,12 +1,10 @@
 use meka_base::{config::BuiltinToolFilter, conversation::Role};
+use meka_store::Store;
 
 use super::*;
-use crate::{
-    store::Store,
-    tools::tests::{
-        checklist_for_test, shared_permission_for_test, tool_registry_for_test,
-        tool_registry_for_test_with_filter,
-    },
+use crate::tools::tests::{
+    checklist_for_test, shared_permission_for_test, tool_registry_for_test,
+    tool_registry_for_test_with_filter,
 };
 
 /// The shell tool the production builder hands out writes into the process-wide grant ledger,
@@ -48,7 +46,7 @@ async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
@@ -129,7 +127,7 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
@@ -580,7 +578,7 @@ async fn disabled_stores_register_no_tools() {
             },
             skills: meka_base::skills::SkillCache::disabled(),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::disabled(),
+            memories: meka_store::memory::MemoryStore::disabled(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
@@ -891,7 +889,7 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
@@ -1652,7 +1650,7 @@ async fn subagent_registry_honors_filter() {
                 directories: meka_base::paths::Directories::new(None, None),
             },
             skills: meka_base::skills::SkillCache::for_root(None),
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -1736,7 +1734,7 @@ async fn subagent_registry(
                 directories: meka_base::paths::Directories::new(None, None),
             },
             skills: meka_base::skills::SkillCache::for_root(None),
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {

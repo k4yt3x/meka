@@ -4,12 +4,13 @@
 //! that already exist, so they take a [`Store`] and nothing else of the agent.
 //!
 //! Export and import are the substantial part. The JSON form is versioned
-//! ([`crate::store::export::SESSION_EXPORT_FORMAT_VERSION`]) and carries sub-agent descendants
+//! ([`meka_store::export::SESSION_EXPORT_FORMAT_VERSION`]) and carries sub-agent descendants
 //! alongside their parent; the Markdown form is a rendering for people, and is not re-importable.
 
 use meka_base::{conversation, text::Precision};
+use meka_store::Store;
 
-use crate::{cli, store::Store, view::SessionView};
+use crate::{cli, view::SessionView};
 
 /// The listing's columns: an id prefix every session command accepts, the timestamp, the profile
 /// and, once the store has a project, the project for information, and the first message's words
@@ -60,8 +61,8 @@ pub(crate) async fn fork_session_command(
     let (forked, copy_lock) = store
         .fork_session_locked(
             session_id,
-            crate::store::ForkOverrides::default(),
-            crate::store::SourceLock::Probe,
+            meka_store::ForkOverrides::default(),
+            meka_store::SourceLock::Probe,
         )
         .await
         .map_err(cannot_copy_while_written)?
@@ -233,9 +234,9 @@ pub(crate) async fn set_session_field(
 ) -> anyhow::Result<()> {
     match field {
         cli::SessionField::Title => {
-            let title = crate::store::normalize_title(value)?;
+            let title = meka_store::normalize_title(value)?;
             store
-                .update_session(session_id, crate::store::SessionPatch {
+                .update_session(session_id, meka_store::SessionPatch {
                     title: Some(title.clone()),
                     ..Default::default()
                 })
@@ -252,7 +253,7 @@ pub(crate) async fn set_session_field(
                 _ => anyhow::bail!("`pinned` takes `true` or `false`"),
             };
             store
-                .update_session(session_id, crate::store::SessionPatch {
+                .update_session(session_id, meka_store::SessionPatch {
                     pinned: Some(pinned),
                     ..Default::default()
                 })
@@ -279,7 +280,7 @@ pub(crate) async fn search_sessions(
         .search_sessions(
             query,
             limit as usize,
-            crate::store::SessionReach::Store(crate::store::SessionFilter {
+            meka_store::SessionReach::Store(meka_store::SessionFilter {
                 include_children,
                 ..Default::default()
             }),
@@ -308,7 +309,7 @@ pub(crate) async fn search_sessions(
 }
 
 /// One row per match, the id shortened the way [`session_rows`] shortens it.
-fn search_rows(found: &[crate::store::SessionMatch], resolvable: &[String]) -> Vec<Vec<String>> {
+fn search_rows(found: &[meka_store::SessionMatch], resolvable: &[String]) -> Vec<Vec<String>> {
     let ids: Vec<String> = found
         .iter()
         .map(|found| found.session.id.to_string())
@@ -457,7 +458,7 @@ pub(crate) async fn list_sessions(
     format: cli::OutputFormat,
 ) -> anyhow::Result<()> {
     let (sessions, _next_cursor) = store
-        .list_sessions(limit, None, &crate::store::SessionFilter {
+        .list_sessions(limit, None, &meka_store::SessionFilter {
             include_children,
             project,
             ..Default::default()
@@ -494,7 +495,7 @@ pub(crate) async fn list_sessions(
 /// The id is the shortest prefix that resolves against every session in the store, since this
 /// listing filters and the resolvers do not.
 fn session_rows(
-    sessions: &[crate::store::SessionSummary],
+    sessions: &[meka_store::SessionSummary],
     resolvable: &[String],
     with_project: bool,
 ) -> Vec<Vec<String>> {
@@ -571,7 +572,7 @@ pub(crate) async fn export_session(
             )
         }
         cli::SessionExportFormat::Json => {
-            let export = crate::store::export::build_session_export(store, session_id).await?;
+            let export = meka_store::export::build_session_export(store, session_id).await?;
             (serde_json::to_string_pretty(&export)?, "json")
         }
     };
@@ -635,17 +636,17 @@ pub(crate) async fn import_session(
         std::fs::read_to_string(input)
             .map_err(|error| anyhow::anyhow!("failed to read '{input}': {error}"))?
     };
-    let export = crate::store::export::parse_session_export(raw.as_bytes())?;
+    let export = meka_store::export::parse_session_export(raw.as_bytes())?;
 
     // Version mismatch, an empty archive and a profile nothing here configures all surface here,
     // worded for the person who ran the command: the archive is theirs, so a refusal is about
     // their input. An image blob nobody holds is refused the same way by `import_sessions`, ahead
     // of its write.
-    let crate::store::export::ImportPlan {
+    let meka_store::export::ImportPlan {
         records,
         blobs,
         root_new_id,
-    } = crate::store::export::plan_import(export, crate::store::export::ImportInstallation {
+    } = meka_store::export::plan_import(export, meka_store::export::ImportInstallation {
         // The flag as passed, and the default the file picks without it.
         selected: config.request.requested_profile.as_deref(),
         default: config.configured_default_profile.as_deref(),
@@ -758,7 +759,7 @@ pub(crate) async fn delete_sessions(
 ///
 /// `warn!` rather than `info!`: the user asked for these to be gone and some of them are not, which
 /// is a fallback they should see at the default level rather than a lifecycle signpost.
-pub(crate) fn report_sessions_left_open(sweep: crate::store::SessionSweep) {
+pub(crate) fn report_sessions_left_open(sweep: meka_store::SessionSweep) {
     if sweep.attached_elsewhere > 0 {
         tracing::warn!(
             "left {attached} session(s) alone: another Meka process has them open; close it and \

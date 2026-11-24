@@ -8,11 +8,11 @@ use meka_base::{
     error::{MekaError, Result},
     paths::Directories,
 };
+use meka_store::TokenStore;
 
 use super::Patch;
 use crate::{
     mcp::{McpClientContext, McpClientManager},
-    store::TokenStore,
     view::{McpServerDetail, McpServerView},
 };
 
@@ -102,9 +102,9 @@ pub(crate) async fn server_detail(
     let mut credentials = Vec::new();
     let mut credentials_for_another_endpoint = Vec::new();
     for kind in [
-        crate::store::McpCredentialKind::Bearer,
-        crate::store::McpCredentialKind::ClientSecret,
-        crate::store::McpCredentialKind::OAuth,
+        meka_store::McpCredentialKind::Bearer,
+        meka_store::McpCredentialKind::ClientSecret,
+        meka_store::McpCredentialKind::OAuth,
     ] {
         let Some(stored) = token_store.load_mcp_credentials(name, kind).await? else {
             continue;
@@ -270,9 +270,9 @@ pub(crate) async fn logout_server(
     let cleared: Vec<&str> = {
         let mut found = Vec::new();
         for kind in [
-            crate::store::McpCredentialKind::Bearer,
-            crate::store::McpCredentialKind::ClientSecret,
-            crate::store::McpCredentialKind::OAuth,
+            meka_store::McpCredentialKind::Bearer,
+            meka_store::McpCredentialKind::ClientSecret,
+            meka_store::McpCredentialKind::OAuth,
         ] {
             if token_store
                 .load_mcp_credentials(name, kind)
@@ -306,7 +306,7 @@ pub(crate) async fn store_server_secret(
     servers: &[McpServerConfig],
     token_store: &TokenStore,
     name: &str,
-    kind: crate::store::McpCredentialKind,
+    kind: meka_store::McpCredentialKind,
     secret: &str,
 ) -> Result<()> {
     let server = require_server(servers, name)?;
@@ -323,9 +323,9 @@ pub(crate) async fn store_server_secret(
 /// because a rule enforced at one door of several is not enforced.
 fn refuse_a_misplaced_secret(
     server: &McpServerConfig,
-    kind: crate::store::McpCredentialKind,
+    kind: meka_store::McpCredentialKind,
 ) -> Result<()> {
-    use crate::store::McpCredentialKind;
+    use meka_store::McpCredentialKind;
 
     let name = server.name.as_str();
     // Checked against config rather than accepted for any name, so a typo leaves a stranded
@@ -410,7 +410,7 @@ pub(crate) struct McpGrant {
     entry: McpServerConfig,
     /// The bundle the flow minted, bound to the endpoint it was issued for; `None` for a server
     /// that connected without one.
-    bundle: Option<crate::store::McpCredential>,
+    bundle: Option<meka_store::McpCredential>,
     /// The entry had no `auth` block, so the login assumed `type = "oauth"`, which the commit
     /// records so later runs do not assume.
     assumed_auth: bool,
@@ -464,18 +464,18 @@ pub(crate) async fn obtain_login(
 
     // A confidential client's stored `client_secret` is an *input* to the flow, so it is the one
     // credential the staging store is given.
-    let staging = crate::store::Store::in_memory(meka_base::clock::Clock::system())
+    let staging = meka_store::Store::in_memory(meka_base::clock::Clock::system())
         .await?
         .token_store();
     if let Some(secret) = token_store
-        .load_mcp_credentials(name, crate::store::McpCredentialKind::ClientSecret)
+        .load_mcp_credentials(name, meka_store::McpCredentialKind::ClientSecret)
         .await?
     {
         // Bound as it is stored, so the flow presents it where the connect would and nowhere else.
         staging
             .save_mcp_credentials(
                 name,
-                crate::store::McpCredentialKind::ClientSecret,
+                meka_store::McpCredentialKind::ClientSecret,
                 &secret.secret,
                 &secret.endpoint,
             )
@@ -489,7 +489,7 @@ pub(crate) async fn obtain_login(
         });
     }
     let bundle = staging
-        .load_mcp_credentials(name, crate::store::McpCredentialKind::OAuth)
+        .load_mcp_credentials(name, meka_store::McpCredentialKind::OAuth)
         .await?;
     Ok(McpGrant {
         entry,
@@ -505,7 +505,7 @@ pub(crate) async fn obtain_login(
 /// bearer would go out on every request regardless.
 async fn refuse_a_login_over_a_bearer(token_store: &TokenStore, name: &str) -> Result<()> {
     if token_store
-        .load_mcp_credentials(name, crate::store::McpCredentialKind::Bearer)
+        .load_mcp_credentials(name, meka_store::McpCredentialKind::Bearer)
         .await?
         .is_some()
     {
@@ -555,7 +555,7 @@ async fn commit_login_against(
             token_store
                 .save_mcp_credentials(
                     name,
-                    crate::store::McpCredentialKind::OAuth,
+                    meka_store::McpCredentialKind::OAuth,
                     &bundle.secret,
                     &bundle.endpoint,
                 )
@@ -563,7 +563,7 @@ async fn commit_login_against(
         }
         None => {
             token_store
-                .clear_mcp_credentials_of_kind(name, crate::store::McpCredentialKind::OAuth)
+                .clear_mcp_credentials_of_kind(name, meka_store::McpCredentialKind::OAuth)
                 .await?;
         }
     }
@@ -734,10 +734,10 @@ pub(crate) async fn add_server(
     validate_server_shape(config)?;
     refuse_client_credentials_without_a_secret(config, secrets.client_secret.is_some())?;
     if secrets.auth_token.is_some() {
-        refuse_a_misplaced_secret(config, crate::store::McpCredentialKind::Bearer)?;
+        refuse_a_misplaced_secret(config, meka_store::McpCredentialKind::Bearer)?;
     }
     if secrets.client_secret.is_some() {
-        refuse_a_misplaced_secret(config, crate::store::McpCredentialKind::ClientSecret)?;
+        refuse_a_misplaced_secret(config, meka_store::McpCredentialKind::ClientSecret)?;
     }
     // The endpoint the secrets are bound to, asked ahead of the write so a `url` this process
     // cannot resolve is refused with nothing to roll back.
@@ -863,11 +863,11 @@ pub(crate) async fn edit_server(
     // Read ahead of the lock, which is never held across an await (see `ConfigFileLock`); the
     // rule it feeds is asked under the lock, of the entry as it stands then.
     let bearer_stored = token_store
-        .load_mcp_credentials(name, crate::store::McpCredentialKind::Bearer)
+        .load_mcp_credentials(name, meka_store::McpCredentialKind::Bearer)
         .await?
         .is_some();
     let client_secret_stored = token_store
-        .load_mcp_credentials(name, crate::store::McpCredentialKind::ClientSecret)
+        .load_mcp_credentials(name, meka_store::McpCredentialKind::ClientSecret)
         .await?
         .is_some();
     let auth_token = changes.auth_token.clone().blank_removes();
@@ -1020,10 +1020,10 @@ pub(crate) async fn edit_server(
             refuse_client_credentials_without_a_secret(&config, secret_after)?;
         }
         if matches!(auth_token, Patch::Set(_)) {
-            refuse_a_misplaced_secret(&config, crate::store::McpCredentialKind::Bearer)?;
+            refuse_a_misplaced_secret(&config, meka_store::McpCredentialKind::Bearer)?;
         }
         if matches!(client_secret, Patch::Set(_)) {
-            refuse_a_misplaced_secret(&config, crate::store::McpCredentialKind::ClientSecret)?;
+            refuse_a_misplaced_secret(&config, meka_store::McpCredentialKind::ClientSecret)?;
         }
         // The endpoint a secret set here is bound to and the stored grant is held to, asked ahead
         // of the write. A `url` this process cannot resolve is refused where either needs it: a
@@ -1133,13 +1133,13 @@ async fn store_changed_secrets(
     token_store: &TokenStore,
 ) -> Result<crate::mcp::auth::Revocation> {
     let bundle = token_store
-        .load_mcp_credentials(name, crate::store::McpCredentialKind::OAuth)
+        .load_mcp_credentials(name, meka_store::McpCredentialKind::OAuth)
         .await?;
     let clears_the_bundle = bundle.is_some_and(|bundle| {
         config.auth != original.auth
             || changes.endpoint.is_some_and(|endpoint| {
                 !crate::mcp::auth::presentable(
-                    crate::store::McpCredentialKind::OAuth,
+                    meka_store::McpCredentialKind::OAuth,
                     &bundle.endpoint,
                     endpoint,
                 )
@@ -1151,10 +1151,10 @@ async fn store_changed_secrets(
         crate::mcp::auth::Revocation::none()
     };
     for (change, kind) in [
-        (changes.auth_token, crate::store::McpCredentialKind::Bearer),
+        (changes.auth_token, meka_store::McpCredentialKind::Bearer),
         (
             changes.client_secret,
-            crate::store::McpCredentialKind::ClientSecret,
+            meka_store::McpCredentialKind::ClientSecret,
         ),
     ] {
         match change {
@@ -1180,7 +1180,7 @@ async fn store_changed_secrets(
     }
     if clears_the_bundle {
         token_store
-            .clear_mcp_credentials_of_kind(name, crate::store::McpCredentialKind::OAuth)
+            .clear_mcp_credentials_of_kind(name, meka_store::McpCredentialKind::OAuth)
             .await?;
         tracing::info!(
             "cleared the OAuth tokens for '{name}', which its new entry does not present"
@@ -1219,7 +1219,7 @@ pub(crate) async fn store_secrets(
     secrets: &ServerSecrets,
     token_store: &TokenStore,
 ) -> Result<()> {
-    use crate::store::McpCredentialKind;
+    use meka_store::McpCredentialKind;
 
     if secrets.auth_token.is_none() && secrets.client_secret.is_none() {
         return Ok(());

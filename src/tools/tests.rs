@@ -1,10 +1,10 @@
 use meka_base::frontend::{Frontend, FrontendEvent, testing::RecordingFrontend};
+use meka_store::Store;
 
 use super::{
     BUILTINS_WITHOUT_ARGUMENTS, builtin_primary_param, primary_param_answers_for_schema,
     resolve_primary_param,
 };
-use crate::store::Store;
 
 /// A live view is open on a call only while it runs inline: once detached, its call returned,
 /// and an id sent on would name whatever the id names next.
@@ -489,7 +489,7 @@ pub(super) async fn tool_registry_for_test_with(
             },
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: skills_managed,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)

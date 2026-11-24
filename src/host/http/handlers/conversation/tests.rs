@@ -8,7 +8,7 @@ use super::*;
 #[tokio::test]
 async fn a_kept_turn_keeps_its_turn_and_time_once_retention_takes_its_rows() {
     use meka_base::conversation::{Event, Message};
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -122,7 +122,7 @@ async fn a_kept_turn_keeps_its_turn_and_time_once_retention_takes_its_rows() {
         .expect("the turn's items")
         .into_iter()
         .filter_map(|entry| match entry.kind {
-            crate::store::HistoryKind::Message { message, .. } => Some(message.text_content()),
+            meka_store::HistoryKind::Message { message, .. } => Some(message.text_content()),
             _ => None,
         })
         .collect();
@@ -137,12 +137,12 @@ async fn a_kept_turn_keeps_its_turn_and_time_once_retention_takes_its_rows() {
         "the kept turn stays on record while its copy says it"
     );
     let history: Vec<Option<Uuid>> = store
-        .history_page(id, crate::store::HistoryEdge::After(0), 20)
+        .history_page(id, meka_store::HistoryEdge::After(0), 20)
         .await
         .expect("the history")
         .entries
         .into_iter()
-        .filter(|entry| matches!(entry.kind, crate::store::HistoryKind::Message { .. }))
+        .filter(|entry| matches!(entry.kind, meka_store::HistoryKind::Message { .. }))
         .map(|entry| entry.turn_id)
         .collect();
     assert_eq!(history, [

@@ -332,7 +332,7 @@ async fn a_turn_whose_items_were_withdrawn_as_it_opened_is_said_to_have_failed_n
     store
         .inbox_store()
         .enqueue(
-            crate::store::inbox::NewInboxItem::from_parts(
+            meka_store::inbox::NewInboxItem::from_parts(
                 session_id,
                 meka_base::conversation::InboxClass::Steer,
                 None,
@@ -446,7 +446,7 @@ async fn an_item_put_off_after_a_failed_turn_is_offered_once_the_store_s_clock_p
     let inbox = store.inbox_store();
     let enqueued = inbox
         .enqueue(
-            crate::store::inbox::NewInboxItem::from_parts(
+            meka_store::inbox::NewInboxItem::from_parts(
                 session_id,
                 meka_base::conversation::InboxClass::Steer,
                 None,

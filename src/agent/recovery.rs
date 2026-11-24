@@ -654,7 +654,7 @@ impl TurnRecovery {
             .save_carrying(
                 session_id,
                 vec![
-                    crate::store::RecordedEvent {
+                    meka_store::RecordedEvent {
                         event: meka_base::conversation::Event::Append(reply.message.clone()),
                         reply: reply.reply.clone(),
                     },

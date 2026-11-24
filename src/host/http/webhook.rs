@@ -163,7 +163,7 @@ impl WebhookDispatcher {
     /// not wait on a model call that may itself fail, nor on a session ever being live again.
     pub(crate) async fn announce_finished_tasks(
         &self,
-        store: &crate::store::background::BackgroundStore,
+        store: &meka_store::background::BackgroundStore,
         tasks: &[meka_base::task::BackgroundTask],
     ) -> Announced {
         let unannounced: Vec<&meka_base::task::BackgroundTask> = tasks
@@ -219,7 +219,7 @@ impl WebhookDispatcher {
     /// process's write would cost the webhook for good.
     pub(crate) async fn announce_claimed_tasks(
         &self,
-        store: &crate::store::background::BackgroundStore,
+        store: &meka_store::background::BackgroundStore,
         tasks: &[meka_base::task::BackgroundTask],
     ) {
         for delay in ANNOUNCE_RETRY_DELAYS {

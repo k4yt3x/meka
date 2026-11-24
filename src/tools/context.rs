@@ -20,6 +20,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use meka_base::{error::Result, permission::Permission};
+use meka_store::Store;
 
 use super::{
     Tool, ToolOutput,
@@ -31,7 +32,6 @@ use crate::{
         CompactRequest, PendingCompaction, SUMMARY_SHAPE, compaction_retained_budget,
         compaction_verbatim_budget,
     },
-    store::Store,
 };
 
 /// The summary a checkpoint turn submitted, and what it decided about the tail.

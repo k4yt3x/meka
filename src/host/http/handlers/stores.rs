@@ -398,8 +398,8 @@ pub(crate) async fn list_memories(
 ) -> Result<Json<MemoryListResponse>, ProblemDetail> {
     let memories = &state.shared.memories;
     // The same filter the agent's tool and the CLI take, so the three doors select the same rows.
-    let filter = crate::store::memory::MemoryFilter {
-        view: crate::store::memory::MemoryView::for_operator(query.project.as_deref()),
+    let filter = meka_store::memory::MemoryFilter {
+        view: meka_store::memory::MemoryView::for_operator(query.project.as_deref()),
         referencing: query.referencing.filter(|target| !target.trim().is_empty()),
         unverified_for: match query.unverified.filter(|window| !window.trim().is_empty()) {
             Some(window) => Some(
@@ -432,7 +432,7 @@ pub(crate) async fn list_memories(
         // it, read fresh so its tags and counts are the row's. A memory deleted between the two
         // reads is left out rather than invented.
         // The hit's own tier, so a name two projects hold reads the row the search found.
-        let view = crate::store::memory::MemoryView::for_operator(Some(&hit.project));
+        let view = meka_store::memory::MemoryView::for_operator(Some(&hit.project));
         if let Some(memory) = memories
             .get(&hit.name, &view)
             .await
@@ -475,7 +475,7 @@ pub(crate) async fn get_memory(
         .memories
         .get(
             &name,
-            &crate::store::memory::MemoryView::for_operator(query.project.as_deref()),
+            &meka_store::memory::MemoryView::for_operator(query.project.as_deref()),
         )
         .await
         .map_err(memory_refusal)?
@@ -488,7 +488,7 @@ pub(crate) async fn get_memory(
             .memories
             .referenced_by(
                 &memory.name,
-                &crate::store::memory::MemoryView::citing(&memory.project),
+                &meka_store::memory::MemoryView::citing(&memory.project),
             )
             .await
             .map_err(memory_failure)?
@@ -625,9 +625,9 @@ pub(crate) async fn put_memory(
     let written = state
         .shared
         .memories
-        .write(crate::store::memory::WriteRequest {
+        .write(meka_store::memory::WriteRequest {
             name: name.clone(),
-            view: crate::store::memory::MemoryView::All,
+            view: meka_store::memory::MemoryView::All,
             project: body.project.clone(),
             description: Some(meka_base::entry::normalize_description(&body.description)),
             tags,
@@ -681,7 +681,7 @@ pub(crate) async fn delete_memory(
         .memories
         .delete(
             &name,
-            &crate::store::memory::MemoryView::for_operator(query.project.as_deref()),
+            &meka_store::memory::MemoryView::for_operator(query.project.as_deref()),
         )
         .await
         .map_err(memory_refusal)?

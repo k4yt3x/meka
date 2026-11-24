@@ -368,7 +368,7 @@ impl Drop for AbortOnDrop {
 /// reach one, and an item is durable before anyone could be told of it. A read that fails ends the
 /// watch for this round rather than warning once a second; the next round starts a fresh one.
 pub(super) fn watch_for_interrupts(
-    inbox: crate::store::inbox::InboxStore,
+    inbox: meka_store::inbox::InboxStore,
     session_id: uuid::Uuid,
     carried: Vec<uuid::Uuid>,
     round: CancellationToken,
@@ -378,7 +378,7 @@ pub(super) fn watch_for_interrupts(
             match inbox
                 .has_pending(
                     session_id,
-                    crate::store::inbox::InboxClass::Interrupt,
+                    meka_store::inbox::InboxClass::Interrupt,
                     inbox.clock().now(),
                     &carried,
                 )
@@ -503,7 +503,7 @@ fn cut_reply_rows(
     reply: &Message,
     record: meka_base::conversation::ReplyRecord,
     kept: bool,
-) -> Option<(Vec<crate::store::RecordedEvent>, Option<Vec<Message>>)> {
+) -> Option<(Vec<meka_store::RecordedEvent>, Option<Vec<Message>>)> {
     if reply.content.is_empty() && record.cut.is_some() {
         return None;
     }
@@ -515,7 +515,7 @@ fn cut_reply_rows(
     } else {
         Some(vec![without_calls])
     };
-    let mut rows = vec![crate::store::RecordedEvent::reply(reply.clone(), record)];
+    let mut rows = vec![meka_store::RecordedEvent::reply(reply.clone(), record)];
     if let Some(messages) = &view {
         rows.push(
             meka_base::conversation::Event::Repair {
@@ -776,7 +776,7 @@ impl Agent {
     pub(super) async fn save_events_atomic(
         &self,
         session_id: Uuid,
-        events: Vec<impl Into<crate::store::RecordedEvent>>,
+        events: Vec<impl Into<meka_store::RecordedEvent>>,
     ) -> Result<()> {
         self.note_save(
             self.store
@@ -794,7 +794,7 @@ impl Agent {
     pub(super) async fn save_carrying(
         &self,
         session_id: Uuid,
-        events: Vec<impl Into<crate::store::RecordedEvent>>,
+        events: Vec<impl Into<meka_store::RecordedEvent>>,
         arrivals: &Arrivals,
     ) -> Result<()> {
         let saved = self.note_save(
@@ -1051,7 +1051,7 @@ impl Agent {
             false => (Vec::new(), true),
             true => match self
                 .memories
-                .index(&crate::store::memory::MemoryView::for_session(
+                .index(&meka_store::memory::MemoryView::for_session(
                     self.project().as_deref(),
                 ))
                 .await
@@ -1286,7 +1286,7 @@ impl Agent {
     /// same conversation and leave a log with non-alternating roles that the provider rejects.
     ///
     /// `None` means the claim could not be made at all, which
-    /// [`crate::store::Store::create_session_locked`] has already warned about. The turn runs
+    /// [`meka_store::Store::create_session_locked`] has already warned about. The turn runs
     /// regardless: the only way to get here is a filesystem problem with the lock directory, and
     /// refusing to run over that would break installations that work today.
     fn hold_the_lock_on_a_created_session(&self, lock: Option<meka_base::fs::FileLock>) {
@@ -1467,7 +1467,7 @@ impl Agent {
     /// and the host read the id from.
     async fn create_session_for_turn(&self) -> Result<Uuid> {
         // Created and locked in one step, the lock taken first. See
-        // [`crate::store::Store::create_session_locked`] for why the order is the whole of it.
+        // [`meka_store::Store::create_session_locked`] for why the order is the whole of it.
         let (created, lock) = self
             .store
             .create_session_locked(
@@ -2217,7 +2217,7 @@ impl Agent {
             // Append in memory now so the next iteration sees the full state; defer the DB save
             // to the branches below (atomic with results on the tool path, standalone otherwise).
             messages.append(assistant_message.clone());
-            let round_events = vec![crate::store::RecordedEvent::reply(
+            let round_events = vec![meka_store::RecordedEvent::reply(
                 assistant_message.clone(),
                 record.clone(),
             )];
@@ -2342,8 +2342,8 @@ impl Agent {
             .take_pending(
                 session_id,
                 &[
-                    crate::store::inbox::InboxClass::Steer,
-                    crate::store::inbox::InboxClass::Interrupt,
+                    meka_store::inbox::InboxClass::Steer,
+                    meka_store::inbox::InboxClass::Interrupt,
                 ],
                 self.store.clock().now(),
             )
@@ -2605,7 +2605,7 @@ impl Agent {
         run: &mut TurnRun,
         assistant_message: &Message,
         loaded: &[String],
-        mut round_events: Vec<crate::store::RecordedEvent>,
+        mut round_events: Vec<meka_store::RecordedEvent>,
     ) -> Result<()> {
         let session_id = run.session_id;
         let (mut tool_results, tool_durations, inline_results, completions) = self
@@ -3102,7 +3102,7 @@ impl Agent {
         &self,
         session_id: Uuid,
         messages: &mut Conversation,
-        mut round_events: Vec<crate::store::RecordedEvent>,
+        mut round_events: Vec<meka_store::RecordedEvent>,
         arrivals: Arrivals,
     ) -> Result<()> {
         let arrived = Message {

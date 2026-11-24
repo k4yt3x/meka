@@ -242,8 +242,8 @@ fn position_ranges(rows: &[std::ops::RangeInclusive<i64>]) -> Vec<PositionRange>
 }
 
 /// `entry` as the API says it.
-pub(crate) fn history_item(entry: crate::store::HistoryEntry) -> HistoryItem {
-    use crate::store::HistoryKind;
+pub(crate) fn history_item(entry: meka_store::HistoryEntry) -> HistoryItem {
+    use meka_store::HistoryKind;
     let kind = match entry.kind {
         HistoryKind::Message { message, reply } => HistoryItemKind::Message(MessageItem {
             message: message_body(&message),
@@ -353,8 +353,8 @@ pub(crate) async fn list_history(
                 "`before` and `after` each name a page; send one of them",
             ));
         }
-        (before, None) => crate::store::HistoryEdge::Before(before),
-        (None, Some(after)) => crate::store::HistoryEdge::After(after),
+        (before, None) => meka_store::HistoryEdge::Before(before),
+        (None, Some(after)) => meka_store::HistoryEdge::After(after),
     };
     let limit = query
         .limit
@@ -374,8 +374,8 @@ pub(crate) async fn list_history(
     let first = page.entries.first().map(|entry| entry.position);
     let last = page.entries.last().map(|entry| entry.position);
     let (next_before, next_after) = match edge {
-        crate::store::HistoryEdge::Before(_) => (first.filter(|_| more), None),
-        crate::store::HistoryEdge::After(_) => (None, last.filter(|_| more)),
+        meka_store::HistoryEdge::Before(_) => (first.filter(|_| more), None),
+        meka_store::HistoryEdge::After(_) => (None, last.filter(|_| more)),
     };
     Ok((
         [(header::ETAG, conversation_etag(position))],
@@ -460,7 +460,7 @@ pub(crate) struct ContextView {
 /// Read the session's context from the store: the rows from its last compaction on, replayed by the
 /// rules the model's view is, each message stamped with the history item it shows.
 pub(crate) async fn context_view(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     id: Uuid,
 ) -> Result<ContextView, ProblemDetail> {
     let events = store
@@ -535,7 +535,7 @@ pub(crate) async fn context_view(
 /// The conversation's position: its log's last row, which every change to its history or its
 /// context writes, or `0` for a session that has none.
 pub(crate) async fn conversation_position(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     id: Uuid,
 ) -> Result<i64, ProblemDetail> {
     store
@@ -600,7 +600,7 @@ fn blob_hash(source: &meka_base::image::ImageSource) -> Option<String> {
             base64::engine::general_purpose::STANDARD
                 .decode(data.as_bytes())
                 .ok()
-                .map(|bytes| crate::store::content_hash(&bytes))
+                .map(|bytes| meka_store::content_hash(&bytes))
         }
     }
 }

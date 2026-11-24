@@ -100,6 +100,13 @@ const RANKS: &[(&str, u32)] = &[
 /// its own rank.
 const TOLERATED: &[(&str, &str)] = &[];
 
+/// For each library crate whose root is a ranked module (`store.rs` is the root of `meka-store`),
+/// the ranked modules it holds beside that root. Every other file of the crate is the root's
+/// module, whatever it is named: the store's own `schedule.rs` is the store's, not the base's
+/// `schedule`, and only this table can say so. A library with a ranked root that is missing here
+/// fails the test, and so does a module listed here that its crate does not hold.
+const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[("store", &[])];
+
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
 /// tests borrow, whose feature only a dev-dependency turns on.
 const TEST_GATES: &[&str] = &["#[cfg(test)]", "#[cfg(any(test, feature = \"testing\"))]"];
@@ -484,31 +491,25 @@ fn leading_module(text: &str) -> Option<String> {
 }
 
 /// The module a production file belongs to, from its path inside its crate's `src/` (`inside`),
-/// the stem of the crate's root file and whether the crate is a library. In the binary and in a
-/// library whose root only declares modules, the first component names it: `src/store.rs` and
-/// `src/store/sessions.rs` both belong to `store`, `crates/meka-base/src/config/profile.rs` to
-/// `config`, and a crate's root file is its `main`. A library whose root is a ranked module is
-/// that module throughout, but for another ranked module it holds beside it.
+/// the stem of the crate's root file, whether the crate is a library, and the modules
+/// [`BESIDE_THE_ROOT`] lists for it (`None` for a crate whose root is not a ranked module). In the
+/// binary and in a library whose root only declares modules, the first component names it:
+/// `src/host/tui.rs` belongs to `host`, `crates/meka-base/src/config/profile.rs` to `config`, and a
+/// crate's root file is its `main`. A library whose root is a ranked module is that module
+/// throughout, but for a module the table lists beside it.
 fn top_module<'a>(
     inside: &'a str,
     root: &'a str,
     library: bool,
-    ranks: &BTreeMap<&str, u32>,
+    beside: Option<&[&str]>,
 ) -> &'a str {
     let first = inside.split('/').next().expect("a non-empty path");
     let module = first.strip_suffix(".rs").unwrap_or(first);
-    if !library {
-        module
-    } else if ranks.contains_key(root) {
-        if ranks.contains_key(module) {
-            module
-        } else {
-            root
-        }
-    } else if module == root {
-        "main"
-    } else {
-        module
+    match beside {
+        Some(beside) if beside.contains(&module) => module,
+        Some(_) => root,
+        None if library && module == root => "main",
+        None => module,
     }
 }
 
@@ -518,6 +519,9 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
     let ranks: BTreeMap<&str, u32> = RANKS.iter().copied().collect();
     // Each production file with its module, and the module its crate's root is when the crate is
     // a library whose root is a ranked module, where an unranked `crate::<name>` is that module's.
+    let tables: BTreeMap<&str, &[&str]> = BESIDE_THE_ROOT.iter().copied().collect();
+    let mut violations = Vec::new();
+    let mut tabled = BTreeSet::new();
     let mut files = Vec::new();
     for directory in source_directories(root) {
         let (crate_root, library) = crate_root(&directory);
@@ -526,8 +530,28 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
             .and_then(|stem| stem.to_str())
             .expect("a crate root's name")
             .to_string();
-        let owner =
-            (library && ranks.contains_key(root_module.as_str())).then(|| root_module.clone());
+        let ranked_root = library && ranks.contains_key(root_module.as_str());
+        let beside = if ranked_root {
+            let Some(&beside) = tables.get(root_module.as_str()) else {
+                violations.push(format!(
+                    "the library rooted at `{root_module}` is not in BESIDE_THE_ROOT; place it"
+                ));
+                continue;
+            };
+            tabled.insert(root_module.clone());
+            for module in beside {
+                let held = directory.join(format!("{module}.rs")).is_file();
+                if !held {
+                    violations.push(format!(
+                        "BESIDE_THE_ROOT lists `{module}` beside `{root_module}`, which does not hold it"
+                    ));
+                }
+            }
+            Some(beside)
+        } else {
+            None
+        };
+        let owner = ranked_root.then(|| (root_module.clone(), beside.unwrap_or_default()));
         let mut crate_files = Vec::new();
         production_files(&directory, &mut crate_files);
         for path in crate_files {
@@ -536,15 +560,31 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
                 .expect("a path under its crate's src/")
                 .to_string_lossy()
                 .replace('\\', "/");
-            let module = top_module(&inside, &root_module, library, &ranks).to_string();
+            let module = top_module(&inside, &root_module, library, beside).to_string();
             files.push((path, module, owner.clone()));
         }
     }
+    for (module, _) in BESIDE_THE_ROOT {
+        if !tabled.contains(*module) {
+            violations.push(format!(
+                "BESIDE_THE_ROOT lists `{module}`, which roots no library; remove it"
+            ));
+        }
+    }
     files.sort();
+    // Every ranked module is some file's: a ranked module that moved into a library crate beside
+    // its root and is missing from that crate's table reads as the root's, and is caught here.
+    let placed: BTreeSet<&str> = files.iter().map(|(_, module, _)| module.as_str()).collect();
+    for (module, _) in RANKS {
+        if !placed.contains(module) {
+            violations.push(format!(
+                "ranked module `{module}` is no production file's; a library's table may miss it"
+            ));
+        }
+    }
 
     let allowed: BTreeSet<(&str, &str)> = TOLERATED.iter().copied().collect();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut violations = Vec::new();
 
     for (path, module, owner) in &files {
         let relative = path
@@ -561,8 +601,10 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
             continue;
         };
         for edge in edges_of(&strip_test_code(&source)) {
+            // In a library whose root is a ranked module, `crate::<name>` is the root's own unless
+            // the name is a module the table lists beside it.
             let edge = match owner {
-                Some(owner) if !ranks.contains_key(edge.as_str()) => owner.clone(),
+                Some((owner, beside)) if !beside.contains(&edge.as_str()) => owner.clone(),
                 _ => edge,
             };
             if edge == module {
@@ -615,7 +657,7 @@ const TEMP_DIRECTORY_USERS: &[(&str, &str)] = &[
         "`meka memory edit` hands the body to `$EDITOR` through a file, at the user's command",
     ),
     (
-        "src/store.rs",
+        "crates/meka-store/src/store.rs",
         "an in-memory store, which only tests open, needs a lock directory somewhere",
     ),
 ];
@@ -835,7 +877,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "validation: whether a timing ever fires again",
     ),
     (
-        "src/store/migrations.rs",
+        "crates/meka-store/src/migrations.rs",
         "a frozen migration step, which is never edited",
     ),
     (
@@ -949,7 +991,7 @@ fn a_label_is_spelled_only_where_it_is_rendered() {
             .expect("a path under the manifest directory")
             .to_string_lossy()
             .replace('\\', "/");
-        if relative == "src/store/migrations.rs" {
+        if relative == "crates/meka-store/src/migrations.rs" {
             continue;
         }
         let source = fs::read_to_string(path).expect("read a source file");

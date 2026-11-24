@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use meka_base::{error::Result, permission::Permission, task::TaskStatus};
+use meka_store::Store;
 
 use super::{
     Tool, ToolOutput,
@@ -22,7 +23,6 @@ use super::{
 use crate::{
     background::{BackgroundTasks, TASK_INDEX_TOOL},
     provider::ToolDefinition,
-    store::Store,
 };
 
 /// How much of a finished task's output `task_list` shows. Enough to recognize what happened, not

@@ -243,7 +243,7 @@ async fn a_stop_ends_the_wait_for_a_rejections_body_at_once() {
 /// subscription profile is sent as a bearer token that endpoint has never accepted.
 #[tokio::test]
 async fn a_superseding_credential_is_adopted_only_when_it_can_authenticate() {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let token_store = store.token_store();
     let oauth = |access: &str, expires_at: Option<i64>| AuthCredential::OAuthToken {
         access_token: access.to_string(),

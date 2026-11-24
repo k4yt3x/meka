@@ -9,6 +9,7 @@ use meka_base::{
     error::{MekaError, Result},
     oauth::{Completion, LoginPrompt, Paste},
 };
+use meka_store::TokenStore;
 use rmcp::{
     ClientServiceExt,
     transport::{
@@ -18,7 +19,6 @@ use rmcp::{
 };
 
 use super::{McpRunningService, handler::MekaClientHandler};
-use crate::store::TokenStore;
 
 /// The endpoint a stored MCP credential is bound to and a server is reached at: `url` in the
 /// canonical form RFC 8707 gives a resource, which the MCP authorization spec names a server by.
@@ -43,10 +43,10 @@ pub(crate) fn canonical_endpoint(url: &str) -> String {
 /// 8707, the MCP authorization spec). A bearer or a client secret anywhere on the origin it was
 /// given for, which is where a client sends a credential it holds (RFC 9110's protection space),
 /// and nowhere else: a credential never follows a server to another host.
-pub(crate) fn presentable(kind: crate::store::McpCredentialKind, bound: &str, url: &str) -> bool {
+pub(crate) fn presentable(kind: meka_store::McpCredentialKind, bound: &str, url: &str) -> bool {
     match kind {
-        crate::store::McpCredentialKind::OAuth => bound == canonical_endpoint(url),
-        crate::store::McpCredentialKind::Bearer | crate::store::McpCredentialKind::ClientSecret => {
+        meka_store::McpCredentialKind::OAuth => bound == canonical_endpoint(url),
+        meka_store::McpCredentialKind::Bearer | meka_store::McpCredentialKind::ClientSecret => {
             !bound.is_empty() && same_origin(bound, url)
         }
     }
@@ -73,7 +73,7 @@ pub(crate) async fn presented_secret(
     secret: meka_base::error::McpSecretKind,
     url: &str,
 ) -> Result<Option<String>> {
-    let kind = crate::store::McpCredentialKind::from(secret);
+    let kind = meka_store::McpCredentialKind::from(secret);
     let Some(stored) = token_store.load_mcp_credentials(server_name, kind).await? else {
         return Ok(None);
     };
@@ -179,7 +179,7 @@ pub(crate) async fn stored_revocation(
     server_name: &str,
 ) -> Result<Revocation> {
     let Some(stored) = token_store
-        .load_mcp_credentials(server_name, crate::store::McpCredentialKind::OAuth)
+        .load_mcp_credentials(server_name, meka_store::McpCredentialKind::OAuth)
         .await?
     else {
         return Ok(Revocation::none());
@@ -218,11 +218,11 @@ pub(crate) async fn stored_revocation(
         (None, None) => return Ok(Revocation::none()),
     };
     let client_secret = token_store
-        .load_mcp_credentials(server_name, crate::store::McpCredentialKind::ClientSecret)
+        .load_mcp_credentials(server_name, meka_store::McpCredentialKind::ClientSecret)
         .await?
         .filter(|secret| {
             presentable(
-                crate::store::McpCredentialKind::ClientSecret,
+                meka_store::McpCredentialKind::ClientSecret,
                 &secret.endpoint,
                 &stored.endpoint,
             )
@@ -1404,7 +1404,7 @@ impl CredentialStore for SqliteCredentialStore {
         &self,
     ) -> std::result::Result<Option<rmcp::transport::auth::CredentialRefreshGuard>, AuthError> {
         Ok(
-            crate::store::await_mcp_credential_lock(&self.token_store, &self.server_name)
+            meka_store::await_mcp_credential_lock(&self.token_store, &self.server_name)
                 .await
                 .map(rmcp::transport::auth::CredentialRefreshGuard::new),
         )
@@ -1413,14 +1413,14 @@ impl CredentialStore for SqliteCredentialStore {
     async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
         match self
             .token_store
-            .load_mcp_credentials(&self.server_name, crate::store::McpCredentialKind::OAuth)
+            .load_mcp_credentials(&self.server_name, meka_store::McpCredentialKind::OAuth)
             .await
         {
             // Stored for another endpoint, so not this server's to present: as nothing stored,
             // which a login replaces.
             Ok(Some(stored))
                 if !presentable(
-                    crate::store::McpCredentialKind::OAuth,
+                    meka_store::McpCredentialKind::OAuth,
                     &stored.endpoint,
                     &self.endpoint,
                 ) =>
@@ -1475,7 +1475,7 @@ impl CredentialStore for SqliteCredentialStore {
                 self.token_store
                     .save_mcp_credentials(
                         &self.server_name,
-                        crate::store::McpCredentialKind::OAuth,
+                        meka_store::McpCredentialKind::OAuth,
                         &json,
                         &self.endpoint,
                     )
@@ -1528,10 +1528,7 @@ impl CredentialStore for SqliteCredentialStore {
         // after this change Meka is its only holder, so clearing every kind here would send
         // them back to the provider to reissue one that was never invalid.
         self.token_store
-            .clear_mcp_credentials_of_kind(
-                &self.server_name,
-                crate::store::McpCredentialKind::OAuth,
-            )
+            .clear_mcp_credentials_of_kind(&self.server_name, meka_store::McpCredentialKind::OAuth)
             .await
             .map_err(|error| {
                 AuthError::InternalError(format!(

@@ -13,6 +13,7 @@ use meka_base::{
     frontend::FrontendEvent,
     text::{display_width, wrap_to_width},
 };
+use meka_store::inbox::InboxClass;
 use ratatui::{
     Frame,
     buffer::{Buffer, Cell, CellDiffOption},
@@ -26,10 +27,7 @@ use super::{
     input::COMPOSER_BACKGROUND,
     model::{Entry, Item, RanUnder, ToolState, Transcript},
 };
-use crate::{
-    render::tui::{self as draw, ACT_GLYPH, ERROR_GLYPH, TEXT_EDGE, WARNING_GLYPH, gray},
-    store::inbox::InboxClass,
-};
+use crate::render::tui::{self as draw, ACT_GLYPH, ERROR_GLYPH, TEXT_EDGE, WARNING_GLYPH, gray};
 
 /// Rows left between two items.
 const ITEM_GAP: usize = 1;

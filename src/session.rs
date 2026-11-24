@@ -3,9 +3,8 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use meka_store::Store;
 use uuid::Uuid;
-
-use crate::store::Store;
 
 /// What the core tools are built from: the web client, the sandbox, and the `[tools]` filter.
 /// Every registry gets these, including a gate probe's, which has no session behind it.
@@ -185,7 +184,7 @@ pub(crate) struct SessionMaterials {
     /// Whether the root agent gets `skill_write`, `skill_edit` and `skill_delete`. Never a
     /// sub-agent.
     pub(crate) skills_agent_managed: bool,
-    pub(crate) memories: Arc<crate::store::memory::MemoryStore>,
+    pub(crate) memories: Arc<meka_store::memory::MemoryStore>,
     pub(crate) store: Store,
     /// Every profile the process configured, so a sub-agent can be built on one its parent
     /// chose rather than the one it is running on.
@@ -288,7 +287,7 @@ pub(crate) struct SessionCells {
     /// The lock on the session, when this process created or adopted it. One slot rather than a
     /// field on each holder, so `/fork` can replace it and a host can drop it after its last
     /// message rather than whenever the agent falls out of scope.
-    pub(crate) session_lock: crate::store::SessionLockSlot,
+    pub(crate) session_lock: meka_store::SessionLockSlot,
     /// A compaction `context_compact` asked for, drained by the turn loop once the batch's results
     /// are in. Inert on a sub-agent, which is registered no `context_*` tool.
     pub(crate) pending_compaction: PendingCompaction,
@@ -322,7 +321,7 @@ impl SessionCells {
             context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             background_tasks: crate::background::BackgroundTasks::default(),
             frontend,
-            session_lock: crate::store::SessionLockSlot::default(),
+            session_lock: meka_store::SessionLockSlot::default(),
             pending_compaction: PendingCompaction::default(),
         }
     }
@@ -344,7 +343,7 @@ impl SessionCells {
     /// estimate a host seeded, since the checks against the ceiling read this cell and an
     /// estimate under-reads by the system prompt and tool schemas, enough to let the first turn
     /// back run past the line. A row that recorded nothing leaves the cell as it is.
-    pub(crate) async fn seed_context_tokens(&self, store: &crate::store::Store, session_id: Uuid) {
+    pub(crate) async fn seed_context_tokens(&self, store: &meka_store::Store, session_id: Uuid) {
         match store.load_context_tokens(session_id).await {
             Ok(Some(total)) => self
                 .context_tokens
@@ -519,7 +518,7 @@ impl SessionMaterials {
             core: CoreMaterials::for_test(),
             skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
-            memories: crate::store::memory::MemoryStore::detached(),
+            memories: meka_store::memory::MemoryStore::detached(),
             store,
             providers,
             mcp_manager: None,

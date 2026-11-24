@@ -370,7 +370,7 @@ impl Configured {
 
 /// A registry over `configured`, with everything a resolution needs and nothing it does not.
 async fn provider_registry_for_test(configured: Configured) -> ProviderRegistry {
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     ProviderRegistry::for_test_over(
         configured.accounts,
         configured.profiles,

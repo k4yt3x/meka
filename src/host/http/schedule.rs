@@ -68,7 +68,7 @@ pub(crate) fn spawn(state: ServerState) -> tokio::task::JoinHandle<()> {
 async fn announce_fire(
     state: &ServerState,
     schedule: &meka_base::schedule::Schedule,
-    queued: crate::store::inbox::QueuedFire,
+    queued: meka_store::inbox::QueuedFire,
 ) {
     let mut data = serde_json::Map::from_iter([
         ("schedule_id".into(), serde_json::json!(schedule.id)),
@@ -134,7 +134,7 @@ fn residency_of(
 
 /// Whether nobody holds the lock of `session_id`, asked by taking it and letting it go. Asked only
 /// through [`is_ours`], of a session this process has not loaded.
-fn lock_is_free(store: &crate::store::Store, session_id: uuid::Uuid) -> bool {
+fn lock_is_free(store: &meka_store::Store, session_id: uuid::Uuid) -> bool {
     match store.lock_session(session_id) {
         Ok(_lock) => true,
         Err(meka_base::error::MekaError::SessionLocked(_)) => false,
@@ -481,7 +481,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
         self.state.shared.config.background.enabled
     }
 
-    fn store(&self) -> &crate::store::Store {
+    fn store(&self) -> &meka_store::Store {
         &self.state.shared.store
     }
 }

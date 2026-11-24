@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 
 use meka_base::config;
+use meka_store::{AuthCredential, TokenStore};
 
 use crate::{
     cli::AccountAction,
@@ -12,7 +13,6 @@ use crate::{
         add_account, browser_login, commit_login, credential_kind, orphaned_accounts,
         remove_account, rename_account, validate_backend,
     },
-    store::{AuthCredential, TokenStore},
 };
 
 /// How long `meka account add` and `meka account login` wait at the terminal for the browser to
@@ -22,7 +22,7 @@ const BROWSER_LOGIN_WAIT: std::time::Duration = std::time::Duration::from_secs(6
 /// Dispatch a `meka account` subcommand.
 pub(crate) async fn run(
     action: &AccountAction,
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     cli_args: &crate::cli::Cli,
     environment: &config::Environment,
     directories: &meka_base::paths::Directories,
@@ -663,7 +663,7 @@ enum View {
 /// The read-only account views, each over the account's own provider: they ask the account and
 /// never a model, so no profile is needed.
 async fn run_introspection(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     action: &crate::cli::AccountAction,
     cli_args: &crate::cli::Cli,
     environment: &config::Environment,

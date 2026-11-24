@@ -15,9 +15,8 @@ use meka_base::{
     text::sanitize_stream_text,
     turn::{TurnRecord, TurnStatus},
 };
+use meka_store::{LogRow, inbox::InboxClass};
 use uuid::Uuid;
-
-use crate::store::{LogRow, inbox::InboxClass};
 
 /// Bytes of a tool's output or result kept for display. Shell output can run to the 64 MiB bound
 /// the tool itself imposes, and a transcript holding every byte of it would be as slow to draw as
@@ -328,7 +327,7 @@ pub(crate) struct Transcript {
     /// The stretches of the log the session's conversation no longer holds, which a replay leaves
     /// out, so the screen shows the conversation that goes on rather than the log; `None` until
     /// they are read after a reset.
-    rewound: Option<Vec<crate::store::Rewound>>,
+    rewound: Option<Vec<meka_store::Rewound>>,
     /// When the running turn started, for the duration its closing row states.
     turn_started: Option<DateTime<Utc>>,
     /// The closing row of a turn that failed or was interrupted, held until the row that says so
@@ -651,7 +650,7 @@ impl Transcript {
     }
 
     /// What the session's conversation no longer holds of its log, which a replay leaves out.
-    pub(crate) fn set_rewound(&mut self, rewound: Vec<crate::store::Rewound>) {
+    pub(crate) fn set_rewound(&mut self, rewound: Vec<meka_store::Rewound>) {
         self.rewound = Some(rewound);
     }
 
@@ -663,10 +662,10 @@ impl Transcript {
     /// `page` without the rows the conversation no longer holds, read before anything else is, so
     /// a rewound turn closes nowhere either, at a page's edge included. The page's span is the
     /// page as read, which is what the next read starts from.
-    fn without_rewound(&self, mut page: crate::store::LogPage) -> crate::store::LogPage {
+    fn without_rewound(&self, mut page: meka_store::LogPage) -> meka_store::LogPage {
         let rewound = self.rewound.as_deref().unwrap_or_default();
         page.rows
-            .retain(|row| !crate::store::is_rewound(rewound, row.id));
+            .retain(|row| !meka_store::is_rewound(rewound, row.id));
         page
     }
 
@@ -843,7 +842,7 @@ impl Transcript {
     /// A page read upward from the window's floor (or from the log's end into an empty window),
     /// put above what the window holds. The newest pages go when the window would exceed its
     /// bound, which detaches the tail until scrolling down brings them back.
-    pub(crate) fn load_page_above(&mut self, page: crate::store::LogPage) {
+    pub(crate) fn load_page_above(&mut self, page: meka_store::LogPage) {
         self.more_above = page.more;
         let Some((first_row, last_row)) = page_span(&page) else {
             self.put_held_checklist();
@@ -916,7 +915,7 @@ impl Transcript {
     /// A page read downward from the window's ceiling, put below what the window holds; the
     /// window reattaches to the tail when the page reaches the opening row. The oldest pages go
     /// when the window would exceed its bound.
-    pub(crate) fn load_page_below(&mut self, page: crate::store::LogPage) {
+    pub(crate) fn load_page_below(&mut self, page: meka_store::LogPage) {
         let Some((first_row, last_row)) = page_span(&page) else {
             self.attached = true;
             self.below_checklist = None;
@@ -2016,7 +2015,7 @@ impl Transcript {
         window_holds_older: bool,
         closes_log: bool,
     ) -> (Vec<Entry>, bool, usize) {
-        use crate::store::Said;
+        use meka_store::Said;
         let mut out: Vec<Entry> = Vec::new();
         let mut shown_checklist: Option<Vec<ChecklistItem>> = None;
         // Without the stretches, which a failed read leaves the screen, every row says what it
@@ -2386,13 +2385,13 @@ impl Transcript {
 }
 
 /// The rows a page spans, or `None` for an empty one.
-fn page_span(page: &crate::store::LogPage) -> Option<(i64, i64)> {
+fn page_span(page: &meka_store::LogPage) -> Option<(i64, i64)> {
     Some((page.rows.first()?.id, page.rows.last()?.id))
 }
 
 /// The turns of a page's first and last rows, `None` for a row naming none, which was written
 /// between turns.
-fn edge_turns(page: &crate::store::LogPage) -> (Option<Uuid>, Option<Uuid>) {
+fn edge_turns(page: &meka_store::LogPage) -> (Option<Uuid>, Option<Uuid>) {
     (
         page.rows.first().and_then(|row| row.turn_id),
         page.rows.last().and_then(|row| row.turn_id),

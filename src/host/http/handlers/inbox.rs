@@ -13,19 +13,17 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use meka_base::inbox::{InboxItem, InboxOrigin};
+use meka_store::inbox::{InboxClass, NewInboxItem, Withdrawal};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        reattach::ensure_session_loaded,
-        scope,
-        sse::SseEventType,
-        state::ServerState,
-    },
-    store::inbox::{InboxClass, NewInboxItem, Withdrawal},
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    reattach::ensure_session_loaded,
+    scope,
+    sse::SseEventType,
+    state::ServerState,
 };
 
 /// The body of `POST /v1/sessions/{id}/inbox`.

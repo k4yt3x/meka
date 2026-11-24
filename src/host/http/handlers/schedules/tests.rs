@@ -22,7 +22,7 @@ fn a_schedule_is_refused_on_a_sub_agent_session_and_admitted_on_a_top_level_one(
 
     let refusal = refuse_subagent_session(
         sub_agent,
-        Some(crate::store::SpawnTerms {
+        Some(meka_store::SpawnTerms {
             parent: Some(parent),
         }),
     )
@@ -38,7 +38,7 @@ fn a_schedule_is_refused_on_a_sub_agent_session_and_admitted_on_a_top_level_one(
     );
 
     let orphaned =
-        refuse_subagent_session(sub_agent, Some(crate::store::SpawnTerms { parent: None }))
+        refuse_subagent_session(sub_agent, Some(meka_store::SpawnTerms { parent: None }))
             .expect("spawn terms with no parent are still a sub-agent's conversation");
     assert_eq!(orphaned.type_uri, ErrorKind::SessionNotDrivable.type_uri());
     let detail = orphaned.detail.as_deref().unwrap_or_default();

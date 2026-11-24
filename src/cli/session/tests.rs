@@ -29,7 +29,7 @@ fn an_unparseable_timestamp_cannot_draw_over_the_line_above_it() {
 
 /// The rows as their own resolution universe, for tests about layout rather than about the
 /// store the ids came from.
-fn ids_of(sessions: &[crate::store::SessionSummary]) -> Vec<String> {
+fn ids_of(sessions: &[meka_store::SessionSummary]) -> Vec<String> {
     sessions
         .iter()
         .map(|session| session.id.to_string())
@@ -64,7 +64,7 @@ async fn no_session_row_can_be_forged_by_its_own_preview() {
         .expect("seed a first message");
 
     let (sessions, _) = manager
-        .list_sessions(10, None, &crate::store::SessionFilter::default())
+        .list_sessions(10, None, &meka_store::SessionFilter::default())
         .await
         .expect("list");
     let table = meka_base::text::format_table(
@@ -101,7 +101,7 @@ async fn a_pinned_session_is_marked_and_a_match_shows_its_words() {
         .await
         .expect("seed");
     store
-        .update_session(pinned, crate::store::SessionPatch {
+        .update_session(pinned, meka_store::SessionPatch {
             pinned: Some(true),
             ..Default::default()
         })
@@ -123,7 +123,7 @@ async fn a_pinned_session_is_marked_and_a_match_shows_its_words() {
         .expect("seed");
 
     let (sessions, _) = store
-        .list_sessions(10, None, &crate::store::SessionFilter::default())
+        .list_sessions(10, None, &meka_store::SessionFilter::default())
         .await
         .expect("list");
     let rows = session_rows(&sessions, &ids_of(&sessions), false);
@@ -134,7 +134,7 @@ async fn a_pinned_session_is_marked_and_a_match_shows_its_words() {
         .search_sessions(
             "herons",
             10,
-            crate::store::SessionReach::Store(crate::store::SessionFilter {
+            meka_store::SessionReach::Store(meka_store::SessionFilter {
                 include_children: false,
                 ..Default::default()
             }),
@@ -178,7 +178,7 @@ async fn the_provider_column_takes_what_it_needs_and_the_preview_takes_the_rest(
                 .expect("seed");
         }
         let (sessions, _) = manager
-            .list_sessions(10, None, &crate::store::SessionFilter::default())
+            .list_sessions(10, None, &meka_store::SessionFilter::default())
             .await
             .expect("list");
         meka_base::text::format_table(
@@ -229,7 +229,7 @@ async fn an_unreadable_config_refuses_an_import_before_anything_is_written() {
     std::fs::write(
         &archive,
         serde_json::json!({
-            "format_version": crate::store::export::SESSION_EXPORT_FORMAT_VERSION,
+            "format_version": meka_store::export::SESSION_EXPORT_FORMAT_VERSION,
             "meka_version": "0.0.0",
             "exported_at": "2020-01-01T00:00:00Z",
             "root_session_id": "11111111-1111-4111-8111-111111111111",
@@ -274,7 +274,7 @@ async fn an_unreadable_config_refuses_an_import_before_anything_is_written() {
         "the parse error is the answer: {error}"
     );
     let (sessions, _) = store
-        .list_sessions(10, None, &crate::store::SessionFilter {
+        .list_sessions(10, None, &meka_store::SessionFilter {
             include_children: true,
             ..Default::default()
         })
@@ -290,7 +290,7 @@ async fn an_unreadable_config_refuses_an_import_before_anything_is_written() {
 /// meant "today's", and unrecoverable, so it is refused rather than run.
 #[tokio::test]
 async fn delete_older_than_zero_days_is_refused() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let error = crate::cli::session::delete_sessions(&manager, &[], false, Some(0))
         .await
         .expect_err("zero must be refused");
@@ -301,7 +301,7 @@ async fn delete_older_than_zero_days_is_refused() {
 /// `delete_all_sessions` would pass every error-path test in this file while wiping the DB.
 #[tokio::test]
 async fn delete_older_than_days_deletes_only_the_old() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let old = manager
         .create_session(None, "test-profile".to_string())
         .await
@@ -327,7 +327,7 @@ async fn delete_older_than_days_deletes_only_the_old() {
 /// No selector at all should say what the options are, not silently do nothing.
 #[tokio::test]
 async fn delete_with_no_selector_explains_itself() {
-    let manager = crate::store::Store::for_test().await;
+    let manager = meka_store::Store::for_test().await;
     let error = crate::cli::session::delete_sessions(&manager, &[], false, None)
         .await
         .expect_err("no selector must be an error");

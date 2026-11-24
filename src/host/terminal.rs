@@ -355,7 +355,7 @@ pub(crate) const BACKGROUND_EXIT_GRACE: std::time::Duration = std::time::Duratio
 /// writer replaces it whole, so a panic cannot have left it half-updated -- and refusing to release
 /// a lock because some unrelated thread panicked would be the worse failure.
 pub(crate) fn hold_session_lock(
-    slot: &crate::store::SessionLockSlot,
+    slot: &meka_store::SessionLockSlot,
     lock: Option<meka_base::fs::FileLock>,
 ) {
     *meka_base::sync::lock(slot) = lock;

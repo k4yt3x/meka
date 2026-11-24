@@ -21,7 +21,7 @@ pub(crate) async fn run(
     action: &ProfileAction,
     // Taken whole rather than as a bare token store because `remove` has to say how many sessions
     // it is about to strand, and only the session table can answer that.
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {

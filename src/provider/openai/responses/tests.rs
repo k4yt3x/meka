@@ -7,7 +7,7 @@ fn provider(effort: Option<&str>, base_url: Option<&str>) -> OpenAiResponsesProv
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiResponses,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-6-astra".to_string(),
             )
             .base_url(base_url.map(str::to_string))
@@ -106,7 +106,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
             meka_base::config::Backend::OpenAiResponses,
-            crate::store::AuthCredential::ApiKey("test-key".to_string()),
+            meka_store::AuthCredential::ApiKey("test-key".to_string()),
             "gpt-6-astra".to_string(),
         )
         .effort(Some("high".to_string()))

@@ -18,12 +18,12 @@ use std::sync::Arc;
 
 pub(crate) use assembly::*;
 use meka_base::{config::ResolvedConfig, error::AlreadyReported, permission::SharedPermission};
+use meka_store::{Store, TokenStore};
 pub(crate) use session::*;
 
 use crate::{
     agent::Agent,
     session::{AgentOptions, CoreMaterials, SessionCells, SessionMaterials},
-    store::{Store, TokenStore},
     tools::ToolRegistry,
 };
 

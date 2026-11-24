@@ -24,15 +24,13 @@ use meka_base::{
     memory,
     permission::Permission,
 };
+use meka_store::memory::{MemoryStore, MemoryView, SearchResults, Terms, WriteRequest};
 
 use super::{
     Tool, ToolOutput,
     util::{optional_str, optional_str_allowing_empty, require_str, string_or_list},
 };
-use crate::{
-    provider::ToolDefinition,
-    store::memory::{MemoryStore, MemoryView, SearchResults, Terms, WriteRequest},
-};
+use crate::provider::ToolDefinition;
 
 /// Turn a store error into the tool's own failure, so the model sees which call failed.
 fn tool_error(tool_name: &str, error: impl std::fmt::Display) -> MekaError {
@@ -407,7 +405,7 @@ impl MemoryWriteTool {
             .memories
             .search(
                 incoming.match_expression(),
-                &crate::store::memory::MemoryFilter {
+                &meka_store::memory::MemoryFilter {
                     view: view_of(&self.project),
                     ..Default::default()
                 },
@@ -575,13 +573,13 @@ impl Tool for MemoryEditTool {
             .await
             .map_err(|error| tool_error("memory_edit", error))?
         {
-            crate::store::memory::BodyWrite::Saved => self
+            meka_store::memory::BodyWrite::Saved => self
                 .memories
                 .get(&existing.name, &view_of(&self.project))
                 .await
                 .map_err(|error| tool_error("memory_edit", error))?,
-            crate::store::memory::BodyWrite::Gone => None,
-            crate::store::memory::BodyWrite::ChangedUnderneath => {
+            meka_store::memory::BodyWrite::Gone => None,
+            meka_store::memory::BodyWrite::ChangedUnderneath => {
                 return Ok(ToolOutput::text(
                     format!(
                         "Error: memory '{}' changed while the edit was computed; read it again \
@@ -819,7 +817,7 @@ impl Tool for MemoryReadTool {
 /// An entry here carries a description, an excerpt and often a whole short body, so ten of them is
 /// already a substantial read and a hundred would crowd out the turn that asked for them.
 const DEFAULT_SEARCH_LIMIT: usize = 10;
-use crate::store::memory::MAX_SEARCH_LIMIT;
+use meka_store::memory::MAX_SEARCH_LIMIT;
 
 /// A hit whose body is at most this long is shown in full instead of an excerpt.
 ///
@@ -872,12 +870,12 @@ enum Tier {
     Fuzzy,
 }
 
-impl From<crate::store::memory::SearchTier> for Tier {
-    fn from(tier: crate::store::memory::SearchTier) -> Self {
+impl From<meka_store::memory::SearchTier> for Tier {
+    fn from(tier: meka_store::memory::SearchTier) -> Self {
         match tier {
-            crate::store::memory::SearchTier::Exact => Self::Exact,
-            crate::store::memory::SearchTier::Prefix => Self::Prefix,
-            crate::store::memory::SearchTier::Substring => Self::Substring,
+            meka_store::memory::SearchTier::Exact => Self::Exact,
+            meka_store::memory::SearchTier::Prefix => Self::Prefix,
+            meka_store::memory::SearchTier::Substring => Self::Substring,
         }
     }
 }
@@ -916,7 +914,7 @@ impl MemorySearchTool {
     /// on a query that was otherwise going to return an empty result.
     ///
     /// Names and descriptions only, because that is all the index carries. Substring matching,
-    /// which needs the body too, is [`crate::store::memory::MemoryStore::substring_search`] and
+    /// which needs the body too, is [`meka_store::memory::MemoryStore::substring_search`] and
     /// runs as its own tier ahead of this one.
     fn fuzzy_by_spelling(
         index: &[memory::Memory],
@@ -1048,7 +1046,7 @@ impl Tool for MemorySearchTool {
         // A global memory is marked as such where the session is on a project, since which tier a
         // hit is in decides where a correction to it goes.
         let mark_global = !session_view.project().is_empty();
-        let filter = crate::store::memory::MemoryFilter {
+        let filter = meka_store::memory::MemoryFilter {
             view,
             referencing: optional_str(&input, "referencing", "memory_search")?
                 .map(|target| target.trim().to_string()),
@@ -1120,7 +1118,7 @@ impl Tool for MemorySearchTool {
                     .to_string(),
             });
         };
-        let crate::store::memory::Found {
+        let meka_store::memory::Found {
             tier,
             results,
             scanned,
@@ -1202,7 +1200,7 @@ fn quoted_list(terms: &[String]) -> String {
 /// The filter and the tier a search named, as one phrase for its preamble, or `None` when the
 /// call named neither and the hits need no qualifying.
 fn describe_selection(
-    filter: &crate::store::memory::MemoryFilter,
+    filter: &meka_store::memory::MemoryFilter,
     tier: Option<memory::Tier>,
 ) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
@@ -1232,7 +1230,7 @@ fn parse_tier(input: &serde_json::Value, tool: &str) -> Result<Option<memory::Ti
 
 /// What a filter selected, for a header or a "nothing" line: "referencing 'x'", "not verified
 /// in 90 days", "expired", joined with "and".
-fn describe_filter(filter: &crate::store::memory::MemoryFilter) -> String {
+fn describe_filter(filter: &meka_store::memory::MemoryFilter) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(target) = &filter.referencing {
         parts.push(format!("referencing '{target}'"));

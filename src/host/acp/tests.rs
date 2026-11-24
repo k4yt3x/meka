@@ -1309,7 +1309,7 @@ fn a_replay_says_a_compaction_where_it_happened() {
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
-    let rows: Vec<crate::store::LogRow> = [
+    let rows: Vec<meka_store::LogRow> = [
         Event::Append(Message::user("first")),
         Event::Append(Message::assistant_text("one")),
         boundary,
@@ -1317,7 +1317,7 @@ fn a_replay_says_a_compaction_where_it_happened() {
     ]
     .into_iter()
     .zip(1..)
-    .map(|(event, id)| crate::store::LogRow {
+    .map(|(event, id)| meka_store::LogRow {
         id,
         turn_id: None,
         created_at: String::new(),

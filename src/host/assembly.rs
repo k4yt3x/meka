@@ -20,7 +20,7 @@ pub(crate) struct SharedDeps {
     pub(crate) providers: Arc<crate::provider::ProviderRegistry>,
     pub(crate) mcp_manager: Option<Arc<crate::mcp::McpClientManager>>,
     pub(crate) skills: Arc<meka_base::skills::SkillCache>,
-    pub(crate) memories: Arc<crate::store::memory::MemoryStore>,
+    pub(crate) memories: Arc<meka_store::memory::MemoryStore>,
     pub(crate) builtin_filter: meka_base::config::BuiltinToolFilter,
     pub(crate) agent_options: AgentOptions,
     /// What the sandbox probe found at startup; every session's materials are built from it.
@@ -1082,7 +1082,7 @@ pub(crate) async fn resolve_project_switch(
 pub(crate) async fn record_session_change(
     store: &Store,
     session_id: uuid::Uuid,
-    patch: crate::store::SessionPatch,
+    patch: meka_store::SessionPatch,
 ) -> meka_base::error::Result<()> {
     let must_land = patch.profile.is_some()
         || patch.project.is_some()
@@ -1110,7 +1110,7 @@ pub(crate) async fn record_profile_switch(
     if recorded.as_deref() == Some(resolved.profile.as_str()) {
         return Ok(());
     }
-    record_session_change(store, session_id, crate::store::SessionPatch {
+    record_session_change(store, session_id, meka_store::SessionPatch {
         profile: Some(resolved.profile.clone()),
         ..Default::default()
     })
@@ -1128,7 +1128,7 @@ pub(crate) async fn record_project_switch(
     if recorded.as_deref() == Some(project.unwrap_or_default()) {
         return Ok(());
     }
-    record_session_change(store, session_id, crate::store::SessionPatch {
+    record_session_change(store, session_id, meka_store::SessionPatch {
         project: Some(project.unwrap_or_default().to_string()),
         ..Default::default()
     })
@@ -1346,7 +1346,7 @@ pub(crate) async fn record_session_cwd(
     let Some(id) = session_id else {
         return;
     };
-    if let Err(error) = record_session_change(store, id, crate::store::SessionPatch {
+    if let Err(error) = record_session_change(store, id, meka_store::SessionPatch {
         cwd: Some(path.to_path_buf()),
         ..Default::default()
     })
@@ -1424,7 +1424,7 @@ pub(crate) async fn record_resume_permission(
     let (Some(session_id), Some(requested)) = (session_id, permission_to_record) else {
         return;
     };
-    if let Err(error) = record_session_change(store, session_id, crate::store::SessionPatch {
+    if let Err(error) = record_session_change(store, session_id, meka_store::SessionPatch {
         permission: Some(requested),
         ..Default::default()
     })

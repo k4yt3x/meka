@@ -363,7 +363,7 @@ fn provider_for_test() -> OpenAiChatCompletionsProvider {
         api_key.clone(),
         crate::provider::ProviderBuilder::new(
             meka_base::config::Backend::OpenAiChatCompletions,
-            crate::store::AuthCredential::ApiKey(api_key),
+            meka_store::AuthCredential::ApiKey(api_key),
             "gpt-4o".to_string(),
         )
         .base_url(None)
@@ -900,7 +900,7 @@ async fn provider_on_endpoint(
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
             meka_base::config::Backend::OpenAiChatCompletions,
-            crate::store::AuthCredential::ApiKey("test-key".to_string()),
+            meka_store::AuthCredential::ApiKey("test-key".to_string()),
             "gpt-4o".to_string(),
         )
         .base_url(Some(format!("http://127.0.0.1:{port}")))
@@ -1076,7 +1076,7 @@ async fn a_stream_that_breaks_off_delivers_the_calls_that_arrived() {
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
             meka_base::config::Backend::OpenAiChatCompletions,
-            crate::store::AuthCredential::ApiKey("test-key".to_string()),
+            meka_store::AuthCredential::ApiKey("test-key".to_string()),
             "gpt-4o".to_string(),
         )
         .base_url(Some(format!("http://127.0.0.1:{port}")))
@@ -1193,7 +1193,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
             meka_base::config::Backend::OpenAiChatCompletions,
-            crate::store::AuthCredential::ApiKey("test-key".to_string()),
+            meka_store::AuthCredential::ApiKey("test-key".to_string()),
             "gpt-4o".to_string(),
         )
         .effort(Some("high".to_string()))
@@ -1376,7 +1376,7 @@ fn an_openai_base_url_is_normalized_at_construction() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(Some("https://openrouter.ai/api/v1/".to_string()))
@@ -1396,7 +1396,7 @@ fn an_openai_base_url_is_normalized_at_construction() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1418,7 +1418,7 @@ fn the_context_block_precedes_the_words() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1440,7 +1440,7 @@ fn openai_request_body_simple() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1474,7 +1474,7 @@ fn openai_request_body_user_image_uses_content_array() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1513,7 +1513,7 @@ fn a_stated_ceiling_refuses_an_oversize_body_here_too() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1557,7 +1557,7 @@ fn openai_request_body_max_output_tokens_override_without_effort() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1580,7 +1580,7 @@ fn openai_request_body_effort_alone_sends_no_output_cap() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-5".to_string(),
             )
             .base_url(None)
@@ -1603,7 +1603,7 @@ fn openai_request_body_max_output_tokens_override_wins_over_effort_default() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-5".to_string(),
             )
             .base_url(None)
@@ -1625,7 +1625,7 @@ fn openai_request_body_no_cap_without_effort_or_override() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1649,7 +1649,7 @@ fn an_unconfigured_profile_sends_no_reasoning_effort_whatever_the_model() {
                 api_key.clone(),
                 crate::provider::ProviderBuilder::new(
                     meka_base::config::Backend::OpenAiChatCompletions,
-                    crate::store::AuthCredential::ApiKey(api_key),
+                    meka_store::AuthCredential::ApiKey(api_key),
                     model.to_string(),
                 )
                 .base_url(None)
@@ -1668,7 +1668,7 @@ fn an_unconfigured_profile_sends_no_reasoning_effort_whatever_the_model() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "llama3.1".to_string(),
             )
             .base_url(None)
@@ -1689,7 +1689,7 @@ fn openai_request_body_with_tools() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1726,7 +1726,7 @@ fn openai_request_body_with_tool_calls() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1786,7 +1786,7 @@ fn text_beside_tool_results_follows_the_tool_messages_as_a_user_message() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1855,7 +1855,7 @@ fn openai_parse_non_streaming_text() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1891,7 +1891,7 @@ fn openai_parse_non_streaming_tool_call() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -1947,7 +1947,7 @@ fn openai_parse_non_streaming_malformed_tool_args() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -2002,7 +2002,7 @@ fn openai_parse_missing_message_in_choice() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -2062,7 +2062,7 @@ fn openai_tool_definitions_use_standard_chat_completions_format() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)
@@ -2205,7 +2205,7 @@ fn a_failed_tool_result_carries_no_is_error_key() {
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
                 meka_base::config::Backend::OpenAiChatCompletions,
-                crate::store::AuthCredential::ApiKey(api_key),
+                meka_store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
             .base_url(None)

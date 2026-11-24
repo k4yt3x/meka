@@ -5,8 +5,9 @@
 //! transaction, and `remove` refuses while any row still names it.
 
 use meka_base::text::Precision;
+use meka_store::Store;
 
-use crate::{cli::ProjectAction, store::Store};
+use crate::cli::ProjectAction;
 
 const PROJECT_COLUMNS: [meka_base::text::Column; 4] = [
     meka_base::text::Column::capped("Name", meka_base::text::NAME_WIDTH),

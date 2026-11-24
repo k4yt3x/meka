@@ -1168,7 +1168,7 @@ async fn agent_making_calls(
     calls: &[(&str, &str, serde_json::Value)],
 ) -> (
     Agent,
-    crate::store::Store,
+    meka_store::Store,
     Arc<meka_base::frontend::testing::RecordingFrontend>,
 ) {
     use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
@@ -1315,7 +1315,7 @@ async fn a_round_s_call_whose_tool_keeps_its_result_inline_is_not_redirected() {
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
-            memories: crate::store::memory::MemoryStore::disabled(),
+            memories: meka_store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
@@ -1482,7 +1482,7 @@ impl crate::tools::Detachable for StartFixture {
 
 /// An agent holding a [`StartFixture`] that starts as `start`, with background calls on and a
 /// session of its own.
-async fn agent_with_start(start: StartAs) -> (Agent, crate::store::Store, Uuid) {
+async fn agent_with_start(start: StartAs) -> (Agent, meka_store::Store, Uuid) {
     use crate::provider::mock::MockProvider;
 
     let registry = crate::tools::ToolRegistry::new();
@@ -1748,7 +1748,7 @@ async fn a_call_stopped_while_it_starts_is_interrupted_and_leaves_no_task() {
 async fn a_background_outcome_takes_the_doors_a_result_takes() {
     use meka_base::conversation::ToolResultContent;
 
-    let store = crate::store::Store::for_test().await;
+    let store = meka_store::Store::for_test().await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await

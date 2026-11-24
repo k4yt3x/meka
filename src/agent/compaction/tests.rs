@@ -1088,7 +1088,7 @@ async fn a_checkpoint_call_whose_tool_keeps_its_result_inline_is_not_redirected(
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
-            memories: crate::store::memory::MemoryStore::disabled(),
+            memories: meka_store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
@@ -1775,7 +1775,7 @@ async fn a_checkpoints_reads_leave_no_reservation_behind() {
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
-            memories: crate::store::memory::MemoryStore::disabled(),
+            memories: meka_store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
@@ -4084,14 +4084,14 @@ async fn every_compaction_restores_live_state_only_after_its_save_succeeds() {
             .expect("memory tool");
         agent.memories =
             store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
-        let note = |body: &str| crate::store::memory::WriteRequest {
+        let note = |body: &str| meka_store::memory::WriteRequest {
             name: "standing-note".into(),
             description: Some("Current constraints".into()),
             priority: Some(0),
             tags: None,
             body: Some(body.into()),
             load: Some(meka_base::memory::Load::Inline),
-            ..crate::store::memory::WriteRequest::default()
+            ..meka_store::memory::WriteRequest::default()
         };
         agent
             .memories

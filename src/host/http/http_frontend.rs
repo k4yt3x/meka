@@ -1372,7 +1372,7 @@ pub(crate) struct FeedWiring {
     pub(crate) reattach_grace: Duration,
     pub(crate) webhooks: Option<super::webhook::WebhookDispatcher>,
     /// Where a finished task is stamped announced, beside `webhooks`, which announce it.
-    pub(crate) background: Option<crate::store::background::BackgroundStore>,
+    pub(crate) background: Option<meka_store::background::BackgroundStore>,
     pub(crate) server: Option<super::feed::SharedServerFeed>,
     /// Where a sub-agent's feed is registered for as long as its run lasts, so the stream route
     /// can attach to it by the sub-agent's id.

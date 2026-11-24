@@ -18,6 +18,7 @@ use meka_base::{
     conversation::Message,
     error::{MekaError, Result},
 };
+use meka_store::AuthCredential;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -27,12 +28,9 @@ use super::responses_wire::{
     ResponsesBackend, build_request_body_for, include_encrypted_reasoning,
     request_reasoning_summary,
 };
-use crate::{
-    provider::{
-        AccountIdentity, AccountUsage, CompletionRequest, DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID,
-        DailyUsage, ExtraUsage, Provider, StreamEvent, ToolDefinition, UsageStats, UsageWindow,
-    },
-    store::AuthCredential,
+use crate::provider::{
+    AccountIdentity, AccountUsage, CompletionRequest, DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID,
+    DailyUsage, ExtraUsage, Provider, StreamEvent, ToolDefinition, UsageStats, UsageWindow,
 };
 
 /// Default OAuth token endpoint. Refresh requests POST here as JSON.

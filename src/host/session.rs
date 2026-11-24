@@ -85,8 +85,8 @@ pub(crate) async fn fork_and_lock(
     let Some((forked, lock)) = store
         .fork_session_locked(
             source,
-            crate::store::ForkOverrides::default(),
-            crate::store::SourceLock::HeldByCaller,
+            meka_store::ForkOverrides::default(),
+            meka_store::SourceLock::HeldByCaller,
         )
         .await?
     else {

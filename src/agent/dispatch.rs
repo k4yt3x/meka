@@ -884,7 +884,7 @@ fn background_limit_refusal(max_tasks: usize) -> crate::tools::ToolOutput {
 /// The bound is the report's own, below any a tool sizes its result to, so it cuts a result the
 /// tool sized to the context too; the note on a refused entry follows the head, not the tail.
 async fn background_outcome(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     session_id: Uuid,
     task_id: &str,
     tool_name: &str,
@@ -894,7 +894,7 @@ async fn background_outcome(
 ) -> (
     String,
     Option<String>,
-    Option<crate::store::background::SavedOutput>,
+    Option<meka_store::background::SavedOutput>,
 ) {
     use crate::tools::scratchpad::{Redirect, notes_of, redirect, save_images, spill};
     let wanted = output
@@ -915,7 +915,7 @@ async fn background_outcome(
                 text,
                 reference,
             }) => {
-                let entry = crate::store::background::SavedOutput {
+                let entry = meka_store::background::SavedOutput {
                     session_id,
                     name,
                     content: text,
@@ -964,15 +964,15 @@ const OUTCOME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_milli
 /// to `interrupted`: the model was then told the work died, when it finished and merely went
 /// unrecorded.
 async fn record_background_outcome(
-    store: &crate::store::Store,
+    store: &meka_store::Store,
     task_id: &str,
     status: meka_base::task::TaskStatus,
     outcome: String,
     scratchpad_entry: Option<String>,
-    named_entry: Option<crate::store::background::SavedOutput>,
+    named_entry: Option<meka_store::background::SavedOutput>,
 ) {
     let background = store.background_store();
-    let finish = |outcome: String, named_entry: Option<crate::store::background::SavedOutput>| {
+    let finish = |outcome: String, named_entry: Option<meka_store::background::SavedOutput>| {
         let background = background.clone();
         let scratchpad_entry = scratchpad_entry.clone();
         async move {

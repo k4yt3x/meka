@@ -24,13 +24,11 @@ use meka_base::{
     skills::{self, Skill},
     turn::TurnRecord,
 };
+use meka_store::{SessionMatch, SessionSummary};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::{
-    mcp::AdvertisedTool,
-    store::{SessionMatch, SessionSummary},
-};
+use crate::mcp::AdvertisedTool;
 
 /// A session's row: what `meka session list` prints and what `GET /v1/sessions/{id}` answers with,
 /// less the facts only the process holding the session can add (`capabilities`, `turn_in_flight`,
@@ -271,8 +269,8 @@ pub(crate) struct ProjectView {
     pub(crate) sessions: u64,
 }
 
-impl From<crate::store::projects::ProjectRecord> for ProjectView {
-    fn from(record: crate::store::projects::ProjectRecord) -> Self {
+impl From<meka_store::projects::ProjectRecord> for ProjectView {
+    fn from(record: meka_store::projects::ProjectRecord) -> Self {
         Self {
             name: record.name,
             created_at: record.created_at,

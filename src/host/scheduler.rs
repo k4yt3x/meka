@@ -12,12 +12,12 @@ use meka_base::{
     inbox::{InboxItem, InboxOrigin},
     task::BackgroundTask,
 };
+use meka_store::Store;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     background::only_what_was_won,
     host::{ResidentSession, Sessions, claim_undelivered_outcomes},
-    store::Store,
 };
 
 /// Who started a turn, for the host's own accounting: `serve` names it on the session feed's
@@ -912,7 +912,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
                         )
                         .await
                     {
-                        Ok(crate::store::inbox::Withdrawal::Withdrawn) => {
+                        Ok(meka_store::inbox::Withdrawal::Withdrawn) => {
                             hooks.inbox_withdrawn(&entry, item_id).await;
                         }
                         Ok(_) => {}
@@ -1027,7 +1027,7 @@ async fn give_up_inbox_item<H: HostHooks>(
         )
         .await
     {
-        Ok(crate::store::inbox::Withdrawal::Withdrawn) => {
+        Ok(meka_store::inbox::Withdrawal::Withdrawn) => {
             log_inbox_failure(
                 hooks,
                 format_args!("giving up on inbox item {item_id}: {reason}"),
@@ -1046,7 +1046,7 @@ async fn give_up_inbox_item<H: HostHooks>(
 /// was to carry. Every claimer asks this first, so a batch is not claimed only to go back:
 /// [`claim_undelivered_outcomes`] for the hosts that fold a batch into somebody's prompt, and the
 /// two pollers directly, since they stamp with
-/// [`crate::store::background::BackgroundStore::mark_background_tasks_delivered`] to render the
+/// [`meka_store::background::BackgroundStore::mark_background_tasks_delivered`] to render the
 /// batch as a turn of its own and would otherwise claim it again on every tick. A turn's own round
 /// boundary claims without asking: it is running, so it can carry them.
 pub(crate) async fn a_turn_can_carry_them(agent: &crate::agent::Agent) -> bool {

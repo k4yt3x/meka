@@ -80,14 +80,14 @@ pub(crate) enum UiEvent {
     /// The log's end and its last page, read for a reload.
     Reloaded {
         log_end: Option<i64>,
-        page: crate::store::LogPage,
+        page: meka_store::LogPage,
         /// The session's recorded turns, which close each turn's rows on the replay.
         turns: Vec<meka_base::turn::TurnRecord>,
         /// The session's task rows, as on [`Self::HistoryPage`].
         tasks: Vec<meka_base::task::BackgroundTask>,
         /// The stretches of the log the session's conversation no longer holds, which the replay
         /// leaves out.
-        rewound: Vec<crate::store::Rewound>,
+        rewound: Vec<meka_store::Rewound>,
         /// The pictures of the images the page holds, by the hash they rest under.
         pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
         /// The window it was read for; the screen drops a read for a window it has let go of.
@@ -96,13 +96,13 @@ pub(crate) enum UiEvent {
     /// A page of the log the screen asked for, above the window or below it.
     HistoryPage {
         above: bool,
-        page: crate::store::LogPage,
+        page: meka_store::LogPage,
         /// The session's task rows as of the read, for the direction a replayed report says.
         tasks: Vec<meka_base::task::BackgroundTask>,
         /// The stretches of the log the session's conversation no longer holds, read with the
         /// first page after the window was reset and with no other: they change only by a
         /// reload, which reads them again.
-        rewound: Option<Vec<crate::store::Rewound>>,
+        rewound: Option<Vec<meka_store::Rewound>>,
         /// The pictures of the images the page holds, as on [`Self::Reloaded`].
         pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
         /// The window it was read for, as on [`Self::Reloaded`].

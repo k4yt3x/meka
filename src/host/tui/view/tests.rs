@@ -2941,8 +2941,7 @@ fn a_collapsible_item_lights_up_under_the_mouse() {
 #[test]
 fn a_page_loaded_above_leaves_the_view_where_it_was() {
     use meka_base::conversation::{ContentBlock, Event, Message, Role};
-
-    use crate::store::{LogPage, LogRow};
+    use meka_store::{LogPage, LogRow};
     let page = |first: i64, words: &[&str], more: bool| LogPage {
         rows: words
             .iter()
