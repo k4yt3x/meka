@@ -141,17 +141,55 @@ fn skip_item(text: &str) -> &str {
         rest = trimmed;
         break;
     }
-    let body_open = rest.find('{');
-    let terminator = rest.find(';');
-    match (body_open, terminator) {
-        (Some(open), Some(end)) if end < open => &rest[end + 1..],
-        (None, Some(end)) => &rest[end + 1..],
-        (Some(open), _) => {
+    match item_end(rest) {
+        Some((end, ';')) => &rest[end + 1..],
+        Some((open, _)) => {
             let (_, after) = split_group(&rest[open + 1..]);
             after
         }
-        (None, None) => "",
+        None => "",
     }
+}
+
+/// Where an item's head ends: its first `{` or `;`, whichever comes first, and which it is.
+///
+/// One inside a string, a char literal or a comment does not count. A test-only constant whose text
+/// holds a brace would otherwise read as an item with a body, and the scan for that body's close
+/// would take product code that follows it out of every ledger's sight.
+fn item_end(text: &str) -> Option<(usize, char)> {
+    let characters: Vec<(usize, char)> = text.char_indices().collect();
+    let mut index = 0;
+    while index < characters.len() {
+        let (offset, character) = characters[index];
+        let next = characters.get(index + 1).map(|(_, next)| *next);
+        match character {
+            '/' if next == Some('/') => {
+                while index < characters.len() && characters[index].1 != '\n' {
+                    index += 1;
+                }
+            }
+            '/' if next == Some('*') => {
+                index += 2;
+                while index + 1 < characters.len()
+                    && !(characters[index].1 == '*' && characters[index + 1].1 == '/')
+                {
+                    index += 1;
+                }
+                index += 2;
+            }
+            '"' => index = skip_string(&characters, index),
+            'r' if matches!(next, Some('"') | Some('#'))
+                && raw_string_starts(&characters, index) =>
+            {
+                index = skip_raw_string(&characters, index);
+            }
+            '\'' => index = skip_char_literal(&characters, index),
+            '{' | ';' => return Some((offset, character)),
+            _ => {}
+        }
+        index += 1;
+    }
+    None
 }
 
 /// The `crate::<module>` edges in one file, ignoring comment lines so a doc link is not an edge.
@@ -537,6 +575,171 @@ fn production_code_reads_meka_variables_only_where_the_ledger_says() {
     );
 }
 
+/// Files whose production code may read the wall clock itself, and why. The same kind of ledger as
+/// [`ENVIRONMENT_READERS`]: an entry that stops being true fails the test too.
+const WALL_CLOCK_READERS: &[(&str, &str)] = &[
+    (
+        "src/background.rs",
+        "display: how long a task ran, and the time a report's header shows",
+    ),
+    (
+        "src/cli/account.rs",
+        "display: how long until a credential expires",
+    ),
+    (
+        "src/cli/memory.rs",
+        "display: ages and expiries in a listing",
+    ),
+    (
+        "src/cli/schedule.rs",
+        "display: how far off a schedule's next fire is",
+    ),
+    ("src/clock.rs", "the system clock itself"),
+    ("src/config.rs", "record: when `config.toml` was read"),
+    (
+        "src/error.rs",
+        "a provider's reset time turned into a wait; the provider layer holds no clock",
+    ),
+    (
+        "src/host/http/handlers/installation.rs",
+        "a login link's expiry, told on the wall clock",
+    ),
+    (
+        "src/host/http/handlers/sessions.rs",
+        "a live session's `updated_at`, and the fallback for a stamp that does not parse",
+    ),
+    (
+        "src/host/http/handlers/turn.rs",
+        "a provisional `ended_at` for a turn whose row could not be read back",
+    ),
+    (
+        "src/host/http/http_frontend.rs",
+        "a live turn's provisional `started_at`, and a frontend wired to no store",
+    ),
+    (
+        "src/host/http/reattach.rs",
+        "the fallback for a stamp that does not parse",
+    ),
+    (
+        "src/host/http/sse.rs",
+        "the seed of event ids, which must be real time so an id never repeats across a restart",
+    ),
+    ("src/host/http/state.rs", "a live session's `updated_at`"),
+    (
+        "src/host/http/webhook.rs",
+        "record: when a webhook was sent",
+    ),
+    (
+        "src/host/tui/model.rs",
+        "display: the screen's turn timer and the stamps it draws",
+    ),
+    (
+        "src/host/tui/screen.rs",
+        "display: the screen's elapsed times",
+    ),
+    (
+        "src/installation/account.rs",
+        "a login's token expiry, told on the wall clock",
+    ),
+    (
+        "src/mcp/resource_updates.rs",
+        "record: when a resource changed",
+    ),
+    (
+        "src/memory.rs",
+        "record: the `created` an imported memory lacks",
+    ),
+    (
+        "src/prompt.rs",
+        "display: the `Date:` line and the retention horizon the model reads",
+    ),
+    (
+        "src/prompt/world.rs",
+        "display: an expiry in a memory's change line",
+    ),
+    (
+        "src/provider/credential.rs",
+        "token expiry arithmetic; the provider layer holds no clock",
+    ),
+    ("src/relay.rs", "record: a log line's time"),
+    (
+        "src/render/status.rs",
+        "display: how long until a quota resets",
+    ),
+    (
+        "src/schedule.rs",
+        "validation: whether a timing ever fires again",
+    ),
+    (
+        "src/store/migrations.rs",
+        "a frozen migration step, which is never edited",
+    ),
+    (
+        "src/tools/memory.rs",
+        "display: age captions in what a memory tool returns",
+    ),
+    (
+        "src/tools/schedule.rs",
+        "display: how far off a schedule's next fire is",
+    ),
+];
+
+/// The wall clock is read where [`WALL_CLOCK_READERS`] says and nowhere else. Whatever decides or
+/// records by the time reads the store's clock (`store.clock().now()`), so a stamp and the judgment
+/// made of it come from one clock and a test can hold it; a read that only shows a time, or belongs
+/// to a layer that holds no clock, is argued for in the ledger. Matched by the three spellings a
+/// wall-clock read takes.
+#[test]
+fn production_code_reads_the_wall_clock_only_where_the_ledger_says() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    source_files(&root.join("src"), &mut files);
+    files.sort();
+
+    let allowed: BTreeSet<&str> = WALL_CLOCK_READERS.iter().map(|(file, _)| *file).collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut violations = Vec::new();
+
+    for path in &files {
+        let relative = path
+            .strip_prefix(root)
+            .expect("a path under the manifest directory")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = fs::read_to_string(path).expect("read a source file");
+        let code = strip_test_code(&source)
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Spelled in halves so this file does not match itself.
+        let reads = ["Utc", "SystemTime", "Local"]
+            .iter()
+            .any(|clock| code.contains(&[clock, "::now"].concat()));
+        if reads {
+            if allowed.contains(relative.as_str()) {
+                seen.insert(relative);
+            } else {
+                violations.push(format!("{relative} reads the wall clock"));
+            }
+        }
+    }
+
+    for (file, _) in WALL_CLOCK_READERS {
+        if !seen.contains(*file) {
+            violations.push(format!(
+                "{file} no longer reads the wall clock; remove it from the ledger"
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "wall-clock reads outside the ledger:\n  {}",
+        violations.join("\n  ")
+    );
+}
+
 /// Every label Meka renders into text a model or a client reads, and the one file whose production
 /// code may spell it, the file that renders it. The migration module reads the old spellings
 /// through frozen copies of its own and is not listed. An entry that stops being true fails the
@@ -908,6 +1111,16 @@ fn code_is_not_an_edge() {
         .iter()
         .map(|s| (*s).to_string())
         .collect();
+    assert_eq!(edges, expected);
+}
+
+/// A test-only item with no body ends at its `;`, whatever its text holds: a constant quoting a
+/// JSON document must not take the product code after it out of sight.
+#[test]
+fn a_test_only_constant_holding_a_brace_ends_at_its_semicolon() {
+    let source = "#[cfg(test)]\nconst QUOTED: &str = \"{\\\"open\\\": true\";\nfn kept() { crate::agent::y(); }\n#[cfg(test)]\nmod tests {}\n";
+    let edges = edges_of(&strip_test_code(source));
+    let expected: BTreeSet<String> = ["agent"].iter().map(|s| (*s).to_string()).collect();
     assert_eq!(edges, expected);
 }
 
