@@ -1767,10 +1767,14 @@ mod tests {
     /// be opened on it.
     async fn recall_in(temp: &tempfile::TempDir) -> RecallStore {
         let path = temp.path().join("meka.db");
-        crate::store::Store::open(Some(&path), &Default::default())
-            .await
-            .expect("a migrated store");
-        RecallStore::open(&path, 100).expect("recall")
+        crate::store::Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("a migrated store");
+        RecallStore::open(&path, 100, crate::clock::Clock::system()).expect("recall")
     }
 
     /// The editing keys are Emacs's: Ctrl+U kills to the start of the line, Ctrl+K to its end,

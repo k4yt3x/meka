@@ -606,7 +606,7 @@ impl Agent {
             status: crate::task::TaskStatus::Running,
             outcome: None,
             scratchpad_entry: None,
-            started_at: chrono::Utc::now(),
+            started_at: self.store.clock().now(),
             finished_at: None,
             announced_at: None,
             delivered_at: None,

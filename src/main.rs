@@ -28,6 +28,7 @@ mod agent;
 mod background;
 mod checklist;
 mod cli;
+mod clock;
 mod config;
 mod conversation;
 mod entry;
@@ -277,7 +278,7 @@ fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::R
                         )
                     }
                 };
-            let store = Store::open(None, &context).await?;
+            let store = Store::open(None, &context, clock::Clock::system()).await?;
             match command {
                 cli::Command::Account { action } => {
                     crate::cli::account::run(action, &store, cli_ref).await
@@ -538,6 +539,7 @@ async fn async_main(
                 &config.accounts,
                 &config.profiles,
             )),
+        clock::Clock::system(),
     )
     .await?;
     let token_store = store.token_store();

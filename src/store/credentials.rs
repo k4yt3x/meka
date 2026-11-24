@@ -124,6 +124,8 @@ impl std::str::FromStr for McpCredentialKind {
 #[derive(Clone)]
 pub(crate) struct TokenStore {
     pub(super) connection: Arc<Connection>,
+    /// What a credential's `updated_at` reads.
+    pub(super) clock: crate::clock::Clock,
     /// Where the per-account credential locks live, shared with the session locks because they are
     /// the same kind of thing: a claim one process makes on a name, released by the OS when it
     /// exits. See [`TokenStore::try_lock_account_credential`].
@@ -336,7 +338,7 @@ impl TokenStore {
         let json = serde_json::to_string(credential).map_err(|error| {
             MekaError::Database(format!("failed to serialize account credential: {error}"))
         })?;
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let account_for_db = account.to_string();
         let expected_version = expected_version.to_string();
         let changed = self
@@ -378,7 +380,7 @@ impl TokenStore {
         let json = serde_json::to_string(credential).map_err(|error| {
             MekaError::Database(format!("failed to serialize account credential: {error}"))
         })?;
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 connection.execute(
@@ -520,7 +522,7 @@ impl TokenStore {
         let server_name = server_name.to_string();
         let expected_json = expected_json.to_string();
         let json = json.to_string();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 connection.execute(
@@ -555,7 +557,7 @@ impl TokenStore {
         let kind = kind.name();
         let secret = secret.to_string();
         let endpoint = endpoint.to_string();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
 
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -830,9 +832,13 @@ mod tests {
     async fn credential_writes_are_counted_per_server_and_a_refresh_is_not() {
         let directory = tempfile::tempdir().expect("a directory for the store");
         let path = directory.path().join("meka.db");
-        let store = Store::open(Some(&path), &Default::default())
-            .await
-            .expect("open");
+        let store = Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         let tokens = store.token_store();
         let generation = |generations: std::collections::HashMap<String, u64>, server: &str| {
             generations.get(server).copied().unwrap_or(0)
@@ -888,9 +894,13 @@ mod tests {
                 .await
                 .expect("save the same bearer");
         }
-        let another = Store::open(Some(&path), &Default::default())
-            .await
-            .expect("a second handle, as another process holds");
+        let another = Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("a second handle, as another process holds");
         let generations = another
             .token_store()
             .mcp_credential_generations()
@@ -1548,9 +1558,13 @@ mod tests {
 
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let db_path = temp_dir.path().join("data").join("meka.db");
-        let store = Store::open(Some(&db_path), &Default::default())
-            .await
-            .expect("open");
+        let store = Store::open(
+            Some(&db_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         // A write, so the WAL exists.
         store
             .token_store()

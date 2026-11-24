@@ -74,6 +74,7 @@ pub(super) fn render_world_state_full(current: &WorldSnapshot) -> String {
             current.inline_overflow.as_ref(),
             current.memory_tools,
             current.project.as_deref(),
+            current.read_at.into(),
         ));
     }
 
@@ -308,7 +309,7 @@ pub(super) const MEMORY_INDEX_MAX_ENTRIES: usize = 200;
 pub(super) const MEMORY_TAG_HISTOGRAM_MAX: usize = 6;
 
 /// The `[Memory]` section: the header, the standing band, the index and the footers, over the
-/// memories the session sees.
+/// memories the session sees, with ages and expiries told against `now`.
 ///
 /// With a project, the band and the index are grouped by tier, the global tier first and the
 /// project's after it, under one budget and one ranking: which entries the index shows is decided
@@ -320,8 +321,8 @@ pub(super) fn render_memory_section(
     overflow: Option<&InlineOverflow>,
     tools: MemoryTools,
     project: Option<&str>,
+    now: std::time::SystemTime,
 ) -> String {
-    let now = std::time::SystemTime::now();
     // `memory_read` is unconditional because the section itself is gated on it. The rest is not:
     // naming a disabled tool is an instruction the model cannot follow, which is exactly what the
     // gate one level up exists to prevent.
@@ -937,6 +938,7 @@ pub(super) fn render_world_state_diff(current: &WorldSnapshot, previous: &WorldS
                 current.inline_overflow.as_ref(),
                 current.memory_tools,
                 current.project.as_deref(),
+                current.read_at.into(),
             ));
         } else if !previous.memories.is_empty() {
             // Said outright, since the names of the old view stand in the model's context until

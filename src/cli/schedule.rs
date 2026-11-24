@@ -591,6 +591,7 @@ mod tests {
         let manager = crate::store::Store::open(
             Some(std::path::Path::new(":memory:")),
             &crate::store::migrations::Context::adopting(None),
+            crate::clock::Clock::system(),
         )
         .await
         .expect("open");
@@ -755,10 +756,13 @@ mod tests {
     /// either way.
     #[tokio::test]
     async fn a_level_the_enabled_set_excludes_is_not_treated_as_the_session_level() {
-        let manager =
-            crate::store::Store::open(Some(std::path::Path::new(":memory:")), &Default::default())
-                .await
-                .expect("open in-memory database");
+        let manager = crate::store::Store::open(
+            Some(std::path::Path::new(":memory:")),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open in-memory database");
         let session = manager
             .create_session(None, "test-profile".to_string())
             .await

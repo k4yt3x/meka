@@ -27,7 +27,7 @@ impl Store {
     ) -> Result<()> {
         let name = name.to_string();
         let content = content.to_string();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
 
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {

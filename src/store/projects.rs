@@ -132,6 +132,7 @@ impl Store {
     pub(crate) async fn add_project(&self, name: &str) -> Result<ProjectRecord> {
         crate::entry::validate_entry_name(name, "project").map_err(MekaError::Usage)?;
         let name = name.to_string();
+        let created_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection
@@ -139,7 +140,6 @@ impl Store {
                 if let Some(by) = name_taken_by(&transaction, &name, None)? {
                     return Ok(Decided::Refused(taken(&name, &by)));
                 }
-                let created_at = chrono::Utc::now().to_rfc3339();
                 transaction.execute(
                     "INSERT INTO projects (name, created_at) VALUES (?1, ?2)",
                     rusqlite::params![name, created_at],

@@ -83,6 +83,7 @@ const RANKS: &[(&str, u32)] = &[
     ("process", 18),
     ("error", 19),
     ("sync", 19),
+    ("clock", 19),
     ("text", 20),
     ("streams", 19),
     ("paths", 19),

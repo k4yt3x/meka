@@ -188,7 +188,7 @@ impl Agent {
         cancellation: &CancellationToken,
         attempt_cancellation: &CancellationToken,
     ) -> Result<crate::provider::Completion> {
-        let mut started = std::time::Instant::now();
+        let mut started = tokio::time::Instant::now();
         let mut retries = 0_u32;
         let mut rebuilt: Option<crate::tools::ActiveTools> = None;
         loop {
@@ -217,7 +217,7 @@ impl Agent {
                         // The profile's retries are spent; a fallback starts the sequence over
                         // on a budget of its own.
                         if self.fall_back(&error, false).await {
-                            started = std::time::Instant::now();
+                            started = tokio::time::Instant::now();
                             retries = 0;
                             rebuilt = rebuild.map(|rebuild| rebuild());
                             continue;

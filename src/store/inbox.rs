@@ -110,6 +110,7 @@ pub(crate) enum Withdrawal {
 #[derive(Clone)]
 pub(crate) struct InboxStore {
     pub(crate) connection: std::sync::Arc<super::connection::Connection>,
+    clock: crate::clock::Clock,
 }
 
 const COLUMNS: &str = "id, session_id, class, source, body, created_at, attempts, appended_at, \
@@ -122,16 +123,25 @@ const PENDING: &str = "appended_at IS NULL AND withdrawn_at IS NULL \
                        AND (not_before IS NULL OR not_before <= ?2)";
 
 impl InboxStore {
-    /// A handle on the table over `connection`.
-    pub(crate) fn new(connection: std::sync::Arc<super::connection::Connection>) -> Self {
-        Self { connection }
+    /// A handle on the table over `connection`, stamping by `clock`.
+    pub(crate) fn new(
+        connection: std::sync::Arc<super::connection::Connection>,
+        clock: crate::clock::Clock,
+    ) -> Self {
+        Self { connection, clock }
+    }
+
+    /// What this handle reads as now, for a caller whose `now` is compared with the stamps it
+    /// writes.
+    pub(crate) fn clock(&self) -> &crate::clock::Clock {
+        &self.clock
     }
 
     /// Record an item. A key already used on this session by the same token answers the earlier
     /// row rather than a second one, so a client that retries across a Meka restart enqueues once.
     pub(crate) async fn enqueue(&self, item: NewInboxItem) -> Result<Enqueued> {
         let id = Uuid::new_v4();
-        let created_at = Utc::now().to_rfc3339();
+        let created_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<Enqueued> {
                 // Immediate, because the read decides the write: a deferred transaction
@@ -264,7 +274,7 @@ impl InboxStore {
     /// How many items are waiting to be appended, for the session view.
     pub(crate) async fn pending_count(&self, session_id: Uuid) -> Result<u64> {
         let session_id = session_id.to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<i64> {
                 connection.query_row(
@@ -288,7 +298,7 @@ impl InboxStore {
     /// same, and the stamp says so beside the withdrawal.
     pub(crate) async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<Uuid>> {
         let session_id = session_id.to_string();
-        let delivered_at = Utc::now().to_rfc3339();
+        let delivered_at = self.clock.now().to_rfc3339();
         let ids: Vec<String> = self
             .connection
             .call(move |connection| -> rusqlite::Result<Vec<String>> {
@@ -338,7 +348,7 @@ impl InboxStore {
             return Ok(());
         }
         let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
-        let now = Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<()> {
                 let transaction = connection.transaction()?;
@@ -428,7 +438,7 @@ impl InboxStore {
         not_before: DateTime<Utc>,
     ) -> Result<()> {
         let session_id = session_id.to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let not_before = not_before.to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<()> {
@@ -453,7 +463,7 @@ impl InboxStore {
         last_error: Option<String>,
     ) -> Result<Withdrawal> {
         let id = id.to_string();
-        let withdrawn_at = Utc::now().to_rfc3339();
+        let withdrawn_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<Withdrawal> {
                 let transaction = connection
@@ -577,7 +587,7 @@ impl InboxStore {
     /// Withdraw a row by its raw id, which [`Self::withdraw`] cannot take when the id itself is
     /// what does not read. A failure is logged: the read that found the row goes on either way.
     async fn quarantine(&self, id: String, failure: String) {
-        let withdrawn_at = Utc::now().to_rfc3339();
+        let withdrawn_at = self.clock.now().to_rfc3339();
         let outcome = self
             .connection
             .call(move |connection| -> rusqlite::Result<usize> {
@@ -898,9 +908,13 @@ mod tests {
     async fn mark_delivered_waits_for_a_writer_beside_it_instead_of_failing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("meka.db");
-        let store = crate::store::Store::open(Some(&path), &Default::default())
-            .await
-            .expect("open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         let session = store
             .create_session(None, "p".to_string())
             .await

@@ -378,6 +378,16 @@ impl HttpFrontend {
         self.attending() > 0 || self.waits_for_return()
     }
 
+    /// What the store reads as now, through the store handle the session's wiring carries, so a
+    /// parked prompt's `expires_at` is told on the clock the store stamps by. A frontend wired to
+    /// no store reads the system's clock.
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        crate::sync::lock(&self.wiring)
+            .as_ref()
+            .and_then(|wiring| wiring.background.as_ref())
+            .map_or_else(chrono::Utc::now, |background| background.clock().now())
+    }
+
     /// Whether everyone who could have answered a parked prompt has gone, on a session that does
     /// not wait for them to return: no attendee is left and none has been for the reattach grace.
     /// Asked separately from [`Self::prompt_answerable`] because a reader inside its grace is
@@ -1077,7 +1087,7 @@ impl Frontend for HttpFrontend {
 
         let request_id = format!("req_{}", uuid::Uuid::new_v4());
         let (sender, receiver) = oneshot::channel::<PermissionResolution>();
-        let parked_at = chrono::Utc::now();
+        let parked_at = self.now();
         {
             let mut guard = crate::sync::lock(&self.pending);
             guard.insert(request_id.clone(), Pending::Permission(sender));
@@ -1206,7 +1216,7 @@ impl Frontend for HttpFrontend {
 
         let request_id = format!("req_{}", uuid::Uuid::new_v4());
         let (sender, receiver) = oneshot::channel::<ElicitationResponse>();
-        let parked_at = chrono::Utc::now();
+        let parked_at = self.now();
         crate::sync::lock(&self.pending).insert(request_id.clone(), Pending::Elicitation {
             sender,
             form: matches!(prompt.kind, ElicitationKind::Form { .. }),
@@ -1347,7 +1357,7 @@ impl Frontend for HttpFrontend {
         // "one poll interval": the first observation would otherwise always report `false`.
         let since = *turn
             .disconnected_since
-            .get_or_insert_with(std::time::Instant::now);
+            .get_or_insert_with(tokio::time::Instant::now);
         let grace = turn.reattach_grace;
         drop(guard);
         since.elapsed() >= grace

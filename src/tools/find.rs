@@ -213,7 +213,7 @@ async fn answer_by_the_deadline(
     tokio::select! {
         outcome = walk => outcome,
         _ = cancellation.cancelled() => Err(MekaError::Interrupted),
-        _ = tokio::time::sleep_until(budget.deadline().into()) => {
+        _ = tokio::time::sleep_until(budget.deadline()) => {
             Ok(crate::sync::lock(found).outcome(true, budget))
         }
     }

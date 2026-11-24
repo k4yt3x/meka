@@ -455,7 +455,9 @@ pub(crate) async fn obtain_login(
 
     // A confidential client's stored `client_secret` is an *input* to the flow, so it is the one
     // credential the staging store is given.
-    let staging = crate::store::Store::in_memory().await?.token_store();
+    let staging = crate::store::Store::in_memory(crate::clock::Clock::system())
+        .await?
+        .token_store();
     if let Some(secret) = token_store
         .load_mcp_credentials(name, crate::store::McpCredentialKind::ClientSecret)
         .await?

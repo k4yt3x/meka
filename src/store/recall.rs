@@ -61,19 +61,28 @@ impl super::Store {
 /// The `recall_entries` table, on its own synchronous connection.
 pub(crate) struct RecallStore {
     connection: Connection,
+    /// What an entry's `created_at` reads, the store's own, so the retention sweep compares
+    /// entries on the clock it compares sessions on.
+    clock: crate::clock::Clock,
     /// Maximum number of entries retained; older rows are pruned on append. `0` disables storage.
     capacity: usize,
 }
 
 impl RecallStore {
-    /// Open a second connection to the store at `db_path`, retaining at most `capacity` entries.
-    pub(crate) fn open(db_path: &Path, capacity: usize) -> Result<Self> {
+    /// Open a second connection to the store at `db_path`, retaining at most `capacity` entries and
+    /// stamping them by `clock`.
+    pub(crate) fn open(
+        db_path: &Path,
+        capacity: usize,
+        clock: crate::clock::Clock,
+    ) -> Result<Self> {
         let connection = Connection::open(db_path).map_err(database)?;
         connection
             .busy_timeout(std::time::Duration::from_millis(5000))
             .map_err(database)?;
         Ok(Self {
             connection,
+            clock,
             capacity,
         })
     }
@@ -117,7 +126,7 @@ impl RecallStore {
 
     /// Store one entry and prune the table back to its capacity. Returns the new row's id.
     pub(crate) fn append(&self, command_line: &str) -> Result<i64> {
-        let created_at = chrono::Utc::now().to_rfc3339();
+        let created_at = self.clock.now().to_rfc3339();
         self.connection
             .execute(
                 "INSERT INTO recall_entries (command_line, created_at) VALUES (?1, ?2)",

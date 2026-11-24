@@ -1331,7 +1331,15 @@ mod tests {
         /// other test needs; a row with no level runs nothing, so the level has to be stated here
         /// rather than inherited by accident.
         async fn at_session_permission(permission: crate::permission::Permission) -> Self {
-            let manager = std::sync::Arc::new(crate::store::Store::for_test().await);
+            Self::over(crate::store::Store::for_test().await, permission).await
+        }
+
+        /// A harness over `manager`, whose session's row records `permission`.
+        async fn over(
+            manager: crate::store::Store,
+            permission: crate::permission::Permission,
+        ) -> Self {
+            let manager = std::sync::Arc::new(manager);
             let session_id = Self::session_at(&manager, permission).await;
             Self {
                 manager,
@@ -1658,6 +1666,52 @@ mod tests {
             // default and sits at the end of the row, so a shift lands here first.
             assert_eq!(read.attempts, 0, "{label}: attempts starts unclaimed");
         }
+    }
+
+    /// A schedule comes due when the store's clock reaches its moment, and a store on a clock that
+    /// follows tokio's paused one is moved by advancing tokio's clock, with no sleep: the sweep
+    /// before the hour queues nothing, the sweep after it queues the fire, stamped on that clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_schedule_comes_due_when_the_store_s_clock_reaches_it() {
+        let clock = crate::clock::Clock::following_tokio_for_test(at("2030-01-01T00:00:00Z"));
+        let harness = SchedulerHarness::over(
+            crate::store::Store::with_clock_for_test(clock.clone()).await,
+            crate::permission::Permission::Unrestricted,
+        )
+        .await;
+        let now = clock.now();
+        let due = now + chrono::Duration::hours(1);
+        let schedule = Schedule {
+            attempts: 0,
+            id: uuid::Uuid::new_v4().to_string(),
+            session_id: harness.session_id,
+            timing: Timing::At(due),
+            prompt: "do the thing".to_string(),
+            gate: None,
+            created_at: now,
+            last_fired_at: None,
+            next_fire_at: due,
+        };
+        harness
+            .manager
+            .schedule_store()
+            .create_schedule(&schedule, usize::MAX)
+            .await
+            .expect("create schedule");
+
+        harness.tick().await;
+        assert!(harness.fired().is_empty(), "nothing is due before the hour");
+
+        tokio::time::advance(Duration::from_secs(60 * 60 + 60)).await;
+        harness.tick().await;
+        let fired = harness.fired();
+        assert_eq!(fired.len(), 1, "the hour has passed: {fired:?}");
+        assert_eq!(fired[0].schedule_id, schedule.id);
+        assert_eq!(
+            fired[0].late_by,
+            chrono::Duration::seconds(60),
+            "the fire is stamped on the store's clock"
+        );
     }
 
     /// The headline missed-schedule rule: an outage does not become a burst. A 30-second schedule
@@ -2269,9 +2323,13 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("meka.db");
         let manager = std::sync::Arc::new(
-            crate::store::Store::open(Some(&path), &Default::default())
-                .await
-                .expect("open"),
+            crate::store::Store::open(
+                Some(&path),
+                &Default::default(),
+                crate::clock::Clock::system(),
+            )
+            .await
+            .expect("open"),
         );
         let session_id =
             SchedulerHarness::session_at(&manager, crate::permission::Permission::Unrestricted)

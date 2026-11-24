@@ -67,11 +67,17 @@ pub(crate) use self::{
         SpawnTerms, is_rewound, normalize_title,
     },
 };
-use crate::error::{MekaError, Result};
+use crate::{
+    clock::Clock,
+    error::{MekaError, Result},
+};
 
 #[derive(Clone)]
 pub(crate) struct Store {
     connection: Arc<Connection>,
+    /// What the store reads as now, for every stamp it writes and every due time it compares, and
+    /// what each handle it builds on its connection reads.
+    clock: Clock,
     lock_dir: PathBuf,
     /// Resolved path to the on-disk database (or `:memory:`). Exposed via [`Self::database_path`]
     /// so the screen can open a second connection for its recall.
@@ -146,7 +152,13 @@ impl Store {
     /// act on an older Meka's store, and config is the only place that knows which profile is the
     /// default. A caller with nothing to carry forward passes the default, which every test does
     /// because a store it just created has no sessions to carry.
-    pub(crate) async fn open(path: Option<&Path>, context: &migrations::Context) -> Result<Self> {
+    ///
+    /// `clock` is what the store and every handle it builds read as now.
+    pub(crate) async fn open(
+        path: Option<&Path>,
+        context: &migrations::Context,
+        clock: Clock,
+    ) -> Result<Self> {
         let database_path = match path {
             Some(path) => path.to_path_buf(),
             None => default_database_path()?,
@@ -198,7 +210,15 @@ impl Store {
                 })?;
         }
 
-        let connection = Connection::open(&database_path).await.map_err(|error| {
+        #[cfg(test)]
+        let opened = if clock.follows_tokio() {
+            Connection::open_waiting_as_work(&database_path).await
+        } else {
+            Connection::open(&database_path).await
+        };
+        #[cfg(not(test))]
+        let opened = Connection::open(&database_path).await;
+        let connection = opened.map_err(|error| {
             MekaError::Database(format!(
                 "failed to open the store at '{}': {}",
                 database_path.display(),
@@ -267,6 +287,7 @@ impl Store {
 
         let store = Self {
             connection: Arc::new(connection),
+            clock,
             _ephemeral_lock_dir: ephemeral_lock_dir,
             probed_forks: Arc::default(),
             lock_dir,
@@ -285,6 +306,12 @@ impl Store {
     /// connection here for its recall (see [`crate::store::recall::RecallStore`]).
     pub(crate) fn database_path(&self) -> &Path {
         &self.database_path
+    }
+
+    /// What this store reads as now, for a caller whose decision is compared with the store's
+    /// stamps and due times.
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.clock
     }
 
     async fn initialize_schema(&self, context: &migrations::Context) -> Result<()> {
@@ -499,6 +526,7 @@ impl Store {
     pub(crate) fn token_store(&self) -> TokenStore {
         TokenStore {
             connection: Arc::clone(&self.connection),
+            clock: self.clock.clone(),
             lock_dir: self.lock_dir.clone(),
             _ephemeral_lock_dir: self._ephemeral_lock_dir.clone(),
         }
@@ -509,6 +537,7 @@ impl Store {
         crate::store::schedule::ScheduleStore::new(
             Arc::clone(&self.connection),
             Arc::clone(&self.scheduler_memory),
+            self.clock.clone(),
         )
     }
 
@@ -529,30 +558,34 @@ impl Store {
             Arc::clone(&self.connection),
             enabled,
             inline_max_bytes,
+            self.clock.clone(),
         )
     }
 
     /// The background-tasks table, on this store's connection.
     pub(crate) fn background_store(&self) -> crate::store::background::BackgroundStore {
-        crate::store::background::BackgroundStore::new(Arc::clone(&self.connection))
+        crate::store::background::BackgroundStore::new(
+            Arc::clone(&self.connection),
+            self.clock.clone(),
+        )
     }
 
     /// The turns table, on this store's connection.
     pub(crate) fn turn_store(&self) -> crate::store::turns::TurnStore {
-        crate::store::turns::TurnStore::new(Arc::clone(&self.connection))
+        crate::store::turns::TurnStore::new(Arc::clone(&self.connection), self.clock.clone())
     }
 
     /// The inbox table, on this store's connection.
     pub(crate) fn inbox_store(&self) -> crate::store::inbox::InboxStore {
-        crate::store::inbox::InboxStore::new(Arc::clone(&self.connection))
+        crate::store::inbox::InboxStore::new(Arc::clone(&self.connection), self.clock.clone())
     }
 }
 
 impl Store {
     /// A store in memory alone, through the same ledger as one on disk: a login's staging store,
     /// which holds what the flow mints until the door that commits it, and every test's.
-    pub(crate) async fn in_memory() -> Result<Self> {
-        Self::open(Some(Path::new(":memory:")), &Default::default()).await
+    pub(crate) async fn in_memory(clock: Clock) -> Result<Self> {
+        Self::open(Some(Path::new(":memory:")), &Default::default(), clock).await
     }
 }
 
@@ -564,7 +597,14 @@ impl Store {
     /// passed it created sessions in the developer's own `meka.db` on every `cargo test`, and
     /// migrated and backed it up on the way in.
     pub(crate) async fn for_test() -> Self {
-        Self::in_memory().await.expect("an in-memory store opens")
+        Self::with_clock_for_test(Clock::system()).await
+    }
+
+    /// An in-memory store at the current schema that reads `clock` as now.
+    pub(crate) async fn with_clock_for_test(clock: Clock) -> Self {
+        Self::in_memory(clock)
+            .await
+            .expect("an in-memory store opens")
     }
 }
 
@@ -619,9 +659,13 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let db_path = temp_dir.path().join("data").join("meka.db");
 
-        let _manager = Store::open(Some(&db_path), &Default::default())
-            .await
-            .expect("open session");
+        let _manager = Store::open(
+            Some(&db_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open session");
 
         let db_mode = std::fs::metadata(&db_path)
             .expect("stat db")
@@ -688,9 +732,13 @@ mod tests {
             blocker.execute_batch("COMMIT;").expect("release");
         });
 
-        let store = Store::open(Some(&db_path), &Default::default())
-            .await
-            .expect("a contended first open must wait, not fail");
+        let store = Store::open(
+            Some(&db_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("a contended first open must wait, not fail");
         released.join().expect("the writer thread finishes");
 
         let mode: String = store
@@ -716,9 +764,13 @@ mod tests {
     async fn a_transaction_that_reads_before_it_writes_waits_for_another_writer() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let database_path = temp_dir.path().join("meka.db");
-        let store = Store::open(Some(&database_path), &Default::default())
-            .await
-            .expect("open");
+        let store = Store::open(
+            Some(&database_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         let session = store
             .create_session(None, "p".to_string())
             .await
@@ -774,9 +826,13 @@ mod tests {
     async fn a_store_another_process_holds_is_not_migrated_under_it() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let database_path = temp_dir.path().join("meka.db");
-        let holder = Store::open(Some(&database_path), &Default::default())
-            .await
-            .expect("the first open builds the store");
+        let holder = Store::open(
+            Some(&database_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the first open builds the store");
         let head: i64 = holder
             .connection
             .call(|connection| {
@@ -789,7 +845,13 @@ mod tests {
             .execute_batch(&format!("PRAGMA user_version = {}", head - 1))
             .expect("step the store back by its last, empty step");
 
-        let Err(refused) = Store::open(Some(&database_path), &Default::default()).await else {
+        let Err(refused) = Store::open(
+            Some(&database_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        else {
             panic!("a store another holder has open was migrated under it");
         };
         assert!(
@@ -798,9 +860,13 @@ mod tests {
         );
 
         drop(holder);
-        let reopened = Store::open(Some(&database_path), &Default::default())
-            .await
-            .expect("with nobody else on it, the store is carried forward");
+        let reopened = Store::open(
+            Some(&database_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("with nobody else on it, the store is carried forward");
         let version: i64 = reopened
             .connection
             .call(|connection| {
@@ -832,11 +898,25 @@ mod tests {
 
         let one = tokio::spawn({
             let database_path = database_path.clone();
-            async move { Store::open(Some(&database_path), &Default::default()).await }
+            async move {
+                Store::open(
+                    Some(&database_path),
+                    &Default::default(),
+                    crate::clock::Clock::system(),
+                )
+                .await
+            }
         });
         let other = tokio::spawn({
             let database_path = database_path.clone();
-            async move { Store::open(Some(&database_path), &Default::default()).await }
+            async move {
+                Store::open(
+                    Some(&database_path),
+                    &Default::default(),
+                    crate::clock::Clock::system(),
+                )
+                .await
+            }
         });
         let first = one
             .await
@@ -868,5 +948,60 @@ mod tests {
             .await
             .expect("column count");
         assert_eq!(claim_columns, 1);
+    }
+
+    /// A store call is work a paused tokio clock can see. A wait on the connection's own thread
+    /// is not, and with a timer pending elsewhere the clock would jump to it during the call: an
+    /// hour, here, in which nothing happened.
+    #[tokio::test(start_paused = true)]
+    async fn a_store_call_does_not_move_a_paused_clock() {
+        let clock = Clock::following_tokio_for_test(
+            chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+                .expect("a fixed instant")
+                .with_timezone(&chrono::Utc),
+        );
+        let store = Store::with_clock_for_test(clock.clone()).await;
+        let timer = tokio::spawn(tokio::time::sleep(std::time::Duration::from_secs(60 * 60)));
+        tokio::task::yield_now().await;
+        let before = clock.now();
+
+        let id = store
+            .create_session(None, "test-profile")
+            .await
+            .expect("create");
+        let session = store
+            .session_info(id)
+            .await
+            .expect("read")
+            .expect("the row reads back");
+
+        assert_eq!(clock.now(), before, "the clock moved during the calls");
+        assert_eq!(session.created_at, before.to_rfc3339());
+        assert!(!timer.is_finished(), "the hour's timer fired");
+    }
+
+    /// Opening a store waits for its connection's thread too, and a second store opened while a
+    /// timer is pending must not move the clock the first one reads: two runtimes on one clock are
+    /// how a test stands in for two processes.
+    #[tokio::test(start_paused = true)]
+    async fn opening_a_store_does_not_move_a_paused_clock() {
+        let clock = Clock::following_tokio_for_test(
+            chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+                .expect("a fixed instant")
+                .with_timezone(&chrono::Utc),
+        );
+        let timer = tokio::spawn(tokio::time::sleep(std::time::Duration::from_secs(60 * 60)));
+        tokio::task::yield_now().await;
+        let before = clock.now();
+
+        let store = Store::with_clock_for_test(clock.clone()).await;
+
+        assert_eq!(
+            clock.now(),
+            before,
+            "the clock moved while the store opened"
+        );
+        assert_eq!(store.clock().now(), before);
+        assert!(!timer.is_finished(), "the hour's timer fired");
     }
 }

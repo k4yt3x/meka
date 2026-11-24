@@ -16,11 +16,21 @@ pub(crate) struct SavedOutput {
 #[derive(Clone)]
 pub(crate) struct BackgroundStore {
     pub(crate) connection: std::sync::Arc<super::connection::Connection>,
+    clock: crate::clock::Clock,
 }
 impl BackgroundStore {
-    /// A handle on the table over `connection`.
-    pub(crate) fn new(connection: std::sync::Arc<super::connection::Connection>) -> Self {
-        Self { connection }
+    /// A handle on the table over `connection`, stamping by `clock`.
+    pub(crate) fn new(
+        connection: std::sync::Arc<super::connection::Connection>,
+        clock: crate::clock::Clock,
+    ) -> Self {
+        Self { connection, clock }
+    }
+
+    /// What this handle reads as now, for a caller whose `now` is compared with the stamps it
+    /// writes.
+    pub(crate) fn clock(&self) -> &crate::clock::Clock {
+        &self.clock
     }
 
     /// Record a task as started. Written before the work is spawned, so a process that dies between
@@ -66,7 +76,7 @@ impl BackgroundStore {
     ) -> crate::error::Result<()> {
         let id = id.to_string();
         let status = status.name().to_string();
-        let finished_at = chrono::Utc::now().to_rfc3339();
+        let finished_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 connection.execute(
@@ -96,7 +106,7 @@ impl BackgroundStore {
             return Ok(ids);
         }
         let status = status.name().to_string();
-        let finished_at = chrono::Utc::now().to_rfc3339();
+        let finished_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection.transaction()?;
@@ -132,7 +142,7 @@ impl BackgroundStore {
     ) -> crate::error::Result<()> {
         let id = id.to_string();
         let status = status.name().to_string();
-        let finished_at = chrono::Utc::now().to_rfc3339();
+        let finished_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection
@@ -233,7 +243,7 @@ impl BackgroundStore {
             return Ok(Vec::new());
         }
         let ids = ids.to_vec();
-        let delivered_at = chrono::Utc::now().to_rfc3339();
+        let delivered_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 // One transaction, so a failure part-way cannot leave half a batch stamped. The
@@ -325,7 +335,7 @@ impl BackgroundStore {
             return Ok(Vec::new());
         }
         let ids = ids.to_vec();
-        let announced_at = chrono::Utc::now().to_rfc3339();
+        let announced_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection.transaction()?;
@@ -364,7 +374,7 @@ impl BackgroundStore {
     ) -> crate::error::Result<usize> {
         let session_id = session_id.to_string();
         let status = TaskStatus::Interrupted.name().to_string();
-        let finished_at = chrono::Utc::now().to_rfc3339();
+        let finished_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let swept = connection.execute(
@@ -785,12 +795,20 @@ mod tests {
     async fn only_one_of_two_racing_claimers_takes_each_outcome() {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("meka.db");
-        let store = Store::open(Some(&path), &Default::default())
-            .await
-            .expect("open");
-        let rival = Store::open(Some(&path), &Default::default())
-            .await
-            .expect("a second connection to the same file");
+        let store = Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
+        let rival = Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("a second connection to the same file");
         let session_id = store
             .create_session(None, "test-profile".to_string())
             .await
@@ -854,12 +872,20 @@ mod tests {
     async fn only_one_of_two_racing_announcers_takes_each_outcome() {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("meka.db");
-        let store = Store::open(Some(&path), &Default::default())
-            .await
-            .expect("open");
-        let rival = Store::open(Some(&path), &Default::default())
-            .await
-            .expect("a second connection to the same file");
+        let store = Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
+        let rival = Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("a second connection to the same file");
         let session_id = store
             .create_session(None, "test-profile".to_string())
             .await

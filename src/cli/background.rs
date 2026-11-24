@@ -31,14 +31,14 @@ pub(crate) async fn show(
         )));
     };
 
-    stream.write(show_lines(&task))?;
+    stream.write(show_lines(&task, store.clock().now()))?;
     Ok(())
 }
 
 /// One `name: value` line per field, separated from printing so the alignment and the sanitizing
 /// can be asserted. Five of the values are model-authored or server-chosen, and this is the one
 /// surface that prints them untruncated.
-fn show_lines(task: &crate::task::BackgroundTask) -> String {
+fn show_lines(task: &crate::task::BackgroundTask, now: chrono::DateTime<chrono::Utc>) -> String {
     let mut fields = vec![
         ("id", task.id.clone()),
         ("session", task.session_id.to_string()),
@@ -47,7 +47,7 @@ fn show_lines(task: &crate::task::BackgroundTask) -> String {
             "tool",
             crate::text::sanitize_to_line(&task.tool, usize::MAX),
         ),
-        ("elapsed", crate::background::format_elapsed(task)),
+        ("elapsed", crate::background::format_elapsed(task, now)),
         (
             "started",
             crate::text::format_timestamp(task.started_at, crate::text::Precision::Seconds),
@@ -171,7 +171,7 @@ mod tests {
             subagent_id: None,
         };
 
-        let rendered = show_lines(&task);
+        let rendered = show_lines(&task, chrono::Utc::now());
         // The outcome is indented under `result:` rather than being a field of its own, and
         // `result:` carries no value to line anything up against. A value may hold colons of its
         // own (both timestamps do), so the label's is the first one.
@@ -223,7 +223,7 @@ mod tests {
             subagent_id: None,
         };
 
-        let rendered = show_lines(&task);
+        let rendered = show_lines(&task, chrono::Utc::now());
         assert!(
             !rendered.contains('\x1b'),
             "an escape reached the terminal: {rendered:?}"
@@ -239,9 +239,13 @@ mod tests {
     }
 
     async fn manager_with_session() -> (Store, uuid::Uuid) {
-        let manager = Store::open(Some(std::path::Path::new(":memory:")), &Default::default())
-            .await
-            .expect("in-memory db");
+        let manager = Store::open(
+            Some(std::path::Path::new(":memory:")),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("in-memory db");
         let session = manager
             .create_session(None, "test-profile".to_string())
             .await

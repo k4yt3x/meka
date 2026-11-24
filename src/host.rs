@@ -100,7 +100,7 @@ pub(crate) async fn sweep_expired_turns(
     let Some(window) = turn_retention else {
         return Ok(());
     };
-    let cutoff = crate::text::horizon_before(chrono::Utc::now(), window);
+    let cutoff = crate::text::horizon_before(store.clock().now(), window);
     let sweep = store.delete_expired_turns(cutoff, None).await?;
     if !sweep.is_empty() {
         let line = sweep.describe(window);
@@ -166,7 +166,7 @@ async fn sweep_expired_recall(windows: RetentionWindows, store: &Store) -> anyho
     else {
         return Ok(());
     };
-    let cutoff = crate::text::horizon_before(chrono::Utc::now(), window);
+    let cutoff = crate::text::horizon_before(store.clock().now(), window);
     let deleted = store.delete_recall_entries_before(cutoff).await?;
     if deleted > 0 {
         tracing::info!(
@@ -589,10 +589,15 @@ mod tests {
     async fn recall_is_swept_by_the_shorter_window() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("meka.db");
-        let store = Store::open(Some(&path), &Default::default())
-            .await
-            .expect("a migrated store");
-        let recall = crate::store::recall::RecallStore::open(&path, 100).expect("recall");
+        let store = Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("a migrated store");
+        let recall = crate::store::recall::RecallStore::open(&path, 100, store.clock().clone())
+            .expect("recall");
         recall.append("ten days ago").expect("append");
         recall.append("three days ago").expect("append");
         let raw = rusqlite::Connection::open(&path).expect("open");

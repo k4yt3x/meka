@@ -358,7 +358,7 @@ pub(crate) fn report_direction(tasks: &[BackgroundTask]) -> String {
             "Background task {} {} after {}",
             task.short_id(),
             task.status.headline(),
-            format_elapsed(task)
+            format_elapsed(task, Utc::now())
         ),
         _ => {
             let ended = tasks
@@ -437,6 +437,7 @@ pub(crate) fn render_outcomes(tasks: &[BackgroundTask]) -> String {
 }
 
 fn render_outcomes_with_trailer(tasks: &[BackgroundTask], trailer: &str) -> String {
+    let now = Utc::now();
     let mut rendered = format!(
         "[Background {} reporting at {}]",
         if tasks.len() == 1 {
@@ -444,7 +445,7 @@ fn render_outcomes_with_trailer(tasks: &[BackgroundTask], trailer: &str) -> Stri
         } else {
             format!("tasks ({})", tasks.len())
         },
-        crate::text::format_timestamp(Utc::now(), crate::text::Precision::Minutes),
+        crate::text::format_timestamp(now, crate::text::Precision::Minutes),
     );
     rendered.push_str(trailer);
 
@@ -454,7 +455,7 @@ fn render_outcomes_with_trailer(tasks: &[BackgroundTask], trailer: &str) -> Stri
             task.short_id(),
             shown_label(task),
             task.status.headline(),
-            format_elapsed(task),
+            format_elapsed(task, now),
         ));
         if let Some(name) = &task.scratchpad_entry {
             rendered.push_str(&format!(
@@ -505,9 +506,9 @@ pub(crate) fn spill_entry_name(task_id: &str, tool_name: &str) -> String {
     format!("task_{short}_{tool_name}")
 }
 
-/// How long a task ran, or has been running, as every surface states a duration.
-pub(crate) fn format_elapsed(task: &BackgroundTask) -> String {
-    crate::text::format_elapsed(task.elapsed().to_std().unwrap_or_default())
+/// How long a task ran, or has been running at `now`, as every surface states a duration.
+pub(crate) fn format_elapsed(task: &BackgroundTask, now: chrono::DateTime<Utc>) -> String {
+    crate::text::format_elapsed(task.elapsed(now).to_std().unwrap_or_default())
 }
 
 /// A single-line excerpt of `text`, whitespace collapsed and clipped to `limit`. For listing a
@@ -703,9 +704,13 @@ mod tests {
     async fn a_stop_records_its_word_before_the_work_records_a_failure() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("meka.db");
-        let store = crate::store::Store::open(Some(&path), &Default::default())
-            .await
-            .expect("open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         let session_id = store
             .create_session(None, "p".to_string())
             .await

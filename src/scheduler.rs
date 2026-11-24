@@ -186,7 +186,7 @@ where
 {
     let due = store
         .schedule_store()
-        .list_due_schedules(Utc::now())
+        .list_due_schedules(store.clock().now())
         .await?;
     for schedule in due {
         if !scope.covers(&schedule) {
@@ -197,7 +197,7 @@ where
         // schedule the sweep's own clock can be minutes old, which would advance a recurring
         // schedule to a `next_fire_at` already in the past and stamp a lease to expire before it
         // was taken.
-        let now = Utc::now();
+        let now = store.clock().now();
         // `warn!`, not `?`: propagating would abort the whole sweep, so one transient `SQLITE_BUSY`
         // would skip every other schedule due in the same tick. A schedule that was never claimed
         // comes back next tick.

@@ -206,7 +206,7 @@ pub(crate) async fn create(
 
     let resident = state.sessions.read().await.get(&id).cloned();
 
-    let now = Utc::now();
+    let now = state.shared.store.clock().now();
     let timing = parse_timing(&body, now)?;
 
     // The session's level, for both checks below rather than only the gate's.

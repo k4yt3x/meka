@@ -357,7 +357,7 @@ pub(crate) async fn build_session_export(
     Ok(SessionExport {
         format_version: SESSION_EXPORT_FORMAT_VERSION,
         meka_version: env!("CARGO_PKG_VERSION").to_string(),
-        exported_at: chrono::Utc::now().to_rfc3339(),
+        exported_at: store.clock().now().to_rfc3339(),
         root_session_id: root.to_string(),
         sessions,
         blobs,

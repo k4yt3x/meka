@@ -140,8 +140,8 @@ impl BackgroundTask {
         self.id.get(..crate::text::ID_PREFIX).unwrap_or(&self.id)
     }
 
-    /// How long the task ran, or has been running.
-    pub(crate) fn elapsed(&self) -> chrono::Duration {
-        self.finished_at.unwrap_or_else(Utc::now) - self.started_at
+    /// How long the task ran, or has been running at `now`.
+    pub(crate) fn elapsed(&self, now: DateTime<Utc>) -> chrono::Duration {
+        self.finished_at.unwrap_or(now) - self.started_at
     }
 }

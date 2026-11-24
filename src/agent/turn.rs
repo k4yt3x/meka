@@ -372,7 +372,7 @@ pub(super) fn watch_for_interrupts(
                 .has_pending(
                     session_id,
                     crate::store::inbox::InboxClass::Interrupt,
-                    chrono::Utc::now(),
+                    inbox.clock().now(),
                     &carried,
                 )
                 .await
@@ -1083,20 +1083,26 @@ impl Agent {
         } else {
             Vec::new()
         };
-        let mut current =
-            prompt::WorldSnapshot::new(&catalog, &skills, &memories, &mcp_instructions, &scheduled)
-                .with_inline_max_bytes(self.memories.inline_max_bytes())
-                .with_gate_authority(
-                    self.store.scheduler_memory(),
-                    &scheduled,
-                    permission,
-                    self.options.gate_tools.as_deref(),
-                )
-                .loading_by_search(
-                    self.tool_registry.deferred_tool_delivery()
-                        == crate::provider::DeferredToolDelivery::Searched,
-                )
-                .with_project(self.project());
+        let mut current = prompt::WorldSnapshot::new(
+            &catalog,
+            &skills,
+            &memories,
+            &mcp_instructions,
+            &scheduled,
+            self.store.clock().now(),
+        )
+        .with_inline_max_bytes(self.memories.inline_max_bytes())
+        .with_gate_authority(
+            self.store.scheduler_memory(),
+            &scheduled,
+            permission,
+            self.options.gate_tools.as_deref(),
+        )
+        .loading_by_search(
+            self.tool_registry.deferred_tool_delivery()
+                == crate::provider::DeferredToolDelivery::Searched,
+        )
+        .with_project(self.project());
         // A failed read is not evidence of deletion. Preserve what was known, including across a
         // compaction that removes the messages carrying it.
         if !memories_readable && let Some(previous) = self.last_rendered_world.read().await.as_ref()
@@ -1537,7 +1543,7 @@ impl Agent {
         if messages.len() <= 1 {
             return false;
         }
-        let cutoff = crate::text::horizon_before(chrono::Utc::now(), window);
+        let cutoff = crate::text::horizon_before(self.store.clock().now(), window);
         match self
             .store
             .view_holds_a_turn_older_than(session_id, cutoff)
@@ -1577,7 +1583,7 @@ impl Agent {
         let Some(window) = self.options.turn_retention else {
             return;
         };
-        let cutoff = crate::text::horizon_before(chrono::Utc::now(), window);
+        let cutoff = crate::text::horizon_before(self.store.clock().now(), window);
         match self
             .store
             .delete_expired_turns(cutoff, Some(session_id))
@@ -1656,7 +1662,7 @@ impl Agent {
         let inbox = match self
             .store
             .inbox_store()
-            .take_pending(session_id, &[], chrono::Utc::now())
+            .take_pending(session_id, &[], self.store.clock().now())
             .await
         {
             Ok(mut items) => {
@@ -1721,7 +1727,7 @@ impl Agent {
                 turn_id,
                 source,
                 permission,
-                &chrono::Utc::now().to_rfc3339(),
+                &self.store.clock().now().to_rfc3339(),
             )
             .await
         {
@@ -2331,7 +2337,7 @@ impl Agent {
                     crate::store::inbox::InboxClass::Steer,
                     crate::store::inbox::InboxClass::Interrupt,
                 ],
-                chrono::Utc::now(),
+                self.store.clock().now(),
             )
             .await
         {
@@ -2811,7 +2817,7 @@ impl Agent {
                 turn_id,
                 source,
                 self.cells.permission.get(),
-                &chrono::Utc::now().to_rfc3339(),
+                &self.store.clock().now().to_rfc3339(),
             )
             .await
         {
@@ -3307,7 +3313,7 @@ impl Agent {
         progress: &mut StreamProgress,
     ) -> Result<crate::provider::Completion> {
         let mut retries = 0u32;
-        let mut started = std::time::Instant::now();
+        let mut started = tokio::time::Instant::now();
         loop {
             // Reported back out as well as read here, because `run_turn` needs the same fact for
             // the same reason: whatever it does with a failure, it must not re-send a request whose
@@ -3356,7 +3362,7 @@ impl Agent {
                         // a budget of its own.
                         if self.fall_back(&error, progress.content_started).await {
                             retries = 0;
-                            started = std::time::Instant::now();
+                            started = tokio::time::Instant::now();
                             let active = rebuild();
                             tools = Arc::from(active.definitions);
                             deferred_tools = Arc::from(active.deferred_definitions);
@@ -4849,6 +4855,41 @@ mod tests {
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].status, Some(crate::turn::TurnStatus::Canceled));
         assert_eq!(turns[0].reason, Some(CancelReason::Abandoned));
+    }
+
+    /// A turn's row begins on the store's clock, the one the store ends it by. A store on a clock
+    /// that follows tokio's paused one from a date years off makes a read of the system's clock
+    /// show at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_s_row_begins_on_the_store_s_clock() {
+        let start = chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+            .expect("a fixed instant")
+            .with_timezone(&chrono::Utc);
+        let store =
+            Store::with_clock_for_test(crate::clock::Clock::following_tokio_for_test(start)).await;
+        let agent = build_test_agent(
+            Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+                text_round("reply"),
+            ])),
+            crate::tools::ToolRegistry::new(),
+            &store,
+        );
+        let session = store
+            .create_session(None, "test-profile")
+            .await
+            .expect("create session");
+        agent.cells().session_id.set(session);
+        agent
+            .run_turn(
+                &mut Conversation::new(),
+                crate::agent::TurnInput::from_parts("hello".into(), Vec::new()).expect("a prompt"),
+                crate::agent::TurnCancellation::new(),
+            )
+            .await
+            .expect("the turn answers");
+        let turns = store.turn_store().load_turns(session).await.expect("turns");
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert_eq!(turns[0].started_at, start.to_rfc3339());
     }
 
     /// A stop that comes down from the token a turn was derived from means what that token
@@ -8999,9 +9040,13 @@ mod tests {
     #[tokio::test]
     async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let store = Store::open(Some(&temp.path().join("meka.db")), &Default::default())
-            .await
-            .expect("open");
+        let store = Store::open(
+            Some(&temp.path().join("meka.db")),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         let memories = store.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
         let registry = crate::tools::ToolRegistry::new();
         registry
@@ -9666,9 +9711,13 @@ mod tests {
     #[tokio::test]
     async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let store = Store::open(Some(&temp.path().join("meka.db")), &Default::default())
-            .await
-            .expect("open");
+        let store = Store::open(
+            Some(&temp.path().join("meka.db")),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         let memories = store.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
         memories
             .write(crate::store::memory::WriteRequest {
@@ -12913,9 +12962,13 @@ mod tests {
         registry
             .register(Arc::new(crate::tools::DetachableForTest(tool)))
             .expect("register fixture");
-        let store = Store::open(Some(path), &Default::default())
-            .await
-            .expect("open");
+        let store = Store::open(
+            Some(path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         let mut agent = build_test_agent(provider, registry, &store);
         agent.enable_background_for_test(2);
         (agent, store)

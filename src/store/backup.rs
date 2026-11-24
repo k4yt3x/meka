@@ -524,10 +524,14 @@ mod tests {
             .expect("plant");
         }
 
-        let error = Store::open(Some(&database_path), &Default::default())
-            .await
-            .err()
-            .expect("the migration refuses rather than proceeding without a backup");
+        let error = Store::open(
+            Some(&database_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .err()
+        .expect("the migration refuses rather than proceeding without a backup");
         assert!(
             error.to_string().contains("Nothing has been changed"),
             "{error}"
@@ -570,9 +574,13 @@ mod tests {
                 .expect("the baseline builds");
         }
 
-        let store = Store::open(Some(&database_path), &Default::default())
-            .await
-            .expect("the store migrates on open");
+        let store = Store::open(
+            Some(&database_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         drop(store);
 
         let backup = temp_dir.path().join("meka.db.v1.bak");
@@ -686,9 +694,13 @@ mod tests {
         std::fs::write(temp_dir.path().join("meka.db.v1.bak.1"), b"less old").expect("plant");
 
         drop(
-            Store::open(Some(&database_path), &Default::default())
-                .await
-                .expect("the store migrates on open"),
+            Store::open(
+                Some(&database_path),
+                &Default::default(),
+                crate::clock::Clock::system(),
+            )
+            .await
+            .expect("the store migrates on open"),
         );
 
         let kept = temp_dir.path().join("meka.db.v1.bak.2");
@@ -736,9 +748,13 @@ mod tests {
         }
 
         drop(
-            Store::open(Some(&database_path), &Default::default())
-                .await
-                .expect("the store migrates on open"),
+            Store::open(
+                Some(&database_path),
+                &Default::default(),
+                crate::clock::Clock::system(),
+            )
+            .await
+            .expect("the store migrates on open"),
         );
 
         for name in bystanders {
@@ -824,10 +840,14 @@ mod tests {
         let planted = directory.join("meka.db.v1.bak");
         std::fs::write(&planted, b"the only copy").expect("plant");
 
-        let error = Store::open(Some(&database_path), &Default::default())
-            .await
-            .err()
-            .expect("a backup that cannot be written refuses the migration");
+        let error = Store::open(
+            Some(&database_path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .err()
+        .expect("a backup that cannot be written refuses the migration");
         assert!(
             error.to_string().contains("not valid UTF-8"),
             "the refusal should be the one this test aims at, not some other: {error}"
@@ -873,6 +893,7 @@ mod tests {
         let error = Store::open(
             Some(&database_path),
             &crate::store::migrations::Context::on_unreadable_config(),
+            crate::clock::Clock::system(),
         )
         .await
         .err()
@@ -915,6 +936,7 @@ mod tests {
             let error = Store::open(
                 Some(&database_path),
                 &crate::store::migrations::Context::on_unreadable_config(),
+                crate::clock::Clock::system(),
             )
             .await
             .err()
@@ -1026,14 +1048,22 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let database_path = temp_dir.path().join("meka.db");
         drop(
-            Store::open(Some(&database_path), &Default::default())
-                .await
-                .expect("first open"),
+            Store::open(
+                Some(&database_path),
+                &Default::default(),
+                crate::clock::Clock::system(),
+            )
+            .await
+            .expect("first open"),
         );
         drop(
-            Store::open(Some(&database_path), &Default::default())
-                .await
-                .expect("second open"),
+            Store::open(
+                Some(&database_path),
+                &Default::default(),
+                crate::clock::Clock::system(),
+            )
+            .await
+            .expect("second open"),
         );
 
         let copies: Vec<_> = std::fs::read_dir(temp_dir.path())

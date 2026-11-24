@@ -2332,10 +2332,13 @@ mod tests {
         vision: bool,
     ) -> Result<Vec<crate::image::ImageSource>, ProblemDetail> {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store =
-            crate::store::Store::open(Some(&dir.path().join("meka.db")), &Default::default())
-                .await
-                .expect("store");
+        let store = crate::store::Store::open(
+            Some(&dir.path().join("meka.db")),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("store");
         resolve_turn_images(images, vision, &store, Uuid::from_u128(0x1)).await
     }
 

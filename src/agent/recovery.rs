@@ -700,7 +700,7 @@ impl TurnRecovery {
         // The items rode the message that is leaving, so they are owed to the next turn. Offered
         // at once, in the same write as the withdrawal where there is one, so the two facts cannot
         // come apart; the driver that opened this turn on them decides how long to wait before it.
-        let not_before = chrono::Utc::now();
+        let not_before = agent.store.clock().now();
         if self.user_saved {
             let withdrawal = messages.replace_tail(1, Vec::new());
             if let Err(error) = agent

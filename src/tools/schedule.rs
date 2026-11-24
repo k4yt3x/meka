@@ -168,7 +168,7 @@ impl Tool for ScheduleCreateTool {
         let session_id = resolve_session_id(&self.site.session_id, tool_name)?;
         let prompt = require_str(&input, "prompt", tool_name)?;
 
-        let now = Utc::now();
+        let now = self.store.clock().now();
         let timing = parse_timing(&input, now, tool_name)?;
         let gate = self.parse_gate(&input, tool_name)?;
 

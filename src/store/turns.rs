@@ -15,6 +15,7 @@ use crate::{
 /// The turns table, on a store's connection.
 pub(crate) struct TurnStore {
     connection: Arc<super::connection::Connection>,
+    clock: crate::clock::Clock,
 }
 
 /// The columns of one turn, aliased `t`, in the order [`turn_from_row`] reads them.
@@ -135,9 +136,12 @@ pub(super) fn turn_from_row(
 }
 
 impl TurnStore {
-    /// A handle on the table over `connection`.
-    pub(crate) fn new(connection: Arc<super::connection::Connection>) -> Self {
-        Self { connection }
+    /// A handle on the table over `connection`, stamping by `clock`.
+    pub(crate) fn new(
+        connection: Arc<super::connection::Connection>,
+        clock: crate::clock::Clock,
+    ) -> Self {
+        Self { connection, clock }
     }
 
     /// Record that a turn began; the rows the turn writes name it by this id, and
@@ -194,7 +198,7 @@ impl TurnStore {
     /// Record how a turn ended.
     pub(crate) async fn close_turn(&self, turn_id: Uuid, ending: &TurnEnding) -> Result<()> {
         let ending = ending.clone();
-        let ended_at = chrono::Utc::now().to_rfc3339();
+        let ended_at = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let (detail, refusal) =

@@ -1163,6 +1163,8 @@ pub(crate) struct MemoryStore {
     /// Serializes `memory_write`'s near-duplicate check against the write that follows it. See
     /// [`Self::lock_duplicate_check`].
     duplicate_check: tokio::sync::Mutex<()>,
+    /// What stamps a write and decides which memories have expired.
+    clock: crate::clock::Clock,
 }
 
 /// What a guarded write statement decided, inside its transaction.
@@ -1302,13 +1304,20 @@ impl MemoryStore {
         connection: Arc<Connection>,
         enabled: bool,
         inline_max_bytes: usize,
+        clock: crate::clock::Clock,
     ) -> Arc<Self> {
         Arc::new(Self {
             connection: Some(connection),
             enabled,
             inline_max_bytes,
             duplicate_check: tokio::sync::Mutex::new(()),
+            clock,
         })
+    }
+
+    /// What this store reads as now, in the shape the memory stamps take.
+    fn now(&self) -> SystemTime {
+        SystemTime::from(self.clock.now())
     }
 
     /// A store with no database: empty at every read, and refusing every write with a message that
@@ -1319,6 +1328,9 @@ impl MemoryStore {
             enabled: true,
             inline_max_bytes: crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
             duplicate_check: tokio::sync::Mutex::new(()),
+            // Nothing is written and every read answers empty, so no reading of it decides
+            // anything.
+            clock: crate::clock::Clock::system(),
         })
     }
 
@@ -1331,6 +1343,9 @@ impl MemoryStore {
             enabled: false,
             inline_max_bytes: crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
             duplicate_check: tokio::sync::Mutex::new(()),
+            // Nothing is written and every read answers empty, so no reading of it decides
+            // anything.
+            clock: crate::clock::Clock::system(),
         })
     }
 
@@ -1353,6 +1368,7 @@ impl MemoryStore {
             enabled: self.enabled,
             inline_max_bytes,
             duplicate_check: tokio::sync::Mutex::new(()),
+            clock: self.clock.clone(),
         })
     }
 
@@ -1413,6 +1429,7 @@ impl MemoryStore {
             enabled: true,
             inline_max_bytes: crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
             duplicate_check: tokio::sync::Mutex::new(()),
+            clock: crate::clock::Clock::system(),
         }))
     }
 
@@ -1492,7 +1509,7 @@ impl MemoryStore {
         let Some(connection) = self.connection.as_deref() else {
             return Ok(Vec::new());
         };
-        let (clause, parameters) = filter.clause("", 1, SystemTime::now());
+        let (clause, parameters) = filter.clause("", 1, self.now());
         connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let mut statement = connection.prepare(&format!(
@@ -1557,7 +1574,7 @@ impl MemoryStore {
         let Some(connection) = self.connection.as_deref() else {
             return Ok(SearchResults::default());
         };
-        let (clause, parameters) = filter.clause("", 1, SystemTime::now());
+        let (clause, parameters) = filter.clause("", 1, self.now());
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -1738,7 +1755,7 @@ impl MemoryStore {
     ///
     /// Three of this subsystem's defects were omit-to-keep bugs. None of them is expressible here.
     pub(crate) async fn write(&self, request: WriteRequest) -> Result<Memory> {
-        let now = crate::memory::render_stamp(SystemTime::now());
+        let now = crate::memory::render_stamp(self.now());
         let name = request.name.clone();
         let inline_max_bytes = self.inline_max_bytes;
         let written = self
@@ -1898,7 +1915,7 @@ impl MemoryStore {
         entries: Vec<crate::memory::ImportedMemory>,
         force: bool,
     ) -> Result<usize> {
-        let now = crate::memory::render_stamp(SystemTime::now());
+        let now = crate::memory::render_stamp(self.now());
         let inline_max_bytes = self.inline_max_bytes;
         let written = self
             .writable()?
@@ -2021,7 +2038,7 @@ impl MemoryStore {
     ) -> Result<BodyWrite> {
         let name = name.to_string();
         let expected = expected.to_string();
-        let now = crate::memory::render_stamp(SystemTime::now());
+        let now = crate::memory::render_stamp(self.now());
         let inline_max_bytes = self.inline_max_bytes;
         let view = view.clone();
         let outcome = self
@@ -2139,7 +2156,7 @@ impl MemoryStore {
         if match_expression.is_empty() {
             return Ok(SearchResults::default());
         }
-        let now = SystemTime::now();
+        let now = self.now();
         let (clause, filter_parameters) = filter.clause("m.", 8, now);
         let pool = i64::try_from(CANDIDATE_POOL).unwrap_or(i64::MAX);
         let mut hits = connection
@@ -2246,7 +2263,7 @@ impl MemoryStore {
         if terms.is_empty() {
             return Ok(SearchResults::default());
         }
-        let now = SystemTime::now();
+        let now = self.now();
         // `escape` because a term may hold `%` or `_`, which `LIKE` reads as wildcards: `50%` would
         // otherwise match everything. `LIKE` is already case-insensitive for ASCII, which is the
         // one thing this scan does not have to reproduce.
@@ -3209,6 +3226,7 @@ mod tests {
             Arc::new(connection),
             true,
             crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
+            crate::clock::Clock::system(),
         );
 
         let writer = tokio::spawn({

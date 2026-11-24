@@ -442,7 +442,7 @@ where
             let sessions = match hooks
                 .store()
                 .inbox_store()
-                .sessions_with_work(chrono::Utc::now())
+                .sessions_with_work(hooks.store().clock().now())
                 .await
             {
                 Ok(sessions) => sessions,
@@ -659,8 +659,8 @@ async fn defer_session_inbox<H: HostHooks>(
     session_id: uuid::Uuid,
     wait: std::time::Duration,
 ) {
-    let not_before =
-        chrono::Utc::now() + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::zero());
+    let not_before = hooks.store().clock().now()
+        + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::zero());
     if let Err(error) = hooks
         .store()
         .inbox_store()
@@ -753,7 +753,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
                 return InboxDrain::AtCapacity;
             }
         };
-        let now = chrono::Utc::now();
+        let now = hooks.store().clock().now();
         let items = match inbox.take_pending(session_id, &[], now).await {
             Ok(items) => items,
             // Put off like the arm above, or the sweeper asks again at once for as long as the
@@ -872,7 +872,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
         let (item_ids, offered) = if outcome.is_err() {
             let opened = opened_on.ids();
             match inbox
-                .take_pending(session_id, &[], chrono::Utc::now())
+                .take_pending(session_id, &[], hooks.store().clock().now())
                 .await
             {
                 Ok(mut waiting) => {
@@ -942,7 +942,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
                     return InboxDrain::Done;
                 }
                 let delay = inbox_retry_delay(attempts, error.resumes_after());
-                let not_before = chrono::Utc::now() + chrono_duration(delay);
+                let not_before = hooks.store().clock().now() + chrono_duration(delay);
                 // An item whose next attempt would land past the ceiling is given up now, so the
                 // sender hears at once rather than at the tick that would have found it expired.
                 let (hopeless, retried): (Vec<_>, Vec<_>) = offered
@@ -1276,6 +1276,8 @@ mod tests {
 
     /// What a test host does between the driver's read and the turn's opening.
     enum Meanwhile {
+        /// Nothing: the turn opens on what the driver read.
+        Nothing,
         /// Withdraw every item waiting, as a client's `DELETE` or a schedule's cancel does.
         Withdraw,
         /// Queue one more occurrence of this fire's schedule, once, which joins the fire that
@@ -1326,6 +1328,7 @@ mod tests {
 
         async fn prepare(&self, entry: &HeldSession) -> anyhow::Result<()> {
             match &self.meanwhile {
+                Meanwhile::Nothing => {}
                 Meanwhile::Withdraw => {
                     let inbox = self.store.inbox_store();
                     for item in inbox
@@ -1474,6 +1477,95 @@ mod tests {
             item.state() == crate::inbox::InboxState::Withdrawn
                 || item.not_before.is_some_and(|at| at > chrono::Utc::now()),
             "the fire is given up or put off, under the id it has now: {item:?}"
+        );
+    }
+
+    /// An item whose turn failed in a way waiting can change is put off, and is offered again once
+    /// the store's clock passes the wait. A store on a clock that follows tokio's paused one is
+    /// moved by advancing tokio's clock, with no sleep: a second short of the wait the driver
+    /// still finds no work, and a second past it the session is offered.
+    #[tokio::test(start_paused = true)]
+    async fn an_item_put_off_after_a_failed_turn_is_offered_once_the_store_s_clock_passes_its_wait()
+    {
+        let start = chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+            .expect("a fixed instant")
+            .with_timezone(&chrono::Utc);
+        let store =
+            Store::with_clock_for_test(crate::clock::Clock::following_tokio_for_test(start)).await;
+        let (session_id, session) = held_session(&store).await;
+        // The upstream is out of quota: a failure waiting can change, so the driver puts the item
+        // off rather than giving it up.
+        session
+            .agent
+            .set_provider(crate::provider::ResolvedProfile {
+                provider: Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+                    vec![crate::provider::mock::MockEvent::FailExhausted {
+                        message: "out of quota".to_string(),
+                        resets_after_secs: None,
+                    }],
+                ])),
+                profile: "test-profile".to_string(),
+                context_window: 200_000,
+                vision: false,
+                max_output_tokens: None,
+            });
+        let inbox = store.inbox_store();
+        let enqueued = inbox
+            .enqueue(
+                crate::store::inbox::NewInboxItem::from_parts(
+                    session_id,
+                    crate::conversation::InboxClass::Steer,
+                    None,
+                    "Check the build.",
+                )
+                .expect("an item"),
+            )
+            .await
+            .expect("enqueue");
+        let hooks = MeanwhileHooks {
+            entry: session,
+            store: store.clone(),
+            meanwhile: Meanwhile::Nothing,
+            joined: std::sync::Mutex::new(None),
+            closed: std::sync::Mutex::new(Vec::new()),
+            finished: std::sync::Mutex::new(0),
+        };
+
+        assert_eq!(run_inbox_turns(&hooks, session_id).await, InboxDrain::Done);
+        let item = inbox
+            .get(enqueued.id)
+            .await
+            .expect("get")
+            .expect("the item");
+        assert_eq!(item.state(), crate::inbox::InboxState::Pending, "{item:?}");
+        assert_eq!(item.attempts, 1, "the failed attempt is counted: {item:?}");
+        let not_before = item.not_before.expect("the item is put off");
+        let wait = (not_before - store.clock().now())
+            .to_std()
+            .expect("the wait is ahead");
+
+        tokio::time::advance(wait - std::time::Duration::from_secs(1)).await;
+        assert!(
+            inbox
+                .sessions_with_work(store.clock().now())
+                .await
+                .expect("list")
+                .is_empty(),
+            "a second short of the wait, nothing is offered"
+        );
+
+        tokio::time::advance(std::time::Duration::from_secs(2)).await;
+        assert_eq!(
+            inbox
+                .sessions_with_work(store.clock().now())
+                .await
+                .expect("list"),
+            [session_id],
+            "a second past it, the session is offered again"
+        );
+        assert_eq!(
+            wait, INBOX_RETRY_BASE,
+            "a first retry waits the base backoff, read on the clock the driver stamped it by"
         );
     }
 

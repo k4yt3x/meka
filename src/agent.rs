@@ -1052,9 +1052,13 @@ mod tests {
         provider: Arc<dyn Provider>,
         path: &std::path::Path,
     ) -> (Agent, Store) {
-        let store = Store::open(Some(path), &Default::default())
-            .await
-            .expect("open");
+        let store = Store::open(
+            Some(path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         (
             build_test_agent(provider, crate::tools::ToolRegistry::new(), &store),
             store,

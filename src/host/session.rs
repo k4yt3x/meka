@@ -28,7 +28,7 @@ pub(crate) struct ResidentSession {
     pub(crate) agent: Arc<Agent>,
     pub(crate) conversation: Arc<tokio::sync::Mutex<crate::conversation::Conversation>>,
     pub(crate) cancel: CancelCell,
-    pub(crate) last_activity: Arc<std::sync::RwLock<std::time::Instant>>,
+    pub(crate) last_activity: Arc<std::sync::RwLock<tokio::time::Instant>>,
     /// Turns admitted and not yet finished, counted by the host's turn guards.
     pub(crate) in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -42,7 +42,7 @@ fn idle_on(
     in_flight: usize,
     runtime_free: bool,
     background_running: usize,
-    last_activity: std::time::Instant,
+    last_activity: tokio::time::Instant,
 ) -> bool {
     if timeout.is_zero() || in_flight > 0 || !runtime_free || background_running > 0 {
         return false;
@@ -151,8 +151,8 @@ mod tests {
     /// both Linux and Windows, and subtracting more than the host's uptime panics, which is how
     /// this failed on a Windows box 55 minutes after a reboot. Any age past the timeout proves the
     /// same thing, so the test asks for the smallest one that does.
-    fn aged(timeout: std::time::Duration) -> std::time::Instant {
-        std::time::Instant::now()
+    fn aged(timeout: std::time::Duration) -> tokio::time::Instant {
+        tokio::time::Instant::now()
             .checked_sub(timeout * 10)
             .expect("the host must have been up longer than a few seconds")
     }
@@ -190,7 +190,7 @@ mod tests {
             0,
             true,
             0,
-            std::time::Instant::now()
+            tokio::time::Instant::now()
         ));
     }
 
@@ -461,7 +461,7 @@ impl ResidentSession {
             agent: Arc::new(agent),
             conversation: Arc::new(tokio::sync::Mutex::new(conversation)),
             cancel,
-            last_activity: Arc::new(std::sync::RwLock::new(std::time::Instant::now())),
+            last_activity: Arc::new(std::sync::RwLock::new(tokio::time::Instant::now())),
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
@@ -480,7 +480,7 @@ impl ResidentSession {
             agent,
             conversation,
             cancel,
-            last_activity: Arc::new(std::sync::RwLock::new(std::time::Instant::now())),
+            last_activity: Arc::new(std::sync::RwLock::new(tokio::time::Instant::now())),
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
@@ -520,7 +520,7 @@ impl ResidentSession {
 
     /// Record activity, so the idle sweep leaves the session alone for another `timeout`.
     pub(crate) fn touch(&self) {
-        let now = std::time::Instant::now();
+        let now = tokio::time::Instant::now();
         *crate::sync::write(&self.last_activity) = now;
     }
 

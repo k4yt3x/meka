@@ -178,7 +178,7 @@ pub(crate) struct SessionFeed {
     /// When the last attending reader left, while none has come back; `None` while one attends
     /// or when none ever has. A parked prompt is given up on only once this has stood for the
     /// feed's reattach grace, so a reload or a suspended tab is not a departure.
-    pub(super) unattended_since: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    pub(super) unattended_since: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
     /// How many feed readers keep the session loaded, each with a [`KeepsLoaded`]: those whose
     /// token could load it themselves. A reader whose token may only read one already loaded
     /// keeps nothing loaded, or it would keep a session a writer let go.
@@ -225,7 +225,7 @@ pub(super) struct LiveTurn {
     /// turn has written its row.
     pub(super) started_at: String,
     pub(super) opener: Opener,
-    pub(super) disconnected_since: Option<std::time::Instant>,
+    pub(super) disconnected_since: Option<tokio::time::Instant>,
     pub(super) reattach_grace: Duration,
     /// The id of its `turn.started`, the position a stream opened on the turn stands at before
     /// it has received anything; `None` until the event is published.
@@ -375,7 +375,7 @@ pub(crate) struct StreamAttachment {
 /// the way a streaming client's disconnect cancels it.
 pub(crate) struct Attendance {
     pub(super) attending: Arc<std::sync::atomic::AtomicUsize>,
-    pub(super) unattended_since: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    pub(super) unattended_since: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
 impl Drop for Attendance {
@@ -386,7 +386,7 @@ impl Drop for Attendance {
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
             == 1
         {
-            *crate::sync::lock(&self.unattended_since) = Some(std::time::Instant::now());
+            *crate::sync::lock(&self.unattended_since) = Some(tokio::time::Instant::now());
         }
     }
 }

@@ -305,14 +305,17 @@ pub(crate) async fn run_interactive(
 
     // Persistent, cross-session recall in the store. On failure the composer walks nothing rather
     // than the run failing.
-    let recall =
-        match crate::store::recall::RecallStore::open(store.database_path(), RECALL_CAPACITY) {
-            Ok(recall) => Some(recall),
-            Err(error) => {
-                tracing::warn!("failed to open the store for recall: {error}");
-                None
-            }
-        };
+    let recall = match crate::store::recall::RecallStore::open(
+        store.database_path(),
+        RECALL_CAPACITY,
+        store.clock().clone(),
+    ) {
+        Ok(recall) => Some(recall),
+        Err(error) => {
+            tracing::warn!("failed to open the store for recall: {error}");
+            None
+        }
+    };
 
     // The screen draws on the terminal and reads the keyboard; without one there is nothing to
     // draw on, and a scripted run has its own door. Asked here rather than at startup so a session

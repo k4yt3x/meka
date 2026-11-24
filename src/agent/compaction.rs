@@ -553,7 +553,7 @@ impl Agent {
                 id,
                 crate::turn::TurnSource::Compaction,
                 self.cells.permission.get(),
-                &chrono::Utc::now().to_rfc3339(),
+                &self.store.clock().now().to_rfc3339(),
             )
             .await
         {
@@ -1674,11 +1674,11 @@ mod tests {
     /// [`crate::provider::retry::RETRY_BUDGET`] runs out, with up to a completion billed per
     /// attempt.
     ///
-    /// Four rounds against a cap of three attempts: the fourth would succeed, so a run that
-    /// reaches it is exactly the runaway being guarded against, and `completions()` says which
-    /// happened. Virtual time keeps the backoff free; `should_retry_provider_error` measures its
-    /// budget on `std::time::Instant`, which `start_paused` does not move, so the budget cannot
-    /// fire first and steal the assertion.
+    /// Four rounds against a cap of three attempts: the fourth would succeed, so a run that reaches
+    /// it is exactly the runaway being guarded against, and `completions()` says which happened.
+    /// Virtual time keeps the backoff free, and `should_retry_provider_error` measures its budget
+    /// on tokio's clock, which moves only by the backoff's own few seconds of waiting, far inside
+    /// the budget, so the budget cannot fire first and steal the assertion.
     #[tokio::test(start_paused = true)]
     async fn compaction_stops_retrying_at_the_attempt_cap() {
         use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};

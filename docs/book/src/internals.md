@@ -55,6 +55,7 @@ rank  module          holds
 18    process         the one door for every process Meka starts: behind Meka for memory
 19    error           MekaError
 19    sync            locks that outlive a panic
+19    clock           the current time as a value a host hands down
 19    streams         raw stderr
 19    paths           the config and data directories
 20    text            pure text helpers: widths, columns, sizes, timestamps, unknown_name
@@ -86,6 +87,7 @@ below, never in `host`. A new module fails the test until it is given a rank.
 | `src/config.rs`, `src/config/` | `ConfigFile`, loading, `expand_env_vars` (the one `${VAR}` grammar), `ResolvedConfig`, and the vocabulary every layer reads; `mcp.rs` and `serve.rs` hold the `[mcp]` and `[serve]` schemas. `profile.rs` is `Backend`, an account and a profile as written, a profile as resolved through its account, `select_profile` and `require_profile`. Live services and probes are resolved by the host, not here. |
 | `src/prompt.rs`, `src/prompt/world.rs` | The system prompt and `build_turn_context`, the block the model sees ahead of every user turn; `world.rs` renders the world state, whole or as the diff against what the model was last shown. |
 | `src/fs.rs`, `src/oauth.rs`, `src/sync.rs`, `src/text.rs` | Private directories and the file locks; PKCE, the refresh timeout and the loopback callback; the one place a poisoned lock is recovered; and every pure text rule the surfaces share. |
+| `src/clock.rs` | `Clock`, the current time as a value: every host runs on the system's, the store holds it and hands it to each handle it builds, and whatever decides or records by the time reads the store's (`store.clock().now()`), so one clock stamps a row and judges it. A test hands the store a clock that follows tokio's, and then pausing and advancing tokio's clock moves stamps, due times and timers together. |
 
 ## One turn
 

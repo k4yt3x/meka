@@ -3577,6 +3577,7 @@ mod tests {
                 &memories,
                 &[],
                 &[],
+                chrono::Utc::now(),
             ),
             Some(&crate::prompt::WorldSnapshot::new(
                 &before_catalog,
@@ -3584,6 +3585,7 @@ mod tests {
                 &memories,
                 &[],
                 &[],
+                chrono::Utc::now(),
             )),
         );
         assert!(

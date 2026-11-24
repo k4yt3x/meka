@@ -85,6 +85,7 @@ impl Tool for TaskListTool {
             ));
         }
 
+        let now = self.context.store.clock().now();
         // The same column layout every other listing in Meka uses (`scratchpad_list`, `meka session
         // list`, `meka mcp list`), so a reader who has seen one has seen them all.
         let rows: Vec<Vec<String>> = tasks
@@ -107,7 +108,9 @@ impl Tool for TaskListTool {
                     ),
                     crate::background::excerpt(&task.label, LABEL_EXCERPT_CHARS),
                     humantime_serde::re::humantime::format_duration(
-                        std::time::Duration::from_secs(task.elapsed().num_seconds().max(0) as u64),
+                        std::time::Duration::from_secs(
+                            task.elapsed(now).num_seconds().max(0) as u64
+                        ),
                     )
                     .to_string(),
                     // An excerpt for anything already finished. Outcomes are delivered as their

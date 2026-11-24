@@ -2,7 +2,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tokio_util::sync::CancellationToken;
@@ -42,7 +42,7 @@ pub(super) enum WalkStop {
 /// this type is for. Consult it at every step of the traversal.
 pub(super) struct WalkBudget {
     budget: Duration,
-    deadline: Instant,
+    deadline: tokio::time::Instant,
     cancellation: CancellationToken,
 }
 
@@ -54,7 +54,7 @@ impl WalkBudget {
     pub(super) fn with_budget(cancellation: CancellationToken, budget: Duration) -> Self {
         Self {
             budget,
-            deadline: Instant::now() + budget,
+            deadline: tokio::time::Instant::now() + budget,
             cancellation,
         }
     }
@@ -66,7 +66,7 @@ impl WalkBudget {
 
     /// When the walk's time runs out, for a caller that answers by then whatever the walk is
     /// doing.
-    pub(super) fn deadline(&self) -> Instant {
+    pub(super) fn deadline(&self) -> tokio::time::Instant {
         self.deadline
     }
 
@@ -75,7 +75,7 @@ impl WalkBudget {
         if self.cancellation.is_cancelled() {
             return Some(WalkStop::Canceled);
         }
-        if Instant::now() >= self.deadline {
+        if tokio::time::Instant::now() >= self.deadline {
             return Some(WalkStop::TimedOut);
         }
         None

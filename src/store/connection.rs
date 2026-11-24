@@ -12,6 +12,11 @@ type Job = Box<dyn FnOnce(&mut rusqlite::Connection) + Send + 'static>;
 #[derive(Clone, Debug)]
 pub(crate) struct Connection {
     jobs: mpsc::Sender<Job>,
+    /// Whether a caller waits for the connection's thread on a blocking task, which a paused tokio
+    /// clock counts as work. A wait on the thread itself is invisible to tokio, so a paused clock
+    /// would jump to its next timer during every call.
+    #[cfg(test)]
+    waits_as_work: bool,
 }
 
 /// Why a call came back without the closure's answer.
@@ -72,19 +77,33 @@ impl Connection {
     /// Open the database at `path` on a thread of its own.
     pub(crate) async fn open(path: impl AsRef<Path>) -> Result<Self, OpenError> {
         let path = path.as_ref().to_owned();
-        Self::start(move || rusqlite::Connection::open(path)).await
+        Self::start(
+            move || rusqlite::Connection::open(path),
+            #[cfg(test)]
+            false,
+        )
+        .await
+    }
+
+    /// [`Self::open`] with every wait for the connection's thread made on a blocking task, the wait
+    /// for it to open included, for a store whose clock follows tokio's.
+    #[cfg(test)]
+    pub(super) async fn open_waiting_as_work(path: impl AsRef<Path>) -> Result<Self, OpenError> {
+        let path = path.as_ref().to_owned();
+        Self::start(move || rusqlite::Connection::open(path), true).await
     }
 
     /// Open a database in memory on a thread of its own.
     #[cfg(test)]
     pub(crate) async fn open_in_memory() -> Result<Self, OpenError> {
-        Self::start(rusqlite::Connection::open_in_memory).await
+        Self::start(rusqlite::Connection::open_in_memory, false).await
     }
 
     /// Start the thread, open the connection on it with `open`, and hand back the handle once it
     /// is open.
     async fn start(
         open: impl FnOnce() -> rusqlite::Result<rusqlite::Connection> + Send + 'static,
+        #[cfg(test)] waits_as_work: bool,
     ) -> Result<Self, OpenError> {
         let (jobs, received) = mpsc::channel::<Job>();
         let (opened, opening) = tokio::sync::oneshot::channel::<rusqlite::Result<()>>();
@@ -109,8 +128,22 @@ impl Connection {
                 }
             })
             .map_err(|error| OpenError::Thread(format!("did not start: {error}")))?;
-        match opening.await {
-            Ok(Ok(())) => Ok(Self { jobs }),
+        #[cfg(test)]
+        let opening = if waits_as_work {
+            tokio::task::spawn_blocking(move || opening.blocking_recv())
+                .await
+                .map_err(|_| OpenError::Thread("stopped before it opened".to_string()))?
+        } else {
+            opening.await
+        };
+        #[cfg(not(test))]
+        let opening = opening.await;
+        match opening {
+            Ok(Ok(())) => Ok(Self {
+                jobs,
+                #[cfg(test)]
+                waits_as_work,
+            }),
             Ok(Err(error)) => Err(OpenError::Sqlite(error)),
             Err(_) => Err(OpenError::Thread("stopped before it opened".to_string())),
         }
@@ -134,6 +167,14 @@ impl Connection {
                 }
             }))
             .map_err(|_| Error::ConnectionClosed)?;
+        #[cfg(test)]
+        if self.waits_as_work {
+            return tokio::task::spawn_blocking(move || answered.blocking_recv())
+                .await
+                .map_err(|_| Error::ConnectionClosed)?
+                .map_err(|_| Error::ConnectionClosed)?
+                .map_err(Error::Error);
+        }
         answered
             .await
             .map_err(|_| Error::ConnectionClosed)?

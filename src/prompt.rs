@@ -211,7 +211,7 @@ struct ScheduledIndexEntry {
 /// a real "did the model's picture change" test rather than an ordering accident. Skills and
 /// memories are `Vec`s because their order is meaningful (see [`WorldSnapshot::memories`]) and
 /// already canonical when it arrives.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq)]
 pub(crate) struct WorldSnapshot {
     /// Tool name → `(required permission, deferred, one-line summary)`.
     tools: std::collections::BTreeMap<String, (Permission, bool, String)>,
@@ -264,6 +264,41 @@ pub(crate) struct WorldSnapshot {
     /// snapshot so a move between projects is a change the diff sees and restates the section
     /// for.
     project: Option<String>,
+    /// When the picture was read, on the store's clock: what decided which memories have expired,
+    /// and what the `[Memory]` section tells ages and expiries against. Left out of equality for
+    /// the reason [`Self::memories`] holds timestamps, so time passing alone is no change.
+    read_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl PartialEq for WorldSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        // Destructured whole, so a field added later is compared, or left out, on purpose.
+        let Self {
+            tools,
+            loads_by_search,
+            skills,
+            skipped_skills,
+            scheduled,
+            memories,
+            inline_overflow,
+            mcp_instructions,
+            memory_tools,
+            skill_tools,
+            project,
+            read_at: _,
+        } = self;
+        *tools == other.tools
+            && *loads_by_search == other.loads_by_search
+            && *skills == other.skills
+            && *skipped_skills == other.skipped_skills
+            && *scheduled == other.scheduled
+            && *memories == other.memories
+            && *inline_overflow == other.inline_overflow
+            && *mcp_instructions == other.mcp_instructions
+            && *memory_tools == other.memory_tools
+            && *skill_tools == other.skill_tools
+            && *project == other.project
+    }
 }
 
 /// Which of the memory family's non-index tools the model actually has.
@@ -365,7 +400,8 @@ impl WorldSnapshot {
         self
     }
 
-    /// Build the picture the model will be shown.
+    /// Build the picture the model will be shown, as it stands at `read_at` (see
+    /// [`Self::read_at`]).
     ///
     /// Each store's index is dropped when the tool that opens it is not registered. That happens
     /// through `[skills] enabled` / `[memory] enabled`, which also empty the caches, but equally
@@ -379,6 +415,7 @@ impl WorldSnapshot {
         memories: &[crate::memory::Memory],
         mcp_server_instructions: &[(String, String)],
         scheduled: &[crate::schedule::Schedule],
+        read_at: chrono::DateTime<chrono::Utc>,
     ) -> Self {
         let scheduled: &[crate::schedule::Schedule] = if catalog_has(catalog, SCHEDULE_INDEX_TOOL) {
             scheduled
@@ -401,7 +438,7 @@ impl WorldSnapshot {
         } else {
             &[]
         };
-        let now = std::time::SystemTime::now();
+        let now = std::time::SystemTime::from(read_at);
         // The two discovery tools leave with the section they serve, as they leave the request
         // (`ToolRegistry::active_tools`): named under `[Available tools]` with nothing to find,
         // they would be an instruction the model cannot use.
@@ -499,6 +536,7 @@ impl WorldSnapshot {
                     withheld: None,
                 })
                 .collect(),
+            read_at,
         }
     }
 
@@ -1750,6 +1788,7 @@ mod tests {
                 &standing,
                 &[],
                 &[],
+                chrono::Utc::now(),
             )
             .with_inline_max_bytes(250),
             None,
@@ -1914,6 +1953,7 @@ mod tests {
                 std::slice::from_ref(&memory),
                 &[],
                 &[],
+                chrono::Utc::now(),
             )
         };
         let before = snapshot(standing_memory("tone", "How to reply", "Answer in kind."));
@@ -2017,6 +2057,7 @@ mod tests {
             std::slice::from_ref(&memory),
             &[],
             &[],
+            chrono::Utc::now(),
         );
         let after = WorldSnapshot::new(
             &catalog,
@@ -2024,6 +2065,7 @@ mod tests {
             std::slice::from_ref(&memory),
             &[],
             &[],
+            chrono::Utc::now(),
         );
         assert_eq!(before, after);
         assert_eq!(
@@ -2043,6 +2085,7 @@ mod tests {
             &[sample_memory("kept", 5, "still true", 1)],
             &[],
             &[],
+            chrono::Utc::now(),
         );
         let after = WorldSnapshot::new(
             &catalog,
@@ -2053,6 +2096,7 @@ mod tests {
             ],
             &[],
             &[],
+            chrono::Utc::now(),
         );
 
         let diff = render_world_state(&after, Some(&before));
@@ -2083,6 +2127,7 @@ mod tests {
             &memories,
             &[],
             &[],
+            chrono::Utc::now(),
         );
 
         // Mid-session, an unchanged world says nothing.
@@ -2107,7 +2152,14 @@ mod tests {
         // Only `file_read` registered: neither index has a way to be opened.
         let catalog = catalog_with("file_read");
         let rendered = render_world_state(
-            &WorldSnapshot::new(&catalog, &skill_index(&skills), &memories, &[], &[]),
+            &WorldSnapshot::new(
+                &catalog,
+                &skill_index(&skills),
+                &memories,
+                &[],
+                &[],
+                chrono::Utc::now(),
+            ),
             None,
         );
         assert!(!rendered.contains("[Skills]"), "{rendered}");
@@ -2123,6 +2175,7 @@ mod tests {
                 &memories,
                 &[],
                 &[],
+                chrono::Utc::now(),
             ),
             None,
         );
@@ -2136,6 +2189,7 @@ mod tests {
                 &memories,
                 &[],
                 &[],
+                chrono::Utc::now(),
             ),
             None,
         );
@@ -2155,7 +2209,14 @@ mod tests {
         )];
         let memories = [sample_memory("a-note", 5, "a durable fact", 0)];
         let rendered = render_world_state(
-            &WorldSnapshot::new(&deferred, &no_skills(), &memories, &[], &[]),
+            &WorldSnapshot::new(
+                &deferred,
+                &no_skills(),
+                &memories,
+                &[],
+                &[],
+                chrono::Utc::now(),
+            ),
             None,
         );
         assert!(rendered.contains("[Memory]"), "{rendered}");
@@ -2173,10 +2234,16 @@ mod tests {
             &memories,
             &[],
             &[],
+            chrono::Utc::now(),
         );
-        let after =
-            WorldSnapshot::new(&catalog_with("file_read"), &no_skills(), &memories, &[], &[
-            ]);
+        let after = WorldSnapshot::new(
+            &catalog_with("file_read"),
+            &no_skills(),
+            &memories,
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
 
         let diff = render_world_state(&after, Some(&before));
         assert!(diff.contains("Memories deleted: `a-note`"), "{diff}");
@@ -2210,7 +2277,14 @@ mod tests {
 
     fn world_state_for_memories_with(memories: &[Memory], tools: &[&str]) -> String {
         render_world_state(
-            &WorldSnapshot::new(&catalog_of(tools), &no_skills(), memories, &[], &[]),
+            &WorldSnapshot::new(
+                &catalog_of(tools),
+                &no_skills(),
+                memories,
+                &[],
+                &[],
+                chrono::Utc::now(),
+            ),
             None,
         )
     }
@@ -2224,6 +2298,7 @@ mod tests {
                 memories,
                 &[],
                 &[],
+                chrono::Utc::now(),
             )
             .with_inline_max_bytes(max_bytes),
             None,
@@ -2337,6 +2412,7 @@ mod tests {
                 &[],
                 &[],
                 &[],
+                chrono::Utc::now(),
             ),
             None,
         );
@@ -2352,14 +2428,21 @@ mod tests {
         );
 
         // And it is announced when it appears mid-session, in both directions.
-        let clean =
-            WorldSnapshot::new(&catalog_with(SKILL_INDEX_TOOL), &no_skills(), &[], &[], &[]);
+        let clean = WorldSnapshot::new(
+            &catalog_with(SKILL_INDEX_TOOL),
+            &no_skills(),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
         let broken = WorldSnapshot::new(
             &catalog_with(SKILL_INDEX_TOOL),
             &skills_skipping(&[("deploy", "invalid frontmatter: bad YAML")]),
             &[],
             &[],
             &[],
+            chrono::Utc::now(),
         );
         let appeared = render_world_state(&broken, Some(&clean));
         assert!(appeared.contains("cannot be loaded"), "{appeared}");
@@ -2380,6 +2463,7 @@ mod tests {
                 &[],
                 &[],
                 &[],
+                chrono::Utc::now(),
             ),
             None,
         );
@@ -2457,6 +2541,7 @@ mod tests {
             &[],
             &[],
             &[],
+            chrono::Utc::now(),
         );
         let rendered = render_world_state(&snapshot, None);
 
@@ -2481,8 +2566,22 @@ mod tests {
         let first = [sample_skill("alpha"), sample_skill("beta")];
         let second = [sample_skill("beta"), sample_skill("alpha")];
 
-        let before = WorldSnapshot::new(&catalog, &skill_index(&first), &[], &[], &[]);
-        let after = WorldSnapshot::new(&catalog, &skill_index(&second), &[], &[], &[]);
+        let before = WorldSnapshot::new(
+            &catalog,
+            &skill_index(&first),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
+        let after = WorldSnapshot::new(
+            &catalog,
+            &skill_index(&second),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
         assert!(
             render_world_state_diff(&after, &before).is_empty(),
             "reordering alone must produce no diff at all"
@@ -2496,6 +2595,7 @@ mod tests {
             &[],
             &[("new-server".to_string(), "just connected".to_string())],
             &[],
+            chrono::Utc::now(),
         );
         let diff = render_world_state_diff(&with_server, &before);
         assert!(!diff.is_empty(), "the differ must report the new server");
@@ -2581,6 +2681,7 @@ mod tests {
                 &[],
                 mcp_server_instructions,
                 &[],
+                chrono::Utc::now(),
             ),
             None,
         )
@@ -2632,6 +2733,7 @@ mod tests {
                 &[],
                 &[],
                 &schedules,
+                chrono::Utc::now(),
             )
             .with_gate_authority(
                 &crate::schedule::SchedulerMemory::default(),
@@ -2661,6 +2763,7 @@ mod tests {
                 &[],
                 &[],
                 &schedules,
+                chrono::Utc::now(),
             )
             .with_gate_authority(
                 &crate::schedule::SchedulerMemory::default(),
@@ -2686,6 +2789,7 @@ mod tests {
                 &[],
                 &[],
                 &schedules,
+                chrono::Utc::now(),
             )
             .with_gate_authority(
                 &crate::schedule::SchedulerMemory::default(),
@@ -2717,6 +2821,7 @@ mod tests {
                     &[],
                     &[],
                     &schedules,
+                    chrono::Utc::now(),
                 ),
                 None,
             )
@@ -2765,6 +2870,7 @@ mod tests {
                     &[],
                     &[],
                     &schedules,
+                    chrono::Utc::now(),
                 );
                 if held {
                     for entry in snapshot.scheduled.iter_mut() {
@@ -2808,6 +2914,7 @@ mod tests {
                 &[],
                 &[],
                 std::slice::from_ref(&schedule),
+                chrono::Utc::now(),
             );
             if let Some(entry) = snapshot.scheduled.first_mut() {
                 entry.withheld = reason.map(str::to_string);
@@ -2852,6 +2959,7 @@ mod tests {
                 &[],
                 &[],
                 &schedules,
+                chrono::Utc::now(),
             )
             .with_gate_authority(
                 &crate::schedule::SchedulerMemory::default(),
@@ -2892,6 +3000,7 @@ mod tests {
                 &[],
                 &[],
                 &schedules,
+                chrono::Utc::now(),
             ),
             None,
         );
@@ -2906,7 +3015,14 @@ mod tests {
     fn scheduled_section_is_dropped_without_its_tool() {
         let schedules = vec![sample_schedule("check the deploy")];
         let rendered = render_world_state(
-            &WorldSnapshot::new(&sample_catalog(), &no_skills(), &[], &[], &schedules),
+            &WorldSnapshot::new(
+                &sample_catalog(),
+                &no_skills(),
+                &[],
+                &[],
+                &schedules,
+                chrono::Utc::now(),
+            ),
             None,
         );
         assert!(!rendered.contains("[Scheduled]"), "{rendered}");
@@ -2929,14 +3045,16 @@ mod tests {
                 &no_skills(),
                 &[],
                 &[],
-                std::slice::from_ref(&pristine)
+                std::slice::from_ref(&pristine),
+                chrono::Utc::now()
             ),
             WorldSnapshot::new(
                 &catalog,
                 &no_skills(),
                 &[],
                 &[],
-                std::slice::from_ref(&fired)
+                std::slice::from_ref(&fired),
+                chrono::Utc::now()
             ),
             "a schedule that merely fired is not a change the model needs told about"
         );
@@ -2946,8 +3064,15 @@ mod tests {
     fn scheduled_diff_announces_schedules_appearing_and_disappearing() {
         let catalog = catalog_with(SCHEDULE_INDEX_TOOL);
         let schedules = vec![sample_schedule("check the deploy")];
-        let empty = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[]);
-        let populated = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &schedules);
+        let empty = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
+        let populated = WorldSnapshot::new(
+            &catalog,
+            &no_skills(),
+            &[],
+            &[],
+            &schedules,
+            chrono::Utc::now(),
+        );
 
         let added = render_world_state(&populated, Some(&empty));
         assert!(added.contains("Schedules added:"), "{added}");
@@ -2969,6 +3094,7 @@ mod tests {
                 &[],
                 &[],
                 &schedules,
+                chrono::Utc::now(),
             ),
             None,
         );
@@ -3270,8 +3396,9 @@ mod tests {
     /// names once summaries would not fit, a count once names would not.
     #[test]
     fn a_late_server_s_tools_are_announced_within_the_same_budget() {
-        let snapshot =
-            |catalog: &[ToolCatalogEntry]| WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[]);
+        let snapshot = |catalog: &[ToolCatalogEntry]| {
+            WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[], chrono::Utc::now())
+        };
         let before = snapshot(&[]);
         let description = "y".repeat(240);
         let named = render_world_state_diff(
@@ -3300,8 +3427,9 @@ mod tests {
     /// ceiling.
     #[test]
     fn a_redescribed_server_is_announced_within_the_same_budget() {
-        let snapshot =
-            |catalog: &[ToolCatalogEntry]| WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[]);
+        let snapshot = |catalog: &[ToolCatalogEntry]| {
+            WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[], chrono::Utc::now())
+        };
         let before = snapshot(&with_tool_search(deferred_catalog("late", 300, "One.")));
         let reworded = "z".repeat(240);
         let after = snapshot(&with_tool_search(deferred_catalog("late", 300, &reworded)));
@@ -3371,6 +3499,7 @@ mod tests {
                 &[],
                 &[],
                 &[],
+                chrono::Utc::now(),
             )
         };
         let diff = render_world_state_diff(&snapshot(2).loading_by_search(true), &snapshot(1));
@@ -3390,8 +3519,9 @@ mod tests {
     /// lacks.
     #[test]
     fn the_discovery_tools_leave_the_snapshot_with_the_last_deferred_tool() {
-        let snapshot =
-            |catalog: &[ToolCatalogEntry]| WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[]);
+        let snapshot = |catalog: &[ToolCatalogEntry]| {
+            WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[], chrono::Utc::now())
+        };
         let mut with_load = with_tool_search(deferred_catalog("s", 1, "One."));
         with_load.push((
             LOAD_TOOL_NAME.to_string(),
@@ -3421,8 +3551,9 @@ mod tests {
     /// the ceiling, then a count, so a departure of three hundred tools is one bounded line.
     #[test]
     fn a_departing_server_s_tools_are_counted_within_the_same_budget() {
-        let snapshot =
-            |catalog: &[ToolCatalogEntry]| WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[]);
+        let snapshot = |catalog: &[ToolCatalogEntry]| {
+            WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[], chrono::Utc::now())
+        };
         let before = snapshot(&with_tool_search(deferred_catalog("gone", 300, "One.")));
         // One deferred tool stays, so `tool_search` still has something to find and the
         // departure line can point at it.
@@ -3503,14 +3634,14 @@ mod tests {
         let mut last: Option<WorldSnapshot> = None;
 
         // Turn 1: nothing has been said yet, so the model gets the whole picture.
-        let current = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[]);
+        let current = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
         let turn1 = render_world_state(&current, last.as_ref());
         last = Some(current);
         assert!(turn1.contains("[Available tools]"), "got: {turn1}");
         assert!(turn1.contains("**file_read**"));
 
         // Turn 2: nothing changed. This is the steady state and must cost nothing.
-        let current = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[]);
+        let current = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
         let turn2 = render_world_state(&current, last.as_ref());
         last = Some(current);
         assert_eq!(turn2, "", "an unchanged turn must render nothing");
@@ -3524,7 +3655,14 @@ mod tests {
             true,
         ));
         let instructions = vec![("fs".to_string(), "Read before write.".to_string())];
-        let current = WorldSnapshot::new(&grown, &no_skills(), &[], &instructions, &[]);
+        let current = WorldSnapshot::new(
+            &grown,
+            &no_skills(),
+            &[],
+            &instructions,
+            &[],
+            chrono::Utc::now(),
+        );
         let turn3 = render_world_state(&current, last.as_ref());
         last = Some(current);
         assert!(turn3.contains("`mcp__fs__read`"), "got: {turn3}");
@@ -3536,7 +3674,14 @@ mod tests {
         );
 
         // Turn 4: quiet again.
-        let current = WorldSnapshot::new(&grown, &no_skills(), &[], &instructions, &[]);
+        let current = WorldSnapshot::new(
+            &grown,
+            &no_skills(),
+            &[],
+            &instructions,
+            &[],
+            chrono::Utc::now(),
+        );
         assert_eq!(render_world_state(&current, last.as_ref()), "");
 
         // Turn 5: compaction forgets what the model was told (`compact_session` clears the stored
@@ -3570,8 +3715,22 @@ mod tests {
             body_path: std::path::PathBuf::from("/tmp/SKILL.md"),
         }];
         let instructions = [("fs".to_string(), "Read before write.".to_string())];
-        let before = WorldSnapshot::new(&catalog, &skill_index(&skills), &[], &instructions, &[]);
-        let after = WorldSnapshot::new(&catalog, &skill_index(&skills), &[], &instructions, &[]);
+        let before = WorldSnapshot::new(
+            &catalog,
+            &skill_index(&skills),
+            &[],
+            &instructions,
+            &[],
+            chrono::Utc::now(),
+        );
+        let after = WorldSnapshot::new(
+            &catalog,
+            &skill_index(&skills),
+            &[],
+            &instructions,
+            &[],
+            chrono::Utc::now(),
+        );
         assert_eq!(render_world_state(&after, Some(&before)), "");
     }
 
@@ -3588,6 +3747,7 @@ mod tests {
             &[],
             &[],
             &[],
+            chrono::Utc::now(),
         );
         let after = WorldSnapshot::new(
             &[(
@@ -3600,6 +3760,7 @@ mod tests {
             &[],
             &[],
             &[],
+            chrono::Utc::now(),
         );
         let diff = render_world_state(&after, Some(&before));
 
@@ -3636,15 +3797,21 @@ mod tests {
                 sample_memory(&format!("fact-{n:02}"), 5, &"a durable fact ".repeat(27), 1)
             }),
         );
-        let before =
-            WorldSnapshot::new(&catalog_with(MEMORY_INDEX_TOOL), &no_skills(), &[], &[], &[
-            ]);
+        let before = WorldSnapshot::new(
+            &catalog_with(MEMORY_INDEX_TOOL),
+            &no_skills(),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
         let after = WorldSnapshot::new(
             &catalog_with(MEMORY_INDEX_TOOL),
             &no_skills(),
             &written,
             &[],
             &[],
+            chrono::Utc::now(),
         );
         let diff = render_world_state(&after, Some(&before));
 
@@ -3731,9 +3898,10 @@ mod tests {
         // Every one of them fits again (the budget back where it was): the recovered line is
         // bounded the way the saved line is, and names what it cut.
         let catalog = catalog_of(&[MEMORY_INDEX_TOOL, MEMORY_WRITE_TOOL]);
-        let before = WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[])
-            .with_inline_max_bytes(9 * 8);
-        let after = WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[]);
+        let before =
+            WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[], chrono::Utc::now())
+                .with_inline_max_bytes(9 * 8);
+        let after = WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[], chrono::Utc::now());
         let diff = render_world_state(&after, Some(&before));
         assert!(
             diff.contains("Every inline memory fits the budget again."),
@@ -3769,6 +3937,7 @@ mod tests {
                 memories,
                 &[],
                 &[],
+                chrono::Utc::now(),
             )
             .with_inline_max_bytes(50)
         };
@@ -3847,6 +4016,7 @@ mod tests {
                 memories,
                 &[],
                 &[],
+                chrono::Utc::now(),
             )
             .with_inline_max_bytes(50)
         };
@@ -3923,6 +4093,7 @@ mod tests {
                     &memories,
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 )
                 .with_inline_max_bytes(max_bytes)
             };
@@ -3954,8 +4125,8 @@ mod tests {
         let many: Vec<Memory> = (0..5_000)
             .map(|n| sample_memory(&format!("directive-{n:04}"), 3, "a standing rule", 1))
             .collect();
-        let empty = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[]);
-        let full = WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[]);
+        let empty = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
+        let full = WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[], chrono::Utc::now());
 
         for (before, after, expected) in [
             (&empty, &full, "Memories saved or updated"),
@@ -3983,7 +4154,8 @@ mod tests {
     #[test]
     fn world_state_renders_in_full_when_previous_is_forgotten() {
         let catalog = sample_catalog();
-        let snapshot = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[]);
+        let snapshot =
+            WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
         let full = render_world_state(&snapshot, None);
 
         assert!(full.contains("[Available tools]"));
@@ -4041,11 +4213,25 @@ mod tests {
             ("empty", WorldSnapshot::default()),
             (
                 "one tool",
-                WorldSnapshot::new(&[tool("a", "does a", false)], &no_skills(), &[], &[], &[]),
+                WorldSnapshot::new(
+                    &[tool("a", "does a", false)],
+                    &no_skills(),
+                    &[],
+                    &[],
+                    &[],
+                    chrono::Utc::now(),
+                ),
             ),
             (
                 "same tool, deferred",
-                WorldSnapshot::new(&[tool("a", "does a", true)], &no_skills(), &[], &[], &[]),
+                WorldSnapshot::new(
+                    &[tool("a", "does a", true)],
+                    &no_skills(),
+                    &[],
+                    &[],
+                    &[],
+                    chrono::Utc::now(),
+                ),
             ),
             (
                 "same tool, reworded",
@@ -4055,6 +4241,7 @@ mod tests {
                     &[],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4065,6 +4252,7 @@ mod tests {
                     &[],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4075,6 +4263,7 @@ mod tests {
                     &[],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4085,6 +4274,7 @@ mod tests {
                     &[],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4095,6 +4285,7 @@ mod tests {
                     &[],
                     &[("fs".to_string(), "guidance".to_string())],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4105,6 +4296,7 @@ mod tests {
                     &[],
                     &[("fs".to_string(), "new guidance".to_string())],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4115,6 +4307,7 @@ mod tests {
                     &[],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             // One snapshot per field `changed_memories` compares. Without these every memory
@@ -4129,6 +4322,7 @@ mod tests {
                     &[sample_memory("note", 3, "a fact", 1)],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4139,6 +4333,7 @@ mod tests {
                     &[sample_memory("note", 3, "a different fact", 1)],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4149,6 +4344,7 @@ mod tests {
                     &[sample_memory("note", 7, "a fact", 1)],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             ("memory tool, the same memory retagged", {
@@ -4160,6 +4356,7 @@ mod tests {
                     std::slice::from_ref(&memory),
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 )
             }),
             ("memory tool, the same memory moved to a project", {
@@ -4171,6 +4368,7 @@ mod tests {
                     std::slice::from_ref(&memory),
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 )
             }),
             (
@@ -4181,6 +4379,7 @@ mod tests {
                     &[sample_memory("note", 3, "a fact", 1)],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 )
                 .with_project(Some("webdev".to_string())),
             ),
@@ -4192,6 +4391,7 @@ mod tests {
                     &[standing_memory("rule", "how to answer", "Be terse.")],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4202,6 +4402,7 @@ mod tests {
                     &[standing_memory("rule", "how to answer", "Be exhaustive.")],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 ),
             ),
             (
@@ -4212,6 +4413,7 @@ mod tests {
                     &[standing_memory("rule", "how to answer", "Be terse.")],
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 )
                 .with_inline_max_bytes(4),
             ),
@@ -4224,6 +4426,7 @@ mod tests {
                     std::slice::from_ref(&memory),
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 )
             }),
             ("memory tool, the same memory with an expiry ahead", {
@@ -4236,6 +4439,7 @@ mod tests {
                     std::slice::from_ref(&memory),
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 )
             }),
             ("memory tool, the same memory expired", {
@@ -4248,6 +4452,7 @@ mod tests {
                     std::slice::from_ref(&memory),
                     &[],
                     &[],
+                    chrono::Utc::now(),
                 )
             }),
         ];
@@ -4336,8 +4541,16 @@ mod tests {
     fn the_diff_announces_an_expiry_passing_and_a_move_to_search_only() {
         let catalog = catalog_with(MEMORY_INDEX_TOOL);
         let now = std::time::SystemTime::now();
-        let snapshot =
-            |memories: &[Memory]| WorldSnapshot::new(&catalog, &no_skills(), memories, &[], &[]);
+        let snapshot = |memories: &[Memory]| {
+            WorldSnapshot::new(
+                &catalog,
+                &no_skills(),
+                memories,
+                &[],
+                &[],
+                chrono::Utc::now(),
+            )
+        };
         let mut rule = standing_memory("freeze", "deploy freeze", "No deploys.");
         rule.expires_at = Some(now + std::time::Duration::from_secs(3_600));
         let mut note = sample_memory("note", 3, "a fact", 1);
@@ -4385,6 +4598,7 @@ mod tests {
                 &[sample_memory("note", 3, "a fact", age_days)],
                 &[],
                 &[],
+                chrono::Utc::now(),
             )
         };
         let before = snapshot(30);
@@ -4413,13 +4627,21 @@ mod tests {
                 false,
             )]
         };
-        let before = WorldSnapshot::new(&entry("Reads a file."), &no_skills(), &[], &[], &[]);
+        let before = WorldSnapshot::new(
+            &entry("Reads a file."),
+            &no_skills(),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
         let after = WorldSnapshot::new(
             &entry("Reads a file, following symlinks."),
             &no_skills(),
             &[],
             &[],
             &[],
+            chrono::Utc::now(),
         );
         assert_ne!(before, after, "the fixture must actually differ");
 
@@ -4445,11 +4667,19 @@ mod tests {
             sample_memory("deploy-host", 5, "Where staging runs", 2),
         ];
         let catalog = catalog_with(MEMORY_INDEX_TOOL);
-        let told = WorldSnapshot::new(&catalog, &no_skills(), &memories, &[], &[]);
+        let told = WorldSnapshot::new(
+            &catalog,
+            &no_skills(),
+            &memories,
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
 
         // The turn the store was unreadable: an empty index, carried back to what the model was
         // last told.
-        let mut blind = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[]);
+        let mut blind =
+            WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
         blind.carry_memories_from(&told);
         let diff = render_world_state(&blind, Some(&told));
         assert!(
@@ -4458,7 +4688,14 @@ mod tests {
         );
 
         // And the turn after, when it reads again, nothing was written so nothing is announced.
-        let recovered = WorldSnapshot::new(&catalog, &no_skills(), &memories, &[], &[]);
+        let recovered = WorldSnapshot::new(
+            &catalog,
+            &no_skills(),
+            &memories,
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
         let after = render_world_state(&recovered, Some(&blind));
         assert!(
             !after.contains("saved or updated"),
@@ -4467,7 +4704,7 @@ mod tests {
 
         // The guard must not silence a real deletion: without the carry, an emptied store is still
         // announced.
-        let emptied = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[]);
+        let emptied = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
         assert!(
             render_world_state(&emptied, Some(&told)).contains("house-rules"),
             "a store that genuinely emptied must still be reported"
@@ -4485,6 +4722,7 @@ mod tests {
                 ("db".to_string(), "Read only.".to_string()),
             ],
             &[],
+            chrono::Utc::now(),
         );
         let after = WorldSnapshot::new(
             &[],
@@ -4492,6 +4730,7 @@ mod tests {
             &[],
             &[("fs".to_string(), "New guidance.".to_string())],
             &[],
+            chrono::Utc::now(),
         );
         let diff = render_world_state(&after, Some(&before));
 
@@ -5581,6 +5820,7 @@ mod tests {
             memories,
             &[],
             &[],
+            chrono::Utc::now(),
         )
         .with_project(project.map(str::to_string))
     }

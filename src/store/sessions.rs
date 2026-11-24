@@ -2186,7 +2186,7 @@ impl Store {
         profile: String,
         project: String,
     ) -> Result<CreatedSession> {
-        let created_at = chrono::Utc::now().to_rfc3339();
+        let created_at = self.clock.now().to_rfc3339();
         let cwd_string = cwd.map(|path| path.display().to_string());
 
         let created_at_for_db = created_at.clone();
@@ -2288,7 +2288,7 @@ impl Store {
         // away; the sub-agent's next message insert then dies on `FOREIGN KEY constraint failed`
         // with its work gone.
         let lock = self.claim_a_fresh_id(session_id);
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let cwd_string = cwd.map(|path| path.display().to_string());
         let additional_roots_json = match encode_additional_roots(&additional_roots) {
             Ok(json) => json,
@@ -2534,7 +2534,7 @@ impl Store {
         source: Uuid,
         overrides: ForkOverrides,
     ) -> Result<Option<CreatedSession>> {
-        let created_at = chrono::Utc::now().to_rfc3339();
+        let created_at = self.clock.now().to_rfc3339();
         let cwd_override = overrides.cwd.map(|path| path.display().to_string());
         // A flag rather than a nested `Option`: "inherit" and "override with no roots" both encode
         // to SQL NULL, so `COALESCE` alone can't tell them apart and would resurrect the source's
@@ -2964,7 +2964,7 @@ impl Store {
         let prepared = PreparedEvent::from_event(event);
         let ids: Vec<String> = inbox_items.iter().map(Uuid::to_string).collect();
         let not_before = not_before.to_rfc3339();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let session_id = session_id.to_string();
         let turn = turn.map(|turn| turn.to_string());
         self.connection
@@ -3050,7 +3050,7 @@ impl Store {
             return Ok(());
         }
         let appended: Vec<String> = inbox_items.iter().map(Uuid::to_string).collect();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let session_id_str = session_id.to_string();
         let turn = turn.map(|turn| turn.to_string());
         let mut prepared = prepared;
@@ -3130,7 +3130,7 @@ impl Store {
             events: PreparedRows,
             scratchpad_entries: Vec<(String, String)>,
         }
-        let imported_at = chrono::Utc::now().to_rfc3339();
+        let imported_at = self.clock.now().to_rfc3339();
         let root_ids: Vec<Uuid> = records
             .iter()
             .filter(|record| record.new_parent_id.is_none())
@@ -3618,7 +3618,7 @@ impl Store {
         appended_inbox_items: Vec<String>,
         turn: Option<Uuid>,
     ) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let turn = turn.map(|turn| turn.to_string());
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -3792,7 +3792,7 @@ impl Store {
         event: &crate::conversation::Event,
     ) -> Result<()> {
         let prepared = PreparedEvent::from_event(event);
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let session_id = session_id.to_string();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -5004,12 +5004,12 @@ impl Store {
         &self,
         retention: std::time::Duration,
     ) -> Result<SessionSweep> {
-        // Both steps can blow up on an absurd `retention`, and this takes user input straight
-        // from `--older-than-days`, so a run of digits must not panic. `TimeDelta` overflows around
-        // 10^11 days; subtracting from `Utc::now()` overflows far sooner, around 96.4 million. Both
-        // fall back to a ~100-year window, which matches nothing and so keeps every session: the
-        // sane reading of "delete anything older than forever".
-        let now = chrono::Utc::now();
+        // Both steps can blow up on an absurd `retention`, and this takes user input straight from
+        // `--older-than-days`, so a run of digits must not panic. `TimeDelta` overflows around
+        // 10^11 days; subtracting from the current time overflows far sooner, around 96.4 million.
+        // Both fall back to a ~100-year window, which matches nothing and so keeps every session:
+        // the sane reading of "delete anything older than forever".
+        let now = self.clock.now();
         #[allow(
             clippy::expect_used,
             reason = "36,500 days back from now is within `DateTime`'s range"
@@ -5432,7 +5432,7 @@ impl Store {
             None => None,
         };
         let id = session_id.to_string();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let changed = self
             .connection
             .call(move |connection| -> rusqlite::Result<usize> {
@@ -11630,9 +11630,13 @@ mod tests {
         use crate::conversation::{Event, Message};
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("meka.db");
-        let store = Store::open(Some(&path), &Default::default())
-            .await
-            .expect("open");
+        let store = Store::open(
+            Some(&path),
+            &Default::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("open");
         let source = store
             .create_session(None, "test-profile".to_string())
             .await

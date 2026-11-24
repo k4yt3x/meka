@@ -416,7 +416,8 @@ pub(crate) struct ProviderRegistry {
     /// at the start of a turn. In the process and nowhere else: it is a fact about the upstream
     /// right now, shared by every session and sub-agent the process runs, and worth nothing to a
     /// process started later.
-    pub(super) unavailable: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    pub(super) unavailable:
+        std::sync::Mutex<std::collections::HashMap<String, tokio::time::Instant>>,
     /// Debug-only: a scripted provider that stands in for every profile.
     ///
     /// Set by `host::build_shared_deps` when the config asks for one. One override here covers
@@ -491,7 +492,7 @@ impl ProviderRegistry {
     /// would make each one that much slower to answer.
     pub(crate) fn mark_unavailable(&self, profile: &str, cooldown: std::time::Duration) {
         crate::sync::lock(&self.unavailable)
-            .insert(profile.to_string(), std::time::Instant::now() + cooldown);
+            .insert(profile.to_string(), tokio::time::Instant::now() + cooldown);
     }
 
     /// `profile`'s upstream answered, so it is not skipped any longer, whatever its cooldown said.
@@ -503,7 +504,7 @@ impl ProviderRegistry {
     pub(crate) fn is_unavailable(&self, profile: &str) -> bool {
         crate::sync::lock(&self.unavailable)
             .get(profile)
-            .is_some_and(|until| *until > std::time::Instant::now())
+            .is_some_and(|until| *until > tokio::time::Instant::now())
     }
 
     /// Resolve every `claude-subscription` account's device id ahead of the first ask, on a

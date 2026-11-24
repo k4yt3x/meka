@@ -30,6 +30,7 @@ pub(crate) struct CanceledSchedule {
 pub(crate) struct ScheduleStore {
     pub(crate) connection: std::sync::Arc<super::connection::Connection>,
     memory: std::sync::Arc<SchedulerMemory>,
+    clock: crate::clock::Clock,
 }
 /// The ids of schedules a listing could not decode and has already warned about, per process.
 static UNREADABLE_SCHEDULES_WARNED: std::sync::LazyLock<
@@ -37,12 +38,18 @@ static UNREADABLE_SCHEDULES_WARNED: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 impl ScheduleStore {
-    /// A handle on the table over `connection`, sharing the scheduler's memory of held schedules.
+    /// A handle on the table over `connection`, sharing the scheduler's memory of held schedules
+    /// and stamping by `clock`.
     pub(crate) fn new(
         connection: std::sync::Arc<super::connection::Connection>,
         memory: std::sync::Arc<SchedulerMemory>,
+        clock: crate::clock::Clock,
     ) -> Self {
-        Self { connection, memory }
+        Self {
+            connection,
+            memory,
+            clock,
+        }
     }
 
     /// Persist a new schedule, unless the session already holds `max_schedules`, in which case
@@ -323,7 +330,7 @@ impl ScheduleStore {
         // them.
         self.memory.forget(id);
         let id = id.to_string();
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let removed = self
             .connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -487,7 +494,7 @@ impl ScheduleStore {
         let owner = owner.to_string();
         let next_fire_at = next_fire_at.map(|at| at.to_rfc3339());
         let gate_baseline = gate_baseline.map(str::to_string);
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 // Immediate, because the read of a waiting fire decides the write.
@@ -569,7 +576,7 @@ impl ScheduleStore {
             next_fire_at: fire.due_at,
         };
         self.create_schedule(&schedule, usize::MAX).await?;
-        let now = chrono::Utc::now();
+        let now = self.clock.now();
         if !self
             .claim_occurrence(
                 &schedule.id,

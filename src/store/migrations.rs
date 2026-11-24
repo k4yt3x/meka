@@ -8186,9 +8186,13 @@ mod tests {
             plant_message(&connection, &session, "repair", arguments);
         }
 
-        let store = crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         let events = store
             .load_events(session.parse().expect("a uuid"))
             .await
@@ -8267,9 +8271,13 @@ mod tests {
             plant_message_of_kind(&connection, &session, "assistant", arguments);
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let after = stored_messages(&connection);
@@ -8347,9 +8355,13 @@ mod tests {
                 .expect("a task");
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let after = stored_messages(&connection);
@@ -8424,9 +8436,13 @@ mod tests {
             }
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let gates = |connection: &rusqlite::Connection| -> Vec<(String, String)> {
@@ -8772,9 +8788,13 @@ mod tests {
             );
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let after = stored_messages(&connection);
@@ -8961,9 +8981,13 @@ mod tests {
             plant_message_of_kind(&connection, &session, "compact_boundary", boundary);
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let after = stored_messages(&connection);
@@ -12116,9 +12140,13 @@ mod tests {
             }
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let columns = table_columns(&connection, "sessions").expect("columns");
@@ -12341,9 +12369,13 @@ mod tests {
             plant_message_of_kind(&connection, "s", "user", "plain words");
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let rows = |connection: &rusqlite::Connection| -> Vec<(String, serde_json::Value)> {
@@ -12519,9 +12551,13 @@ mod tests {
             plant_message_of_kind(&connection, "s", "repair", empty);
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let converted = stored_messages(&connection);
@@ -12609,9 +12645,13 @@ mod tests {
             );
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
 
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let converted = stored_messages(&connection);
@@ -12959,9 +12999,13 @@ mod tests {
             plant_message_of_kind(&connection, &session, "compact_boundary", recorded);
         }
 
-        let store = crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         let events = store
             .load_events(session.parse().expect("a uuid"))
             .await
@@ -13034,9 +13078,13 @@ mod tests {
             plant_message_of_kind(&connection, &session, "compact_boundary", recorded);
         }
 
-        let store = crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         let events = store
             .load_events(session.parse().expect("a uuid"))
             .await
@@ -13146,9 +13194,13 @@ mod tests {
             }
         }
 
-        let store = crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         let mut levels = Vec::new();
         for (_, session, ..) in &sessions {
             let turns = store
@@ -13271,9 +13323,13 @@ mod tests {
             plant_session(&connection, &session);
         }
 
-        let store = crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         let stats = store
             .load_session_stats(session.parse().expect("a uuid"))
             .await
@@ -13360,9 +13416,13 @@ mod tests {
             }
         }
 
-        let store = crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         let events = store
             .load_events(session.parse().expect("a uuid"))
             .await
@@ -13512,9 +13572,13 @@ mod tests {
             }
         }
 
-        crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         let mut connection = rusqlite::Connection::open(&path).expect("reopen");
         let kept: Vec<serde_json::Value> = stored_messages(&connection)
             .into_iter()
@@ -13665,9 +13729,13 @@ mod tests {
             }
         }
 
-        let store = crate::store::Store::open(Some(&path), &Context::default())
-            .await
-            .expect("the store migrates on open");
+        let store = crate::store::Store::open(
+            Some(&path),
+            &Context::default(),
+            crate::clock::Clock::system(),
+        )
+        .await
+        .expect("the store migrates on open");
         let refusal = |account: &str| {
             RecordedFailure::Refusal(RecordedRefusal::AccountLoginSpent {
                 account: account.to_string(),

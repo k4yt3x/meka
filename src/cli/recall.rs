@@ -8,7 +8,8 @@ pub(crate) fn run_recall_subcommand(
 ) -> anyhow::Result<()> {
     // Capacity only gates the write/prune path, so `0` is fine for read/clear. The table is the
     // ledger's, and the store this handle came from has already applied it.
-    let recall = crate::store::recall::RecallStore::open(store.database_path(), 0)?;
+    let recall =
+        crate::store::recall::RecallStore::open(store.database_path(), 0, store.clock().clone())?;
     match action {
         crate::cli::RecallAction::List { limit, format } => {
             let entries = recall.recent(*limit as usize)?;
