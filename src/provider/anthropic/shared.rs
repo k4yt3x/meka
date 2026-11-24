@@ -701,7 +701,9 @@ fn claude_stop(delta: &serde_json::Value, word: &str) -> Stop {
 /// nothing to refresh and no decoration; the subscription backend rotates a rejected credential
 /// once, patches the attestation into the serialized body, and remembers the response's request id.
 #[async_trait::async_trait]
-pub(super) trait ClaudeBackend: crate::oauth::RefreshesCredential + Send + Sync {
+pub(super) trait ClaudeBackend:
+    crate::provider::credential::RefreshesCredential + Send + Sync
+{
     /// The HTTP client every request goes through.
     fn client(&self) -> &reqwest::Client;
     /// The URL a completion is posted to.
@@ -824,7 +826,7 @@ pub(super) async fn stream<B: ClaudeBackend>(
     let body_json = backend.finish_body(system_prompt, body_json)?;
     let body_length = body_json.len();
 
-    let response = crate::oauth::send_with_one_refresh(
+    let response = crate::provider::credential::send_with_one_refresh(
         backend,
         crate::error::ProviderRequest::Completion,
         |error| transport_error(body_length, error),

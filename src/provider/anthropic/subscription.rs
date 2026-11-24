@@ -87,7 +87,7 @@ pub(crate) struct ClaudeSubscriptionProvider {
     client: reqwest::Client,
     /// The token, its refresh gate, the rejected slot and the row, in the one machine both
     /// subscription backends run.
-    credential: crate::oauth::SubscriptionCredential,
+    credential: crate::provider::credential::SubscriptionCredential,
     base_url: String,
     model: String,
     client_id: String,
@@ -161,7 +161,7 @@ impl ClaudeSubscriptionProvider {
         };
         Ok(Self {
             client: crate::provider::build_http_client("claude-subscription", |builder| builder)?,
-            credential: crate::oauth::SubscriptionCredential::new(
+            credential: crate::provider::credential::SubscriptionCredential::new(
                 credential,
                 token_store,
                 credential_key,
@@ -353,7 +353,7 @@ impl ClaudeSubscriptionProvider {
     }
 
     /// The `Authorization` header to send, refreshed first when the token is due or was rejected;
-    /// see [`crate::oauth::SubscriptionCredential::ensure_valid`].
+    /// see [`crate::provider::credential::SubscriptionCredential::ensure_valid`].
     async fn ensure_valid_credential(&self) -> Result<(&'static str, String)> {
         let access = self
             .credential
@@ -385,7 +385,7 @@ impl ClaudeSubscriptionProvider {
         // them and the request's own timeout is their bound. Held for the whole reply so the body
         // is read through the same door as every other.
         let cancellation = tokio_util::sync::CancellationToken::new();
-        let response = crate::oauth::send_with_one_refresh(
+        let response = crate::provider::credential::send_with_one_refresh(
             self,
             crate::error::ProviderRequest::Auxiliary,
             |error| {
@@ -400,7 +400,7 @@ impl ClaudeSubscriptionProvider {
                 Ok(attestation::apply_headers(
                     self.client
                         .get(format!("{}{}", self.base_url, path))
-                        .timeout(crate::oauth::ACCOUNT_READ_TIMEOUT),
+                        .timeout(crate::provider::credential::ACCOUNT_READ_TIMEOUT),
                     auth_name,
                     &auth_value,
                     &SESSIONLESS_ID,
@@ -444,17 +444,19 @@ impl ClaudeSubscriptionProvider {
 
         // Only the shape of the answer is this backend's own; posting the grant and judging what
         // came back is the same act for every issuer, and lives in one place so it cannot drift
-        // between the two subscription backends (see `crate::oauth::exchange_refresh_token`).
-        let data: RefreshResponse =
-            crate::oauth::exchange_refresh_token(crate::oauth::RefreshExchange {
+        // between the two subscription backends (see
+        // `crate::provider::credential::exchange_refresh_token`).
+        let data: RefreshResponse = crate::provider::credential::exchange_refresh_token(
+            crate::provider::credential::RefreshExchange {
                 client: &self.client,
                 token_url: &self.oauth_token_url,
                 client_id: &self.client_id,
                 refresh_token,
                 account: self.credential.account(),
                 context: "OAuth token refresh",
-            })
-            .await?;
+            },
+        )
+        .await?;
 
         // An absent or nonsensical `expires_in` gets the assumed lifetime rather than `None` or
         // "never". `None` reads as due, so a token whose issuer never states an expiry would send
@@ -462,9 +464,9 @@ impl ClaudeSubscriptionProvider {
         // And a far-future stamp pins whatever the issuer actually minted for the rest of the
         // process: the 401 that would correct it forces one refresh, but a bounded guess is what
         // makes that the exception rather than the only path off a dead token.
-        let now = crate::oauth::now_epoch_millis();
+        let now = crate::provider::credential::now_epoch_millis();
         let expires_at = Some(data.expires_in.map_or_else(
-            || crate::oauth::oauth_assumed_expiry(now),
+            || crate::provider::credential::oauth_assumed_expiry(now),
             |seconds| {
                 // `try_from` rather than `as`: the cast wraps, and it happens *before* the
                 // `checked_mul` that makes this saturating, so an `expires_in` past `i64::MAX`
@@ -474,7 +476,7 @@ impl ClaudeSubscriptionProvider {
                     .ok()
                     .and_then(|seconds| seconds.checked_mul(1000))
                     .map_or_else(
-                        || crate::oauth::oauth_assumed_expiry(now),
+                        || crate::provider::credential::oauth_assumed_expiry(now),
                         |millis| now.saturating_add(millis),
                     )
             },
@@ -636,16 +638,17 @@ impl ClaudeSubscriptionProvider {
 }
 
 #[async_trait]
-impl crate::oauth::RefreshesCredential for ClaudeSubscriptionProvider {
+impl crate::provider::credential::RefreshesCredential for ClaudeSubscriptionProvider {
     /// Sent once more after a 401, on a credential refreshed for the purpose; see
-    /// [`crate::oauth::SubscriptionCredential`]. A second rejection gets the login remedy instead.
+    /// [`crate::provider::credential::SubscriptionCredential`]. A second rejection gets the login
+    /// remedy instead.
     async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
         self.note_credential_rejected(sent_authorization).await;
         true
     }
 
     fn with_login_remedy(&self, error: MekaError) -> MekaError {
-        crate::oauth::with_login_remedy(error, self.credential.account())
+        crate::provider::credential::with_login_remedy(error, self.credential.account())
     }
 }
 
@@ -795,7 +798,7 @@ impl Provider for ClaudeSubscriptionProvider {
             let request = attestation::apply_headers(
                 self.client
                     .get(format!("{}/api/oauth/claude_cli/roles", self.base_url))
-                    .timeout(crate::oauth::ACCOUNT_READ_TIMEOUT),
+                    .timeout(crate::provider::credential::ACCOUNT_READ_TIMEOUT),
                 auth_name,
                 &auth_value,
                 &SESSIONLESS_ID,
@@ -1125,7 +1128,7 @@ mod tests {
     /// the command would wait for as long as the process lives.
     #[tokio::test]
     async fn an_account_read_nobody_answers_ends_on_its_own_timeout() {
-        let endpoint = crate::oauth::testing::SilentEndpoint::after(&[]).await;
+        let endpoint = crate::provider::credential::testing::SilentEndpoint::after(&[]).await;
         let provider = provider_with_a_live_token(endpoint.base_url.clone());
 
         let error = endpoint
@@ -1142,7 +1145,7 @@ mod tests {
     /// identity only the role.
     #[tokio::test]
     async fn a_role_read_nobody_answers_costs_the_identity_only_its_role() {
-        let endpoint = crate::oauth::testing::SilentEndpoint::after(&[
+        let endpoint = crate::provider::credential::testing::SilentEndpoint::after(&[
             r#"{"account":{"email":"user@example.com"}}"#,
         ])
         .await;
@@ -1248,7 +1251,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "access-test".to_string(),
                     refresh_token: Some("refresh-test".to_string()),
-                    expires_at: Some(crate::oauth::now_epoch_millis() + 86_400_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() + 86_400_000),
                     account_id: Some("workspace-test".to_string()),
                 },
                 "claude-sonnet-4-20250514".to_string(),
@@ -2683,7 +2686,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "access-test".to_string(),
                     refresh_token: Some("refresh-test".to_string()),
-                    expires_at: Some(crate::oauth::now_epoch_millis() + 86_400_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() + 86_400_000),
                     account_id: Some("workspace-test".to_string()),
                 },
                 "claude-opus-5-5".to_string(),
@@ -2946,7 +2949,7 @@ mod tests {
 
     #[test]
     fn now_epoch_millis_reasonable() {
-        let ms = crate::oauth::now_epoch_millis();
+        let ms = crate::provider::credential::now_epoch_millis();
         assert!(ms > 1_577_836_800_000);
         assert!(ms < 4_102_444_800_000);
     }
@@ -4623,7 +4626,7 @@ mod tests {
             let credential = AuthCredential::OAuthToken {
                 access_token: "stale".to_string(),
                 refresh_token: Some("rt".to_string()),
-                expires_at: Some(crate::oauth::now_epoch_millis()),
+                expires_at: Some(crate::provider::credential::now_epoch_millis()),
                 account_id: None,
             };
             let provider = ClaudeSubscriptionProvider::from_settings(
@@ -4710,7 +4713,7 @@ mod tests {
         let credential = AuthCredential::OAuthToken {
             access_token: "stale".to_string(),
             refresh_token: Some("rt".to_string()),
-            expires_at: Some(crate::oauth::now_epoch_millis()),
+            expires_at: Some(crate::provider::credential::now_epoch_millis()),
             account_id: None,
         };
 
@@ -4791,7 +4794,7 @@ mod tests {
         let credential = AuthCredential::OAuthToken {
             access_token: "stale".to_string(),
             refresh_token: Some("rt".to_string()),
-            expires_at: Some(crate::oauth::now_epoch_millis()),
+            expires_at: Some(crate::provider::credential::now_epoch_millis()),
             account_id: None,
         };
         let provider = ClaudeSubscriptionProvider::from_settings(
@@ -4939,7 +4942,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "stale-token".to_string(),
                     refresh_token: Some("rt".to_string()),
-                    expires_at: Some(crate::oauth::now_epoch_millis() + 3_600_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() + 3_600_000),
                     account_id: None,
                 },
                 "claude-sonnet-4-20250514".to_string(),

@@ -55,7 +55,7 @@ pub(crate) use self::{
     blobs::content_hash,
     credentials::{
         AuthCredential, CredentialWrite, McpCredential, McpCredentialKind, StoredCredential,
-        TokenStore,
+        TokenStore, await_credential_lock, await_mcp_credential_lock,
     },
     locks::SessionLockSlot,
     scratchpad::{RenameOutcome, ScratchpadEntry},

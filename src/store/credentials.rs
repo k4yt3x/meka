@@ -1,5 +1,7 @@
 //! Account and MCP credentials: the `account_credentials` and `mcp_credentials` tables, behind
-//! [`TokenStore`].
+//! [`TokenStore`], and the wait for another process's refresh of one ([`await_credential_lock`]).
+
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -30,8 +32,9 @@ pub(crate) enum CredentialWrite {
     ///
     /// Newer in *write order*, which is the only thing this type knows and less than it sounds: it
     /// is neither necessarily unexpired nor necessarily the same kind of credential. Whether it is
-    /// worth switching to is the caller's question (see `crate::oauth::is_worth_adopting`), and
-    /// retrying is never the answer, because the value this write was derived from is gone.
+    /// worth switching to is the caller's question (see
+    /// `crate::provider::credential::is_worth_adopting`), and retrying is never the answer, because
+    /// the value this write was derived from is gone.
     Superseded(Box<StoredCredential>),
     /// The account has no stored credential at all: removed while this write was in flight.
     /// Re-creating it would resurrect an account the user just disconnected.
@@ -317,7 +320,7 @@ impl TokenStore {
     ///
     /// Returns [`CredentialWrite::Superseded`] with what the row holds now, so the caller can
     /// decide whether to switch to it. Newer in write order is not the same as usable; see
-    /// `crate::oauth::is_worth_adopting`.
+    /// `crate::provider::credential::is_worth_adopting`.
     ///
     /// Keyed on the row's version, its `updated_at`, which every writer here stamps, rather than
     /// on the stored JSON. Comparing the bytes would re-serialize the value this build read back
@@ -674,6 +677,58 @@ impl TokenStore {
             .map_err(|error| {
                 MekaError::Database(format!("failed to list MCP credentials: {error}"))
             })
+    }
+}
+/// How long to wait for another process's refresh of the same credential: past the refresh's own
+/// timeout and its write, so a slow holder is waited out rather than raced. Racing it posts the
+/// refresh token the holder is spending, which an issuer rejects as reused, and the rejection reads
+/// as a dead login while the holder has just stored a live one.
+pub(crate) const CREDENTIAL_LOCK_WAIT: Duration =
+    Duration::from_secs(crate::oauth::REFRESH_TIMEOUT.as_secs() + 5);
+/// Wait, briefly, for exclusive use of an account's credential across processes.
+///
+/// `None` means the wait ran out or the lock could not be asked for at all. The caller proceeds
+/// either way: this reduces contention, it does not establish correctness.
+pub(crate) async fn await_credential_lock(
+    store: &TokenStore,
+    account: &str,
+) -> Option<crate::fs::FileLock> {
+    await_lock(account, || store.try_lock_account_credential(account)).await
+}
+
+/// [`await_credential_lock`] for an MCP server's OAuth bundle.
+pub(crate) async fn await_mcp_credential_lock(
+    store: &TokenStore,
+    server: &str,
+) -> Option<crate::fs::FileLock> {
+    await_lock(server, || store.try_lock_mcp_credential(server)).await
+}
+
+/// The wait under both: `try_lock` until it hands a lock over or [`CREDENTIAL_LOCK_WAIT`] passes.
+async fn await_lock(
+    name: &str,
+    try_lock: impl Fn() -> Result<Option<crate::fs::FileLock>>,
+) -> Option<crate::fs::FileLock> {
+    let deadline = tokio::time::Instant::now() + CREDENTIAL_LOCK_WAIT;
+    loop {
+        match try_lock() {
+            Ok(Some(lock)) => return Some(lock),
+            Ok(None) => {}
+            // Not "someone has it" but "we could not ask": an unwritable lock directory, or
+            // descriptors exhausted. Retrying would not help and refusing to refresh would be
+            // worse than refreshing unserialized, so stop waiting and let the swap arbitrate.
+            Err(error) => {
+                tracing::debug!("failed to take the credential lock for '{name}': {error}");
+                return None;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            tracing::debug!(
+                "another process has been refreshing '{name}' for {CREDENTIAL_LOCK_WAIT:?}; going ahead"
+            );
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 /// Count a write of `server`'s credentials in the transaction that makes it, so the count and the

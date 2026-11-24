@@ -10,6 +10,7 @@
 
 mod anthropic;
 mod budget;
+pub(crate) mod credential;
 /// Scripted provider used by the integration tests. Compiled in debug builds and under the
 /// `mock-provider` feature, so a release build does not carry it. Activated by `MEKA_MOCK_PROVIDER`
 /// inside `host::build_shared_deps`, which every host builds through.
@@ -161,9 +162,10 @@ const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// is found by the keepalives instead (reqwest's TCP defaults and [`HTTP2_KEEPALIVE_INTERVAL`]); a
 /// stream that carries nothing is bounded by [`STREAM_IDLE_TIMEOUT`] at the SSE layer, the one
 /// place silence means something; and a stop drops a pending request in
-/// `crate::oauth::send_with_one_refresh` and its body in `crate::error::read_whole_reply`, where
-/// every request a turn or an account call makes is sent and its whole reply read. An account
-/// read, a token exchange, a revocation and an MCP auth probe bound their own requests.
+/// `crate::provider::credential::send_with_one_refresh` and its body in
+/// `crate::error::read_whole_reply`, where every request a turn or an account call makes is sent
+/// and its whole reply read. An account read, a token exchange, a revocation and an MCP auth probe
+/// bound their own requests.
 ///
 /// And no redirects: a 3xx comes back as the status it is, for [`succeeded`] to refuse with the
 /// location it named. reqwest strips `Authorization` on a hop to another host and leaves

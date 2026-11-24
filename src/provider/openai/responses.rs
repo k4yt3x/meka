@@ -161,7 +161,7 @@ impl OpenAiResponsesProvider {
 }
 
 #[async_trait]
-impl crate::oauth::RefreshesCredential for OpenAiResponsesProvider {}
+impl crate::provider::credential::RefreshesCredential for OpenAiResponsesProvider {}
 
 #[async_trait::async_trait]
 impl ResponsesBackend for OpenAiResponsesProvider {

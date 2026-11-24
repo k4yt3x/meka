@@ -1403,7 +1403,7 @@ impl CredentialStore for SqliteCredentialStore {
         &self,
     ) -> std::result::Result<Option<rmcp::transport::auth::CredentialRefreshGuard>, AuthError> {
         Ok(
-            crate::oauth::await_mcp_credential_lock(&self.token_store, &self.server_name)
+            crate::store::await_mcp_credential_lock(&self.token_store, &self.server_name)
                 .await
                 .map(rmcp::transport::auth::CredentialRefreshGuard::new),
         )

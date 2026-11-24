@@ -1726,7 +1726,9 @@ fn responses_stop(response: &serde_json::Value, ended: &str) -> Stop {
 /// What the two Responses providers differ in, so one driver serves both: the endpoint, how a
 /// request is authenticated, and whether a rejected credential can be refreshed for one more try.
 #[async_trait::async_trait]
-pub(super) trait ResponsesBackend: crate::oauth::RefreshesCredential + Send + Sync {
+pub(super) trait ResponsesBackend:
+    crate::provider::credential::RefreshesCredential + Send + Sync
+{
     /// The HTTP client every request goes through.
     fn client(&self) -> &reqwest::Client;
     /// The URL a completion is posted to.
@@ -1807,7 +1809,7 @@ pub(super) async fn stream<B: ResponsesBackend>(
         tracing::trace!("stream event receiver dropped");
     }
 
-    let response = crate::oauth::send_with_one_refresh(
+    let response = crate::provider::credential::send_with_one_refresh(
         backend,
         crate::error::ProviderRequest::Completion,
         |error| {

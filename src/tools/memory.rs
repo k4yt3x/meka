@@ -1385,7 +1385,7 @@ fn render_hits(
             } else {
                 format!(
                     "… {} …",
-                    memory::render_for_model(&crate::prompt::clip_chars(
+                    memory::render_for_model(&crate::text::clip_chars(
                         &hit.excerpt,
                         INLINE_BODY_MAX_CHARS
                     ))

@@ -567,7 +567,7 @@ fn render_search(
         }
         let required =
             crate::tools::effective_permission(overrides, name, found.tool.required_permission());
-        let summary = crate::prompt::short_description(&found.definition.description);
+        let summary = crate::text::short_description(&found.definition.description);
         let status = callability(
             name,
             required,

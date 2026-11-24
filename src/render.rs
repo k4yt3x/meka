@@ -282,7 +282,7 @@ pub(crate) fn fire_direction(
             format!(
                 "Schedule {short_id} fired {} late, replacing {occurrences} missed \
                  occurrence{}: {prompt}",
-                crate::scheduler::format_late(late.late_by),
+                crate::schedule::format_late(late.late_by),
                 if occurrences == 1 { "" } else { "s" }
             )
         }

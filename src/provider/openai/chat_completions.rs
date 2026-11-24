@@ -502,8 +502,8 @@ fn not_a_completion(what: &str, body: &str) -> MekaError {
 }
 
 // An API key has nothing to refresh; the impl exists so every send goes through the one site that
-// races a stop, `crate::oauth::send_with_one_refresh`.
-impl crate::oauth::RefreshesCredential for OpenAiChatCompletionsProvider {}
+// races a stop, `crate::provider::credential::send_with_one_refresh`.
+impl crate::provider::credential::RefreshesCredential for OpenAiChatCompletionsProvider {}
 
 #[async_trait]
 impl Provider for OpenAiChatCompletionsProvider {
@@ -535,7 +535,7 @@ impl Provider for OpenAiChatCompletionsProvider {
         let (body_json, redaction_notice) =
             self.request_body_within_budget(system_prompt, messages, tools, false)?;
 
-        let response = crate::oauth::send_with_one_refresh(
+        let response = crate::provider::credential::send_with_one_refresh(
             self,
             crate::error::ProviderRequest::Completion,
             |error| crate::error::provider_transport_error("HTTP request failed", error, None),
@@ -605,7 +605,7 @@ impl Provider for OpenAiChatCompletionsProvider {
             tracing::trace!("stream event receiver dropped");
         }
 
-        let response = crate::oauth::send_with_one_refresh(
+        let response = crate::provider::credential::send_with_one_refresh(
             self,
             crate::error::ProviderRequest::Completion,
             |error| crate::error::provider_transport_error("HTTP request failed", error, None),

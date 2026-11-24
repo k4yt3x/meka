@@ -80,7 +80,7 @@ pub(crate) struct ChatGptSubscriptionProvider {
     client: reqwest::Client,
     /// The token, its refresh gate, the rejected slot and the row, in the one machine both
     /// subscription backends run.
-    credential: crate::oauth::SubscriptionCredential,
+    credential: crate::provider::credential::SubscriptionCredential,
     base_url: String,
     /// What `base_url` names, settled once so every request path appends to it the same way.
     base_url_shape: ChatGptBaseUrlShape,
@@ -137,7 +137,7 @@ impl ChatGptSubscriptionProvider {
         let base_url_shape = chatgpt_base_url_shape(&base_url)?;
         Ok(Self {
             client,
-            credential: crate::oauth::SubscriptionCredential::new(
+            credential: crate::provider::credential::SubscriptionCredential::new(
                 credential,
                 token_store,
                 credential_key,
@@ -281,7 +281,7 @@ impl ChatGptSubscriptionProvider {
         // them and the request's own timeout is their bound. Held for the whole reply so the body
         // is read through the same door as every other.
         let cancellation = tokio_util::sync::CancellationToken::new();
-        let response = crate::oauth::send_with_one_refresh(
+        let response = crate::provider::credential::send_with_one_refresh(
             self,
             crate::error::ProviderRequest::Auxiliary,
             |error| {
@@ -296,7 +296,7 @@ impl ChatGptSubscriptionProvider {
                 let mut request = self
                     .client
                     .get(&url)
-                    .timeout(crate::oauth::ACCOUNT_READ_TIMEOUT)
+                    .timeout(crate::provider::credential::ACCOUNT_READ_TIMEOUT)
                     .header("Authorization", crate::text::bearer(&access_token))
                     .header("originator", ORIGINATOR)
                     .header("User-Agent", CODEX_USER_AGENT.as_str())
@@ -321,9 +321,9 @@ impl ChatGptSubscriptionProvider {
     }
 
     /// The `(bearer_token, account_id)` to send, refreshed first when the token is due or was
-    /// rejected; see [`crate::oauth::SubscriptionCredential::ensure_valid`]. The account id is
-    /// `Option<String>` because free-tier accounts may not have one (Codex's auth/manager.rs
-    /// treats the missing claim as non-fatal).
+    /// rejected; see [`crate::provider::credential::SubscriptionCredential::ensure_valid`]. The
+    /// account id is `Option<String>` because free-tier accounts may not have one (Codex's
+    /// auth/manager.rs treats the missing claim as non-fatal).
     async fn ensure_valid_credential(&self) -> Result<(String, Option<String>)> {
         let access = self
             .credential
@@ -352,16 +352,17 @@ impl ChatGptSubscriptionProvider {
         // The exchange itself is shared with the Claude backend; what is this backend's own is
         // everything below, because ChatGPT's issuer states neither an expiry nor an account and
         // both have to be read out of the JWTs it returns.
-        let data: RefreshResponse =
-            crate::oauth::exchange_refresh_token(crate::oauth::RefreshExchange {
+        let data: RefreshResponse = crate::provider::credential::exchange_refresh_token(
+            crate::provider::credential::RefreshExchange {
                 client: &self.client,
                 token_url: &self.oauth_token_url,
                 client_id: &self.client_id,
                 refresh_token,
                 account: self.credential.account(),
                 context: "Codex OAuth token refresh",
-            })
-            .await?;
+            },
+        )
+        .await?;
 
         let access_token = data.access_token.ok_or_else(|| {
             MekaError::Provider("Codex refresh response missing access_token".to_string())
@@ -385,9 +386,13 @@ impl ChatGptSubscriptionProvider {
         // refresh; a bounded guess keeps that the exception.
         let expires_at = Some(match extract_expiration_seconds(&access_token) {
             Ok(Some(seconds)) => seconds.checked_mul(1000).unwrap_or_else(|| {
-                crate::oauth::oauth_assumed_expiry(crate::oauth::now_epoch_millis())
+                crate::provider::credential::oauth_assumed_expiry(
+                    crate::provider::credential::now_epoch_millis(),
+                )
             }),
-            _ => crate::oauth::oauth_assumed_expiry(crate::oauth::now_epoch_millis()),
+            _ => crate::provider::credential::oauth_assumed_expiry(
+                crate::provider::credential::now_epoch_millis(),
+            ),
         });
 
         Ok(AuthCredential::OAuthToken {
@@ -464,7 +469,7 @@ impl super::responses_wire::ResponsesBackend for ChatGptSubscriptionProvider {
 }
 
 #[async_trait]
-impl crate::oauth::RefreshesCredential for ChatGptSubscriptionProvider {
+impl crate::provider::credential::RefreshesCredential for ChatGptSubscriptionProvider {
     /// Sent once more after a 401, on a credential refreshed for the purpose. A second rejection
     /// gets the login remedy instead.
     async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
@@ -473,7 +478,7 @@ impl crate::oauth::RefreshesCredential for ChatGptSubscriptionProvider {
     }
 
     fn with_login_remedy(&self, error: MekaError) -> MekaError {
-        crate::oauth::with_login_remedy(error, self.credential.account())
+        crate::provider::credential::with_login_remedy(error, self.credential.account())
     }
 }
 
@@ -816,7 +821,7 @@ mod tests {
             access_token: "access-test".to_string(),
             refresh_token: Some("refresh-test".to_string()),
             // 1 day in the future to avoid the refresh path during construction.
-            expires_at: Some(crate::oauth::now_epoch_millis() + 86_400_000),
+            expires_at: Some(crate::provider::credential::now_epoch_millis() + 86_400_000),
             account_id: Some("workspace-test".to_string()),
         }
     }
@@ -1071,7 +1076,7 @@ mod tests {
     /// Claude sibling's does: no stop reaches one, and a screen or an editor awaits it.
     #[tokio::test]
     async fn an_account_read_nobody_answers_ends_on_its_own_timeout() {
-        let endpoint = crate::oauth::testing::SilentEndpoint::after(&[]).await;
+        let endpoint = crate::provider::credential::testing::SilentEndpoint::after(&[]).await;
         let provider = ChatGptSubscriptionProvider::from_settings(
             crate::provider::ProviderBuilder::new(
                 crate::config::Backend::ChatGptSubscription,
@@ -1587,7 +1592,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "old".to_string(),
                     refresh_token: None,
-                    expires_at: Some(crate::oauth::now_epoch_millis() - 1_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() - 1_000),
                     account_id: None,
                 },
                 "gpt-5".to_string(),
@@ -1612,10 +1617,11 @@ mod tests {
     /// The sibling of `anthropic::subscription::tests::
     /// what_the_token_endpoint_answered_decides_whether_a_refresh_is_retried`. The classification
     /// they exercise lives in one place (`crate::error::oauth_refresh_error`, reached through
-    /// `crate::oauth::exchange_refresh_token`), so this is a wiring test: what it proves is that
-    /// *this* backend reaches that path, with its own `context`, and that its answer still
-    /// comes back as this backend's own message. A bare `MekaError::Provider` here kills a turn
-    /// `ensure_valid_credential` was called from the middle of, on an outage at the token endpoint.
+    /// `crate::provider::credential::exchange_refresh_token`), so this is a wiring test: what it
+    /// proves is that *this* backend reaches that path, with its own `context`, and that its answer
+    /// still comes back as this backend's own message. A bare `MekaError::Provider` here kills a
+    /// turn `ensure_valid_credential` was called from the middle of, on an outage at the token
+    /// endpoint.
     #[tokio::test]
     async fn what_the_codex_token_endpoint_answered_decides_whether_a_refresh_is_retried() {
         for (status_line, body, retryable) in [
@@ -1658,7 +1664,7 @@ mod tests {
             let credential = AuthCredential::OAuthToken {
                 access_token: "stale".to_string(),
                 refresh_token: Some("rt".to_string()),
-                expires_at: Some(crate::oauth::now_epoch_millis()),
+                expires_at: Some(crate::provider::credential::now_epoch_millis()),
                 account_id: None,
             };
             let provider = ChatGptSubscriptionProvider::from_settings(
@@ -1802,7 +1808,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "stale".to_string(),
                     refresh_token: Some("rt".to_string()),
-                    expires_at: Some(crate::oauth::now_epoch_millis() + 3_600_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() + 3_600_000),
                     account_id: Some("workspace".to_string()),
                 },
                 "gpt-5".to_string(),
@@ -1868,7 +1874,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "stale".to_string(),
                     refresh_token: Some("rt".to_string()),
-                    expires_at: Some(crate::oauth::now_epoch_millis() + 3_600_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() + 3_600_000),
                     account_id: None,
                 },
                 "gpt-5".to_string(),
@@ -1919,7 +1925,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "stale".to_string(),
                     refresh_token: Some("rt".to_string()),
-                    expires_at: Some(crate::oauth::now_epoch_millis() + 3_600_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() + 3_600_000),
                     account_id: None,
                 },
                 "gpt-5".to_string(),
@@ -1981,7 +1987,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "stale".to_string(),
                     refresh_token: Some("rt".to_string()),
-                    expires_at: Some(crate::oauth::now_epoch_millis() + 3_600_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() + 3_600_000),
                     account_id: None,
                 },
                 "gpt-5".to_string(),
@@ -2036,7 +2042,7 @@ mod tests {
         let stale = AuthCredential::OAuthToken {
             access_token: "stale".to_string(),
             refresh_token: Some("rt".to_string()),
-            expires_at: Some(crate::oauth::now_epoch_millis() - 1_000),
+            expires_at: Some(crate::provider::credential::now_epoch_millis() - 1_000),
             account_id: None,
         };
         token_store
@@ -2063,7 +2069,9 @@ mod tests {
                     .save_account_credential("work", &AuthCredential::OAuthToken {
                         access_token: "fresh-from-sibling".to_string(),
                         refresh_token: Some("rt-2".to_string()),
-                        expires_at: Some(crate::oauth::now_epoch_millis() + 3_600_000),
+                        expires_at: Some(
+                            crate::provider::credential::now_epoch_millis() + 3_600_000,
+                        ),
                         account_id: None,
                     })
                     .await
@@ -2174,7 +2182,7 @@ mod tests {
 
         let store = crate::store::Store::for_test().await;
         let token_store = Arc::new(store.token_store());
-        let now = crate::oauth::now_epoch_millis();
+        let now = crate::provider::credential::now_epoch_millis();
         token_store
             .save_account_credential("work", &AuthCredential::OAuthToken {
                 access_token: "older".to_string(),
@@ -2229,7 +2237,7 @@ mod tests {
                 AuthCredential::OAuthToken {
                     access_token: "expired".to_string(),
                     refresh_token: None,
-                    expires_at: Some(crate::oauth::now_epoch_millis() - 60_000),
+                    expires_at: Some(crate::provider::credential::now_epoch_millis() - 60_000),
                     account_id: None,
                 },
                 "gpt-5".to_string(),

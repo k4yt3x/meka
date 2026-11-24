@@ -1531,7 +1531,7 @@ mod tests {
                 access_token: "access-test".to_string(),
                 refresh_token: Some("refresh-test".to_string()),
                 // A day ahead, so nothing is refreshed.
-                expires_at: Some(crate::oauth::now_epoch_millis() + 86_400_000),
+                expires_at: Some(crate::provider::credential::now_epoch_millis() + 86_400_000),
                 account_id: Some("workspace-test".to_string()),
             },
             body_seen,

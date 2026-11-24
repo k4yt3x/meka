@@ -56,12 +56,12 @@ const RANKS: &[(&str, u32)] = &[
     ("frontend", 12),
     ("skills", 12),
     ("instructions", 12),
-    ("oauth", 12),
     ("sandbox", 12),
     ("workspace", 13),
     ("tokens", 13),
     ("store", 14),
     ("schedule", 15),
+    ("oauth", 15),
     // Records the store keeps, defined below it: turns, inbox items, background tasks.
     ("turn", 15),
     ("inbox", 15),

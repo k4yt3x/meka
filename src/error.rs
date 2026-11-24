@@ -1441,12 +1441,13 @@ pub(crate) const MAX_REPLY_BYTES: usize = 64 * crate::text::MIB;
 
 /// Read a whole reply's body, or stop reading the moment the turn is canceled.
 ///
-/// The other half of the race in `crate::oauth::send_with_one_refresh`. A provider may answer the
-/// headers at once and spend the whole generation inside the body, which is exactly what a proxy
-/// that keeps the connection warm does, so a stop that only dropped the send would still wait out a
-/// reply already announced. Every whole-reply body is read here, a refused status's and a token
-/// exchange's included; a stream's body is read by `crate::provider::sse::drive`, which races the
-/// token on every event and bounds each the same way.
+/// The other half of the race in `crate::provider::credential::send_with_one_refresh`. A provider
+/// may answer the headers at once and spend the whole generation inside the body, which is exactly
+/// what a proxy that keeps the connection warm does, so a stop that only dropped the send would
+/// still wait out a reply already announced. Every whole-reply body is read here, a refused
+/// status's and a token exchange's included; a stream's body is read by
+/// `crate::provider::sse::drive`, which races the token on every event and bounds each the same
+/// way.
 pub(crate) async fn read_whole_reply(
     response: reqwest::Response,
     retry_after: Option<Duration>,

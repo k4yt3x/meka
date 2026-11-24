@@ -19,13 +19,6 @@ use crate::{
     },
 };
 
-/// Human-readable lateness, for a fire's header and its stage direction.
-pub(crate) fn format_late(late_by: chrono::Duration) -> String {
-    late_by
-        .to_std()
-        .map(|std| humantime::format_duration(Duration::from_secs(std.as_secs())).to_string())
-        .unwrap_or_else(|_| "an unknown interval".to_string())
-}
 /// What this process knows about a session's level that its row may not.
 ///
 /// A resident session's level lives in its cell; every surface that moves it writes the row back,

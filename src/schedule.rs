@@ -475,6 +475,14 @@ pub(crate) fn occurrences_between(timing: &Timing, from: DateTime<Utc>, to: Date
     }
 }
 
+/// Human-readable lateness, for a fire's header and its stage direction.
+pub(crate) fn format_late(late_by: chrono::Duration) -> String {
+    late_by
+        .to_std()
+        .map(|std| humantime::format_duration(Duration::from_secs(std.as_secs())).to_string())
+        .unwrap_or_else(|_| "an unknown interval".to_string())
+}
+
 /// Parse a humantime duration, via the same re-export `crate::config` uses so `every = "30m"` in a
 /// tool call and `idle_timeout = "30m"` in `config.toml` mean the same thing.
 ///

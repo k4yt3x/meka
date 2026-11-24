@@ -195,7 +195,7 @@ impl AnthropicMessagesProvider {
     }
 }
 
-impl crate::oauth::RefreshesCredential for AnthropicMessagesProvider {}
+impl crate::provider::credential::RefreshesCredential for AnthropicMessagesProvider {}
 
 #[async_trait]
 impl shared::ClaudeBackend for AnthropicMessagesProvider {

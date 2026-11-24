@@ -67,14 +67,6 @@ impl AvailableTools {
     }
 }
 
-/// Per-entry cap for a deferred tool's summary. Keeps the rendered catalog bounded when MCP
-/// servers advertise 2 KB descriptions.
-///
-/// Generous because this text is the *only* thing the model knows about a tool until `tool_load`
-/// fetches its schema, and the world-state block is re-rendered on change rather than every turn
-/// (see [`WorldSnapshot`]), so the extra characters are paid roughly once per session.
-const TOOL_SUMMARY_MAX_CHARS: usize = 250;
-
 /// Names of the seven built-in MCP-resource helper tools (defined in `src/tools/mcp_resources.rs`).
 /// Used to group deferred entries into the `MCP resource tools` subsection of `[Tool discovery]`.
 ///
@@ -460,7 +452,11 @@ impl WorldSnapshot {
                 .map(|(name, description, required, deferred)| {
                     (
                         name.clone(),
-                        (*required, *deferred, short_description(description)),
+                        (
+                            *required,
+                            *deferred,
+                            crate::text::short_description(description),
+                        ),
                     )
                 })
                 .collect(),
@@ -541,53 +537,13 @@ impl WorldSnapshot {
     }
 }
 
-/// Cap `text` at `limit` characters, **keeping its line structure**.
-///
-/// The counterpart to [`elide`] for text that is prose rather than a one-line label. `elide`
-/// collapses whitespace, which is right for an index entry and wrong for a standing directive
-/// written as a list of rules, or for the body excerpt `memory_search` returns.
-pub(crate) fn clip_chars(text: &str, limit: usize) -> String {
-    match text.char_indices().nth(limit) {
-        Some((cut, _)) => format!("{}…", &text[..cut]),
-        None => text.to_string(),
-    }
-}
-
 /// Shorten `text` to `limit` characters, collapsing whitespace and cutting on a word boundary.
 fn elide(text: &str, limit: usize) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= limit {
         return collapsed;
     }
-    clip_at_word_boundary(&collapsed, limit)
-}
-
-/// Clip `text` to at most `limit` characters and append `…`.
-///
-/// Cuts at the last whitespace inside the budget so a word is never split, and drops a trailing
-/// token carrying an unclosed backtick: a summary ending ``Set `as_`` reads like a complete thought
-/// while inviting the model to guess at a parameter name it cannot actually see.
-fn clip_at_word_boundary(text: &str, limit: usize) -> String {
-    let mut end = text.len();
-    let mut cut_mid_word = false;
-    if text.chars().count() > limit
-        && let Some((byte_idx, next)) = text.char_indices().nth(limit)
-    {
-        end = byte_idx;
-        cut_mid_word = !next.is_whitespace();
-    }
-
-    let mut clipped = &text[..end];
-    if cut_mid_word && let Some(space) = clipped.rfind(char::is_whitespace) {
-        clipped = &clipped[..space];
-    }
-    // An odd backtick count means the clip landed inside an inline-code span.
-    if clipped.matches('`').count() % 2 == 1
-        && let Some(tick) = clipped.rfind('`')
-    {
-        clipped = &clipped[..tick];
-    }
-    format!("{}…", clipped.trim_end())
+    crate::text::clip_at_word_boundary(&collapsed, limit)
 }
 
 /// The `[Tool discovery]` index over the deferred half of `catalog`, or an empty string when
@@ -612,7 +568,7 @@ pub(crate) fn render_tool_discovery(catalog: &[ToolCatalogEntry], loads_by_searc
         .map(|(name, description, required, deferred)| {
             (
                 name.clone(),
-                short_description(description),
+                crate::text::short_description(description),
                 *required,
                 *deferred,
             )
@@ -833,94 +789,6 @@ fn group_deferred_entries<'a>(
         groups.push(("Other".to_string(), other));
     }
     groups
-}
-
-/// Collapse whitespace and fit `description` into [`TOOL_SUMMARY_MAX_CHARS`], appending `…` if and
-/// only if something was dropped.
-///
-/// Packs as many whole sentences as the budget allows rather than stopping at the first one. The
-/// sentence documenting a tool's most consequential optional parameter is rarely the opening one,
-/// so a first-sentence rule would hide a parameter like mekabridge's `as_photo` behind a summary
-/// that reads as complete. For the same reason the `…` is load-bearing: it is the only signal that
-/// `tool_load` has more to say.
-pub(crate) fn short_description(description: &str) -> String {
-    let collapsed: String = {
-        let mut out = String::with_capacity(description.len());
-        let mut prev_space = false;
-        for ch in description.chars() {
-            if ch.is_whitespace() {
-                if !prev_space && !out.is_empty() {
-                    out.push(' ');
-                }
-                prev_space = true;
-            } else {
-                out.push(ch);
-                prev_space = false;
-            }
-        }
-        out.trim_end().to_string()
-    };
-
-    if collapsed.chars().count() <= TOOL_SUMMARY_MAX_CHARS {
-        return collapsed;
-    }
-    // A summary this function already produced: the marker puts it at most one character over
-    // the budget, and clipping it again can land a word earlier than the first pass did. The world
-    // snapshot holds summaries and `render_tool_discovery` summarizes what it is handed, so the
-    // second pass has to be a no-op or the full render and the diff would describe one tool two
-    // ways.
-    if collapsed.ends_with('…') && collapsed.chars().count() <= TOOL_SUMMARY_MAX_CHARS + 1 {
-        return collapsed;
-    }
-
-    match longest_sentence_prefix(&collapsed, TOOL_SUMMARY_MAX_CHARS) {
-        Some(prefix) => format!("{prefix}…"),
-        // Not even one sentence fits; fall back to a word-boundary clip.
-        None => clip_at_word_boundary(&collapsed, TOOL_SUMMARY_MAX_CHARS),
-    }
-}
-
-/// Byte offsets one past every sentence terminator that is followed by whitespace, plus one for a
-/// terminator that ends the string. Ascending.
-///
-/// Walks by char to avoid slicing a multi-byte UTF-8 scalar, and recognizes CJK fullwidth
-/// punctuation (。！？) alongside ASCII so descriptions in non-Western scripts get the same
-/// treatment.
-fn sentence_ends(text: &str) -> Vec<usize> {
-    let mut ends = Vec::new();
-    let mut pending: Option<usize> = None;
-    for (byte_idx, ch) in text.char_indices() {
-        // Cleared whether or not it turned out to be a boundary: a terminator followed by anything
-        // other than whitespace is an abbreviation or a decimal point, not the end of a sentence.
-        if let Some(term_end) = pending.take()
-            && ch.is_whitespace()
-        {
-            ends.push(term_end);
-        }
-        if matches!(ch, '.' | '!' | '?' | '。' | '！' | '？') {
-            pending = Some(byte_idx + ch.len_utf8());
-        }
-    }
-    if let Some(term_end) = pending
-        && term_end == text.len()
-    {
-        ends.push(term_end);
-    }
-    ends
-}
-
-/// The longest prefix of `text` ending on a sentence boundary that stays within `limit` characters,
-/// or `None` when even the first sentence overruns it.
-fn longest_sentence_prefix(text: &str, limit: usize) -> Option<&str> {
-    let mut best = None;
-    for end in sentence_ends(text) {
-        let candidate = &text[..end];
-        if candidate.chars().count() > limit {
-            break;
-        }
-        best = Some(candidate);
-    }
-    best
 }
 
 /// OS description for the system prompt's environment block, detected once. Probing the OS is
@@ -1402,7 +1270,7 @@ pub(crate) fn render_fire(fire: &crate::inbox::Fire, prompt: &str, mid_turn: boo
     if let Some(late) = crate::frontend::FireLateness::of(fire) {
         rendered.push_str(&format!(
             "\n[Late by {}; this fire replaces {} missed occurrence(s)]",
-            crate::scheduler::format_late(late.late_by),
+            crate::schedule::format_late(late.late_by),
             fire.occurrences
         ));
     }
@@ -1979,7 +1847,7 @@ mod tests {
             rendered.matches(&"y".repeat(2_000)).count(),
             12,
             "{}",
-            clip_chars(&rendered, 400)
+            crate::text::clip_chars(&rendered, 400)
         );
         assert!(
             rendered.contains(&long_body),
@@ -1988,12 +1856,12 @@ mod tests {
         assert!(
             !rendered.contains("Inline memories total"),
             "{}",
-            clip_chars(&rendered, 400)
+            crate::text::clip_chars(&rendered, 400)
         );
         assert!(
             !rendered.contains('\u{2026}'),
             "no body is marked as cut: {}",
-            clip_chars(&rendered, 400)
+            crate::text::clip_chars(&rendered, 400)
         );
     }
 
@@ -3217,7 +3085,7 @@ mod tests {
         // description.
         let line_len = entry_line.chars().count();
         assert!(
-            line_len <= TOOL_SUMMARY_MAX_CHARS + 60,
+            line_len <= crate::text::TOOL_SUMMARY_MAX_CHARS + 60,
             "deferred entry line too long: {line_len} chars"
         );
         assert!(entry_line.ends_with('…'));
@@ -3572,111 +3440,6 @@ mod tests {
         );
     }
 
-    /// A parameter documented in the third sentence must survive into the summary, because until
-    /// `tool_load` runs this text is all the model has.
-    #[test]
-    fn short_description_keeps_later_sentences() {
-        let s = "Send a file from the local filesystem to a conversation. Use this to deliver \
-                 something you produced, such as a report, an archive, or a rendered chart. Set \
-                 `as_photo` for images you want shown inline rather than offered as a download.";
-        let out = short_description(s);
-        assert!(out.contains("as_photo"), "{out}");
-        assert!(!out.ends_with('…'), "nothing was dropped: {out}");
-    }
-
-    /// A clip that lands on a whitespace boundary keeps the whole budget and adds the marker, so
-    /// the summary is one character over; a second pass must hand it back rather than cut a word
-    /// earlier, because the discovery renderer summarizes the snapshot's summaries.
-    #[test]
-    fn a_summary_survives_a_second_pass() {
-        let text = format!("{}c tail of the description", "ab ".repeat(83));
-        let once = short_description(&text);
-        assert_eq!(once.chars().count(), TOOL_SUMMARY_MAX_CHARS + 1, "{once}");
-        assert_eq!(short_description(&once), once);
-    }
-
-    #[test]
-    fn short_description_passes_through_short_text() {
-        let s = "Read a scratchpad entry.";
-        assert_eq!(short_description(s), "Read a scratchpad entry.");
-    }
-
-    /// Over budget, the cut lands on a sentence boundary and says so.
-    #[test]
-    fn short_description_packs_whole_sentences_then_marks_the_cut() {
-        let s = format!(
-            "First sentence. {} Trailing sentence.",
-            "Filler word. ".repeat(30)
-        );
-        let out = short_description(&s);
-        assert!(out.starts_with("First sentence."), "{out}");
-        assert!(out.ends_with(".…"), "cut on a sentence boundary: {out}");
-        assert!(out.chars().count() <= TOOL_SUMMARY_MAX_CHARS + 1);
-        assert!(!out.contains("Trailing sentence"), "{out}");
-    }
-
-    #[test]
-    fn short_description_char_cap() {
-        let long = "a".repeat(300);
-        let out = short_description(&long);
-        assert!(out.chars().count() <= TOOL_SUMMARY_MAX_CHARS + 1);
-        assert!(out.ends_with('…'));
-    }
-
-    #[test]
-    fn short_description_collapses_whitespace() {
-        let s = "Line one.\n\n  Line   two.  ";
-        assert_eq!(short_description(s), "Line one. Line two.");
-    }
-
-    /// A clip must never strand the model with half a parameter name inside an unclosed code span.
-    #[test]
-    fn clip_at_word_boundary_drops_a_partial_code_span() {
-        let text = format!("{} Set `as_photo` for images.", "padding word ".repeat(30));
-        let out = clip_at_word_boundary(&text, TOOL_SUMMARY_MAX_CHARS);
-        assert_eq!(
-            out.matches('`').count() % 2,
-            0,
-            "unbalanced backticks: {out}"
-        );
-        assert!(!out.contains("`as_"), "{out}");
-    }
-
-    #[test]
-    fn clip_at_word_boundary_does_not_split_a_word() {
-        let out = clip_at_word_boundary("alpha beta gamma delta", 12);
-        assert_eq!(out, "alpha beta…");
-    }
-
-    #[test]
-    fn short_description_no_sentence_terminator_short() {
-        // A short description without an ASCII/CJK sentence terminator is the complete description,
-        // no ellipsis suffix, since the model is seeing the whole text already.
-        let s = "no terminator at all here just words";
-        assert_eq!(short_description(s), "no terminator at all here just words");
-    }
-
-    #[test]
-    fn short_description_no_sentence_terminator_long_gets_ellipsis() {
-        let s = "word ".repeat(200);
-        let out = short_description(&s);
-        assert!(out.ends_with('…'));
-        assert!(out.chars().count() <= TOOL_SUMMARY_MAX_CHARS + 1);
-    }
-
-    #[test]
-    fn short_description_empty_input() {
-        assert_eq!(short_description(""), "");
-        assert_eq!(short_description("   \n  "), "");
-    }
-
-    #[test]
-    fn short_description_utf8_safe() {
-        let s = "读取一个文件。附加内容在这里。";
-        let out = short_description(s);
-        assert_eq!(out, "读取一个文件。附加内容在这里。");
-    }
-
     #[test]
     fn world_state_render_is_deterministic() {
         let catalog = sample_catalog();
@@ -3889,7 +3652,7 @@ mod tests {
             diff.matches(&body).count(),
             8,
             "every standing body is restated whole: {}",
-            clip_chars(&diff, 600)
+            crate::text::clip_chars(&diff, 600)
         );
         let unnamed: Vec<&Memory> = written
             .iter()
@@ -3943,13 +3706,13 @@ mod tests {
             rendered.matches("  Be terse.").count(),
             8,
             "{}",
-            clip_chars(&rendered, 600)
+            crate::text::clip_chars(&rendered, 600)
         );
         let listed = rendered.matches("**rule-").count();
         assert!(
             (8..=8 + MEMORY_INDEX_MAX_ENTRIES).contains(&listed),
             "{listed} listed:\n{}",
-            clip_chars(&rendered, 600)
+            crate::text::clip_chars(&rendered, 600)
         );
         // The count carries the index footer's tail: what the unnamed ones are about, and the
         // tool that reaches them.
@@ -3975,12 +3738,12 @@ mod tests {
         assert!(
             diff.contains("Every inline memory fits the budget again."),
             "{}",
-            clip_chars(&diff, 400)
+            crate::text::clip_chars(&diff, 400)
         );
         assert!(
             diff.contains("Inline memories shown in full again: rule-0008 (p0:"),
             "{}",
-            clip_chars(&diff, 400)
+            crate::text::clip_chars(&diff, 400)
         );
         assert!(
             diff.contains("not restated here; `memory_read` them") && diff.contains(" more"),
@@ -4203,7 +3966,7 @@ mod tests {
             assert!(
                 diff.contains("more"),
                 "a list that stops without saying so reads as the whole list: {}",
-                clip_chars(&diff, 400)
+                crate::text::clip_chars(&diff, 400)
             );
             assert!(
                 diff.len() < 16 * 1024,
