@@ -107,6 +107,61 @@ fn source_files(directory: &Path, into: &mut Vec<PathBuf>) {
     }
 }
 
+/// Every `.rs` file under `directory` that holds production code: all of them but the test modules.
+fn production_files(directory: &Path, into: &mut Vec<PathBuf>) {
+    let mut all = Vec::new();
+    source_files(directory, &mut all);
+    into.extend(all.into_iter().filter(|path| !is_test_module(path)));
+}
+
+/// Whether `path` is a module its parent declares under `#[cfg(test)]`, as `src/a/b/tests.rs` is
+/// for an `src/a/b.rs` that holds `#[cfg(test)] mod tests;`. Such a file is test code from its
+/// first line to its last and carries no attribute of its own to say so. Asked of the declaration
+/// rather than of the file's name: a product file called `tests.rs` is read as product code.
+fn is_test_module(path: &Path) -> bool {
+    let (Some(name), Some(directory)) = (
+        path.file_stem().and_then(|stem| stem.to_str()),
+        path.parent(),
+    ) else {
+        return false;
+    };
+    // `src/a/b/tests.rs` is declared by `src/a/b.rs`, and `src/tests.rs` by `src/main.rs`.
+    let beside = directory.with_extension("rs");
+    let parent = if beside.is_file() {
+        beside
+    } else {
+        directory.join("main.rs")
+    };
+    fs::read_to_string(parent).is_ok_and(|source| declares_test_module(&source, name))
+}
+
+/// Whether `source` declares `mod <name>;` once, and under `#[cfg(test)]`, with or without further
+/// attributes and a doc comment between the two.
+///
+/// Read line by line, each line whole: an attribute quoted inside a comment declares nothing. A
+/// module declared twice is product code, since the second declaration is the build's own file
+/// behind `#[cfg(not(test))]`; erring that way is the safe direction, because test code read as
+/// product code fails a ledger loudly and product code read as test code is never read at all.
+fn declares_test_module(source: &str, name: &str) -> bool {
+    let declaration = format!("mod {name};");
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let mut declared = lines.iter().enumerate().filter(|(_, line)| {
+        let line = ["pub(crate) ", "pub(super) ", "pub "]
+            .iter()
+            .find_map(|visibility| line.strip_prefix(visibility))
+            .unwrap_or(line);
+        line == declaration
+    });
+    let (Some((at, _)), None) = (declared.next(), declared.next()) else {
+        return false;
+    };
+    lines[..at]
+        .iter()
+        .rev()
+        .take_while(|line| line.starts_with("#[") || line.starts_with("///"))
+        .any(|line| *line == "#[cfg(test)]")
+}
+
 /// The source with every `#[cfg(test)]` item removed: a module, a function, an `impl` block, a
 /// `use`, whatever the attribute is on. The item runs to its closing brace, or to the `;` when it
 /// has no body.
@@ -378,7 +433,7 @@ fn top_module(relative: &str) -> &str {
 fn no_module_reaches_a_layer_above_or_beside_it() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    production_files(&root.join("src"), &mut files);
     files.sort();
 
     let ranks: BTreeMap<&str, u32> = RANKS.iter().copied().collect();
@@ -464,7 +519,7 @@ const TEMP_DIRECTORY_USERS: &[(&str, &str)] = &[
 fn production_code_names_the_temp_directory_only_where_the_ledger_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    production_files(&root.join("src"), &mut files);
     files.sort();
 
     let allowed: BTreeSet<&str> = TEMP_DIRECTORY_USERS.iter().map(|(file, _)| *file).collect();
@@ -533,7 +588,7 @@ const ENVIRONMENT_READERS: &[(&str, &str)] = &[
 fn production_code_reads_meka_variables_only_where_the_ledger_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    production_files(&root.join("src"), &mut files);
     files.sort();
 
     let allowed: BTreeSet<&str> = ENVIRONMENT_READERS.iter().map(|(file, _)| *file).collect();
@@ -694,7 +749,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
 fn production_code_reads_the_wall_clock_only_where_the_ledger_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    production_files(&root.join("src"), &mut files);
     files.sort();
 
     let allowed: BTreeSet<&str> = WALL_CLOCK_READERS.iter().map(|(file, _)| *file).collect();
@@ -776,7 +831,7 @@ const LABELS: &[(&str, &str)] = &[
 fn a_label_is_spelled_only_where_it_is_rendered() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    production_files(&root.join("src"), &mut files);
     files.sort();
 
     let mut seen: BTreeSet<(&str, String)> = BTreeSet::new();
@@ -852,7 +907,7 @@ const RAW_ARGUMENT_READERS: &[(&str, &str, &str)] = &[
 fn tool_arguments_are_read_through_the_shared_readers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    source_files(&root.join("src/tools"), &mut files);
+    production_files(&root.join("src/tools"), &mut files);
     files.sort();
 
     let raw_read = regex::Regex::new(
@@ -992,7 +1047,7 @@ const PROCESS_STARTERS: &[(&str, &str)] = &[
 fn production_code_starts_a_process_only_where_the_ledger_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    production_files(&root.join("src"), &mut files);
     files.sort();
 
     let allowed: BTreeSet<&str> = PROCESS_STARTERS.iter().map(|(file, _)| *file).collect();
@@ -1121,6 +1176,29 @@ fn code_is_not_an_edge() {
         .map(|s| (*s).to_string())
         .collect();
     assert_eq!(edges, expected);
+}
+
+/// A test module is known by its parent's declaration, whatever stands between the attribute and
+/// the `mod`, and a module declared without the attribute is production code.
+#[test]
+fn a_test_module_is_known_by_its_declaration() {
+    let source = "mod kept;\n#[cfg(test)]\nmod tests;\n#[cfg(test)]\n#[allow(dead_code)]\n/// Why.\nmod windows_tests;\n#[cfg(test)]\nmod inline { }\n";
+    assert!(declares_test_module(source, "tests"));
+    assert!(declares_test_module(source, "windows_tests"));
+    assert!(!declares_test_module(source, "kept"));
+    assert!(!declares_test_module(source, "inline"));
+
+    let quoted = "/// Beside `#[cfg(test)]\n/// mod fake;` below.\nmod fake;\n";
+    assert!(
+        !declares_test_module(quoted, "fake"),
+        "an attribute quoted in a comment declares nothing"
+    );
+    let swapped =
+        "#[cfg(not(test))]\nmod backend;\n#[cfg(test)]\n#[path = \"fake.rs\"]\nmod backend;\n";
+    assert!(
+        !declares_test_module(swapped, "backend"),
+        "a module the product build also declares is product code"
+    );
 }
 
 /// A test-only item with no body ends at its `;`, whatever its text holds: a constant quoting a

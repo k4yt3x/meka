@@ -481,11 +481,12 @@ JSON script it plays back; both reach `ResolvedConfig::resolve` in the `config::
 The integration crates are gated on the same fact: `tests/acp.rs` and `tests/cli.rs` carry
 `#![cfg(any(debug_assertions, feature = "mock-provider"))]`; `tests/serve.rs` and
 `tests/multiprocess.rs` add `feature = "serve"`; `tests/tui_pty.rs` adds `unix`. Only
-`tests/layering.rs` runs unconditionally. Unit tests open the store with `Store::for_test()`, an
-in-memory database at the current schema, and a test that needs an installation builds a
-`paths::Directories` over a temporary directory; only `main` reads the real one from the
-environment. The integration crates share `tests/harness/support.rs`, whose `Install` is
-a temporary root with a config directory, a data directory and a work directory; `Install::env`
+`tests/layering.rs` runs unconditionally. A module's unit tests are a file of their own,
+`src/<module>/tests.rs`, which the module declares under `#[cfg(test)]`. They open the store with
+`Store::for_test()`, an in-memory database at the current schema, and a test that needs an
+installation builds a `paths::Directories` over a temporary directory; only `main` reads the real
+one from the environment. The integration crates share `tests/harness/support.rs`, whose `Install`
+is a temporary root with a config directory, a data directory and a work directory; `Install::env`
 points a `meka` command at it (`MEKA_CONFIG_DIR`, `MEKA_DATA_DIR`, `HOME`, `XDG_*`,
 `MEKA_MOCK_PROVIDER=1`, the script when one was written) and `Install::meka(args)` builds one.
 

@@ -1,0 +1,596 @@
+use super::*;
+
+async fn memory_token_store() -> TokenStore {
+    crate::store::Store::for_test().await.token_store()
+}
+
+/// A running server takes a change to its tool policy on the connection it holds; any key the
+/// connection is made from is another connection.
+#[test]
+fn the_same_connection_sets_the_tool_policy_aside_and_nothing_else() {
+    let entry = McpServerConfig::for_test("x");
+    let mut policy = entry.clone();
+    policy.permission = Some(crate::permission::Permission::Read);
+    policy.disabled_tools = Some(vec!["t".to_string()]);
+    policy.required = Some(true);
+    policy.deferral = Some(crate::config::Deferral::Eager);
+    assert!(!same_entry(&entry, &policy));
+    assert!(same_connection(&entry, &policy));
+    for change in [
+        |config: &mut McpServerConfig| config.url = Some("https://other.test/mcp".to_string()),
+        |config: &mut McpServerConfig| config.disabled = Some(true),
+        |config: &mut McpServerConfig| {
+            config.headers = Some([("A".to_string(), "b".to_string())].into());
+        },
+    ] {
+        let mut moved = policy.clone();
+        change(&mut moved);
+        assert!(!same_connection(&entry, &moved), "{moved:?}");
+    }
+}
+
+/// An edit that moves a server's `url` off the resource its OAuth tokens were issued for
+/// clears them, answering their revocation for after the commit, since nothing will present
+/// them again; a bearer stays stored, bound to the origin it was given for, and a path moved
+/// on that origin leaves both where they are.
+#[tokio::test]
+async fn an_edit_that_moves_the_endpoint_clears_the_tokens_issued_for_the_old_one() {
+    use crate::store::McpCredentialKind;
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[[mcp.servers]]\nname = \"x\"\ntransport = \"http\"\nurl = \"https://a.test/mcp\"\n",
+    )
+    .expect("write config");
+    let store = memory_token_store().await;
+    store
+        .save_mcp_credentials(
+            "x",
+            McpCredentialKind::OAuth,
+            r#"{"client_id":"c","token_response":{"access_token":"at","token_type":"bearer"}}"#,
+            "https://a.test/mcp",
+        )
+        .await
+        .expect("seed");
+    store
+        .save_mcp_credentials("x", McpCredentialKind::Bearer, "b", "https://a.test/mcp")
+        .await
+        .expect("seed");
+    let moved_to = |url: &str| ServerChanges {
+        url: Patch::Set(url.to_string()),
+        ..ServerChanges::default()
+    };
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let same_resource =
+        edit_server("x", &moved_to("https://A.test/mcp/"), &store, &directories).await;
+    let moved = edit_server("x", &moved_to("https://b.test/mcp"), &store, &directories).await;
+
+    let (_, revocation) = same_resource.expect("edit");
+    assert!(
+        !revocation.is_owed(),
+        "the same resource, spelled otherwise"
+    );
+    let (_, revocation) = moved.expect("edit");
+    assert!(
+        revocation.is_owed(),
+        "the tokens it cleared are revoked after"
+    );
+    assert!(
+        store
+            .load_mcp_credentials("x", McpCredentialKind::OAuth)
+            .await
+            .expect("load")
+            .is_none(),
+        "the tokens issued for the old resource are cleared"
+    );
+    let bearer = store
+        .load_mcp_credentials("x", McpCredentialKind::Bearer)
+        .await
+        .expect("load")
+        .expect("the bearer stays");
+    assert_eq!(bearer.endpoint, "https://a.test/mcp");
+}
+
+/// An edit that moves the endpoint and stores a client secret for the new one revokes the old
+/// grant with the secret it was minted with, read before the new one is written, so a secret
+/// meant for the new provider never reaches the old one.
+#[tokio::test]
+async fn an_edit_revokes_the_old_grant_with_the_old_client_s_secret() {
+    use crate::store::McpCredentialKind;
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[[mcp.servers]]\nname = \"x\"\ntransport = \"http\"\nurl = \"https://a.test/mcp\"\n\n\
+             [mcp.servers.auth]\ntype = \"oauth\"\n",
+    )
+    .expect("write config");
+    let store = memory_token_store().await;
+    store
+        .save_mcp_credentials(
+            "x",
+            McpCredentialKind::OAuth,
+            r#"{"client_id":"c","token_response":{"access_token":"at","token_type":"bearer"}}"#,
+            "https://a.test/mcp",
+        )
+        .await
+        .expect("seed");
+    store
+        .save_mcp_credentials(
+            "x",
+            McpCredentialKind::ClientSecret,
+            "old",
+            "https://a.test/mcp",
+        )
+        .await
+        .expect("seed");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let edited = edit_server(
+        "x",
+        &ServerChanges {
+            url: Patch::Set("https://b.test/mcp".to_string()),
+            client_secret: Patch::Set("new".to_string()),
+            ..ServerChanges::default()
+        },
+        &store,
+        &directories,
+    )
+    .await;
+
+    let (_, revocation) = edited.expect("edit");
+    assert_eq!(revocation.client_secret_for_test(), Some("old"));
+    let stored = store
+        .load_mcp_credentials("x", McpCredentialKind::ClientSecret)
+        .await
+        .expect("load")
+        .expect("the new secret");
+    assert_eq!(
+        (stored.secret.as_str(), stored.endpoint.as_str()),
+        ("new", "https://b.test/mcp")
+    );
+}
+
+/// A secret is never bound to a `url` this process cannot resolve: storing one, or moving the
+/// `url` to one, is refused ahead of any write, rather than binding the credential to the
+/// literal reference for good.
+#[tokio::test]
+async fn a_secret_is_never_bound_to_a_url_the_environment_leaves_unresolved() {
+    let unresolved = "https://${MEKA_TEST_HOST_NO_ENVIRONMENT_SETS}/mcp";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config =
+        format!("[[mcp.servers]]\nname = \"x\"\ntransport = \"http\"\nurl = \"{unresolved}\"\n");
+    std::fs::write(dir.path().join("config.toml"), &config).expect("write config");
+    let store = memory_token_store().await;
+    let mut server = server_named("x");
+    server.url = Some(unresolved.to_string());
+
+    let refused = endpoint_of(&server).expect_err("an unresolved url binds nothing");
+    assert!(
+        refused
+            .to_string()
+            .contains("MEKA_TEST_HOST_NO_ENVIRONMENT_SETS"),
+        "{refused}"
+    );
+    store_server_secret(
+        std::slice::from_ref(&server),
+        &store,
+        "x",
+        crate::store::McpCredentialKind::Bearer,
+        "b",
+    )
+    .await
+    .expect_err("a bearer for an unresolved url is refused");
+    assert!(!store.has_mcp_credentials("x").await.expect("probe"));
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let edited = edit_server(
+        "x",
+        &ServerChanges {
+            auth_token: Patch::Set("b".to_string()),
+            ..ServerChanges::default()
+        },
+        &store,
+        &directories,
+    )
+    .await;
+    let disabled = edit_server(
+        "x",
+        &ServerChanges {
+            disabled: Patch::Set(true),
+            ..ServerChanges::default()
+        },
+        &store,
+        &directories,
+    )
+    .await;
+
+    edited.expect_err("an edit storing a secret for an unresolved url is refused");
+    assert!(!store.has_mcp_credentials("x").await.expect("probe"));
+    let (_, revocation) = disabled.expect("an edit that binds nothing goes ahead");
+    assert!(!revocation.is_owed(), "no grant was stored to clear");
+}
+
+/// The entry a terminal login commits against is read alone, as `meka mcp add` wrote it: a key
+/// Meka does not know elsewhere in the file does not throw away a login the person finished.
+#[tokio::test]
+async fn the_entry_a_login_commits_against_is_read_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "not_a_key = true\n\n[[mcp.servers]]\nname = \"x\"\ntransport = \"http\"\nurl = \
+             \"https://a.test/mcp\"\n",
+    )
+    .expect("write config");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let entry = entry_as_written("x", &directories);
+    let absent = entry_as_written("y", &directories);
+
+    let entry = entry.expect("read").expect("the entry");
+    assert_eq!(entry.url.as_deref(), Some("https://a.test/mcp"));
+    assert!(absent.expect("read").is_none());
+}
+
+/// The edit door reaches only the entry it changes: a key Meka does not know elsewhere in the
+/// file, which a shell is repairing, does not stop `meka mcp enable|disable` from touching the
+/// server, as the reference promises of every editor; the entry's own sub-tables are read.
+#[tokio::test]
+async fn an_edit_tolerates_an_unknown_key_elsewhere_in_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[display]\nbogus_key = 1\n\n[[mcp.servers]]\nname = \"x\"\ntransport = \"http\"\n\
+             url = \"https://example.test/mcp\"\n\n[mcp.servers.auth]\ntype = \"oauth\"\n",
+    )
+    .expect("write config");
+    let store = memory_token_store().await;
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = edit_server(
+        "x",
+        &ServerChanges {
+            disabled: Patch::Set(true),
+            ..ServerChanges::default()
+        },
+        &store,
+        &directories,
+    )
+    .await;
+    let (config, _) = result.expect("the entry is edited whatever the rest of the file holds");
+    assert_eq!(config.disabled, Some(true));
+    assert!(
+        matches!(config.auth, Some(McpAuthConfig::OAuth { .. })),
+        "the entry's own sub-table is read"
+    );
+    let written = std::fs::read_to_string(dir.path().join("config.toml")).expect("read");
+    assert!(
+        written.contains("disabled = true") && written.contains("bogus_key = 1"),
+        "{written}"
+    );
+
+    let removed = remove_server("x", &store, &directories).await;
+    let revocation = removed.expect("the entry is removed whatever the rest of the file holds");
+    assert!(!revocation.is_owed(), "no grant was stored to clear");
+    let written = std::fs::read_to_string(dir.path().join("config.toml")).expect("read");
+    assert!(
+        !written.contains("[[mcp.servers]]") && written.contains("bogus_key = 1"),
+        "{written}"
+    );
+}
+
+/// An http server with nothing but a URL, as `meka mcp add <name> --url` writes one.
+fn server_named(name: &str) -> McpServerConfig {
+    let mut config = McpServerConfig::for_test(name);
+    config.url = Some("https://example.test/mcp".to_string());
+    config
+}
+
+/// `meka mcp login --auth-token-stdin` is the second door onto the state `mcp add` refuses, so
+/// it applies the same rules. A bearer stored on a server with an `[auth]` block would never be
+/// sent: the flow's own `Authorization` header wins, and the user would be left with a secret
+/// in the store and a server that still says it is unauthorized.
+#[tokio::test]
+async fn a_bearer_is_refused_for_a_server_that_authenticates_by_flow() {
+    use crate::store::McpCredentialKind;
+
+    let store = memory_token_store().await;
+    let mut server = server_named("api");
+    server.auth = Some(McpAuthConfig::OAuth {
+        client_id: None,
+        scopes: None,
+        redirect_port: None,
+    });
+
+    let error = store_server_secret(
+        std::slice::from_ref(&server),
+        &store,
+        "api",
+        McpCredentialKind::Bearer,
+        "bearer-not-a-real-token",
+    )
+    .await
+    .expect_err("a bearer beside an [auth] block should be refused");
+    assert!(
+        format!("{error}").contains("[auth]"),
+        "the error should say what is in the way, got: {error}"
+    );
+    assert!(
+        !store
+            .has_mcp_credentials("api")
+            .await
+            .expect("has credentials"),
+        "a refused store must write nothing"
+    );
+}
+
+/// The mirror: nothing presents a client secret when there is no flow to present it.
+#[tokio::test]
+async fn a_client_secret_is_refused_without_an_auth_block() {
+    let store = memory_token_store().await;
+    let error = store_server_secret(
+        std::slice::from_ref(&server_named("api")),
+        &store,
+        "api",
+        crate::store::McpCredentialKind::ClientSecret,
+        "cs-not-a-real-secret",
+    )
+    .await
+    .expect_err("a client secret with no [auth] block should be refused");
+    assert!(
+        format!("{error}").contains("client_credentials"),
+        "the error should name what to add, got: {error}"
+    );
+}
+
+/// A JWT client signs an assertion; it has no client secret, and `mcp add` says so too.
+#[tokio::test]
+async fn a_client_secret_is_refused_for_a_jwt_client() {
+    let store = memory_token_store().await;
+    let mut server = server_named("api");
+    server.auth = Some(McpAuthConfig::ClientCredentialsJwt {
+        client_id: "id".to_string(),
+        signing_key_path: "/key.pem".to_string(),
+        signing_algorithm: None,
+        scopes: None,
+    });
+
+    let error = store_server_secret(
+        std::slice::from_ref(&server),
+        &store,
+        "api",
+        crate::store::McpCredentialKind::ClientSecret,
+        "cs-not-a-real-secret",
+    )
+    .await
+    .expect_err("a JWT client has no client secret");
+    assert!(
+        format!("{error}").contains("signing_key_path"),
+        "the error should name what it signs with instead, got: {error}"
+    );
+}
+
+/// A stdio server has no HTTP request to attach a bearer to. Its secrets are `env`, which is
+/// config, and the error says so rather than storing something nothing will ever read.
+#[tokio::test]
+async fn a_secret_is_refused_for_a_stdio_server() {
+    let store = memory_token_store().await;
+    let stdio: McpServerConfig =
+        toml::from_str("name = \"pg\"\ntransport = \"stdio\"\ncommand = \"pg-mcp\"\n")
+            .expect("the fixture parses");
+
+    let error = store_server_secret(
+        std::slice::from_ref(&stdio),
+        &store,
+        "pg",
+        crate::store::McpCredentialKind::Bearer,
+        "bearer-not-a-real-token",
+    )
+    .await
+    .expect_err("a stdio server has no HTTP credential");
+    assert!(
+        format!("{error}").contains("env"),
+        "the error should point at where a stdio secret goes, got: {error}"
+    );
+    assert!(
+        !store.has_mcp_credentials("pg").await.expect("has"),
+        "a refused store must write nothing"
+    );
+}
+
+/// A typo must not strand a secret under a name no server has.
+#[tokio::test]
+async fn a_secret_is_refused_for_a_server_that_is_not_configured() {
+    let store = memory_token_store().await;
+    let error = store_server_secret(
+        std::slice::from_ref(&server_named("api")),
+        &store,
+        "apo",
+        crate::store::McpCredentialKind::Bearer,
+        "bearer-not-a-real-token",
+    )
+    .await
+    .expect_err("an unknown server should be refused");
+    assert!(format!("{error}").contains("apo"), "got: {error}");
+    assert!(
+        store
+            .list_mcp_credential_servers()
+            .await
+            .expect("list")
+            .is_empty(),
+        "nothing should have been written under the typo"
+    );
+}
+
+/// `logout` clears every kind, and says which ones it cleared.
+///
+/// The naming matters because the kinds are not equally replaceable: an OAuth bundle is
+/// reobtained by logging in again, while a bearer or a client secret was typed by the user and
+/// Meka is now its only holder. A logout that took those away in silence would send them back
+/// to the provider with nothing on screen to explain why.
+#[tokio::test]
+async fn logout_clears_every_kind_and_names_them() {
+    use crate::store::McpCredentialKind;
+
+    let store = memory_token_store().await;
+    for (kind, secret) in [
+        (McpCredentialKind::Bearer, "bearer-not-a-real-token"),
+        (McpCredentialKind::ClientSecret, "cs-not-a-real-secret"),
+        (McpCredentialKind::OAuth, r#"{"access_token":"at"}"#),
+    ] {
+        store
+            .save_mcp_credentials("api", kind, secret, "https://example.test/mcp")
+            .await
+            .expect("seed");
+    }
+
+    let revocation = logout_server(std::slice::from_ref(&server_named("api")), &store, "api")
+        .await
+        .expect("logout succeeds");
+    assert!(
+        !revocation.is_owed(),
+        "a bundle not in rmcp's shape names no token to revoke"
+    );
+
+    for kind in [
+        McpCredentialKind::Bearer,
+        McpCredentialKind::ClientSecret,
+        McpCredentialKind::OAuth,
+    ] {
+        assert!(
+            store
+                .load_mcp_credentials("api", kind)
+                .await
+                .expect("load")
+                .is_none(),
+            "{} should have been cleared",
+            kind.label()
+        );
+    }
+    assert!(
+        !store.has_mcp_credentials("api").await.expect("has"),
+        "and the server should hold nothing at all"
+    );
+}
+
+/// `remove` is the only command that clears an MCP credential, so requiring a config entry
+/// would leave a hand-deleted server's OAuth bundle unreachable from every surface Meka has.
+#[tokio::test]
+async fn remove_clears_credentials_for_a_server_no_longer_in_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("config.toml"), "[mcp]\nstrict = true\n").expect("write config");
+    let store = memory_token_store().await;
+    store
+        .save_mcp_credentials(
+            "retired",
+            crate::store::McpCredentialKind::OAuth,
+            r#"{"client_id":"c","token_response":{"access_token":"at","token_type":"bearer"}}"#,
+            "",
+        )
+        .await
+        .expect("save");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = remove_server("retired", &store, &directories).await;
+    let revocation = result.expect("removing an orphaned credential succeeds");
+    assert!(!revocation.is_owed(), "no grant was stored to clear");
+
+    assert!(
+        store
+            .load_mcp_credentials("retired", crate::store::McpCredentialKind::OAuth)
+            .await
+            .expect("load")
+            .is_none(),
+        "the stored OAuth bundle must be gone"
+    );
+}
+
+/// The relaxation above must not turn every typo into a silent success: with no config entry
+/// *and* no stored credential there is genuinely nothing to remove.
+#[tokio::test]
+async fn remove_still_refuses_a_name_that_exists_nowhere() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("config.toml"), "[mcp]\nstrict = true\n").expect("write config");
+    let store = memory_token_store().await;
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = remove_server("typo", &store, &directories).await;
+
+    let error = match result {
+        Ok(_) => panic!("removing a name that exists nowhere must fail"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("no MCP server named 'typo'"), "{error}");
+}
+
+fn http(name: &str) -> McpServerConfig {
+    let mut config = McpServerConfig::for_test(name);
+    config.transport = McpTransport::Http;
+    config.url = Some(format!("http://{name}.example/mcp"));
+    config.command = None;
+    config.args = None;
+    config.env = None;
+    config
+}
+
+fn stdio(name: &str) -> McpServerConfig {
+    let mut config = McpServerConfig::for_test(name);
+    config.transport = McpTransport::Stdio;
+    config.url = None;
+    config.headers = None;
+    config.command = Some("cmd".to_string());
+    config
+}
+
+/// An http entry carries none of a stdio server's keys and a stdio entry none of an http
+/// server's, each refused on its own.
+#[test]
+fn a_stray_key_is_refused_on_its_own_for_either_transport() {
+    let pair = |key: &str, value: &str| {
+        std::collections::HashMap::from([(key.to_string(), value.to_string())])
+    };
+    let mut with_command = http("x");
+    with_command.command = Some("cmd".to_string());
+    let mut with_args = http("x");
+    with_args.args = Some(vec!["a".to_string()]);
+    let mut with_env = http("x");
+    with_env.env = Some(pair("K", "v"));
+    let mut with_url = stdio("x");
+    with_url.url = Some("http://x.example".to_string());
+    let mut with_headers = stdio("x");
+    with_headers.headers = Some(pair("H", "v"));
+    for (key, config) in [
+        ("command", with_command),
+        ("args", with_args),
+        ("env", with_env),
+        ("url", with_url),
+        ("headers", with_headers),
+    ] {
+        let error = validate_server_shape(&config).expect_err(key);
+        assert!(error.to_string().contains(key), "{key}: {error}");
+    }
+}
+
+/// The entry written carries its `env` and `headers` as inline tables, keys in order, and
+/// leaves an empty map out.
+#[test]
+fn the_written_entry_carries_its_env_and_headers() {
+    let mut config = http("x");
+    config.headers = Some(std::collections::HashMap::from([
+        ("B".to_string(), "2".to_string()),
+        ("A".to_string(), "1".to_string()),
+    ]));
+    let rendered = server_config_to_table(&config).to_string().replace(' ', "");
+    assert!(rendered.contains("headers={A=\"1\",B=\"2\"}"), "{rendered}");
+    let mut config = stdio("y");
+    config.env = Some(std::collections::HashMap::from([(
+        "K".to_string(),
+        "v".to_string(),
+    )]));
+    let rendered = server_config_to_table(&config).to_string().replace(' ', "");
+    assert!(rendered.contains("env={K=\"v\"}"), "{rendered}");
+    let mut config = http("z");
+    config.headers = Some(std::collections::HashMap::new());
+    let rendered = server_config_to_table(&config).to_string();
+    assert!(!rendered.contains("headers"), "{rendered}");
+}

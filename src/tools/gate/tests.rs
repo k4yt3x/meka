@@ -1,0 +1,251 @@
+use super::*;
+use crate::config::BuiltinToolFilter;
+
+/// A gate resolves a built-in through the registry, so `[tools] tool_permissions` applies.
+///
+/// The override lives on the registry and the tool object knows nothing about it, so asking
+/// the tool admits a probe the operator put out of reach. Every other tool-gate test drives a
+/// stub resolver and cannot see this: replacing `GateToolset::resolve`'s body with
+/// `Some(Permission::Read)` leaves them all green.
+#[test]
+fn a_gate_resolves_a_builtin_through_the_registry_so_overrides_apply() {
+    let toolset = |overrides: HashMap<String, Permission>| GateToolset {
+        mcp: None,
+        core: crate::session::CoreMaterials {
+            sandbox_enabled: false,
+            sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
+            builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), overrides),
+            ..crate::session::CoreMaterials::for_test()
+        },
+        read_boundary: crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(
+            None, None,
+        )),
+        network: crate::config::Network::Host,
+        resolution: std::sync::OnceLock::new(),
+    };
+    use crate::schedule::GateTools;
+
+    assert_eq!(
+        toolset(HashMap::new()).resolve("web_fetch"),
+        Some(Permission::Read),
+        "unconfigured, `web_fetch` is a read-only probe and a legitimate gate"
+    );
+
+    let raised = toolset(HashMap::from([(
+        "web_fetch".to_string(),
+        Permission::Unrestricted,
+    )]));
+    assert_eq!(
+        raised.resolve("web_fetch"),
+        Some(Permission::Unrestricted),
+        "an operator who raised it must be obeyed here as well as at dispatch"
+    );
+    assert!(
+        crate::schedule::gate_probe_is_authorized(
+            &crate::schedule::GateProbe::Tool {
+                name: "web_fetch".to_string(),
+                arguments: serde_json::json!({}),
+            },
+            Permission::Unrestricted,
+            Some(&raised),
+        )
+        .is_err(),
+        "and the door must then refuse it at every level, since a gate needs `read` exactly"
+    );
+}
+
+/// A gate holds the process's network setting: under `[permissions].network = "none"` the
+/// session has no `web_fetch`, and a gate must not get one on a timer either.
+#[test]
+fn a_gate_has_no_web_fetch_where_the_network_is_off() {
+    use crate::schedule::GateTools;
+    let toolset = |network| GateToolset {
+        mcp: None,
+        core: crate::session::CoreMaterials::for_test(),
+        read_boundary: crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(
+            None, None,
+        )),
+        network,
+        resolution: std::sync::OnceLock::new(),
+    };
+    assert_eq!(
+        toolset(crate::config::Network::Host).resolve("web_fetch"),
+        Some(Permission::Read)
+    );
+    assert_eq!(
+        toolset(crate::config::Network::None).resolve("web_fetch"),
+        None,
+        "a probe reached a tool the session's network setting withholds"
+    );
+}
+
+/// A gate that reaches `shell_execute` runs it confined, or not at all.
+///
+/// `shell_execute` resolves to `read` wherever a sandbox is usable, so a session at `read`
+/// can name it as a gate probe and get an arbitrary command on a timer. That is allowed, and it
+/// rests entirely on the pairing asserted here: the level that admits it as a probe is the same
+/// level that forces `Confinement::ReadOnly`, and where the sandbox is unavailable the tool
+/// resolves above `read` and the gate door refuses it instead. The registry a gate dispatches
+/// through is built at `read` precisely so the second door cannot be reached with
+/// `unrestricted`, the only level that would spawn unconfined.
+///
+/// A gate's tool call goes all the way through: registry, dispatch, flatten, and the success
+/// flag the `succeeded` predicate reads.
+///
+/// Every other tool-gate test drives a stub, so without this a mutation sweep could empty
+/// `flatten_tool_text` (every `changed` gate fires once and never again) or invert
+/// `!output.is_error` and stay green.
+#[tokio::test]
+async fn a_gate_tool_call_returns_the_tools_text_and_its_success() {
+    use crate::schedule::GateTools;
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("watched.json");
+    std::fs::write(&path, r#"{"chats": ["one"]}"#).expect("write");
+
+    let toolset = GateToolset {
+        mcp: None,
+        core: crate::session::CoreMaterials {
+            sandbox_enabled: false,
+            sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
+            builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), HashMap::new()),
+            ..crate::session::CoreMaterials::for_test()
+        },
+        read_boundary: crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(
+            None, None,
+        )),
+        network: crate::config::Network::Host,
+        resolution: std::sync::OnceLock::new(),
+    };
+
+    let outcome = toolset
+        .call(
+            "file_read",
+            &serde_json::json!({ "path": path.to_string_lossy() }),
+            std::time::Duration::from_secs(10),
+            Some(directory.path()),
+            None,
+        )
+        .await
+        .expect("the tool is registered and the file is there");
+    assert!(
+        outcome.text.contains("chats"),
+        "the probe carries what the tool returned, not an empty string: {:?}",
+        outcome.text
+    );
+    assert!(
+        outcome.succeeded,
+        "a tool that did not error reads as success"
+    );
+
+    let missing = toolset
+        .call(
+            "file_read",
+            &serde_json::json!({ "path": directory.path().join("absent").to_string_lossy() }),
+            std::time::Duration::from_secs(10),
+            Some(directory.path()),
+            None,
+        )
+        .await;
+    // Whether an absent path is an `Err` or an `is_error` result is the tool's business; what
+    // matters is that it is not reported as a success.
+    assert!(
+        missing.as_ref().map(|outcome| outcome.succeeded) != Ok(true),
+        "and one that failed does not: {missing:?}"
+    );
+}
+
+/// A dispatcher with no MCP manager cannot have anything mid-handshake.
+#[test]
+fn a_gate_without_mcp_never_claims_a_server_is_still_connecting() {
+    use crate::schedule::GateTools;
+    let toolset = GateToolset {
+        mcp: None,
+        core: crate::session::CoreMaterials {
+            sandbox_enabled: false,
+            sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
+            builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), HashMap::new()),
+            ..crate::session::CoreMaterials::for_test()
+        },
+        read_boundary: crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(
+            None, None,
+        )),
+        network: crate::config::Network::Host,
+        resolution: std::sync::OnceLock::new(),
+    };
+    assert!(
+        !toolset.is_still_connecting("mcp__anything__at_all"),
+        "otherwise every unresolvable tool gate is reported as merely starting up, forever"
+    );
+}
+
+/// Both halves are asserted, because either alone is satisfiable by a broken build: a probe
+/// that is always refused is confined vacuously, and one that always runs is not confined at
+/// all.
+#[test]
+fn a_gate_may_admit_execute_command_only_where_it_will_be_sandboxed() {
+    let toolset =
+        |sandbox_enabled: bool, capability: crate::sandbox::SandboxCapability| GateToolset {
+            mcp: None,
+            core: crate::session::CoreMaterials {
+                sandbox_enabled,
+                sandbox_capability: capability,
+                ..crate::session::CoreMaterials::for_test()
+            },
+            read_boundary: crate::workspace::ReadBoundary::unconfined(
+                &crate::paths::Directories::new(None, None),
+            ),
+            network: crate::config::Network::Host,
+            resolution: std::sync::OnceLock::new(),
+        };
+    use crate::schedule::GateTools;
+    let probe = crate::schedule::GateProbe::Tool {
+        name: "shell_execute".to_string(),
+        arguments: serde_json::json!({ "command": "true" }),
+    };
+
+    // Whatever this platform's usable backend is; the rule under test is "anything but
+    // `Unavailable`", not any particular one.
+    #[cfg(target_os = "linux")]
+    let usable = crate::sandbox::SandboxCapability::Landlock { abi_version: 5 };
+    #[cfg(target_os = "macos")]
+    let usable = crate::sandbox::SandboxCapability::SandboxExec;
+    #[cfg(target_os = "windows")]
+    let usable = crate::sandbox::SandboxCapability::RestrictedToken;
+
+    let sandboxed = toolset(true, usable);
+    assert_eq!(
+        sandboxed.resolve("shell_execute"),
+        Some(Permission::Read),
+        "with a usable sandbox the shell is a read-level tool"
+    );
+    assert!(
+        crate::schedule::gate_probe_is_authorized(&probe, Permission::Read, Some(&sandboxed))
+            .is_ok(),
+        "so a gate at `read` may call it, the door this test exists to bound"
+    );
+    assert_eq!(
+        GateToolset::dispatch_permission().get(),
+        Permission::Read,
+        "and it is dispatched at `read`, which is what makes `Confinement::resolve` confine it: \
+             `unrestricted` is the only level that spawns a bare shell"
+    );
+
+    let unconfined = toolset(false, crate::sandbox::SandboxCapability::Unavailable);
+    assert_eq!(
+        unconfined.resolve("shell_execute"),
+        Some(Permission::Unrestricted),
+        "with no sandbox it is not a read-level tool"
+    );
+    assert!(
+        matches!(
+            crate::schedule::gate_probe_is_authorized(
+                &probe,
+                Permission::Unrestricted,
+                Some(&unconfined)
+            ),
+            Err(crate::schedule::GateRefusal::ToolNotReadOnly(_))
+        ),
+        "so the gate door refuses it at every level, rather than running a command with no \
+             boundary on a timer"
+    );
+}

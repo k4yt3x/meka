@@ -1,0 +1,122 @@
+use super::*;
+
+/// A line opens a command when a name could follow its `/`, a known one or a typo, or
+/// nothing does; a path, a version and a line that opens with a space are words.
+#[test]
+fn only_a_line_a_command_name_could_follow_opens_a_command() {
+    for line in [
+        "/help",
+        "/?",
+        "/stauts",
+        "/skill review it",
+        "/etc is full",
+        "/",
+        "/ x",
+    ] {
+        assert!(opens_command(line), "{line}");
+    }
+    for line in [
+        "/home/u/src/crypto.cpp:417:50: error: deprecated",
+        "/tmp: no space left",
+        "/v1.2 of the API",
+        " /help",
+        "\n/help",
+        "help",
+    ] {
+        assert!(!opens_command(line), "{line}");
+    }
+}
+
+/// A skill or an MCP prompt invoked with an image attached takes the image; another command
+/// takes none, and a line that names no command is unknown, as it is without an image.
+#[test]
+fn an_invocation_line_takes_the_images_attached_to_it() {
+    let image = crate::image::ImageSource::Blob {
+        hash: "0".repeat(64),
+        media_type: "image/png".into(),
+        size: 3,
+    };
+    assert!(matches!(
+        with_images("/skill review the parser", vec![image.clone()]),
+        WithImages::Invocation(SlashCommand::SkillInvoke { name, extra, images })
+            if name == "review" && extra == "the parser" && images == vec![image.clone()]
+    ));
+    assert!(matches!(
+        with_images("/mcp exa:search pelicans", vec![image.clone()]),
+        WithImages::Invocation(SlashCommand::McpPrompt { images, .. })
+            if images == vec![image.clone()]
+    ));
+    assert!(matches!(
+        with_images("/status", vec![image.clone()]),
+        WithImages::TakesNone
+    ));
+    assert!(matches!(
+        with_images("/home/me/shot.png what is this", vec![image]),
+        WithImages::Unknown
+    ));
+}
+
+#[test]
+fn every_help_description_starts_in_the_same_column() {
+    let text = help_command_rows();
+    // A description follows the one run of two or more spaces on its row.
+    let columns: std::collections::BTreeSet<usize> = text
+        .lines()
+        .skip(1)
+        .map(|row| row.rfind("  ").map_or(0, |gap| gap + 2))
+        .collect();
+    assert_eq!(columns.len(), 1, "{text}");
+}
+
+#[test]
+fn the_mcp_grammar_parses_every_shape_to_a_command() {
+    assert!(matches!(
+        parse_slash_command("/mcp"),
+        Some(SlashCommand::McpList)
+    ));
+    assert!(matches!(
+        parse_slash_command("/mcp login"),
+        Some(SlashCommand::McpMissingServer { verb }) if verb == "login"
+    ));
+    assert!(matches!(
+        parse_slash_command("/mcp exa:search a b"),
+        Some(SlashCommand::McpPrompt { server, prompt, args, .. }) if server == "exa" && prompt == "search" && args.len() == 2
+    ));
+    assert!(matches!(
+        parse_slash_command("/mcp frob"),
+        Some(SlashCommand::McpUnknownVerb { verb }) if verb == "frob"
+    ));
+    assert!(parse_slash_command("/frob").is_none());
+}
+
+/// Every shape `/project` takes parses to its verb, and anything else is answered with the
+/// usage line rather than taken as a name.
+#[test]
+fn the_project_grammar_parses_every_shape_to_a_verb() {
+    assert!(matches!(
+        parse_slash_command("/project"),
+        Some(SlashCommand::Project(ProjectVerb::Picker))
+    ));
+    assert!(matches!(
+        parse_slash_command("/project open webdev"),
+        Some(SlashCommand::Project(ProjectVerb::Open(name))) if name == "webdev"
+    ));
+    assert!(matches!(
+        parse_slash_command("/project close"),
+        Some(SlashCommand::Project(ProjectVerb::Close))
+    ));
+    for line in [
+        "/project webdev",
+        "/project open",
+        "/project open a b",
+        "/project drop x",
+    ] {
+        assert!(
+            matches!(
+                parse_slash_command(line),
+                Some(SlashCommand::Project(ProjectVerb::Unknown(_)))
+            ),
+            "{line}"
+        );
+    }
+}

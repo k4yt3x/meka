@@ -1,0 +1,149 @@
+use super::*;
+use crate::{
+    conversation::{ContentBlock, Message, Role, ToolResultContent},
+    image::ImageSource,
+};
+
+#[test]
+fn estimate_text_rounds_up_on_bytes_not_chars() {
+    assert_eq!(estimate_text(""), 0);
+    // 8 ASCII bytes -> 2 tokens.
+    assert_eq!(estimate_text("abcdefgh"), 2);
+    // Rounds up: 5 bytes -> 2.
+    assert_eq!(estimate_text("hello"), 2);
+}
+
+/// Each class at the rate the bound gives it, on text whose true cost is known to sit under
+/// that rate: prose merges, digits and symbols and CJK do not, single spaces ride along.
+#[test]
+fn the_bound_counts_letters_in_runs_and_everything_else_singly() {
+    assert_eq!(bound_text(""), 0);
+    assert_eq!(bound_text("the"), 1);
+    assert_eq!(bound_text("conversation"), 3);
+    assert_eq!(bound_text("12345"), 5);
+    assert_eq!(bound_text("a, b"), 3);
+    assert_eq!(bound_text("    x"), 2);
+    assert_eq!(bound_text("a b\nc"), 3);
+    assert_eq!(bound_text("字字"), 2);
+    // Nine digits, ten words of which `number` spans two tokens, single spaces free.
+    assert_eq!(
+        bound_text("01573 the quick brown fox jumps over the lazy dog number 1573\n"),
+        20
+    );
+}
+
+/// The prefix stops at the character that would break the budget and never inside one.
+#[test]
+fn the_prefix_within_a_budget_ends_on_a_character_boundary() {
+    assert_eq!(prefix_within("abcdefghij", 1), 5);
+    assert_eq!(prefix_within("abcdefghij", 2), 10);
+    assert_eq!(prefix_within("12345", 10), 5);
+    assert_eq!(prefix_within("12345", 3), 3);
+    assert_eq!(prefix_within("12345", 0), 0);
+    assert_eq!(prefix_within("é1", 1), 2);
+    assert_eq!(prefix_within("", 5), 0);
+}
+
+/// The estimate's cut spends four bytes per token and never lands inside a character.
+#[test]
+fn the_estimated_prefix_within_a_budget_ends_on_a_character_boundary() {
+    assert_eq!(estimated_prefix_within("abcdefghij", 1), 4);
+    assert_eq!(estimated_prefix_within("abcdefghij", 3), 10);
+    assert_eq!(estimated_prefix_within("abcdefghij", 0), 0);
+    // Three-byte characters: five tokens is twenty bytes, which lands inside the seventh.
+    assert_eq!(estimated_prefix_within(&"字".repeat(10), 5), 18);
+    assert_eq!(estimated_prefix_within("", 5), 0);
+}
+
+#[test]
+fn estimate_text_counts_cjk_by_bytes_not_codepoints() {
+    // 10 CJK chars = 30 UTF-8 bytes. Byte-based: 30/4 -> 8 tokens (right ballpark, ~1
+    // tok/char). A char-count/4 estimate would give 10/4 = 3, undercounting ~3x, which is the
+    // bug this avoids.
+    let cjk = "字".repeat(10);
+    assert_eq!(cjk.chars().count(), 10);
+    assert_eq!(cjk.len(), 30);
+    assert_eq!(estimate_text(&cjk), 8);
+    assert!(estimate_text(&cjk) > (cjk.chars().count() as u64) / 4);
+}
+
+#[test]
+fn estimate_text_handles_multibyte_emoji_without_panicking() {
+    // A ZWJ family emoji is several code points / many bytes; just assert it's charged
+    // proportional to its byte length and doesn't panic on a char boundary.
+    let emoji = "👨‍👩‍👧‍👦";
+    assert_eq!(estimate_text(emoji), (emoji.len() as u64).div_ceil(4));
+    assert!(estimate_text(emoji) > 0);
+}
+
+#[test]
+fn estimate_message_sums_blocks_with_overhead() {
+    let message = Message {
+        role: Role::Assistant,
+        content: vec![
+            ContentBlock::Text {
+                text: "abcdefgh".to_string(), // 2
+                provider_fields: None,
+            },
+            ContentBlock::ToolUse {
+                id: "1".to_string(),
+                name: "read".to_string(),                // 1 (4 bytes -> 1)
+                input: serde_json::json!({"path": "a"}), // compact JSON bytes/4
+                unparsed: None,
+                provider_fields: None,
+            },
+        ],
+        provider_fields: None,
+    };
+    let json_tokens = estimate_text(&serde_json::json!({"path": "a"}).to_string());
+    let expected = MESSAGE_OVERHEAD_TOKENS + 2 + 1 + json_tokens;
+    assert_eq!(estimate_message(&message), expected);
+}
+
+#[test]
+fn estimate_message_charges_flat_for_input_images() {
+    let message = Message::user_with_images("look", vec![ImageSource::Base64 {
+        media_type: "image/png".to_string(),
+        data: "x".repeat(100_000), // payload length must NOT inflate the estimate
+    }]);
+    // overhead + text("look" = 4 bytes -> 1) + flat image cost.
+    assert_eq!(
+        estimate_message(&message),
+        MESSAGE_OVERHEAD_TOKENS + 1 + IMAGE_TOKENS
+    );
+}
+
+#[test]
+fn estimate_message_charges_flat_for_images() {
+    let message = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "1".to_string(),
+            content: vec![ToolResultContent::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".to_string(),
+                    data: "x".repeat(100_000), // huge payload must NOT be counted by length
+                },
+            }],
+            is_error: false,
+            display: None,
+        }],
+        provider_fields: None,
+    };
+    assert_eq!(
+        estimate_message(&message),
+        MESSAGE_OVERHEAD_TOKENS + IMAGE_TOKENS
+    );
+}
+
+#[test]
+fn estimate_messages_sums_and_saturates() {
+    let messages = vec![
+        Message::user("abcd"),               // overhead + 1
+        Message::assistant_text("abcdefgh"), // overhead + 2
+    ];
+    assert_eq!(
+        estimate_messages(&messages),
+        (MESSAGE_OVERHEAD_TOKENS + 1) + (MESSAGE_OVERHEAD_TOKENS + 2)
+    );
+}

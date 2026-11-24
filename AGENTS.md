@@ -168,6 +168,10 @@ or of `Environment::from_process()`, outside `src/main.rs`.
 ## Layout and style
 
 - No `mod.rs`. Use `src/some_module.rs`.
+- A module's tests are a file of their own, never an inline module: `src/some_module.rs` ends with
+  `#[cfg(test)] mod tests;` and the tests are `src/some_module/tests.rs`. A test-only helper that
+  product code defines (a `for_test` constructor, a fixture module other modules' tests use) stays
+  where it is, under its own `#[cfg(test)]`.
 - New crates set `[lib] path = "..."` in `Cargo.toml` for a descriptive root name.
 - Never hand-wrap comments: one line per paragraph, which `cargo +nightly fmt` wraps
   (`.rustfmt.toml` sets `wrap_comments = true`). If a wrap lands awkwardly, reword rather than

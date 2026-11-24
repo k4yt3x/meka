@@ -1,0 +1,926 @@
+use super::*;
+
+/// A config Meka cannot read must never be treated as a config that is empty: `open_document`
+/// hands its result to `write_file_atomic`, so "" here truncates the user's real file.
+#[test]
+fn open_document_refuses_an_unreadable_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("config.toml"), b"# caf\xe9\n").expect("write");
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = open_document(&directories);
+
+    let error = match result {
+        Ok(_) => panic!("an unreadable config must not parse as empty"),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_string().contains("failed to read config"),
+        "{error}"
+    );
+}
+
+/// An absent file is the one case that legitimately starts from empty: `account add` on a
+/// fresh install has no config.toml to read yet.
+#[test]
+fn open_document_starts_empty_when_there_is_no_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = open_document(&directories);
+
+    let (_lock, _, document) = result.expect("a missing config is not an error");
+    assert!(document.as_table().is_empty());
+}
+
+/// The write door refuses a tool-name cap a backend never reads, one too small for a cut name,
+/// and one the file cannot hold, ahead of any write.
+#[test]
+fn a_tool_name_cap_is_refused_where_it_is_inert_too_small_or_too_large() {
+    let settings = OAuthSettings::default();
+    let refusal = |backend: &str, bytes: usize| {
+        refuse_inert_account_keys(&NewAccount {
+            name: "a",
+            backend: backend.parse().expect("a backend"),
+            base_url: None,
+            settings: &settings,
+            endpoint: EndpointSettings {
+                max_tool_name_bytes: Some(bytes),
+                ..EndpointSettings::default()
+            },
+        })
+        .err()
+        .map(|error| error.to_string())
+    };
+    assert_eq!(refusal("anthropic-messages", 64), None);
+    let inert = refusal("claude-subscription", 64).expect("refused");
+    assert!(
+        inert.contains("never reads `max_tool_name_bytes`"),
+        "{inert}"
+    );
+    let small = refusal("anthropic-messages", 8).expect("refused");
+    assert!(small.contains("at least 16"), "{small}");
+    let large = refusal("claude-subscription", usize::MAX).expect("refused");
+    assert!(large.contains("holds at most"), "{large}");
+}
+
+/// The hint tells the accounts configured from the credentials no account claims, since the
+/// door takes a name of either kind.
+#[test]
+fn an_unknown_account_hint_tells_configured_from_orphaned() {
+    let configured = vec!["work".to_string()];
+    assert_eq!(
+        unknown_account("x", &configured, &[]),
+        "no account named 'x' (configured: work)"
+    );
+    assert_eq!(
+        unknown_account("x", &configured, &["old".to_string()]),
+        "no account named 'x' (configured: work); stored credentials with no account: old"
+    );
+}
+/// The credential table is keyed by account name and nothing prunes it, so a hand-deleted
+/// `[accounts.<name>]` block leaves a live API key or refresh token behind. This diff is the
+/// only thing that can name one.
+#[tokio::test]
+async fn orphaned_accounts_names_credentials_no_account_claims() {
+    let store = crate::store::Store::for_test().await.token_store();
+    for account in ["work", "archive"] {
+        store
+            .save_account_credential(account, &AuthCredential::ApiKey("key".to_string()))
+            .await
+            .expect("save");
+    }
+
+    // `personal` is configured but never logged in to: the `Authenticated` column's job, not
+    // an orphan. The diff runs in one direction only.
+    let config_file: config::ConfigFile = toml::from_str(
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n\
+             [accounts.personal]\nbackend = \"openai-chat-completions\"\n",
+    )
+    .expect("parse config");
+
+    let orphans = orphaned_accounts(&store, &config_file.accounts)
+        .await
+        .expect("diff credentials against accounts");
+    assert_eq!(orphans, vec!["archive".to_string()]);
+}
+
+/// The refusal for a name neither side has tells the accounts configured from the credentials
+/// no account claims, since this door takes a name of either kind.
+#[tokio::test]
+async fn an_unknown_account_is_refused_naming_each_kind_of_name_the_door_takes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n",
+    )
+    .expect("write config");
+    let store = crate::store::Store::for_test().await.token_store();
+    for account in ["work", "old"] {
+        store
+            .save_account_credential(account, &AuthCredential::ApiKey("key".to_string()))
+            .await
+            .expect("save");
+    }
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = remove_account("nope", &store, &directories).await;
+    let error = result.expect_err("an unknown name is refused");
+    assert_eq!(
+        error.to_string(),
+        "no account named 'nope' (configured: work); stored credentials with no account: old"
+    );
+}
+
+/// A prompt whose input has closed hands over nothing.
+struct ClosedInput;
+
+#[async_trait::async_trait]
+impl crate::oauth::LoginPrompt for ClosedInput {
+    fn authorize_at(&self, _url: &str) {}
+
+    fn awaiting(&self, _completion: crate::oauth::Completion) {}
+
+    fn accepts_paste(&self) -> bool {
+        true
+    }
+
+    async fn read_pasted_line(&self) -> std::result::Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn paste_refused(&self, _reason: &str) {}
+}
+
+/// A closed input parks the paste wait while a listener may still answer the login, and ends
+/// it when nothing else can.
+#[tokio::test]
+async fn a_closed_input_parks_the_paste_while_a_listener_may_answer() {
+    let login = BrowserLogin {
+        kind: CredentialKind::ChatGptLogin,
+        authorization_url: String::new(),
+        code_verifier: String::new(),
+        state: "s".to_string(),
+        client_id: String::new(),
+        token_url: String::new(),
+        redirect_uri: String::new(),
+    };
+    let parked = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        read_paste(&login, &ClosedInput, true),
+    )
+    .await;
+    assert!(
+        parked.is_err(),
+        "with a listener the wait parks: {parked:?}"
+    );
+    let ended = read_paste(&login, &ClosedInput, false)
+        .await
+        .expect_err("without one it ends");
+    assert_eq!(ended.to_string(), "nothing was pasted");
+}
+
+/// `remove` is the only path that deletes a credential, so requiring a configured account would
+/// leave a hand-deleted account's secret unreachable from every surface Meka has.
+#[tokio::test]
+async fn remove_deletes_a_credential_whose_account_is_gone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("config.toml"), "").expect("write config");
+    let store = crate::store::Store::for_test().await.token_store();
+    store
+        .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
+        .await
+        .expect("save");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = remove_account("work", &store, &directories).await;
+    result.expect("removing an orphaned credential succeeds");
+
+    assert!(
+        store
+            .load_account_credential("work")
+            .await
+            .expect("load")
+            .is_none(),
+        "the stored credential must be gone"
+    );
+}
+
+/// An account a profile still names is not removable: the profile could not run without it and
+/// every session on the profile would refuse to resume. The refusal comes before the credential
+/// is touched, so nothing has been logged out by the time the user reads it.
+#[tokio::test]
+async fn remove_is_refused_while_a_profile_names_the_account() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n\n\
+             [profiles.daily]\naccount = \"work\"\nmodel = \"m\"\n\n\
+             [profiles.other]\naccount = \"elsewhere\"\nmodel = \"m\"\n",
+    )
+    .expect("write config");
+    let store = crate::store::Store::for_test().await.token_store();
+    store
+        .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
+        .await
+        .expect("save");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = remove_account("work", &store, &directories).await;
+
+    let error = match result {
+        Ok(()) => panic!("an account in use must not be removed"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("profile(s) daily;"),
+        "the refusal names exactly the profiles on this account: {error}"
+    );
+    assert!(
+        store
+            .load_account_credential("work")
+            .await
+            .expect("load")
+            .is_some(),
+        "a refused remove must not have logged the account out"
+    );
+    let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
+    assert!(contents.contains("[accounts.work]"), "{contents}");
+}
+
+/// A rename moves the name everywhere it is recorded and nothing else: the table keeps its
+/// place and the comment above it, every profile on the account follows, and the credential
+/// moves with it, so no login is needed.
+#[tokio::test]
+async fn rename_moves_the_credential_and_every_profile_on_the_account() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "# The work account.\n[accounts.work]\nbackend = \"anthropic-messages\"\n\n\
+             [accounts.other]\nbackend = \"openai-responses\"\n\n\
+             [profiles.daily]\naccount = \"work\" # bills work\nmodel = \"m\"\n\n\
+             [profiles.side]\naccount = \"other\"\nmodel = \"m\"\n",
+    )
+    .expect("write config");
+    let store = crate::store::Store::for_test().await.token_store();
+    store
+        .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
+        .await
+        .expect("save");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = rename_account("work", "corp", &store, &directories).await;
+    result.expect("the rename succeeds");
+
+    let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
+    assert!(
+        contents.contains("# The work account.\n[accounts.corp]\n"),
+        "the table keeps its comment and its place: {contents}"
+    );
+    assert!(!contents.contains("[accounts.work]"), "{contents}");
+    assert!(
+        contents.find("[accounts.corp]") < contents.find("[accounts.other]"),
+        "the tables keep their order: {contents}"
+    );
+    assert!(
+        contents.contains("account = \"corp\" # bills work"),
+        "the profile follows, its comment kept: {contents}"
+    );
+    assert!(
+        contents.contains("account = \"other\""),
+        "a profile on another account is untouched: {contents}"
+    );
+    assert!(
+        store
+            .load_account_credential("corp")
+            .await
+            .expect("load")
+            .is_some(),
+        "the credential moved with the account"
+    );
+    assert!(
+        store
+            .load_account_credential("work")
+            .await
+            .expect("load")
+            .is_none(),
+        "and nothing is left under the old name"
+    );
+}
+
+/// Refused by name before anything moves: an account that does not exist, a name already in
+/// use, or a leftover credential stored under the new name, which is a secret nobody
+/// configured and must not be overwritten.
+#[tokio::test]
+async fn rename_refuses_an_unknown_account_a_taken_name_and_a_leftover_credential() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n\n\
+             [accounts.other]\nbackend = \"openai-responses\"\n",
+    )
+    .expect("write config");
+    let store = crate::store::Store::for_test().await.token_store();
+    for account in ["work", "stale"] {
+        store
+            .save_account_credential(account, &AuthCredential::ApiKey("key".to_string()))
+            .await
+            .expect("save");
+    }
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let unknown = rename_account("nope", "fresh", &store, &directories).await;
+    let taken = rename_account("work", "other", &store, &directories).await;
+    let leftover = rename_account("work", "stale", &store, &directories).await;
+
+    let message = |result: crate::error::Result<()>| match result {
+        Ok(()) => panic!("the rename must be refused"),
+        Err(error) => error.to_string(),
+    };
+    assert!(message(unknown).contains("no account named 'nope'"));
+    assert!(message(taken).contains("an account named 'other' already exists"));
+    assert_eq!(
+        message(leftover),
+        "'stale' has a stored credential left over from a removed account; clear it first \
+             with `meka account remove stale`"
+    );
+    assert!(
+        store
+            .load_account_credential("work")
+            .await
+            .expect("load")
+            .is_some(),
+        "a refused rename moves nothing"
+    );
+    let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
+    assert!(contents.contains("[accounts.work]"), "{contents}");
+}
+
+/// A refresh in flight owns the account's credential row for its duration; a rename that moved
+/// the row under it would have the rotated token dropped and the spent one kept.
+#[tokio::test]
+async fn rename_is_refused_while_the_credential_is_being_refreshed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n",
+    )
+    .expect("write config");
+    let store = crate::store::Store::for_test().await.token_store();
+    store
+        .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
+        .await
+        .expect("save");
+    let _refreshing = store
+        .try_lock_account_credential("work")
+        .expect("lock")
+        .expect("nobody else holds it");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = rename_account("work", "corp", &store, &directories).await;
+
+    let error = match result {
+        Ok(()) => panic!("a rename under a live refresh must be refused"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("refreshing its credential"), "{error}");
+    assert!(
+        store
+            .load_account_credential("work")
+            .await
+            .expect("load")
+            .is_some(),
+        "nothing moved"
+    );
+    let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
+    assert!(contents.contains("[accounts.work]"), "{contents}");
+}
+
+/// The credential moves first and comes back when the config write fails, so the two halves
+/// agree again by the time the error is read.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_config_write_that_fails_moves_the_credential_back() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Root writes through a read-only directory, so there is nothing to observe there.
+    // SAFETY: `geteuid` reads a process attribute and has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    // The file is a link into a read-only directory: the atomic write follows the link and
+    // creates its temporary file beside the target, which is where it fails. The config
+    // directory itself stays writable, since the write re-modes a directory it owns.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let managed = dir.path().join("managed");
+    std::fs::create_dir(&managed).expect("managed dir");
+    std::fs::write(
+        managed.join("config.toml"),
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n",
+    )
+    .expect("write config");
+    std::os::unix::fs::symlink(managed.join("config.toml"), dir.path().join("config.toml"))
+        .expect("link");
+    let store = crate::store::Store::for_test().await.token_store();
+    store
+        .save_account_credential("work", &AuthCredential::ApiKey("key".to_string()))
+        .await
+        .expect("save");
+    std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o555))
+        .expect("read-only dir");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = rename_account("work", "corp", &store, &directories).await;
+    std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o755))
+        .expect("writable again");
+
+    assert!(result.is_err(), "the config write must fail");
+    assert!(
+        store
+            .load_account_credential("work")
+            .await
+            .expect("load")
+            .is_some(),
+        "the credential is back under the name the file still has"
+    );
+    assert!(
+        store
+            .load_account_credential("corp")
+            .await
+            .expect("load")
+            .is_none()
+    );
+}
+
+/// The locked write asks the referenced-by question again, of the file as it stands then.
+///
+/// `remove_account` probes under one guard and writes under another, with the credential
+/// deletion awaited between them, so a `profile add` naming the account can land in the
+/// window and the probe's answer is stale by the write. Only a refusal under the write's
+/// own lock holds.
+#[test]
+fn the_locked_write_refuses_an_account_a_profile_has_since_named() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n\n\
+             [profiles.daily]\naccount = \"work\"\nmodel = \"m\"\n",
+    )
+    .expect("write config");
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = remove_account_under_lock("work", &directories);
+
+    let error = match result {
+        Ok(_) => panic!("an account a profile names must not be removed"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("profile(s) daily;"), "{error}");
+    let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
+    assert!(contents.contains("[accounts.work]"), "{contents}");
+}
+
+/// Without this, `account remove typo` would report `removed account 'typo'` and exit 0 having
+/// done nothing at all.
+#[tokio::test]
+async fn remove_refuses_a_name_with_neither_account_nor_credential() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n",
+    )
+    .expect("write config");
+    let store = crate::store::Store::for_test().await.token_store();
+
+    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let result = remove_account("typo", &store, &directories).await;
+
+    let error = match result {
+        Ok(()) => panic!("removing a name that exists nowhere must fail"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("no account named 'typo'") && error.contains("work"),
+        "the one unknown-name sentence, naming what is known: {error}"
+    );
+    // The untouched account is still there: a failed remove must not rewrite anything.
+    let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
+    assert!(contents.contains("[accounts.work]"), "{contents}");
+}
+
+/// The OAuth overrides reach the account, and only when given; the backend name always does.
+#[test]
+fn the_account_writer_records_what_was_chosen_and_nothing_else() {
+    let mut bare = toml_edit::DocumentMut::new();
+    upsert_account_document(&mut bare, &NewAccount {
+        name: "work",
+        backend: config::Backend::AnthropicMessages,
+        base_url: None,
+        settings: &OAuthSettings::default(),
+        endpoint: EndpointSettings::default(),
+    })
+    .expect("upsert");
+    let rendered = bare.to_string();
+    for key in ["base_url", "oauth_token_url", "client_id", "device_id"] {
+        assert!(!rendered.contains(key), "{key} written unasked: {rendered}");
+    }
+
+    let mut tuned = toml_edit::DocumentMut::new();
+    upsert_account_document(&mut tuned, &NewAccount {
+        name: "sub",
+        backend: config::Backend::ClaudeSubscription,
+        base_url: Some("https://proxy.invalid/v1"),
+        settings: &OAuthSettings {
+            oauth_token_url: Some("https://auth.invalid/token".to_string()),
+            client_id: Some("my-client".to_string()),
+        },
+        endpoint: EndpointSettings::default(),
+    })
+    .expect("upsert");
+    // Read back through the real parser, so a key written under the wrong name or type is
+    // caught here rather than by `deny_unknown_fields` on the user's next run.
+    let parsed: config::ConfigFile = toml::from_str(&tuned.to_string()).expect("parses");
+    let account = parsed.accounts.get("sub").expect("the account");
+    assert_eq!(account.backend, "claude-subscription");
+    assert_eq!(
+        account.base_url.as_deref(),
+        Some("https://proxy.invalid/v1")
+    );
+    assert_eq!(
+        account.oauth_token_url.as_deref(),
+        Some("https://auth.invalid/token")
+    );
+    assert_eq!(account.client_id.as_deref(), Some("my-client"));
+}
+
+/// `accounts = { work = { … } }` is valid TOML that serde reads. Treating "not a header table"
+/// as "absent" and overwriting would destroy it, so it is refused instead.
+#[test]
+fn adding_an_account_refuses_an_inline_accounts_table_rather_than_replacing_it() {
+    let mut document = "accounts = { work = { backend = \"anthropic-messages\" } }\n"
+        .parse::<toml_edit::DocumentMut>()
+        .expect("parse");
+    let error = upsert_account_document(&mut document, &NewAccount {
+        name: "home",
+        backend: config::Backend::OpenAiResponses,
+        base_url: None,
+        settings: &OAuthSettings::default(),
+        endpoint: EndpointSettings::default(),
+    })
+    .expect_err("an inline `accounts` must be refused, not overwritten");
+    assert!(
+        error.to_string().contains("is not a section"),
+        "the refusal must say what to do about it: {error}"
+    );
+    let config: config::ConfigFile =
+        toml::from_str(&document.to_string()).expect("re-parse config");
+    assert!(
+        config.accounts.contains_key("work"),
+        "the existing account must survive a refused add"
+    );
+    assert!(
+        remove_account_document(&mut document, "work"),
+        "removal reaches either spelling"
+    );
+    assert!(!remove_account_document(&mut document, "work"));
+}
+
+#[test]
+fn token_response_extracts_account_uuid() {
+    let json = serde_json::json!({
+        "access_token": "at",
+        "refresh_token": "rt",
+        "expires_in": 3600,
+        "account": { "uuid": "0f0e7b2c-1d3a-4b5c-8e9f-a1b2c3d4e5f6" },
+    });
+    let token: TokenResponse = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        token.account.map(|account| account.uuid).as_deref(),
+        Some("0f0e7b2c-1d3a-4b5c-8e9f-a1b2c3d4e5f6"),
+    );
+}
+
+#[test]
+fn token_response_without_account_is_none() {
+    let json = serde_json::json!({
+        "access_token": "at",
+        "refresh_token": "rt",
+        "expires_in": 3600,
+    });
+    let token: TokenResponse = serde_json::from_value(json).unwrap();
+    assert!(token.account.is_none());
+}
+
+#[test]
+fn build_authorize_url_contains_params() {
+    let url = build_authorize_url("cid", "challenge", "state").unwrap();
+    assert!(url.starts_with(AUTHORIZE_URL));
+    // The scope set as Claude Code 2.1.284 sends it, read off its own authorization constants:
+    // the same names in the same order, so a login is indistinguishable from the first-party
+    // client's.
+    assert!(
+        url.contains(
+            "scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins&"
+        ),
+        "{url}"
+    );
+    assert!(url.contains("client_id=cid"));
+    assert!(url.contains("code_challenge=challenge"));
+    assert!(url.contains("state=state"));
+    assert!(url.contains("code_challenge_method=S256"));
+}
+
+/// A callback under another login's state, a stale tab or another login's browser, is
+/// refused by the listener and the wait goes on, so the code this login asked for still
+/// lands; the page claims no success, since the exchange comes after it.
+#[tokio::test]
+async fn the_loopback_listener_refuses_a_stale_state_and_keeps_listening() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let accept = tokio::spawn(accept_codex_callback(
+        listener,
+        "good",
+        std::time::Duration::from_secs(10),
+    ));
+    let answer = |query: &'static str| async move {
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("connect");
+        stream
+            .write_all(
+                format!("GET /auth/callback?{query} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .expect("write");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.expect("read");
+        response
+    };
+
+    let refused = answer("code=c1&state=stale").await;
+    assert!(refused.starts_with("HTTP/1.1 400"), "{refused}");
+    assert!(refused.contains("Authorization refused"), "{refused}");
+    assert!(
+        !accept.is_finished(),
+        "the wait goes on past a callback that is not this login's"
+    );
+
+    let accepted = answer("code=c2&state=good").await;
+    assert!(accepted.starts_with("HTTP/1.1 200"), "{accepted}");
+    assert!(
+        !accepted.contains("successful"),
+        "no claim of success ahead of the exchange: {accepted}"
+    );
+    let (code, state) = accept
+        .await
+        .expect("join")
+        .expect("the login's own callback");
+    assert_eq!((code.as_str(), state.as_str()), ("c2", "good"));
+}
+
+/// A connection that never sends, as a browser's speculative one, holds the listener for a
+/// few seconds at most, and an error under no state is nobody's answer to this login: the
+/// login's own callback still lands after both.
+///
+/// On the real clock: a paused one skips ahead whenever the runtime finds nothing ready, and
+/// macOS delivers loopback bytes a moment after the write returns, so it would skip the wait on
+/// a request still in flight and drop it unread, which the client sees as a reset.
+#[tokio::test]
+async fn the_loopback_listener_waits_past_an_idle_connection_and_a_stateless_error() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let accept = tokio::spawn(accept_codex_callback(
+        listener,
+        "good",
+        std::time::Duration::from_secs(60),
+    ));
+    let _idle = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    let answer = |query: &'static str| async move {
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("connect");
+        stream
+            .write_all(
+                format!("GET /auth/callback?{query} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .expect("write");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.expect("read");
+        response
+    };
+
+    let refused = answer("error=access_denied").await;
+    assert!(refused.starts_with("HTTP/1.1 400"), "{refused}");
+    let accepted = answer("code=c2&state=good").await;
+    assert!(accepted.starts_with("HTTP/1.1 200"), "{accepted}");
+    let (code, _) = accept
+        .await
+        .expect("join")
+        .expect("the login's own callback");
+    assert_eq!(code, "c2");
+}
+
+#[test]
+fn build_codex_authorize_url_contains_required_params() {
+    let url = build_codex_authorize_url(
+        "app_test",
+        "ch",
+        "st",
+        "http://localhost:1455/auth/callback",
+    )
+    .unwrap();
+    assert!(url.starts_with(CODEX_AUTHORIZE_URL));
+    assert!(url.contains("client_id=app_test"));
+    assert!(url.contains("code_challenge_method=S256"));
+    assert!(url.contains("id_token_add_organizations=true"));
+    assert!(url.contains("originator=codex_cli_rs"));
+}
+
+#[test]
+fn a_backend_name_parses_only_when_meka_has_it() {
+    assert_eq!(
+        validate_backend("claude-subscription").expect("a backend Meka has"),
+        config::Backend::ClaudeSubscription
+    );
+    assert!(validate_backend("bogus").is_err());
+}
+
+#[test]
+fn parse_codex_callback_query_match_and_decode() {
+    let request = "GET /auth/callback?code=hello%20world&state=s%23t HTTP/1.1\r\n\r\n";
+    match parse_codex_callback_query(request) {
+        CodexCallback::Match { code, state } => {
+            assert_eq!(code, "hello world");
+            assert_eq!(state, "s#t");
+        }
+        _ => panic!("expected Match"),
+    }
+}
+
+#[test]
+fn parse_codex_callback_query_non_callback_and_error() {
+    assert!(matches!(
+        parse_codex_callback_query("GET /favicon.ico HTTP/1.1\r\n\r\n"),
+        CodexCallback::NotCallback
+    ));
+    match parse_codex_callback_query("GET /auth/callback?error=access_denied HTTP/1.1\r\n\r\n") {
+        CodexCallback::AuthError(message) => assert_eq!(message, "access_denied"),
+        _ => panic!("expected AuthError"),
+    }
+}
+
+#[test]
+fn extract_codex_paste_full_url() {
+    // A real redirect URL: base64url code with '.'/'-'/'_', '+' in scope, all left intact.
+    let url = "http://localhost:1455/auth/callback?code=ac_K0pPCDWiHyd5jWO_FqWeDB8-52rj9Dw-YxgEnqp5HAo.zDNcq5vdPneTieVAgYERv7yr5AhoiUbMAgpMjEuGnhs&scope=openid+profile+email+offline_access+api.connectors.read+api.connectors.invoke&state=uw-OxzrtaH6ZqtaJtuN7dvDZY0eM5ka7yn_zshisEi0";
+    match extract_codex_paste(url) {
+        CodexCallback::Match { code, state } => {
+            assert_eq!(
+                code,
+                "ac_K0pPCDWiHyd5jWO_FqWeDB8-52rj9Dw-YxgEnqp5HAo.zDNcq5vdPneTieVAgYERv7yr5AhoiUbMAgpMjEuGnhs"
+            );
+            assert_eq!(state, "uw-OxzrtaH6ZqtaJtuN7dvDZY0eM5ka7yn_zshisEi0");
+        }
+        _ => panic!("expected Match"),
+    }
+}
+
+#[test]
+fn extract_codex_paste_bare_query_and_trim_and_fragment() {
+    match extract_codex_paste("  code=abc&state=xyz#frag \n") {
+        CodexCallback::Match { code, state } => {
+            assert_eq!(code, "abc");
+            assert_eq!(state, "xyz");
+        }
+        _ => panic!("expected Match"),
+    }
+}
+
+#[test]
+fn extract_codex_paste_error_and_missing() {
+    match extract_codex_paste("http://localhost:1455/auth/callback?error=access_denied") {
+        CodexCallback::AuthError(message) => assert_eq!(message, "access_denied"),
+        _ => panic!("expected AuthError"),
+    }
+    assert!(matches!(
+        extract_codex_paste("http://localhost:1455/auth/callback?code=only"),
+        CodexCallback::Malformed(_)
+    ));
+}
+
+#[test]
+fn extract_codex_account_id_and_expiration() {
+    let payload = serde_json::json!({
+        "exp": 1_700_000_000,
+        "https://api.openai.com/auth": { "chatgpt_account_id": "ws-1" }
+    });
+    let body = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
+    let jwt = format!("h.{body}.s");
+    assert_eq!(extract_codex_account_id(&jwt).as_deref(), Some("ws-1"));
+    assert_eq!(extract_jwt_expiration_millis(&jwt), Some(1_700_000_000_000));
+}
+
+/// Each subscription backend gets its *own* vendor's login, not merely "an OAuth flow": the
+/// client ids, scopes and callbacks differ and are not interchangeable.
+///
+/// That every backend *has* a flow is the compiler's to check: `credential_kind` matches
+/// [`config::Backend`] exhaustively, so no arm can end in `unreachable!()`.
+#[test]
+fn each_subscription_backend_gets_its_own_vendors_login() {
+    assert_eq!(
+        credential_kind(config::Backend::ClaudeSubscription),
+        CredentialKind::ClaudeLogin
+    );
+    assert_eq!(
+        credential_kind(config::Backend::ChatGptSubscription),
+        CredentialKind::ChatGptLogin
+    );
+    assert_eq!(
+        credential_kind(config::Backend::OpenAiResponses),
+        CredentialKind::ApiKey
+    );
+}
+
+/// The same as the Claude test below, for the other subscription backend.
+///
+/// A sibling rather than a duplicate: the Codex login reaches a *different* exchange helper
+/// with a different body encoding and its own hardcoded constant, so the Claude test says
+/// nothing about it. Threading the endpoint into one of two mints and not the other is
+/// exactly the one-door-of-two shape the rest of the suite closes.
+#[tokio::test]
+async fn the_codex_exchange_posts_to_the_profiles_token_endpoint() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let received = std::thread::spawn(move || {
+        use std::io::Read;
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buffer = [0_u8; 1024];
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        String::from_utf8_lossy(&buffer[..read]).to_string()
+    });
+
+    let endpoint = format!("http://127.0.0.1:{port}/codex/own/token");
+    let _ = exchange_codex_code(
+        "code",
+        "verifier",
+        "a-client",
+        "http://localhost:1455/auth/callback",
+        &endpoint,
+    )
+    .await;
+
+    let request = received.join().expect("the stub thread");
+    assert!(
+        request.starts_with("POST /codex/own/token "),
+        "the exchange must post to the account's endpoint, got: {}",
+        request.lines().next().unwrap_or_default()
+    );
+}
+
+/// The code exchange goes to the account's endpoint, not the built-in one.
+///
+/// The account's `client_id` reaches the mint because a grant issued to the default client and
+/// then claimed by a custom one dies at its first refresh. The endpoint is the same rule one
+/// field over: if refresh read `oauth_token_url` while the mint posted to a constant, the
+/// documented pair (`--client-id` with `--oauth-token-url`) could not complete a login at all.
+///
+/// A real socket rather than a URL assertion, because a helper that took the endpoint and
+/// posted somewhere else would satisfy any signature check. The stub answers nothing useful and
+/// the exchange fails afterwards; that the request *arrived* there is the whole claim.
+///
+/// The browser leg means no test can drive the Claude login end to end, so the link between the
+/// account's field and this argument is held by the compiler instead: dropping it makes
+/// `oauth_token_url` an unused parameter, which CI's `-D warnings` turns into a build failure.
+#[tokio::test]
+async fn the_code_exchange_posts_to_the_profiles_token_endpoint() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let received = std::thread::spawn(move || {
+        use std::io::Read;
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buffer = [0_u8; 1024];
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        String::from_utf8_lossy(&buffer[..read]).to_string()
+    });
+
+    let endpoint = format!("http://127.0.0.1:{port}/its/own/token");
+    // Fails once the stub hangs up; the assertion is about where it went.
+    let _ = exchange_claude_code("code", "verifier", "a-client", "state", &endpoint).await;
+
+    let request = received.join().expect("the stub thread");
+    assert!(
+        request.starts_with("POST /its/own/token "),
+        "the exchange must post to the account's endpoint, got: {}",
+        request.lines().next().unwrap_or_default()
+    );
+}

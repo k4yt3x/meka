@@ -1,0 +1,449 @@
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+
+async fn harness() -> (ScheduleCreateTool, crate::session::SharedSessionId, Store) {
+    let manager = Store::for_test().await;
+    let session = manager
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let session_id = crate::session::SharedSessionId::new(Some(session));
+    let tool = ScheduleCreateTool {
+        store: manager.clone(),
+        config: ResolvedScheduleConfig::default(),
+        gate_tools: None,
+        site: crate::session::ToolSite::for_test()
+            .with_permission(crate::permission::SharedPermission::new(
+                Permission::Unrestricted,
+                crate::permission::EnabledPermissions::ALL,
+            ))
+            .with_session_id(session_id.clone()),
+    };
+    (tool, session_id, manager)
+}
+
+#[tokio::test]
+async fn create_reports_the_resolved_fire_time() {
+    let (tool, _session_id, _manager) = harness().await;
+    let output = tool
+        .execute(
+            serde_json::json!({"prompt": "check the deploy", "at": "20m"}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("creates");
+    let text = output.text_content();
+    assert!(text.contains("Next fire:"), "{text}");
+    // The relative half is the part that catches a timing meaning something other than
+    // intended, so it must actually be present.
+    assert!(text.contains("in 19m"), "{text}");
+}
+
+#[tokio::test]
+async fn create_requires_exactly_one_timing() {
+    let (tool, _session_id, _manager) = harness().await;
+    let none = tool
+        .execute(
+            serde_json::json!({"prompt": "x"}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("no timing is an error");
+    assert!(none.to_string().contains("one of"), "{none}");
+
+    let both = tool
+        .execute(
+            serde_json::json!({"prompt": "x", "at": "20m", "every": "1h"}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("two timings is an error");
+    assert!(both.to_string().contains("exactly one"), "{both}");
+}
+
+/// The permission rule that cannot live in `required_permission`, since that is per-tool.
+#[tokio::test]
+async fn a_gate_is_refused_below_write_but_the_reminder_is_not() {
+    // Every level below `unrestricted`, not just `read`. `workspace` is the one that matters:
+    // letting it pass this door is a one-call escape, since `schedule_create` with a gate runs
+    // arbitrary unconfined commands from inside the confined level within one poll interval.
+    for level in [Permission::None, Permission::Read, Permission::Workspace] {
+        refuses_a_gate_at(level).await;
+    }
+}
+
+async fn refuses_a_gate_at(level: Permission) {
+    let (mut tool, _session_id, _manager) = harness().await;
+    tool.site.permission =
+        crate::permission::SharedPermission::new(level, crate::permission::EnabledPermissions::ALL);
+
+    let refused = tool
+        .execute(
+            serde_json::json!({
+                "prompt": "x",
+                "every": "1h",
+                "gate": {"check": {"command": "true"}}
+            }),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("a gate needs an unattended-write level");
+    assert!(
+        refused.to_string().contains("`unrestricted`"),
+        "the refusal at {level} must name the level a gate needs: {refused}"
+    );
+
+    // The same schedule without a gate is fine at read: scheduling a prompt grants nothing,
+    // since the turn it produces is permission-checked when it runs.
+    tool.execute(
+        serde_json::json!({"prompt": "x", "every": "1h"}),
+        crate::tools::ToolContext::for_test(CancellationToken::new()),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("an ungated reminder is allowed at {level}: {error}"));
+}
+
+/// A gate spelled as a JSON string is refused naming `gate`, not read as one with no `check`.
+#[tokio::test]
+async fn a_gate_that_is_not_an_object_is_refused_by_name() {
+    let (tool, _session_id, _manager) = harness().await;
+    let refused = tool
+        .execute(
+            serde_json::json!({
+                "prompt": "x",
+                "every": "1h",
+                "gate": "{\"check\": {\"command\": \"true\"}}"
+            }),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("a string is not a gate");
+    assert!(
+        refused.to_string().contains("'gate' must be an object"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn create_enforces_the_schedule_ceiling() {
+    let (mut tool, _session_id, _manager) = harness().await;
+    tool.config = ResolvedScheduleConfig {
+        max_schedules: 1,
+        ..ResolvedScheduleConfig::default()
+    };
+    tool.execute(
+        serde_json::json!({"prompt": "first", "every": "1h"}),
+        crate::tools::ToolContext::for_test(CancellationToken::new()),
+    )
+    .await
+    .expect("first fits");
+    let error = tool
+        .execute(
+            serde_json::json!({"prompt": "second", "every": "1h"}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("second exceeds the ceiling");
+    assert!(error.to_string().contains("limit"), "{error}");
+}
+
+#[tokio::test]
+async fn create_rejects_a_one_shot_in_the_past() {
+    let (tool, _session_id, _manager) = harness().await;
+    let error = tool
+        .execute(
+            serde_json::json!({"prompt": "x", "at": "2020-01-01T00:00:00Z"}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("a past instant has no next occurrence");
+    assert!(error.to_string().contains("future"), "{error}");
+}
+
+/// The model can read back the arguments it wrote into a tool gate.
+///
+/// `schedule_list` is the only surface that shows them: the HTTP view and `meka schedule list`
+/// are read by parties who did not author the schedule, and arguments are where a pasted
+/// credential would sit. Without this the model could not tell a gate it built with the wrong
+/// `folder` from a correct one.
+#[tokio::test]
+async fn list_shows_a_tool_gate_s_arguments_to_the_model_that_wrote_them() {
+    let (_tool, session_id, manager) = harness().await;
+    // Planted through the store rather than `schedule_create`: the creation door needs a live
+    // tool dispatcher to authorize a tool gate, and what is under test here is the rendering.
+    let id = session_id.get().expect("harness made a session");
+    let timing = Timing::parse_every("1h").expect("parses");
+    let now = Utc::now();
+    manager
+        .schedule_store()
+        .create_schedule(
+            &Schedule {
+                attempts: 0,
+                id: uuid::Uuid::new_v4().to_string(),
+                session_id: id,
+                timing: timing.clone(),
+                prompt: "watch it".to_string(),
+                gate: Some(Gate {
+                    probe: GateProbe::Tool {
+                        name: "mcp__bridge__unseen".to_string(),
+                        arguments: serde_json::json!({"folder": "sentinel-9c3f"}),
+                    },
+                    predicate: GatePredicate::Succeeded,
+                    last_output: None,
+                    permission: Permission::Read,
+                }),
+                created_at: now,
+                last_fired_at: None,
+                next_fire_at: timing.next_after(now).expect("has a next fire"),
+            },
+            usize::MAX,
+        )
+        .await
+        .expect("plants the schedule");
+
+    let list = ScheduleListTool {
+        context: ScheduleContext {
+            store: manager.clone(),
+            site: crate::session::ToolSite::for_test()
+                .with_session_id(session_id.clone())
+                .with_permission(crate::permission::SharedPermission::new(
+                    Permission::Unrestricted,
+                    crate::permission::EnabledPermissions::DEFAULT,
+                )),
+        },
+        gate_tools: None,
+    };
+    let listed = list
+        .execute(
+            serde_json::json!({}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("lists")
+        .text_content();
+    assert!(listed.contains("mcp__bridge__unseen"), "{listed}");
+    assert!(
+        listed.contains("sentinel-9c3f"),
+        "the arguments the model wrote must come back to it: {listed}"
+    );
+}
+
+/// `schedule_list` is where the model looks when it wants detail, so it is where the reason a
+/// schedule is dead belongs. Showing the gate's *definition* and stopping there reads as
+/// healthy however long the gate has been refused.
+#[tokio::test]
+async fn list_reports_a_gate_that_cannot_currently_fire() {
+    let (tool, session_id, manager) = harness().await;
+    tool.execute(
+        serde_json::json!({
+            "prompt": "watch the build",
+            "every": "1h",
+            "gate": {"check": {"command": "gh pr checks"}, "when": "changed"}
+        }),
+        crate::tools::ToolContext::for_test(CancellationToken::new()),
+    )
+    .await
+    .expect("creates at unrestricted");
+
+    // What the operator did afterwards: dropped the session to `read`.
+    let list = ScheduleListTool {
+        context: ScheduleContext {
+            store: manager.clone(),
+            site: crate::session::ToolSite::for_test()
+                .with_session_id(session_id.clone())
+                .with_permission(crate::permission::SharedPermission::new(
+                    Permission::Read,
+                    crate::permission::EnabledPermissions::DEFAULT,
+                )),
+        },
+        gate_tools: None,
+    };
+    let listed = list
+        .execute(
+            serde_json::json!({}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("lists")
+        .text_content();
+    assert!(
+        listed.contains("NOT FIRING"),
+        "a withheld gate must say so: {listed}"
+    );
+    assert!(
+        listed.contains("unrestricted"),
+        "and name what it needs: {listed}"
+    );
+}
+
+#[tokio::test]
+async fn list_and_cancel_round_trip() {
+    let (tool, session_id, manager) = harness().await;
+    tool.execute(
+        serde_json::json!({"prompt": "watch the build", "every": "1h"}),
+        crate::tools::ToolContext::for_test(CancellationToken::new()),
+    )
+    .await
+    .expect("creates");
+
+    let list = ScheduleListTool {
+        context: ScheduleContext {
+            store: manager.clone(),
+            site: crate::session::ToolSite::for_test()
+                .with_session_id(session_id.clone())
+                .with_permission(crate::permission::SharedPermission::new(
+                    Permission::Unrestricted,
+                    crate::permission::EnabledPermissions::DEFAULT,
+                )),
+        },
+        gate_tools: None,
+    };
+    let listed = list
+        .execute(
+            serde_json::json!({}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("lists")
+        .text_content();
+    assert!(listed.contains("watch the build"), "{listed}");
+
+    let short = listed
+        .split_whitespace()
+        .next()
+        .expect("id is the first token")
+        .to_string();
+    let cancel = ScheduleCancelTool {
+        context: ScheduleContext {
+            store: manager,
+            site: crate::session::ToolSite::for_test().with_session_id(session_id),
+        },
+    };
+    let canceled = cancel
+        .execute(
+            serde_json::json!({"id": short}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("cancels")
+        .text_content();
+    assert!(canceled.contains("Canceled schedule"), "{canceled}");
+
+    let after = list
+        .execute(
+            serde_json::json!({}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("lists")
+        .text_content();
+    assert!(after.contains("No schedules"), "{after}");
+}
+
+#[tokio::test]
+async fn cancel_reports_a_miss_rather_than_failing() {
+    let (_tool, session_id, manager) = harness().await;
+    let cancel = ScheduleCancelTool {
+        context: ScheduleContext {
+            store: manager,
+            site: crate::session::ToolSite::for_test().with_session_id(session_id),
+        },
+    };
+    let text = cancel
+        .execute(
+            serde_json::json!({"id": "deadbeef"}),
+            crate::tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("a miss is not an error")
+        .text_content();
+    assert!(text.contains("No schedule matching"), "{text}");
+}
+
+/// Canceling a schedule whose fire still waits tells the frontend the item was taken back, so
+/// a host that announced the fire can say what became of it.
+#[tokio::test]
+async fn cancel_announces_the_waiting_fire_it_withdraws() {
+    let (_tool, session_id, manager) = harness().await;
+    let now = Utc::now();
+    let timing = Timing::parse_every("1h").expect("parses");
+    let next_fire_at = timing.next_after(now).expect("has a next fire");
+    let schedule = Schedule {
+        attempts: 0,
+        id: Uuid::new_v4().to_string(),
+        session_id: session_id.get().expect("the session"),
+        timing,
+        prompt: "check the deploy".to_string(),
+        gate: None,
+        created_at: now,
+        last_fired_at: None,
+        next_fire_at,
+    };
+    let schedules = manager.schedule_store();
+    schedules
+        .create_schedule(&schedule, usize::MAX)
+        .await
+        .expect("create schedule");
+    assert!(
+        schedules
+            .claim_occurrence(
+                &schedule.id,
+                next_fire_at,
+                "test",
+                now,
+                now + chrono::Duration::hours(1)
+            )
+            .await
+            .expect("claim"),
+        "the occurrence is takeable"
+    );
+    let crate::store::schedule::ClaimClosed::Yes(waiting) = schedules
+        .queue_fire(
+            &schedule,
+            "test",
+            Some(next_fire_at + chrono::Duration::hours(1)),
+            None,
+            crate::inbox::Fire {
+                schedule_id: schedule.id.clone(),
+                gate_output: None,
+                occurrences: 1,
+                due_at: next_fire_at,
+                fired_at: now,
+            },
+        )
+        .await
+        .expect("queue the fire")
+    else {
+        panic!("the fire is queued");
+    };
+
+    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let cancel = ScheduleCancelTool {
+        context: ScheduleContext {
+            store: manager,
+            site: crate::session::ToolSite::for_test().with_session_id(session_id),
+        },
+    };
+    let text = cancel
+        .execute(
+            serde_json::json!({"id": schedule.id}),
+            crate::tools::ToolContext {
+                frontend: frontend.clone(),
+                ..crate::tools::ToolContext::for_test(CancellationToken::new())
+            },
+        )
+        .await
+        .expect("cancels")
+        .text_content();
+    assert!(text.contains("Canceled schedule"), "{text}");
+    let withdrawn: Vec<Uuid> = frontend
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            crate::frontend::FrontendEvent::InboxWithdrawn { item_id } => Some(item_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(withdrawn, [waiting.item_id]);
+}
