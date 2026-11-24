@@ -1073,7 +1073,7 @@ mod tests {
             .open_turn(
                 root,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-08-31T00:00:00+00:00",
             )
@@ -1092,9 +1092,9 @@ mod tests {
             .turn_store()
             .close_turn(
                 turn,
-                &crate::store::turns::TurnEnding::failed(
+                &crate::turn::TurnEnding::failed(
                     &crate::error::MekaError::Provider("{\"error\":\"acct-9\"}".to_string()),
-                    crate::store::turns::TurnUsage {
+                    crate::turn::TurnUsage {
                         input_tokens: 7,
                         ..Default::default()
                     },
@@ -1221,10 +1221,7 @@ mod tests {
             .expect("turns");
         assert_eq!(turns.len(), 1, "{turns:?}");
         assert_ne!(turns[0].id, turn, "under an id of its own");
-        assert_eq!(
-            turns[0].status,
-            Some(crate::store::turns::TurnStatus::Failed)
-        );
+        assert_eq!(turns[0].status, Some(crate::turn::TurnStatus::Failed));
         assert_eq!(
             turns[0].error.as_ref().map(|error| error.kind),
             Some(crate::error::ErrorKind::Provider)

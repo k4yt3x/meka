@@ -69,7 +69,7 @@ impl InterruptRelay {
     /// turn: nothing, then the background tasks, then the process.
     pub(crate) fn count_press(&self, cancel: &crate::host::CancelCell) -> usize {
         use std::sync::atomic::Ordering::SeqCst;
-        let found_turn = cancel.cancel(crate::store::turns::CancelReason::Client);
+        let found_turn = cancel.cancel(crate::turn::CancelReason::Client);
         if !found_turn && self.ladder_had_turn.swap(false, SeqCst) {
             self.presses.store(0, SeqCst);
         }
@@ -200,13 +200,13 @@ pub(crate) fn install_interrupt_handler(
             INTERRUPT_RELAY
                 .told_to_leave
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            cancel.cancel(crate::store::turns::CancelReason::ServerShutdown);
+            cancel.cancel(crate::turn::CancelReason::ServerShutdown);
             let tasks = tasks();
             // The process is going away under them, which is what `interrupted` says.
             tasks
                 .stop_all(
                     &store.background_store(),
-                    crate::store::background::TaskStatus::Interrupted,
+                    crate::task::TaskStatus::Interrupted,
                 )
                 .await;
             if tokio::time::timeout(INTERRUPT_DRAIN_GRACE, tasks.wait_all())
@@ -233,10 +233,7 @@ pub(crate) fn install_interrupt_handler(
                 Escalation::CancelTurn => {}
                 Escalation::CancelBackgroundTasks => {
                     let signaled = tasks()
-                        .stop_all(
-                            &store.background_store(),
-                            crate::store::background::TaskStatus::Canceled,
-                        )
+                        .stop_all(&store.background_store(), crate::task::TaskStatus::Canceled)
                         .await;
                     if let Some(notice) = background_cancellation_notice(signaled) {
                         announce(&notice);

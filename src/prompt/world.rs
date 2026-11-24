@@ -116,9 +116,7 @@ pub(super) const SCHEDULE_STATUS_MAX_ENTRIES: usize = 5;
 /// instead of reconstructing it from arrival notices.
 ///
 /// Deliberately carries no results. An outcome is permanent and belongs in the conversation.
-pub(super) fn render_background_section(
-    tasks: &[crate::store::background::BackgroundTask],
-) -> String {
+pub(super) fn render_background_section(tasks: &[crate::task::BackgroundTask]) -> String {
     let mut out = String::from("[Background]\nTasks still running.\n\n");
     for task in tasks.iter().take(BACKGROUND_INDEX_MAX_ENTRIES) {
         out.push_str(&format!(

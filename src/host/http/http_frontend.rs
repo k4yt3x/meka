@@ -290,7 +290,7 @@ pub(crate) struct TurnFacts {
     /// The last usage reported.
     pub(crate) usage: Option<crate::stats::TokenUsage>,
     /// How each turn that ended said it ended, by its id.
-    pub(crate) endings: HashMap<uuid::Uuid, crate::store::turns::TurnEnding>,
+    pub(crate) endings: HashMap<uuid::Uuid, crate::turn::TurnEnding>,
     /// The notices said, in the order they came.
     pub(crate) notices: Vec<Notice>,
 }
@@ -618,12 +618,12 @@ impl HttpFrontend {
     pub(crate) fn in_flight_turn(
         &self,
         permission: crate::permission::Permission,
-    ) -> Option<crate::store::turns::TurnRecord> {
+    ) -> Option<crate::turn::TurnRecord> {
         let guard = crate::sync::lock(&self.feed);
         let record = guard
             .as_ref()
             .and_then(|feed| feed.turn.as_ref())
-            .map(|turn| crate::store::turns::TurnRecord {
+            .map(|turn| crate::turn::TurnRecord {
                 id: turn.turn_id,
                 source: turn.source.source(),
                 started_at: turn.started_at.clone(),
@@ -634,7 +634,7 @@ impl HttpFrontend {
                 error: None,
                 reason: None,
                 profile: None,
-                usage: crate::store::turns::TurnUsage::default(),
+                usage: crate::turn::TurnUsage::default(),
             });
         drop(guard);
         record
@@ -1407,9 +1407,9 @@ pub(crate) struct SubagentFeed {
 pub(crate) fn subagent_terminal(
     turn_id: uuid::Uuid,
     session_id: uuid::Uuid,
-    ending: &crate::store::turns::TurnEnding,
+    ending: &crate::turn::TurnEnding,
 ) -> (SseEventType, serde_json::Value) {
-    use crate::store::turns::TurnStatus;
+    use crate::turn::TurnStatus;
     let mut data = serde_json::Map::from_iter([
         ("turn_id".into(), serde_json::json!(turn_id.to_string())),
         (
@@ -1452,9 +1452,7 @@ pub(crate) fn subagent_terminal(
         }
         TurnStatus::Canceled => {
             // A worker stops when its parent's turn stops, whoever stopped that; the row says so.
-            let reason = ending
-                .reason
-                .unwrap_or(crate::store::turns::CancelReason::Parent);
+            let reason = ending.reason.unwrap_or(crate::turn::CancelReason::Parent);
             data.insert("reason".into(), serde_json::Value::from(reason.name()));
             (SseEventType::TurnCanceled, serde_json::Value::Object(data))
         }
@@ -1979,9 +1977,9 @@ mod tests {
         child_frontend
             .emit(FrontendEvent::TurnEnded {
                 turn_id,
-                ending: crate::store::turns::TurnEnding::succeeded(
+                ending: crate::turn::TurnEnding::succeeded(
                     crate::conversation::StopReason::EndTurn,
-                    crate::store::turns::TurnUsage::default(),
+                    crate::turn::TurnUsage::default(),
                 ),
             })
             .await;
@@ -2012,10 +2010,7 @@ mod tests {
         let (event_type, data) = subagent_terminal(
             uuid::Uuid::from_u128(0x20),
             uuid::Uuid::from_u128(0x2),
-            &crate::store::turns::TurnEnding::failed(
-                &spent,
-                crate::store::turns::TurnUsage::default(),
-            ),
+            &crate::turn::TurnEnding::failed(&spent, crate::turn::TurnUsage::default()),
         );
         assert_eq!(event_type, SseEventType::TurnFailed);
         let detail = data["error"]["detail"].as_str().unwrap_or_default();
@@ -2295,9 +2290,9 @@ mod tests {
             FrontendEvent::PromptWithdrawn,
             FrontendEvent::TurnEnded {
                 turn_id,
-                ending: crate::store::turns::TurnEnding::succeeded(
+                ending: crate::turn::TurnEnding::succeeded(
                     crate::conversation::StopReason::EndTurn,
-                    crate::store::turns::TurnUsage::default(),
+                    crate::turn::TurnUsage::default(),
                 ),
             },
             FrontendEvent::TurnFinished,
@@ -3147,7 +3142,7 @@ mod tests {
             .expect("a turn is live");
         assert_eq!(record.id, turn_id);
         assert_eq!(record.permission, crate::permission::Permission::Workspace);
-        assert_eq!(record.source, crate::store::turns::TurnSource::Client);
+        assert_eq!(record.source, crate::turn::TurnSource::Client);
         assert!(record.status.is_none() && record.ended_at.is_none());
         frontend.push_event(FrontendEvent::TurnOpened {
             permission: crate::permission::Permission::Read,

@@ -745,11 +745,11 @@ pub(crate) struct SessionSummary {
     /// pinned sessions first, newest pin on top.
     pub(crate) pinned_at: Option<String>,
     /// The latest turn, however it stands, or `None` for a session no turn has begun on.
-    pub(crate) last_turn: Option<super::turns::TurnRecord>,
+    pub(crate) last_turn: Option<crate::turn::TurnRecord>,
     /// How many turns the session has on record, every host's: its rows of `turns`.
     pub(crate) turn_count: u64,
     /// What those turns spent, each its rounds and the compactions it ran.
-    pub(crate) usage: super::turns::TurnUsage,
+    pub(crate) usage: crate::turn::TurnUsage,
 }
 /// What a sweep over many sessions did, so its caller can say what it left behind.
 ///
@@ -1587,11 +1587,11 @@ const SPENT_COLUMNS: &str = "(SELECT COUNT(*) FROM turns t WHERE t.session_id = 
 fn spent_from_row(
     row: &rusqlite::Row<'_>,
     offset: usize,
-) -> rusqlite::Result<(u64, super::turns::TurnUsage)> {
+) -> rusqlite::Result<(u64, crate::turn::TurnUsage)> {
     let count = |index: usize| -> rusqlite::Result<u64> {
         Ok(row.get::<_, i64>(offset + index)?.max(0) as u64)
     };
-    Ok((count(0)?, super::turns::TurnUsage {
+    Ok((count(0)?, crate::turn::TurnUsage {
         input_tokens: count(1)?,
         output_tokens: count(2)?,
         cache_creation_input_tokens: count(3)?,
@@ -5667,10 +5667,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        super::turns::{TurnEnding, TurnStatus, TurnUsage},
-        *,
-    };
+    use super::*;
+    use crate::turn::{TurnEnding, TurnStatus, TurnUsage};
 
     async fn plain_session(store: &Store, words: &str) -> Uuid {
         let id = store
@@ -5793,7 +5791,7 @@ mod tests {
             .open_turn(
                 id,
                 first,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-06T10:00:00+00:00",
             )
@@ -5805,7 +5803,7 @@ mod tests {
             .expect("save");
         let open = row(&store, id).await.last_turn.expect("a turn has begun");
         assert_eq!(open.id, first);
-        assert_eq!(open.source, crate::store::turns::TurnSource::Client);
+        assert_eq!(open.source, crate::turn::TurnSource::Client);
         assert_eq!(
             (open.ended_at, open.status),
             (None, None),
@@ -5858,7 +5856,7 @@ mod tests {
             .open_turn(
                 id,
                 second,
-                crate::store::turns::TurnSource::Schedule,
+                crate::turn::TurnSource::Schedule,
                 crate::permission::Permission::Read,
                 "2026-10-06T11:00:00+00:00",
             )
@@ -5939,7 +5937,7 @@ mod tests {
     /// an archive carries the word.
     #[tokio::test]
     async fn a_canceled_turn_s_row_says_why() {
-        use super::turns::CancelReason;
+        use crate::turn::CancelReason;
         let store = Store::for_test().await;
         let id = plain_session(&store, "words").await;
         let turn = Uuid::new_v4();
@@ -5948,7 +5946,7 @@ mod tests {
             .open_turn(
                 id,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-17T10:00:00+00:00",
             )
@@ -6025,7 +6023,7 @@ mod tests {
             .open_turn(
                 id,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-06T10:00:00+00:00",
             )
@@ -6068,7 +6066,7 @@ mod tests {
     /// A fork copies a turn's ending whole, the reason a canceled one stopped included.
     #[tokio::test]
     async fn a_fork_copies_why_a_turn_was_canceled() {
-        use super::turns::CancelReason;
+        use crate::turn::CancelReason;
         let store = Store::for_test().await;
         let id = plain_session(&store, "words").await;
         let turn = Uuid::new_v4();
@@ -6077,7 +6075,7 @@ mod tests {
             .open_turn(
                 id,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-17T10:00:00+00:00",
             )
@@ -6121,13 +6119,13 @@ mod tests {
             .open_turn(
                 id,
                 Uuid::new_v4(),
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 Permission::Workspace,
                 "2026-10-17T10:00:00+00:00",
             )
             .await
             .expect("open");
-        let levels = |turns: Vec<crate::store::turns::TurnRecord>| -> Vec<Permission> {
+        let levels = |turns: Vec<crate::turn::TurnRecord>| -> Vec<Permission> {
             turns.into_iter().map(|turn| turn.permission).collect()
         };
         let (forked, _lock) = store
@@ -6188,7 +6186,7 @@ mod tests {
             .open_turn(
                 id,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 Permission::Read,
                 "2026-11-13T10:00:00+00:00",
             )
@@ -6261,7 +6259,7 @@ mod tests {
             .open_turn(
                 id,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-17T10:00:00+00:00",
             )
@@ -6285,7 +6283,7 @@ mod tests {
             .open_turn(
                 id,
                 own,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-17T10:01:00+00:00",
             )
@@ -7342,7 +7340,7 @@ mod tests {
             .open_turn(
                 refused,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-29T00:00:00+00:00",
             )
@@ -7395,7 +7393,7 @@ mod tests {
                 .open_turn(
                     id,
                     turn,
-                    crate::store::turns::TurnSource::Client,
+                    crate::turn::TurnSource::Client,
                     crate::permission::Permission::Read,
                     "2026-10-29T00:00:00+00:00",
                 )
@@ -7541,7 +7539,7 @@ mod tests {
             .open_turn(
                 refused,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-29T00:00:00+00:00",
             )
@@ -7573,7 +7571,7 @@ mod tests {
                 .open_turn(
                     id,
                     turn,
-                    crate::store::turns::TurnSource::Client,
+                    crate::turn::TurnSource::Client,
                     crate::permission::Permission::Read,
                     "2026-11-11T00:00:00+00:00",
                 )
@@ -7621,7 +7619,7 @@ mod tests {
             .turn_store()
             .close_turn(
                 turns[2],
-                &crate::store::turns::TurnEnding::succeeded(
+                &crate::turn::TurnEnding::succeeded(
                     crate::conversation::StopReason::EndTurn,
                     Default::default(),
                 )
@@ -11865,7 +11863,7 @@ mod tests {
             .open_turn(
                 id,
                 said,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-06T10:00:00+00:00",
             )
@@ -11993,7 +11991,7 @@ mod tests {
                 .open_turn(
                     id,
                     turn,
-                    crate::store::turns::TurnSource::Client,
+                    crate::turn::TurnSource::Client,
                     crate::permission::Permission::Read,
                     "2026-10-06T10:00:00+00:00",
                 )
@@ -12887,7 +12885,7 @@ mod tests {
             .open_turn(
                 session,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 &ended_at,
             )
@@ -12914,9 +12912,9 @@ mod tests {
             .turn_store()
             .close_turn(
                 turn,
-                &super::super::turns::TurnEnding::succeeded(
+                &crate::turn::TurnEnding::succeeded(
                     crate::conversation::StopReason::EndTurn,
-                    super::super::turns::TurnUsage::default(),
+                    crate::turn::TurnUsage::default(),
                 ),
             )
             .await
@@ -13226,7 +13224,7 @@ mod tests {
             .open_turn(
                 session,
                 crashed,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 &days_ago(100),
             )
@@ -13338,10 +13336,8 @@ mod tests {
     async fn what_a_deleted_turn_consumed_goes_with_it_and_what_waits_stays() {
         use crate::{
             conversation::{Event, Message},
-            store::{
-                background::{BackgroundTask, TaskStatus},
-                inbox::{InboxClass, NewInboxItem},
-            },
+            store::inbox::{InboxClass, NewInboxItem},
+            task::{BackgroundTask, TaskStatus},
         };
         let store = Store::for_test().await;
         let session = bare_session(&store).await;
@@ -13467,7 +13463,7 @@ mod tests {
             .open_turn(
                 session,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 &days_ago(100),
             )
@@ -13584,7 +13580,7 @@ mod tests {
             .open_turn(
                 compacted,
                 open,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 &chrono::Utc::now().to_rfc3339(),
             )
@@ -13606,7 +13602,7 @@ mod tests {
             .open_turn(
                 crashed_in_view,
                 crashed,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 &days_ago(100),
             )

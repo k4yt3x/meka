@@ -959,14 +959,14 @@ pub(crate) async fn release_agent(
 ) -> usize {
     // A release that still finds a turn is one a client asked for (`session/close`, a screen
     // leaving); a shutdown stops every turn as the server's own ahead of releasing anything.
-    cancel.cancel(crate::store::turns::CancelReason::Client);
+    cancel.cancel(crate::turn::CancelReason::Client);
     // Recorded as the session let go of, ahead of the signal, as every bulk stop does: the work
     // would otherwise record its own interruption as a failure.
     let stopped = agent
         .background_tasks()
         .stop_all(
             &agent.store().background_store(),
-            crate::store::background::TaskStatus::Interrupted,
+            crate::task::TaskStatus::Interrupted,
         )
         .await;
     if let Some(manager) = mcp_manager {
@@ -1131,7 +1131,7 @@ pub(crate) async fn collect_background_outcomes(
     agent: &crate::agent::Agent,
     store: &Store,
     session_id: Option<uuid::Uuid>,
-) -> Vec<crate::store::background::BackgroundTask> {
+) -> Vec<crate::task::BackgroundTask> {
     let Some(session_id) = session_id else {
         return Vec::new();
     };

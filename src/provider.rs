@@ -211,45 +211,6 @@ pub(crate) struct MainThreadResponses {
     pub(crate) before_compaction: Arc<std::sync::Mutex<Option<MainResponse>>>,
 }
 
-/// Where the prompt a request answers came from, as `cc_turn_origin` names it. Claude Code
-/// stamps its own vocabulary on every user message and reports the one behind the request; a
-/// sub-agent inherits its spawner's, and a compaction reports none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TurnOrigin {
-    /// Words a person typed, whichever host they arrived through.
-    Human,
-    /// A schedule firing.
-    Scheduled,
-    /// Inbox items from another session, agent or client.
-    Peer,
-    /// Finished background work delivering itself.
-    TaskNotification,
-}
-
-impl TurnOrigin {
-    /// The wire spelling.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Human => "human",
-            Self::Scheduled => "scheduled",
-            Self::Peer => "peer",
-            Self::TaskNotification => "task_notification",
-        }
-    }
-
-    /// The same fact in Meka's own words, as a turn's row and the HTTP API's `turn.started`
-    /// name who opened a turn.
-    pub(crate) const fn source(self) -> crate::store::turns::TurnSource {
-        use crate::store::turns::TurnSource;
-        match self {
-            Self::Human => TurnSource::Client,
-            Self::Scheduled => TurnSource::Schedule,
-            Self::Peer => TurnSource::Inbox,
-            Self::TaskNotification => TurnSource::Background,
-        }
-    }
-}
-
 /// What set a compaction going, in the words Claude Code's compaction headers use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompactionKind {
@@ -358,8 +319,9 @@ pub(crate) struct Attribution {
     /// its session (`X-Claude-Code-Session-Id`, `metadata.user_id.session_id`), which Claude Code
     /// keeps one of for a conversation and its sub-agents alike.
     pub(crate) root_session_id: Option<Uuid>,
-    /// Where the prompt this request answers came from (`cc_turn_origin`). A compaction has none.
-    pub(crate) turn_origin: Option<TurnOrigin>,
+    /// Who opened the turn this request belongs to, which a Claude subscription reports as
+    /// `cc_turn_origin`. A compaction has none.
+    pub(crate) turn_origin: Option<crate::turn::TurnSource>,
     /// Where the turn stands in its conversation (`cc_prompt_index` and `cc_turn_index`). A
     /// compaction has none, and neither does a turn of a session that numbers nothing.
     pub(crate) turn_position: Option<crate::stats::TurnPosition>,

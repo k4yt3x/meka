@@ -962,7 +962,7 @@ impl crate::tools::Detachable for AgentSpawnTool {
                         turn,
                         crate::agent::TurnCancellation::child_of(
                             &context.cancellation,
-                            crate::store::turns::CancelReason::Parent,
+                            crate::turn::CancelReason::Parent,
                         ),
                     )
                     .await;
@@ -1933,7 +1933,7 @@ impl crate::tools::Detachable for AgentFollowupTool {
                         turn,
                         crate::agent::TurnCancellation::child_of(
                             &context.cancellation,
-                            crate::store::turns::CancelReason::Parent,
+                            crate::turn::CancelReason::Parent,
                         ),
                     )
                     .await;
@@ -3405,12 +3405,12 @@ mod tests {
         let task_id = "7f3a1c22-0000-4000-8000-000000000000";
         store
             .background_store()
-            .start_background_task(&crate::store::background::BackgroundTask {
+            .start_background_task(&crate::task::BackgroundTask {
                 id: task_id.to_string(),
                 session_id: parent_sid,
                 tool: "agent_spawn".to_string(),
                 label: "count the files".to_string(),
-                status: crate::store::background::TaskStatus::Running,
+                status: crate::task::TaskStatus::Running,
                 outcome: None,
                 scratchpad_entry: None,
                 started_at: chrono::Utc::now(),
@@ -5315,7 +5315,7 @@ mod tests {
             .open_turn(
                 child,
                 turn,
-                crate::store::turns::TurnSource::Parent,
+                crate::turn::TurnSource::Parent,
                 crate::permission::Permission::Read,
                 &chrono::Utc::now().to_rfc3339(),
             )

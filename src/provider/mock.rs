@@ -244,7 +244,7 @@ pub(crate) struct MockProvider {
     /// nowhere else.
     completion_prompt_ids: Mutex<Vec<Option<uuid::Uuid>>>,
     /// Where each `complete` call said its prompt came from, in call order, for the same reason.
-    completion_turn_origins: Mutex<Vec<Option<crate::provider::TurnOrigin>>>,
+    completion_turn_origins: Mutex<Vec<Option<crate::turn::TurnSource>>>,
     /// Where each `complete` call said its turn stood, in call order, for the same reason.
     completion_turn_positions: Mutex<Vec<Option<crate::stats::TurnPosition>>>,
     /// How each `complete` call named its worker, in call order, for the same reason.
@@ -294,7 +294,7 @@ pub(crate) struct StreamRequest {
     /// that carries it over can be deleted and every test still passes.
     pub(crate) prompt_id: Option<uuid::Uuid>,
     /// Where that prompt came from, recorded for the same reason.
-    pub(crate) turn_origin: Option<crate::provider::TurnOrigin>,
+    pub(crate) turn_origin: Option<crate::turn::TurnSource>,
     /// Where that prompt's turn stood, recorded for the same reason.
     pub(crate) turn_position: Option<crate::stats::TurnPosition>,
     /// The session the request named, for the same reason: a ChatGPT request sends it as its
@@ -335,7 +335,7 @@ impl MockProvider {
 
     /// The turn origin behind each `complete` call so far, in order.
     #[cfg(test)]
-    pub(crate) fn completion_turn_origins(&self) -> Vec<Option<crate::provider::TurnOrigin>> {
+    pub(crate) fn completion_turn_origins(&self) -> Vec<Option<crate::turn::TurnSource>> {
         crate::sync::lock(&self.completion_turn_origins).clone()
     }
 

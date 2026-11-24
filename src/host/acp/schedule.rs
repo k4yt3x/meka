@@ -180,7 +180,7 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
     async fn inbox_deferred(
         &self,
         entry: &Self::Entry,
-        items: &[crate::store::inbox::InboxItem],
+        items: &[crate::inbox::InboxItem],
         not_before: chrono::DateTime<chrono::Utc>,
         _error: &crate::error::MekaError,
     ) {
@@ -196,7 +196,7 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
     async fn inbox_given_up(
         &self,
         entry: &Self::Entry,
-        item: &crate::store::inbox::InboxItem,
+        item: &crate::inbox::InboxItem,
         reason: &str,
         _error: Option<&crate::error::MekaError>,
     ) {

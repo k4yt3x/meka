@@ -137,7 +137,7 @@ pub(crate) async fn claim_undelivered_outcomes(
     agent: &crate::agent::Agent,
     store: &Store,
     session_id: uuid::Uuid,
-) -> Vec<crate::store::background::BackgroundTask> {
+) -> Vec<crate::task::BackgroundTask> {
     if !scheduler::a_turn_can_carry_them(agent).await {
         return Vec::new();
     }
@@ -297,7 +297,7 @@ mod tests {
         let cell = CancelCell::default();
         let admission = cell.admit();
         assert!(
-            !cell.cancel(crate::store::turns::CancelReason::Client),
+            !cell.cancel(crate::turn::CancelReason::Client),
             "nothing is live yet"
         );
         let token = crate::agent::TurnCancellation::new();
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn a_cancel_from_before_admission_does_not_abort_the_next_turn() {
         let cell = CancelCell::default();
-        cell.cancel(crate::store::turns::CancelReason::Client);
+        cell.cancel(crate::turn::CancelReason::Client);
         let admission = cell.admit();
         let token = crate::agent::TurnCancellation::new();
         let _published = cell.publish(token.clone(), admission);
@@ -334,7 +334,7 @@ mod tests {
     /// cancel that lands during admission carries the reason it was asked with.
     #[test]
     fn a_cancel_carries_its_reason_to_the_turn() {
-        use crate::store::turns::CancelReason;
+        use crate::turn::CancelReason;
         let cell = CancelCell::default();
         let cancellation = crate::agent::TurnCancellation::new();
         let published = cell.publish(cancellation.clone(), cell.admit());
@@ -370,14 +370,14 @@ mod tests {
         let token = crate::agent::TurnCancellation::new();
         let published = cell.publish(token.clone(), cell.admit());
         assert!(
-            cell.cancel(crate::store::turns::CancelReason::Client),
+            cell.cancel(crate::turn::CancelReason::Client),
             "the live turn is what a cancel stops"
         );
         assert!(token.is_canceled());
         drop(published);
         assert!(cell.live().is_none(), "the cell empties when the turn ends");
         assert!(
-            !cell.cancel(crate::store::turns::CancelReason::Client),
+            !cell.cancel(crate::turn::CancelReason::Client),
             "and a cancel between turns has nothing to stop"
         );
     }
@@ -418,7 +418,7 @@ pub(crate) struct CancelCell {
     epoch: Arc<std::sync::atomic::AtomicU64>,
     /// Why the last cancel was asked, for a turn admitted before it and published after, which
     /// the epoch stops before it runs.
-    asked: Arc<std::sync::RwLock<Option<crate::store::turns::CancelReason>>>,
+    asked: Arc<std::sync::RwLock<Option<crate::turn::CancelReason>>>,
     /// Woken when a turn ends, whoever ran it. The one place every turn on a session passes
     /// through on its way out, which is what lets a host wait for "the session went idle" without
     /// polling and without each door remembering to say so.
@@ -655,7 +655,7 @@ where
         for entry in sessions.values() {
             entry
                 .cancel
-                .cancel(crate::store::turns::CancelReason::ServerShutdown);
+                .cancel(crate::turn::CancelReason::ServerShutdown);
         }
     }
 
@@ -793,7 +793,7 @@ impl CancelCell {
                 "a cancel arrived while this turn was being admitted; honoring it before the turn runs"
             );
             let reason =
-                crate::sync::read(&self.asked).unwrap_or(crate::store::turns::CancelReason::Client);
+                crate::sync::read(&self.asked).unwrap_or(crate::turn::CancelReason::Client);
             cancellation.cancel(reason);
         }
         Published { cell: self.clone() }
@@ -801,7 +801,7 @@ impl CancelCell {
 
     /// Cancel the live turn for `reason`, and record the cancel for a turn being admitted.
     /// Returns whether a turn was live to cancel.
-    pub(crate) fn cancel(&self, reason: crate::store::turns::CancelReason) -> bool {
+    pub(crate) fn cancel(&self, reason: crate::turn::CancelReason) -> bool {
         *crate::sync::write(&self.asked) = Some(reason);
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match self.live() {
@@ -818,7 +818,7 @@ impl CancelCell {
     pub(crate) fn cancel_turn(
         &self,
         turn_id: uuid::Uuid,
-        reason: crate::store::turns::CancelReason,
+        reason: crate::turn::CancelReason,
     ) -> CancelOutcome {
         let live = crate::sync::read(&self.token).clone();
         match live {

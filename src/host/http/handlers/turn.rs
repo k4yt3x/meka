@@ -50,7 +50,7 @@ use crate::{
             state::ServerState,
         },
     },
-    store::turns::CancelReason,
+    turn::CancelReason,
 };
 
 /// Live broadcast capacity for a streaming turn. A consumer that falls this far behind is killed
@@ -798,7 +798,7 @@ impl Drop for StreamGuard {
 
 /// The `202 Accepted` a detached request is answered with: the turn as its record, and where to
 /// read it from now on.
-fn accepted_response(session_id: Uuid, record: &crate::store::turns::TurnRecord) -> Response {
+fn accepted_response(session_id: Uuid, record: &crate::turn::TurnRecord) -> Response {
     let location = format!("/v1/sessions/{session_id}/turns/{}", record.id);
     (
         StatusCode::ACCEPTED,
@@ -817,7 +817,7 @@ fn accepted_response(session_id: Uuid, record: &crate::store::turns::TurnRecord)
 /// resource's to report.
 async fn commit_accepted(
     ticket: Option<crate::host::http::idempotency::IdempotencyTicket>,
-    record: &crate::store::turns::TurnRecord,
+    record: &crate::turn::TurnRecord,
 ) {
     let Some(ticket) = ticket else {
         return;
@@ -1558,7 +1558,7 @@ async fn turn_response(
     store: &crate::store::Store,
     session_id: Uuid,
     turn_id: Uuid,
-    opened: Option<crate::store::turns::TurnRecord>,
+    opened: Option<crate::turn::TurnRecord>,
     outcome: &TurnOutcome,
     facts: &TurnFacts,
 ) -> Result<TurnResponse, ProblemDetail> {
@@ -2245,7 +2245,7 @@ mod tests {
     /// error.
     #[tokio::test]
     async fn a_turn_whose_row_is_missing_answers_from_its_run() {
-        use crate::store::turns::{TurnEnding, TurnRecord, TurnSource, TurnStatus, TurnUsage};
+        use crate::turn::{TurnEnding, TurnRecord, TurnSource, TurnStatus, TurnUsage};
         let store = crate::store::Store::for_test().await;
         let (session, turn) = (Uuid::new_v4(), Uuid::new_v4());
         let opened = TurnRecord {

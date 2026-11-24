@@ -24,7 +24,8 @@ use crate::{
         sse::SseEventType,
         state::ServerState,
     },
-    store::inbox::{InboxClass, InboxItem, InboxOrigin, NewInboxItem, Withdrawal},
+    inbox::{InboxItem, InboxOrigin},
+    store::inbox::{InboxClass, NewInboxItem, Withdrawal},
 };
 
 /// The body of `POST /v1/sessions/{id}/inbox`.
@@ -415,7 +416,7 @@ mod tests {
             ))
             .expect("json")
         };
-        let fire = view(InboxOrigin::Fire(crate::store::inbox::Fire {
+        let fire = view(InboxOrigin::Fire(crate::inbox::Fire {
             schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
             gate_output: Some("state: failed".to_string()),
             occurrences: 3,

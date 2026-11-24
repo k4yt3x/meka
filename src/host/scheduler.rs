@@ -13,11 +13,9 @@ use crate::{
     background::only_what_was_won,
     error::MekaError,
     host::{ResidentSession, Sessions, claim_undelivered_outcomes},
-    store::{
-        Store,
-        background::BackgroundTask,
-        inbox::{InboxItem, InboxOrigin},
-    },
+    inbox::{InboxItem, InboxOrigin},
+    store::Store,
+    task::BackgroundTask,
 };
 
 /// Who started a turn, for the host's own accounting: `serve` names it on the session feed's
@@ -46,8 +44,8 @@ pub(crate) enum TurnStarter {
 
 impl TurnStarter {
     /// The `source` member of `turn.started`, the word the turn's row records.
-    pub(crate) const fn source(&self) -> crate::store::turns::TurnSource {
-        use crate::store::turns::TurnSource;
+    pub(crate) const fn source(&self) -> crate::turn::TurnSource {
+        use crate::turn::TurnSource;
         match self {
             Self::Client => TurnSource::Client,
             Self::Inbox { .. } => TurnSource::Inbox,
@@ -205,7 +203,7 @@ fn chrono_duration(duration: std::time::Duration) -> chrono::Duration {
 /// shows, so a client reads the deadline the driver keeps. An item never tried is not expired by
 /// it: its first attempt runs whenever its turn comes, and only a failure after it is not retried.
 pub(crate) fn inbox_deadline(
-    item: &crate::store::inbox::InboxItem,
+    item: &crate::inbox::InboxItem,
     ceiling: std::time::Duration,
 ) -> chrono::DateTime<chrono::Utc> {
     item.created_at
@@ -216,7 +214,7 @@ pub(crate) fn inbox_deadline(
 /// Whether an attempt on `item` at `at` would fall at or past its deadline.
 fn past_ceiling(
     at: chrono::DateTime<chrono::Utc>,
-    item: &crate::store::inbox::InboxItem,
+    item: &crate::inbox::InboxItem,
     ceiling: std::time::Duration,
 ) -> bool {
     at >= inbox_deadline(item, ceiling)
@@ -308,7 +306,7 @@ pub(crate) trait HostHooks: crate::scheduler::ResidentPermissions {
     async fn inbox_given_up(
         &self,
         _entry: &Self::Entry,
-        _item: &crate::store::inbox::InboxItem,
+        _item: &crate::inbox::InboxItem,
         _reason: &str,
         _error: Option<&MekaError>,
     ) {
@@ -320,7 +318,7 @@ pub(crate) trait HostHooks: crate::scheduler::ResidentPermissions {
     async fn inbox_deferred(
         &self,
         _entry: &Self::Entry,
-        _items: &[crate::store::inbox::InboxItem],
+        _items: &[crate::inbox::InboxItem],
         _not_before: chrono::DateTime<chrono::Utc>,
         _error: &MekaError,
     ) {
@@ -789,7 +787,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
         let item_ids: Vec<uuid::Uuid> = items.iter().map(|item| item.id).collect();
         // From the items the input is built on, by the rule that input's origin follows, so the
         // turn's row and its `turn.started` name the same source.
-        let origin = match crate::store::inbox::fired_schedules(&items) {
+        let origin = match crate::inbox::fired_schedules(&items) {
             Some(schedule_ids) => TurnStarter::Schedule {
                 item_ids: item_ids.clone(),
                 schedule_ids,
@@ -1008,7 +1006,7 @@ fn log_inbox_failure<H: HostHooks>(hooks: &H, message: std::fmt::Arguments<'_>) 
 async fn give_up_inbox_item<H: HostHooks>(
     hooks: &H,
     entry: &H::Entry,
-    item: &crate::store::inbox::InboxItem,
+    item: &crate::inbox::InboxItem,
     reason: String,
     error: Option<&MekaError>,
 ) {
@@ -1098,11 +1096,11 @@ mod tests {
     #[test]
     fn an_item_s_deadline_is_its_enqueue_plus_the_ceiling() {
         let created_at = chrono::Utc::now();
-        let item = crate::store::inbox::InboxItem {
+        let item = crate::inbox::InboxItem {
             id: uuid::Uuid::nil(),
             session_id: uuid::Uuid::nil(),
             class: crate::conversation::InboxClass::Steer,
-            origin: crate::store::inbox::InboxOrigin::Sent { source: None },
+            origin: crate::inbox::InboxOrigin::Sent { source: None },
             body: "hi".to_string(),
             created_at,
             attempts: 0,
@@ -1152,7 +1150,7 @@ mod tests {
     /// turn opened on several.
     #[test]
     fn a_notice_names_a_fire_by_its_schedule_and_counts_each_kind() {
-        let item = |origin| crate::store::inbox::InboxItem {
+        let item = |origin| crate::inbox::InboxItem {
             id: uuid::Uuid::new_v4(),
             session_id: uuid::Uuid::nil(),
             class: crate::conversation::InboxClass::Steer,
@@ -1169,7 +1167,7 @@ mod tests {
         };
         let message = || item(InboxOrigin::Sent { source: None });
         let fire = || {
-            item(InboxOrigin::Fire(crate::store::inbox::Fire {
+            item(InboxOrigin::Fire(crate::inbox::Fire {
                 schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
                 gate_output: None,
                 occurrences: 1,
@@ -1282,7 +1280,7 @@ mod tests {
         Withdraw,
         /// Queue one more occurrence of this fire's schedule, once, which joins the fire that
         /// waits.
-        Join(std::sync::Mutex<Option<crate::store::inbox::Fire>>),
+        Join(std::sync::Mutex<Option<crate::inbox::Fire>>),
     }
 
     /// A host holding one session, whose bindings step does something to the inbox between the
@@ -1436,7 +1434,7 @@ mod tests {
         let store = Store::for_test().await;
         let (session_id, session) = held_session(&store).await;
         let now = chrono::Utc::now();
-        let fire = crate::store::inbox::Fire {
+        let fire = crate::inbox::Fire {
             schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
             gate_output: None,
             occurrences: 1,
@@ -1473,7 +1471,7 @@ mod tests {
             .expect("get")
             .expect("the fire");
         assert!(
-            item.state() == crate::store::inbox::InboxState::Withdrawn
+            item.state() == crate::inbox::InboxState::Withdrawn
                 || item.not_before.is_some_and(|at| at > chrono::Utc::now()),
             "the fire is given up or put off, under the id it has now: {item:?}"
         );

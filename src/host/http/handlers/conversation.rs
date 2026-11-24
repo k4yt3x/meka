@@ -219,7 +219,7 @@ pub(crate) async fn compact(
                 Ok(compacted.as_ref().map_err(|error| *error)),
                 cancellation
                     .reason()
-                    .unwrap_or(crate::store::turns::CancelReason::Client),
+                    .unwrap_or(crate::turn::CancelReason::Client),
                 usage_from(&facts),
                 turn_id,
                 id,
@@ -847,7 +847,7 @@ pub(crate) async fn turn(
             ProblemDetail::internal_sanitized("failed to load the turn", error)
                 .with("session_id", id.to_string())
         })?;
-    let view = |turn: crate::store::turns::TurnRecord| {
+    let view = |turn: crate::turn::TurnRecord| {
         Json(crate::view::TurnView::new(
             &turn,
             crate::host::http::errors::api_wording,
@@ -1051,7 +1051,7 @@ mod tests {
                 .open_turn(
                     id,
                     turn,
-                    crate::store::turns::TurnSource::Client,
+                    crate::turn::TurnSource::Client,
                     crate::permission::Permission::Read,
                     &long_ago,
                 )
@@ -1076,9 +1076,9 @@ mod tests {
             .turn_store()
             .close_turn(
                 said,
-                &crate::store::turns::TurnEnding::succeeded(
+                &crate::turn::TurnEnding::succeeded(
                     crate::conversation::StopReason::EndTurn,
-                    crate::store::turns::TurnUsage::default(),
+                    crate::turn::TurnUsage::default(),
                 ),
             )
             .await

@@ -479,7 +479,7 @@ impl ScheduleStore {
         owner: &str,
         next_fire_at: Option<chrono::DateTime<chrono::Utc>>,
         gate_baseline: Option<&str>,
-        fire: super::inbox::Fire,
+        fire: crate::inbox::Fire,
     ) -> crate::error::Result<ClaimClosed<super::inbox::QueuedFire>> {
         let id = schedule.id.clone();
         let session_id = schedule.session_id.to_string();
@@ -555,7 +555,7 @@ impl ScheduleStore {
         &self,
         session_id: uuid::Uuid,
         prompt: &str,
-        fire: super::inbox::Fire,
+        fire: crate::inbox::Fire,
     ) -> crate::error::Result<super::inbox::QueuedFire> {
         let schedule = Schedule {
             attempts: 0,
@@ -1340,8 +1340,8 @@ mod tests {
     fn fire_of(
         schedule: &crate::schedule::Schedule,
         fired_at: chrono::DateTime<chrono::Utc>,
-    ) -> crate::store::inbox::Fire {
-        crate::store::inbox::Fire {
+    ) -> crate::inbox::Fire {
+        crate::inbox::Fire {
             schedule_id: schedule.id.clone(),
             gate_output: None,
             occurrences: 1,
@@ -1356,7 +1356,7 @@ mod tests {
         store: &Store,
         schedule: &crate::schedule::Schedule,
         owner: &str,
-        fire: crate::store::inbox::Fire,
+        fire: crate::inbox::Fire,
     ) -> ClaimClosed<crate::store::inbox::QueuedFire> {
         let now = chrono::Utc::now();
         assert!(
@@ -1426,7 +1426,7 @@ mod tests {
             .await
             .expect("get")
             .expect("the fire is in the inbox");
-        assert_eq!(item.origin, crate::store::inbox::InboxOrigin::Fire(facts));
+        assert_eq!(item.origin, crate::inbox::InboxOrigin::Fire(facts));
         assert_eq!(
             (item.session_id, item.class, item.body.as_str()),
             (
@@ -1435,7 +1435,7 @@ mod tests {
                 "check the deploy"
             )
         );
-        assert_eq!(item.state(), crate::store::inbox::InboxState::Pending);
+        assert_eq!(item.state(), crate::inbox::InboxState::Pending);
 
         let after = store
             .schedule_store()
@@ -1606,7 +1606,7 @@ mod tests {
             .expect("the joined fire");
         assert_eq!(
             after.origin,
-            crate::store::inbox::InboxOrigin::Fire(crate::store::inbox::Fire {
+            crate::inbox::InboxOrigin::Fire(crate::inbox::Fire {
                 schedule_id: schedule.id.clone(),
                 gate_output: Some("two".to_string()),
                 occurrences: 3,
@@ -1707,8 +1707,8 @@ mod tests {
             .await
             .expect("get")
             .expect("the fire the turn read");
-        assert_eq!(earlier.state(), crate::store::inbox::InboxState::Appended);
-        let crate::store::inbox::InboxOrigin::Fire(facts) = earlier.origin else {
+        assert_eq!(earlier.state(), crate::inbox::InboxState::Appended);
+        let crate::inbox::InboxOrigin::Fire(facts) = earlier.origin else {
             panic!("a fire");
         };
         assert_eq!(
@@ -1814,7 +1814,7 @@ mod tests {
             assert_eq!(
                 (item.state(), item.failure.as_deref()),
                 (
-                    crate::store::inbox::InboxState::Withdrawn,
+                    crate::inbox::InboxState::Withdrawn,
                     Some("its schedule was canceled")
                 )
             );
@@ -1827,7 +1827,7 @@ mod tests {
                 .expect("get")
                 .expect("the fire the model read")
                 .state(),
-            crate::store::inbox::InboxState::Delivered,
+            crate::inbox::InboxState::Delivered,
             "a fire the model read stays"
         );
     }
@@ -1875,13 +1875,13 @@ mod tests {
         let read = inbox.get(accepted).await.expect("get").expect("the fire");
         assert_eq!(
             (read.state(), read.withdrawn_at.is_some()),
-            (crate::store::inbox::InboxState::Delivered, true),
+            (crate::inbox::InboxState::Delivered, true),
             "the model read it, and it is still one no reset offers again"
         );
         let gone = inbox.get(taken_back).await.expect("get").expect("the fire");
         assert_eq!(
             (gone.state(), gone.appended_at, gone.delivered_at),
-            (crate::store::inbox::InboxState::Withdrawn, None, None),
+            (crate::inbox::InboxState::Withdrawn, None, None),
             "its text is in no request"
         );
         assert!(
@@ -1930,7 +1930,7 @@ mod tests {
         let gone = inbox.get(rewound).await.expect("get").expect("the fire");
         assert_eq!(
             (gone.state(), gone.appended_at),
-            (crate::store::inbox::InboxState::Withdrawn, None)
+            (crate::inbox::InboxState::Withdrawn, None)
         );
         assert!(
             inbox
@@ -1962,7 +1962,7 @@ mod tests {
         let due_at = chrono::Utc::now() - chrono::Duration::minutes(1);
         let queued = store
             .schedule_store()
-            .queue_fire_for_test(session_id, "stretch", crate::store::inbox::Fire {
+            .queue_fire_for_test(session_id, "stretch", crate::inbox::Fire {
                 schedule_id: Uuid::new_v4().to_string(),
                 gate_output: None,
                 occurrences: 1,
@@ -1988,7 +1988,7 @@ mod tests {
                 .expect("get")
                 .expect("its fire")
                 .state(),
-            crate::store::inbox::InboxState::Pending
+            crate::inbox::InboxState::Pending
         );
     }
 

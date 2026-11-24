@@ -11,9 +11,10 @@ use chrono::{DateTime, Utc};
 use humantime_serde::re::humantime;
 
 use crate::{
+    inbox::Fire,
     schedule::*,
     store::{
-        inbox::{Fire, QueuedFire},
+        inbox::QueuedFire,
         schedule::{ClaimClosed, ScheduleStore},
     },
 };

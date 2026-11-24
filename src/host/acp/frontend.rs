@@ -975,7 +975,7 @@ impl Frontend for AcpFrontend {
                     call_ids.forget_workers();
                     call_ids.abandon_running()
                 };
-                if ending.reason == Some(crate::store::turns::CancelReason::Client) {
+                if ending.reason == Some(crate::turn::CancelReason::Client) {
                     let mut live = self.live_output();
                     for id in &unrun {
                         live.remove(id);
@@ -1110,7 +1110,7 @@ impl Frontend for AcpFrontend {
         // background task's, is not one it knows of.
         let client_stopped = outcome == PermissionOutcome::Canceled
             && self.cancel.live().and_then(|turn| turn.reason())
-                == Some(crate::store::turns::CancelReason::Client);
+                == Some(crate::turn::CancelReason::Client);
         if owned && !client_stopped {
             let mut fields =
                 ToolCallUpdateFields::new().status(if outcome == PermissionOutcome::Allow {
@@ -1332,7 +1332,7 @@ pub(super) fn notice_update(
 /// What was started is said in the words its own call was titled with, cut to the task's label. A
 /// command and its output are console blocks, since an editor renders a text block as markdown,
 /// which a command line is not.
-pub(super) fn background_report_call(task: &crate::store::background::BackgroundTask) -> ToolCall {
+pub(super) fn background_report_call(task: &crate::task::BackgroundTask) -> ToolCall {
     let is_command = tool_kind_for(&task.tool) == ToolKind::Execute;
     let label = crate::background::shown_label(task);
     let mut content = vec![if is_command {
@@ -1352,7 +1352,7 @@ pub(super) fn background_report_call(task: &crate::store::background::Background
             text_content_block(outcome)
         });
     }
-    let status = if task.status == crate::store::background::TaskStatus::Completed {
+    let status = if task.status == crate::task::TaskStatus::Completed {
         ToolCallStatus::Completed
     } else {
         ToolCallStatus::Failed
@@ -1374,7 +1374,7 @@ pub(super) fn background_report_call(task: &crate::store::background::Background
 /// when the store holds none of them, which is all that is left to say of a report whose rows are
 /// gone.
 pub(super) fn background_report_calls(
-    known: &[crate::store::background::BackgroundTask],
+    known: &[crate::task::BackgroundTask],
     task_ids: &[String],
 ) -> Vec<ToolCall> {
     let tasks = crate::background::reported_tasks(known, task_ids);
@@ -2124,7 +2124,7 @@ pub(super) fn replay_session_updates(
     session_id: &SessionId,
     cwd: &SharedCwd,
     entries: &[Replayed<'_>],
-    tasks: &[crate::store::background::BackgroundTask],
+    tasks: &[crate::task::BackgroundTask],
     call_ids: &std::sync::Mutex<CallIds>,
 ) {
     // Each open call's name, by the id it was sent as, so the result update can format output per

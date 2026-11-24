@@ -489,9 +489,10 @@ fn parse_duration(input: &str) -> Result<Duration, humantime::DurationError> {
 mod tests {
     use super::*;
     use crate::{
+        inbox::InboxOrigin,
         scheduler::*,
         store::{
-            inbox::{InboxOrigin, InboxStore, QueuedFire},
+            inbox::{InboxStore, QueuedFire},
             schedule::*,
         },
     };
@@ -3064,7 +3065,7 @@ mod tests {
         // Host A's gate finally passes, and it queues the fire it thinks it holds.
         assert_eq!(
             store
-                .queue_fire(&schedule, "host-a", None, None, crate::store::inbox::Fire {
+                .queue_fire(&schedule, "host-a", None, None, crate::inbox::Fire {
                     schedule_id: schedule.id.clone(),
                     gate_output: None,
                     occurrences: 1,
@@ -4001,7 +4002,7 @@ mod tests {
 
         assert_eq!(
             store
-                .queue_fire(&schedule, "host-a", None, None, crate::store::inbox::Fire {
+                .queue_fire(&schedule, "host-a", None, None, crate::inbox::Fire {
                     schedule_id: schedule.id.clone(),
                     gate_output: None,
                     occurrences: 1,
@@ -4206,7 +4207,7 @@ mod tests {
                 "host-a",
                 Some(planted.next_fire_at + chrono::Duration::hours(2)),
                 Some("ours"),
-                crate::store::inbox::Fire {
+                crate::inbox::Fire {
                     schedule_id: planted.id.clone(),
                     gate_output: Some("ours".to_string()),
                     occurrences: 1,

@@ -307,14 +307,14 @@ pub(crate) fn reply_stop_direction(stop_reason: crate::conversation::StopReason)
 /// as complete.
 pub(crate) fn turn_end_summary(
     facts: &[crate::config::TurnEndFact],
-    status: crate::store::turns::TurnStatus,
+    status: crate::turn::TurnStatus,
     stop_reason: Option<crate::conversation::StopReason>,
     ended_at: chrono::DateTime<chrono::Utc>,
     elapsed: Option<std::time::Duration>,
-    usage: &crate::store::turns::TurnUsage,
+    usage: &crate::turn::TurnUsage,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
-    use crate::{config::TurnEndFact, store::turns::TurnStatus};
+    use crate::{config::TurnEndFact, turn::TurnStatus};
     if facts.is_empty() {
         return None;
     }
@@ -570,12 +570,12 @@ mod tests {
     /// so where the row would otherwise call it finished, since its last answer reads as complete.
     #[test]
     fn a_turn_cut_at_the_output_limit_says_so() {
-        let usage = crate::store::turns::TurnUsage::default();
+        let usage = crate::turn::TurnUsage::default();
         let now = chrono::Utc::now();
         let row = |stop_reason| {
             turn_end_summary(
                 &crate::config::TurnEndFact::DEFAULT_SUMMARY,
-                crate::store::turns::TurnStatus::Succeeded,
+                crate::turn::TurnStatus::Succeeded,
                 stop_reason,
                 now,
                 None,
@@ -599,7 +599,7 @@ mod tests {
     fn the_turn_end_summary_is_one_sentence_in_the_listed_order() {
         use chrono::TimeZone;
 
-        use crate::{config::TurnEndFact, store::turns::TurnStatus};
+        use crate::{config::TurnEndFact, turn::TurnStatus};
         let ended = chrono::Local
             .with_ymd_and_hms(2026, 10, 12, 19, 28, 5)
             .single()
@@ -607,7 +607,7 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let same_day = ended + chrono::Duration::hours(2);
         let elapsed = Some(std::time::Duration::from_secs(19 * 60 + 19));
-        let usage = crate::store::turns::TurnUsage {
+        let usage = crate::turn::TurnUsage {
             input_tokens: 1000,
             output_tokens: 1200,
             cache_creation_input_tokens: 0,
@@ -662,7 +662,7 @@ mod tests {
             Some("Finished on 2026-10-12 at 19:28 after 19m 19s"),
             "a turn from another day says which"
         );
-        let nothing = crate::store::turns::TurnUsage::default();
+        let nothing = crate::turn::TurnUsage::default();
         assert_eq!(
             summary(
                 &TurnEndFact::ALL,

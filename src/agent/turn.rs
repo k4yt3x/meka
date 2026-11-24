@@ -2,7 +2,7 @@
 //! settles to. Everything here runs under a held session lock.
 
 use super::*;
-use crate::{conversation::PromptRetention, session::CompactRequest, store::turns::CancelReason};
+use crate::{conversation::PromptRetention, session::CompactRequest, turn::CancelReason};
 
 /// How an [`Agent::run_turn`] invocation finished cleanly: the class of its last reply's stop, and
 /// on a refusal the model's own words. A stop is `Err(MekaError::Interrupted)` instead, so the
@@ -58,10 +58,10 @@ impl OpenedOn {
 /// age, so the same schedule and the same `created_at` are the same fire; one queued after the fire
 /// handed in was withdrawn is another fire, which the turn was not opened on.
 pub(crate) fn stands_for_any(
-    item: &crate::store::inbox::InboxItem,
-    handed_in: &[crate::store::inbox::InboxItem],
+    item: &crate::inbox::InboxItem,
+    handed_in: &[crate::inbox::InboxItem],
 ) -> bool {
-    use crate::store::inbox::InboxOrigin;
+    use crate::inbox::InboxOrigin;
     handed_in.iter().any(|given| {
         given.id == item.id
             || (given.created_at == item.created_at
@@ -83,16 +83,16 @@ pub(crate) struct TurnInput {
     images: Vec<ImageSource>,
     retention: PromptRetention,
     /// Finished background work folded in ahead of the prompt, already claimed.
-    riding: Vec<crate::store::background::BackgroundTask>,
+    riding: Vec<crate::task::BackgroundTask>,
     /// Inbox items carried after the words. Empty from every host door, and the turn then reads
     /// what is waiting for itself once it knows its session, so no door can forget; a driver
     /// that opens a turn on items it already read hands them over here instead.
-    inbox: Vec<crate::store::inbox::InboxItem>,
+    inbox: Vec<crate::inbox::InboxItem>,
     /// Where the driver that handed items in is told which the opening took.
     opened_on: OpenedOn,
-    /// Where the prompt came from, as the billing header reports it. Each door sets its own; a
-    /// turn opened on fires alone is a schedule's, since its words are typed by nobody.
-    origin: crate::provider::TurnOrigin,
+    /// Who opens the turn. Each door sets its own; a turn opened on fires alone is a schedule's,
+    /// since its words are typed by nobody.
+    origin: crate::turn::TurnSource,
     /// The id the turn's row and every event about it carry. Minted here, and replaced by a host
     /// that announces the turn under an id of its own, so the feed and the rows agree.
     turn_id: Uuid,
@@ -103,7 +103,7 @@ enum Prompt {
     /// invocation, the resources an editor attached among the words, in the order sent. Empty
     /// for a turn opened on images or inbox items alone.
     Sent(Vec<ContentBlock>),
-    Outcomes(Vec<crate::store::background::BackgroundTask>),
+    Outcomes(Vec<crate::task::BackgroundTask>),
 }
 
 impl TurnInput {
@@ -132,7 +132,7 @@ impl TurnInput {
             riding: Vec::new(),
             inbox: Vec::new(),
             opened_on: OpenedOn::default(),
-            origin: crate::provider::TurnOrigin::Human,
+            origin: crate::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
         })
     }
@@ -159,7 +159,7 @@ impl TurnInput {
             riding: Vec::new(),
             inbox: Vec::new(),
             opened_on: OpenedOn::default(),
-            origin: crate::provider::TurnOrigin::Human,
+            origin: crate::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
         })
     }
@@ -167,13 +167,13 @@ impl TurnInput {
     /// A turn opened on inbox items alone, by a driver that found the session idle with them
     /// waiting: a schedule's turn when every item is a fire, a peer's otherwise. Refused empty for
     /// the reason [`Self::from_parts`] refuses blank words.
-    pub(crate) fn inbox(items: Vec<crate::store::inbox::InboxItem>) -> crate::error::Result<Self> {
+    pub(crate) fn inbox(items: Vec<crate::inbox::InboxItem>) -> crate::error::Result<Self> {
         if items.is_empty() {
             return Err(MekaError::EmptyPrompt);
         }
-        let origin = match crate::store::inbox::fired_schedules(&items) {
-            Some(_) => crate::provider::TurnOrigin::Scheduled,
-            None => crate::provider::TurnOrigin::Peer,
+        let origin = match crate::inbox::fired_schedules(&items) {
+            Some(_) => crate::turn::TurnSource::Schedule,
+            None => crate::turn::TurnSource::Inbox,
         };
         Ok(Self {
             prompt: Prompt::Sent(Vec::new()),
@@ -200,7 +200,7 @@ impl TurnInput {
     /// A batch of outcomes that earned a turn of its own. Always kept: the rows are stamped
     /// delivered before the turn starts, and handed out again only if the turn is refused before
     /// it opens or cannot store them.
-    pub(crate) fn outcomes(outcomes: Vec<crate::store::background::BackgroundTask>) -> Self {
+    pub(crate) fn outcomes(outcomes: Vec<crate::task::BackgroundTask>) -> Self {
         Self {
             prompt: Prompt::Outcomes(outcomes),
             images: Vec::new(),
@@ -208,7 +208,7 @@ impl TurnInput {
             riding: Vec::new(),
             inbox: Vec::new(),
             opened_on: OpenedOn::default(),
-            origin: crate::provider::TurnOrigin::TaskNotification,
+            origin: crate::turn::TurnSource::Background,
             turn_id: Uuid::new_v4(),
         }
     }
@@ -234,10 +234,7 @@ impl TurnInput {
 
     /// Fold claimed outcomes in ahead of the prompt. A prompt carrying outcomes is kept whatever
     /// its own retention says, because the rows exist nowhere else once stamped.
-    pub(crate) fn riding(
-        mut self,
-        outcomes: Vec<crate::store::background::BackgroundTask>,
-    ) -> Self {
+    pub(crate) fn riding(mut self, outcomes: Vec<crate::task::BackgroundTask>) -> Self {
         self.retention = crate::background::retention_carrying(&outcomes, self.retention);
         self.riding = outcomes;
         self
@@ -268,7 +265,7 @@ impl TurnInput {
 
     /// The rows behind the report block [`Self::report`] builds, for the announcement of the
     /// message that carries it.
-    fn outcome_rows(&self) -> Vec<crate::store::background::BackgroundTask> {
+    fn outcome_rows(&self) -> Vec<crate::task::BackgroundTask> {
         match &self.prompt {
             Prompt::Outcomes(outcomes) => outcomes.clone(),
             Prompt::Sent(_) => self.riding.clone(),
@@ -298,17 +295,17 @@ impl TurnInput {
 /// The block an inbox item takes in the conversation: what the model reads, the header Meka
 /// writes with the item's words under it, beside the item's own facts, so every reader shows the
 /// words as the person's, or a fire's as its schedule's, without reading the header back.
-fn inbox_block(item: &crate::store::inbox::InboxItem, mid_turn: bool) -> ContentBlock {
+fn inbox_block(item: &crate::inbox::InboxItem, mid_turn: bool) -> ContentBlock {
     let text = prompt::render_inbox_item(item, mid_turn);
     match &item.origin {
-        crate::store::inbox::InboxOrigin::Sent { source } => ContentBlock::Inbox {
+        crate::inbox::InboxOrigin::Sent { source } => ContentBlock::Inbox {
             item_id: Some(item.id),
             class: Some(item.class),
             source: source.clone(),
             body: item.body.clone(),
             text,
         },
-        crate::store::inbox::InboxOrigin::Fire(fire) => ContentBlock::Scheduled {
+        crate::inbox::InboxOrigin::Fire(fire) => ContentBlock::Scheduled {
             schedule_id: fire.schedule_id.clone(),
             prompt: item.body.clone(),
             text,
@@ -318,20 +315,18 @@ fn inbox_block(item: &crate::store::inbox::InboxItem, mid_turn: bool) -> Content
 
 /// The fires among `items` whose lateness is worth saying, for the announcement of the blocks
 /// they are read in, where the items' blocks start at `first`.
-fn late_fires(
-    items: &[crate::store::inbox::InboxItem],
-    first: usize,
-) -> Vec<crate::frontend::LateFire> {
+fn late_fires(items: &[crate::inbox::InboxItem], first: usize) -> Vec<crate::frontend::LateFire> {
     items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| match &item.origin {
-            crate::store::inbox::InboxOrigin::Fire(fire) => crate::frontend::FireLateness::of(fire)
-                .map(|lateness| crate::frontend::LateFire {
+            crate::inbox::InboxOrigin::Fire(fire) => {
+                crate::frontend::FireLateness::of(fire).map(|lateness| crate::frontend::LateFire {
                     block: first + index,
                     lateness,
-                }),
-            crate::store::inbox::InboxOrigin::Sent { .. } => None,
+                })
+            }
+            crate::inbox::InboxOrigin::Sent { .. } => None,
         })
         .collect()
 }
@@ -642,16 +637,16 @@ struct TurnMaterials {
     /// The words the turn answers, as the blocks the message carries; see [`TurnInput::spoken`].
     spoken: Vec<ContentBlock>,
     images: Vec<ImageSource>,
-    inbox: Vec<crate::store::inbox::InboxItem>,
+    inbox: Vec<crate::inbox::InboxItem>,
     /// Told which inbox items the opening takes; see [`OpenedOn`].
     opened_on: OpenedOn,
     /// The finished background work the turn delivers; see [`TurnInput::report`].
     report: Option<ContentBlock>,
     /// The rows behind `report`, for the announcement of the opening.
-    outcomes: Vec<crate::store::background::BackgroundTask>,
+    outcomes: Vec<crate::task::BackgroundTask>,
     turn_id: Uuid,
     /// Who opened the turn, in the API's words, for its row.
-    source: crate::store::turns::TurnSource,
+    source: crate::turn::TurnSource,
 }
 
 /// Clears the agent's current turn on every exit of the run that set it, so a row written after
@@ -813,7 +808,7 @@ impl Agent {
 
     /// Put `outcomes`, claimed for a message that will not carry them after all, back in the
     /// undelivered pool: a later turn then reads them, where otherwise nothing would.
-    pub(super) async fn put_back(&self, outcomes: &[crate::store::background::BackgroundTask]) {
+    pub(super) async fn put_back(&self, outcomes: &[crate::task::BackgroundTask]) {
         if outcomes.is_empty() {
             return;
         }
@@ -835,15 +830,15 @@ impl Agent {
 /// rendered once, so the text the conversation holds is the text the frontend is shown; the items
 /// are stamped with the round's save ([`Agent::save_carrying`]).
 pub(super) struct Arrivals {
-    items: Vec<crate::store::inbox::InboxItem>,
-    outcomes: Vec<crate::store::background::BackgroundTask>,
+    items: Vec<crate::inbox::InboxItem>,
+    outcomes: Vec<crate::task::BackgroundTask>,
     report: Option<String>,
 }
 
 impl Arrivals {
     fn new(
-        items: Vec<crate::store::inbox::InboxItem>,
-        outcomes: Vec<crate::store::background::BackgroundTask>,
+        items: Vec<crate::inbox::InboxItem>,
+        outcomes: Vec<crate::task::BackgroundTask>,
     ) -> Self {
         let report =
             (!outcomes.is_empty()).then(|| crate::background::render_outcomes_mid_turn(&outcomes));
@@ -858,7 +853,7 @@ impl Arrivals {
         self.items.is_empty() && self.outcomes.is_empty()
     }
 
-    pub(super) fn items(&self) -> &[crate::store::inbox::InboxItem] {
+    pub(super) fn items(&self) -> &[crate::inbox::InboxItem] {
         &self.items
     }
 
@@ -868,7 +863,7 @@ impl Arrivals {
 
     /// The outcomes among the blocks: each row is stamped, so the message that holds them is
     /// their only copy.
-    pub(super) fn outcomes(&self) -> &[crate::store::background::BackgroundTask] {
+    pub(super) fn outcomes(&self) -> &[crate::task::BackgroundTask] {
         &self.outcomes
     }
 
@@ -920,7 +915,7 @@ struct TurnOpening {
     /// The outcomes the message carries, claimed already, which a message that fails to save puts
     /// back, as a round's failed save does ([`Agent::save_carrying`]), on the same terms: a
     /// session that stays loaded may read them twice.
-    outcomes: Vec<crate::store::background::BackgroundTask>,
+    outcomes: Vec<crate::task::BackgroundTask>,
     /// The world snapshot the model had seen before this turn rendered its own, for a turn that
     /// is withdrawn.
     world_state_rollback: Option<prompt::WorldSnapshot>,
@@ -1235,7 +1230,7 @@ impl Agent {
     /// the agent's own, so a conversation names its own last response and never a sibling's.
     fn turn_attribution(
         &self,
-        origin: crate::provider::TurnOrigin,
+        origin: crate::turn::TurnSource,
         turn_position: Option<crate::stats::TurnPosition>,
     ) -> crate::provider::Attribution {
         let worker = self.role.is_worker();
@@ -1261,13 +1256,13 @@ impl Agent {
     /// turn before its first request, which the counter keeps within the process regardless.
     fn open_turn_position(
         &self,
-        origin: crate::provider::TurnOrigin,
+        origin: crate::turn::TurnSource,
     ) -> Option<crate::stats::TurnPosition> {
         if self.role.is_worker() {
             return None;
         }
         self.session_stats
-            .stamp_turn(origin == crate::provider::TurnOrigin::Human)
+            .stamp_turn(origin == crate::turn::TurnSource::Client)
     }
 
     /// Park the lock on a session this agent has just created where the host can reach it.
@@ -1359,9 +1354,9 @@ impl Agent {
 
         // A worker's turns are opened by its parent, through a spawn or a follow-up.
         let source = if self.role.is_worker() {
-            crate::store::turns::TurnSource::Parent
+            crate::turn::TurnSource::Parent
         } else {
-            origin.source()
+            origin
         };
         let mut opening = match self
             .open_turn(messages, session_id, TurnMaterials {
@@ -2791,7 +2786,7 @@ impl Agent {
         &self,
         session_id: Uuid,
         turn_id: Uuid,
-        source: crate::store::turns::TurnSource,
+        source: crate::turn::TurnSource,
         error: &MekaError,
         compacted: bool,
     ) {
@@ -2823,14 +2818,14 @@ impl Agent {
             tracing::warn!("failed to record the turn: {error}");
             return;
         }
-        let usage = crate::store::turns::TurnUsage::from(&spent);
+        let usage = crate::turn::TurnUsage::from(&spent);
         let ending = match error {
             // Everything the turn was opened on was taken back while it was starting. Nothing
             // failed, and its driver closes it as a turn somebody stopped; the row says the same.
             MekaError::EmptyPrompt => {
-                crate::store::turns::TurnEnding::canceled(usage, CancelReason::Client)
+                crate::turn::TurnEnding::canceled(usage, CancelReason::Client)
             }
-            _ => crate::store::turns::TurnEnding::failed(error, usage),
+            _ => crate::turn::TurnEnding::failed(error, usage),
         }
         .served_by(self.serving_fallback());
         if let Err(error) = self.store.turn_store().close_turn(turn_id, &ending).await {
@@ -2890,16 +2885,16 @@ impl Agent {
         // it ended and what it spent. Closed for a sub-agent's turn as well: the counter write
         // skips a sub-agent to keep the parent's totals off the child, and a turn is the child's
         // own.
-        let usage = crate::store::turns::TurnUsage::from(&spent);
+        let usage = crate::turn::TurnUsage::from(&spent);
         let ending = match result {
-            Ok(outcome) => crate::store::turns::TurnEnding::succeeded(outcome.stop_reason, usage),
+            Ok(outcome) => crate::turn::TurnEnding::succeeded(outcome.stop_reason, usage),
             // Every stop goes through the signal and names itself; a bare one, which nothing
             // fires, reads as asked for.
-            Err(MekaError::Interrupted) => crate::store::turns::TurnEnding::canceled(
+            Err(MekaError::Interrupted) => crate::turn::TurnEnding::canceled(
                 usage,
                 cancellation.reason().unwrap_or(CancelReason::Client),
             ),
-            Err(error) => crate::store::turns::TurnEnding::failed(error, usage),
+            Err(error) => crate::turn::TurnEnding::failed(error, usage),
         }
         // Read before the turn's scope drops and the named profile comes back.
         .served_by(self.serving_fallback());
@@ -3263,9 +3258,9 @@ impl Agent {
             tracing::info!("an inbox interrupt cut the provider call; {count} item(s) appended");
             let text = match arrivals.items() {
                 [
-                    crate::store::inbox::InboxItem {
+                    crate::inbox::InboxItem {
                         origin:
-                            crate::store::inbox::InboxOrigin::Sent {
+                            crate::inbox::InboxOrigin::Sent {
                                 source: Some(source),
                             },
                         ..
@@ -3719,8 +3714,9 @@ mod tests {
             alternating_turns, build_test_agent, image_source, send_file_registry,
         },
         conversation::ToolResultContent,
+        inbox::InboxState,
         provider::mock::text_round,
-        store::inbox::{InboxClass, InboxState, NewInboxItem},
+        store::inbox::{InboxClass, NewInboxItem},
     };
 
     /// A tool that enqueues an inbox item for its own session while it runs: the one way to land
@@ -3767,8 +3763,8 @@ mod tests {
 
     /// A schedule's fire, due at `due_at` and fired half an hour later, standing for three
     /// occurrences and with what its gate printed.
-    fn late_fire(due_at: chrono::DateTime<chrono::Utc>) -> crate::store::inbox::Fire {
-        crate::store::inbox::Fire {
+    fn late_fire(due_at: chrono::DateTime<chrono::Utc>) -> crate::inbox::Fire {
+        crate::inbox::Fire {
             schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
             gate_output: Some("state: failed".to_string()),
             occurrences: 3,
@@ -3778,11 +3774,8 @@ mod tests {
     }
 
     /// A pending item of `origin` with `body`, as a read of the inbox hands one over.
-    fn pending_item(
-        origin: crate::store::inbox::InboxOrigin,
-        body: &str,
-    ) -> crate::store::inbox::InboxItem {
-        crate::store::inbox::InboxItem {
+    fn pending_item(origin: crate::inbox::InboxOrigin, body: &str) -> crate::inbox::InboxItem {
+        crate::inbox::InboxItem {
             id: Uuid::new_v4(),
             session_id: Uuid::new_v4(),
             class: InboxClass::Steer,
@@ -4147,17 +4140,14 @@ mod tests {
             ),
             "{opening:?}"
         );
-        assert_eq!(
-            request.turn_origin,
-            Some(crate::provider::TurnOrigin::Scheduled)
-        );
+        assert_eq!(request.turn_origin, Some(crate::turn::TurnSource::Schedule));
         let turns = store
             .turn_store()
             .load_turns(session_id)
             .await
             .expect("turns");
         assert_eq!(turns.iter().map(|turn| turn.source).collect::<Vec<_>>(), [
-            crate::store::turns::TurnSource::Schedule
+            crate::turn::TurnSource::Schedule
         ]);
         assert_eq!(
             inbox.get(fire_id).await.expect("get").expect("row").state(),
@@ -4211,19 +4201,19 @@ mod tests {
             .expect("pending");
         let fires: Vec<_> = waiting
             .iter()
-            .filter(|item| matches!(item.origin, crate::store::inbox::InboxOrigin::Fire(_)))
+            .filter(|item| matches!(item.origin, crate::inbox::InboxOrigin::Fire(_)))
             .cloned()
             .collect();
         assert_eq!(fires.len(), 1);
         assert_eq!(
             crate::agent::TurnInput::inbox(fires).expect("items").origin,
-            crate::provider::TurnOrigin::Scheduled
+            crate::turn::TurnSource::Schedule
         );
         assert_eq!(
             crate::agent::TurnInput::inbox(waiting)
                 .expect("items")
                 .origin,
-            crate::provider::TurnOrigin::Peer
+            crate::turn::TurnSource::Inbox
         );
     }
 
@@ -4248,7 +4238,7 @@ mod tests {
             .expect("pending");
         let second = store
             .schedule_store()
-            .queue_fire_for_test(session_id, "Second.", crate::store::inbox::Fire {
+            .queue_fire_for_test(session_id, "Second.", crate::inbox::Fire {
                 schedule_id: "2b3c4d5e-0000-4000-8000-000000000000".to_string(),
                 ..late_fire(chrono::Utc::now())
             })
@@ -4310,7 +4300,7 @@ mod tests {
             .await
             .expect("turns");
         assert_eq!(turns.iter().map(|turn| turn.source).collect::<Vec<_>>(), [
-            crate::store::turns::TurnSource::Schedule
+            crate::turn::TurnSource::Schedule
         ]);
         let state = |id| {
             let inbox = inbox.clone();
@@ -4509,7 +4499,7 @@ mod tests {
         assert_eq!(
             (last.status, last.reason, last.error.is_some()),
             (
-                Some(crate::store::turns::TurnStatus::Canceled),
+                Some(crate::turn::TurnStatus::Canceled),
                 Some(CancelReason::Client),
                 false
             ),
@@ -4857,10 +4847,7 @@ mod tests {
         assert_eq!(cancellation.reason(), Some(CancelReason::Abandoned));
         let turns = store.turn_store().load_turns(session).await.expect("turns");
         assert_eq!(turns.len(), 1);
-        assert_eq!(
-            turns[0].status,
-            Some(crate::store::turns::TurnStatus::Canceled)
-        );
+        assert_eq!(turns[0].status, Some(crate::turn::TurnStatus::Canceled));
         assert_eq!(turns[0].reason, Some(CancelReason::Abandoned));
     }
 
@@ -4921,8 +4908,8 @@ mod tests {
             .map(|request| request.turn_origin)
             .collect();
         assert_eq!(origins, vec![
-            Some(crate::provider::TurnOrigin::Scheduled),
-            Some(crate::provider::TurnOrigin::Human),
+            Some(crate::turn::TurnSource::Schedule),
+            Some(crate::turn::TurnSource::Client),
         ]);
         // The position goes with it: the schedule's turn is the first and no person opened it, the
         // typed one is the second and the first a person opened.
@@ -6391,7 +6378,7 @@ mod tests {
             .await
             .expect("read")
             .expect("the item");
-        assert_eq!(item.state(), crate::store::inbox::InboxState::Delivered);
+        assert_eq!(item.state(), crate::inbox::InboxState::Delivered);
     }
 
     /// A steer that arrives while the model writes the reply that would end the turn is answered
@@ -6467,7 +6454,7 @@ mod tests {
             .await
             .expect("read")
             .expect("the item");
-        assert_eq!(item.state(), crate::store::inbox::InboxState::Delivered);
+        assert_eq!(item.state(), crate::inbox::InboxState::Delivered);
     }
 
     /// An interrupt that lands during a nudge round rides the nudge, as a text block behind the
@@ -6669,12 +6656,12 @@ mod tests {
         ])
         .await;
         agent.enable_background_for_test(2);
-        let task = crate::store::background::BackgroundTask {
+        let task = crate::task::BackgroundTask {
             id: uuid::Uuid::new_v4().to_string(),
             session_id,
             tool: "shell_execute".to_string(),
             label: "cargo test".to_string(),
-            status: crate::store::background::TaskStatus::Running,
+            status: crate::task::TaskStatus::Running,
             outcome: None,
             scratchpad_entry: None,
             started_at: chrono::Utc::now(),
@@ -6691,7 +6678,7 @@ mod tests {
         background
             .finish_background_task(
                 &task.id,
-                crate::store::background::TaskStatus::Completed,
+                crate::task::TaskStatus::Completed,
                 Some("42 passed".to_string()),
                 None,
             )
@@ -6729,16 +6716,13 @@ mod tests {
     }
 
     /// A finished task's row, claimed for a turn to carry, as a host claims one.
-    async fn claimed_outcome(
-        store: &Store,
-        session_id: Uuid,
-    ) -> Vec<crate::store::background::BackgroundTask> {
-        let task = crate::store::background::BackgroundTask {
+    async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<crate::task::BackgroundTask> {
+        let task = crate::task::BackgroundTask {
             id: uuid::Uuid::new_v4().to_string(),
             session_id,
             tool: "shell_execute".to_string(),
             label: "cargo test".to_string(),
-            status: crate::store::background::TaskStatus::Running,
+            status: crate::task::TaskStatus::Running,
             outcome: None,
             scratchpad_entry: None,
             started_at: chrono::Utc::now(),
@@ -6755,7 +6739,7 @@ mod tests {
         background
             .finish_background_task(
                 &task.id,
-                crate::store::background::TaskStatus::Completed,
+                crate::task::TaskStatus::Completed,
                 Some("42 passed".to_string()),
                 None,
             )
@@ -7032,7 +7016,7 @@ mod tests {
     /// joined with it rides the kept prompt rather than being offered again.
     #[tokio::test]
     async fn a_prompt_an_interrupt_landed_an_outcome_on_is_kept_when_the_turn_fails() {
-        use crate::store::background::{BackgroundTask, TaskStatus};
+        use crate::task::{BackgroundTask, TaskStatus};
         let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
             vec![
                 MockEvent::Sleep { ms: 5000 },
@@ -9564,7 +9548,7 @@ mod tests {
         use crate::{
             conversation::Event,
             provider::mock::{MockProvider, text_round},
-            store::turns::{TurnEnding, TurnUsage},
+            turn::{TurnEnding, TurnUsage},
         };
 
         let provider = Arc::new(MockProvider::from_rounds(vec![
@@ -9586,7 +9570,7 @@ mod tests {
             .open_turn(
                 session_id,
                 old,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 &a_hundred_days_ago,
             )
@@ -12957,10 +12941,7 @@ mod tests {
     }
 
     /// Run one detached call to completion and return its row.
-    async fn finished_background_task(
-        agent: &Agent,
-        store: &Store,
-    ) -> crate::store::background::BackgroundTask {
+    async fn finished_background_task(agent: &Agent, store: &Store) -> crate::task::BackgroundTask {
         let mut messages = Conversation::new();
         agent
             .run_turn(
@@ -13133,7 +13114,7 @@ mod tests {
         // Recorded as stopped while its work goes on, as a cancel from another process leaves it.
         store
             .background_store()
-            .stop_background_tasks(running, crate::store::background::TaskStatus::Canceled)
+            .stop_background_tasks(running, crate::task::TaskStatus::Canceled)
             .await
             .expect("canceled");
         gate.notify_one();
@@ -13160,11 +13141,7 @@ mod tests {
         fail_completed_writes(&path, 1);
 
         let task = finished_background_task(&agent, &store).await;
-        assert_eq!(
-            task.status,
-            crate::store::background::TaskStatus::Completed,
-            "{task:?}"
-        );
+        assert_eq!(task.status, crate::task::TaskStatus::Completed, "{task:?}");
         assert_eq!(task.outcome.as_deref(), Some("42 passed"), "{task:?}");
     }
 
@@ -13185,11 +13162,7 @@ mod tests {
         fail_completed_writes(&path, usize::MAX);
 
         let task = finished_background_task(&agent, &store).await;
-        assert_eq!(
-            task.status,
-            crate::store::background::TaskStatus::Failed,
-            "{task:?}"
-        );
+        assert_eq!(task.status, crate::task::TaskStatus::Failed, "{task:?}");
         let outcome = task.outcome.as_deref().unwrap_or_default();
         assert!(
             outcome.contains("could not be recorded") && outcome.contains("injected store failure"),
@@ -13481,7 +13454,7 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let fire = |late_by: i64, occurrences: u32, gate_output: Option<&str>| {
             pending_item(
-                crate::store::inbox::InboxOrigin::Fire(crate::store::inbox::Fire {
+                crate::inbox::InboxOrigin::Fire(crate::inbox::Fire {
                     schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
                     gate_output: gate_output.map(str::to_string),
                     occurrences,
@@ -13538,20 +13511,17 @@ mod tests {
         let arrivals = Arrivals::new(
             vec![
                 pending_item(
-                    crate::store::inbox::InboxOrigin::Fire(late_fire(now)),
+                    crate::inbox::InboxOrigin::Fire(late_fire(now)),
                     "Check the deploy and report.",
                 ),
-                pending_item(
-                    crate::store::inbox::InboxOrigin::Sent { source: None },
-                    "and this",
-                ),
+                pending_item(crate::inbox::InboxOrigin::Sent { source: None }, "and this"),
             ],
-            vec![crate::store::background::BackgroundTask {
+            vec![crate::task::BackgroundTask {
                 id: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
                 session_id,
                 tool: "shell_execute".to_string(),
                 label: "make".to_string(),
-                status: crate::store::background::TaskStatus::Completed,
+                status: crate::task::TaskStatus::Completed,
                 outcome: Some("ok\n".to_string()),
                 scratchpad_entry: None,
                 started_at: now,
@@ -13591,11 +13561,11 @@ mod tests {
         let session_id = Uuid::new_v4();
         let now = chrono::Utc::now();
         let arrivals = Arrivals::new(
-            vec![crate::store::inbox::InboxItem {
+            vec![crate::inbox::InboxItem {
                 id: Uuid::new_v4(),
                 session_id,
                 class: crate::conversation::InboxClass::Steer,
-                origin: crate::store::inbox::InboxOrigin::Sent { source: None },
+                origin: crate::inbox::InboxOrigin::Sent { source: None },
                 body: "look here".to_string(),
                 created_at: now,
                 attempts: 0,
@@ -13606,12 +13576,12 @@ mod tests {
                 withdrawn_at: None,
                 failure: None,
             }],
-            vec![crate::store::background::BackgroundTask {
+            vec![crate::task::BackgroundTask {
                 id: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
                 session_id,
                 tool: "shell_execute".to_string(),
                 label: "make".to_string(),
-                status: crate::store::background::TaskStatus::Completed,
+                status: crate::task::TaskStatus::Completed,
                 outcome: Some("ok\n".to_string()),
                 scratchpad_entry: None,
                 started_at: now,
@@ -13713,7 +13683,7 @@ mod tests {
         // Leave nothing behind for the next test's runtime to trip over.
         agent
             .background_tasks()
-            .cancel_all(crate::store::background::TaskStatus::Interrupted)
+            .cancel_all(crate::task::TaskStatus::Interrupted)
             .await;
     }
 
@@ -13742,7 +13712,7 @@ mod tests {
 
         agent
             .background_tasks()
-            .cancel_all(crate::store::background::TaskStatus::Interrupted)
+            .cancel_all(crate::task::TaskStatus::Interrupted)
             .await;
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -13755,10 +13725,7 @@ mod tests {
             .list_background_tasks(agent.session_id().expect("session"))
             .await
             .expect("tasks");
-        assert_eq!(
-            tasks[0].status,
-            crate::store::background::TaskStatus::Interrupted
-        );
+        assert_eq!(tasks[0].status, crate::task::TaskStatus::Interrupted);
     }
 
     /// With `[background] enabled = false` the parameter is never offered, so a model asking for it
@@ -13857,10 +13824,7 @@ mod tests {
             .await
             .expect("list undelivered");
         assert_eq!(ready.len(), 1);
-        assert_eq!(
-            ready[0].status,
-            crate::store::background::TaskStatus::Completed
-        );
+        assert_eq!(ready[0].status, crate::task::TaskStatus::Completed);
         assert_eq!(ready[0].outcome.as_deref(), Some("42 passed"));
 
         let rendered = crate::background::render_outcomes(&ready);
@@ -13945,10 +13909,7 @@ mod tests {
             .await
             .expect("list undelivered");
         assert_eq!(ready.len(), 1, "the panic must still produce a report");
-        assert_eq!(
-            ready[0].status,
-            crate::store::background::TaskStatus::Failed
-        );
+        assert_eq!(ready[0].status, crate::task::TaskStatus::Failed);
 
         assert_eq!(
             agent.background_tasks().running_count(session_id).await,
@@ -13997,7 +13958,7 @@ mod tests {
 
         agent
             .background_tasks()
-            .cancel_all(crate::store::background::TaskStatus::Interrupted)
+            .cancel_all(crate::task::TaskStatus::Interrupted)
             .await;
     }
 
@@ -14884,7 +14845,7 @@ mod tests {
     /// delivered the item is open again, and the nudge names the task and how it ended.
     #[tokio::test]
     async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         let provider = Arc::new(MockProvider::from_rounds(vec![
             checklist_call_round(
@@ -14920,7 +14881,7 @@ mod tests {
         let task_id = "1a2b3c4d-0000-4000-8000-000000000000";
         store
             .background_store()
-            .start_background_task(&crate::store::background::BackgroundTask {
+            .start_background_task(&crate::task::BackgroundTask {
                 id: task_id.to_string(),
                 session_id,
                 tool: "shell_execute".to_string(),
@@ -14997,7 +14958,7 @@ mod tests {
     /// item where it is does not end the turn: the task has ended, so the item is open again.
     #[tokio::test]
     async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         let provider = Arc::new(MockProvider::from_rounds(vec![
             // Turn 1: defer on the running task and stop, which is allowed.
@@ -15035,7 +14996,7 @@ mod tests {
         let task_id = "1a2b3c4d-0000-4000-8000-000000000000";
         store
             .background_store()
-            .start_background_task(&crate::store::background::BackgroundTask {
+            .start_background_task(&crate::task::BackgroundTask {
                 id: task_id.to_string(),
                 session_id,
                 tool: "shell_execute".to_string(),
@@ -15107,7 +15068,7 @@ mod tests {
     /// echo says so.
     #[tokio::test]
     async fn a_report_turn_reads_the_item_deferred_on_its_task_as_open_again() {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
             checklist_call_round(
@@ -15192,12 +15153,12 @@ mod tests {
     async fn start_running_task(store: &Store, session_id: Uuid, task_id: &str) {
         store
             .background_store()
-            .start_background_task(&crate::store::background::BackgroundTask {
+            .start_background_task(&crate::task::BackgroundTask {
                 id: task_id.to_string(),
                 session_id,
                 tool: "shell_execute".to_string(),
                 label: "make".to_string(),
-                status: crate::store::background::TaskStatus::Running,
+                status: crate::task::TaskStatus::Running,
                 outcome: None,
                 scratchpad_entry: None,
                 started_at: chrono::Utc::now(),
@@ -15212,7 +15173,7 @@ mod tests {
 
     /// Stamp `task_id` delivered and read its row back, the way every host does ahead of the turn
     /// that reports it.
-    async fn claim_task(store: &Store, task_id: &str) -> crate::store::background::BackgroundTask {
+    async fn claim_task(store: &Store, task_id: &str) -> crate::task::BackgroundTask {
         store
             .background_store()
             .mark_background_tasks_delivered(&[task_id.to_string()])
@@ -15284,7 +15245,7 @@ mod tests {
     /// report is what reopens the item, in the turn that carries it.
     #[tokio::test]
     async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_wait_on() {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         let mut deferral = vec![MockEvent::Sleep { ms: 300 }];
         deferral.extend(defer_round("edit-1", 1, "1a2b3c4d"));
@@ -15359,7 +15320,7 @@ mod tests {
     /// held.
     #[tokio::test]
     async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_nothing_yet() {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         let (agent, store, session_id, frontend) = checklist_agent_with_session(vec![
             checklist_call_round(
@@ -15455,7 +15416,7 @@ mod tests {
     /// new reason states the deferral afresh, off the task, and that ends the turn.
     #[tokio::test]
     async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_moves_off_it() {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         let (agent, store, session_id, frontend) = checklist_agent_with_session(vec![
             checklist_call_round(
@@ -15549,7 +15510,7 @@ mod tests {
     #[tokio::test]
     async fn an_item_on_a_task_that_was_canceled_or_interrupted_reopens_on_the_prompt_the_report_rides()
      {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         for (how, ended) in [
             (Some(TaskStatus::Canceled), "was canceled"),
@@ -15623,7 +15584,7 @@ mod tests {
     /// for reference, and a batch that reports both reopens both.
     #[tokio::test]
     async fn only_the_items_on_the_tasks_that_reported_reopen() {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
             checklist_call_round(
@@ -15697,7 +15658,7 @@ mod tests {
     /// Two tasks reporting in one batch reopen both their items in the one turn.
     #[tokio::test]
     async fn a_batch_of_reports_reopens_every_item_on_them() {
-        use crate::{provider::mock::MockStopReason, store::background::TaskStatus};
+        use crate::{provider::mock::MockStopReason, task::TaskStatus};
 
         let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
             checklist_call_round(
@@ -16675,7 +16636,7 @@ mod tests {
     /// record counts and sums the rows.
     #[tokio::test]
     async fn every_compaction_is_spent_on_a_turn_row() {
-        use crate::store::turns::{TurnSource, TurnStatus};
+        use crate::turn::{TurnSource, TurnStatus};
         let spent = |input_tokens: u64, text: &str| {
             let mut round = vec![MockEvent::Usage { input_tokens }];
             round.extend(text_round(text));
@@ -16782,7 +16743,7 @@ mod tests {
         let now = chrono::Utc::now();
         store
             .schedule_store()
-            .queue_fire_for_test(session_id, "check the build", crate::store::inbox::Fire {
+            .queue_fire_for_test(session_id, "check the build", crate::inbox::Fire {
                 schedule_id: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
                 gate_output: None,
                 occurrences: 1,

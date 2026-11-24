@@ -26,7 +26,8 @@ use crate::{
     permission::Permission,
     schedule::Schedule,
     skills::{self, Skill},
-    store::{SessionMatch, SessionSummary, turns::TurnRecord},
+    store::{SessionMatch, SessionSummary},
+    turn::TurnRecord,
 };
 
 /// A session's row: what `meka session list` prints and what `GET /v1/sessions/{id}` answers with,
@@ -81,7 +82,7 @@ pub(crate) struct SessionView {
     /// `GET /v1/sessions/{id}/turns` lists, which `[session].turn_retention` thins.
     pub(crate) turn_count: u64,
     /// What those turns spent.
-    pub(crate) usage: crate::store::turns::TurnUsage,
+    pub(crate) usage: crate::turn::TurnUsage,
 }
 
 impl SessionView {
@@ -121,7 +122,7 @@ pub(crate) struct TurnView {
     /// Who opened it: `client`, `inbox`, `schedule`, `background`, `compaction` for a compaction
     /// run between turns, or `parent` for a sub-agent's.
     #[cfg_attr(feature = "serve", schema(value_type = String))]
-    pub(crate) source: crate::store::turns::TurnSource,
+    pub(crate) source: crate::turn::TurnSource,
     /// RFC 3339, when the turn began.
     pub(crate) started_at: String,
     /// The permission level the turn ran under, as its opening told the model.
@@ -132,7 +133,7 @@ pub(crate) struct TurnView {
     pub(crate) ended_at: Option<String>,
     #[cfg_attr(feature = "serve", schema(value_type = Option<String>))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) status: Option<crate::store::turns::TurnStatus>,
+    pub(crate) status: Option<crate::turn::TurnStatus>,
     /// The class of the stop the turn's last reply ended on, on a turn that succeeded.
     #[cfg_attr(feature = "serve", schema(value_type = Option<String>))]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,14 +144,14 @@ pub(crate) struct TurnView {
     /// Who or what stopped a turn that was canceled, in the word its `turn.canceled` carries.
     #[cfg_attr(feature = "serve", schema(value_type = Option<String>))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) reason: Option<crate::store::turns::CancelReason>,
+    pub(crate) reason: Option<crate::turn::CancelReason>,
     /// The profile that served the turn when it was not the session's own: one of its
     /// `fallbacks`, after the session's profile could not. Absent on a turn the session's profile
     /// served.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) profile: Option<String>,
     /// What the turn spent, every round of it.
-    pub(crate) usage: crate::store::turns::TurnUsage,
+    pub(crate) usage: crate::turn::TurnUsage,
 }
 
 impl TurnView {
@@ -808,8 +809,7 @@ impl ToolView {
 }
 
 /// One background task as every JSON surface reports it: the task routes, and the `_meta` of the
-/// ACP card that says the task reported. `status` is the spelling of
-/// [`crate::store::background::TaskStatus`].
+/// ACP card that says the task reported. `status` is the spelling of [`crate::task::TaskStatus`].
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "serve", derive(utoipa::ToSchema))]
 pub(crate) struct BackgroundTaskView {
@@ -854,8 +854,8 @@ pub(crate) struct BackgroundTaskView {
     pub(crate) subagent_id: Option<Uuid>,
 }
 
-impl From<crate::store::background::BackgroundTask> for BackgroundTaskView {
-    fn from(task: crate::store::background::BackgroundTask) -> Self {
+impl From<crate::task::BackgroundTask> for BackgroundTaskView {
+    fn from(task: crate::task::BackgroundTask) -> Self {
         Self {
             id: task.id,
             session_id: task.session_id,

@@ -62,6 +62,10 @@ const RANKS: &[(&str, u32)] = &[
     ("tokens", 13),
     ("store", 14),
     ("schedule", 15),
+    // Records the store keeps, defined below it: turns, inbox items, background tasks.
+    ("turn", 15),
+    ("inbox", 15),
+    ("task", 15),
     // The model: vocabulary every layer above may hold.
     ("conversation", 16),
     ("config", 16),

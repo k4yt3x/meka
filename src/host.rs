@@ -631,7 +631,7 @@ mod tests {
     async fn the_hourly_sweeper_takes_what_aged_since_startup() {
         use crate::{
             conversation::{Event, Message},
-            store::turns::{TurnEnding, TurnUsage},
+            turn::{TurnEnding, TurnUsage},
         };
 
         let store = Store::for_test().await;
@@ -646,7 +646,7 @@ mod tests {
             .open_turn(
                 session,
                 turn,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 &long_ago,
             )

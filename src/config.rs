@@ -6927,10 +6927,7 @@ thinking = "budgeted"
             &crate::cli::SessionExportFormat::ALL,
             crate::cli::SessionExportFormat::name,
         );
-        check(
-            &crate::store::background::TaskStatus::ALL,
-            crate::store::background::TaskStatus::name,
-        );
+        check(&crate::task::TaskStatus::ALL, crate::task::TaskStatus::name);
         // The sandbox backend displays its brand case for prose; the wire spelling still
         // round-trips and nothing else is taken.
         for backend in SandboxBackend::ALL {

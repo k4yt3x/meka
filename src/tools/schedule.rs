@@ -904,7 +904,7 @@ mod tests {
                 "test",
                 Some(next_fire_at + chrono::Duration::hours(1)),
                 None,
-                crate::store::inbox::Fire {
+                crate::inbox::Fire {
                     schedule_id: schedule.id.clone(),
                     gate_output: None,
                     occurrences: 1,

@@ -1052,7 +1052,7 @@ mod tests {
             .open_turn(
                 id,
                 said_in,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-29T00:00:00+00:00",
             )
@@ -1084,7 +1084,7 @@ mod tests {
             .open_turn(
                 id,
                 compacting,
-                crate::store::turns::TurnSource::Client,
+                crate::turn::TurnSource::Client,
                 crate::permission::Permission::Read,
                 "2026-10-29T00:01:00+00:00",
             )
@@ -1130,7 +1130,7 @@ mod tests {
                 .open_turn(
                     id,
                     turn,
-                    crate::store::turns::TurnSource::Client,
+                    crate::turn::TurnSource::Client,
                     crate::permission::Permission::Read,
                     "2026-10-29T00:00:00+00:00",
                 )

@@ -164,9 +164,9 @@ impl WebhookDispatcher {
     pub(crate) async fn announce_finished_tasks(
         &self,
         store: &crate::store::background::BackgroundStore,
-        tasks: &[crate::store::background::BackgroundTask],
+        tasks: &[crate::task::BackgroundTask],
     ) -> Announced {
-        let unannounced: Vec<&crate::store::background::BackgroundTask> = tasks
+        let unannounced: Vec<&crate::task::BackgroundTask> = tasks
             .iter()
             .filter(|task| task.announced_at.is_none())
             .collect();
@@ -220,7 +220,7 @@ impl WebhookDispatcher {
     pub(crate) async fn announce_claimed_tasks(
         &self,
         store: &crate::store::background::BackgroundStore,
-        tasks: &[crate::store::background::BackgroundTask],
+        tasks: &[crate::task::BackgroundTask],
     ) {
         for delay in ANNOUNCE_RETRY_DELAYS {
             tokio::time::sleep(delay).await;
@@ -497,12 +497,12 @@ mod tests {
             .create_session(None, "p".to_string())
             .await
             .expect("session");
-        let task = crate::store::background::BackgroundTask {
+        let task = crate::task::BackgroundTask {
             id: uuid::Uuid::new_v4().to_string(),
             session_id,
             tool: "shell_execute".to_string(),
             label: "sleep 900".to_string(),
-            status: crate::store::background::TaskStatus::Canceled,
+            status: crate::task::TaskStatus::Canceled,
             outcome: None,
             scratchpad_entry: None,
             started_at: chrono::Utc::now(),
@@ -570,12 +570,12 @@ mod tests {
             .create_session(None, "p".to_string())
             .await
             .expect("session");
-        let task = crate::store::background::BackgroundTask {
+        let task = crate::task::BackgroundTask {
             id: uuid::Uuid::new_v4().to_string(),
             session_id,
             tool: "shell_execute".to_string(),
             label: "cargo test".to_string(),
-            status: crate::store::background::TaskStatus::Completed,
+            status: crate::task::TaskStatus::Completed,
             outcome: Some("ok".to_string()),
             scratchpad_entry: None,
             started_at: chrono::Utc::now(),

@@ -667,7 +667,7 @@ mod tests {
     /// not reported, is one the report will reopen the item for, so it is allowed.
     #[tokio::test]
     async fn a_deferral_on_a_task_that_has_already_reported_is_refused() {
-        use crate::store::background::{BackgroundTask, TaskStatus};
+        use crate::task::{BackgroundTask, TaskStatus};
 
         let store = Store::for_test().await;
         let session_id = store

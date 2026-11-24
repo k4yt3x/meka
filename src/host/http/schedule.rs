@@ -312,7 +312,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
         )))
     }
 
-    async fn announce(&self, tasks: &[crate::store::background::BackgroundTask]) -> bool {
+    async fn announce(&self, tasks: &[crate::task::BackgroundTask]) -> bool {
         self.state
             .webhooks
             .announce_finished_tasks(&self.state.shared.store.background_store(), tasks)
@@ -323,7 +323,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
     fn cancellation(&self) -> crate::agent::TurnCancellation {
         crate::agent::TurnCancellation::child_of(
             &self.state.shutdown,
-            crate::store::turns::CancelReason::ServerShutdown,
+            crate::turn::CancelReason::ServerShutdown,
         )
     }
 
@@ -371,7 +371,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
             Ok(outcome.as_ref()),
             cancellation
                 .reason()
-                .unwrap_or(crate::store::turns::CancelReason::Client),
+                .unwrap_or(crate::turn::CancelReason::Client),
             usage_from(&facts),
             turn_id,
             entry.id,
@@ -404,7 +404,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
     async fn inbox_given_up(
         &self,
         entry: &Self::Entry,
-        item: &crate::store::inbox::InboxItem,
+        item: &crate::inbox::InboxItem,
         reason: &str,
         error: Option<&crate::error::MekaError>,
     ) {
@@ -432,7 +432,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
     async fn inbox_deferred(
         &self,
         entry: &Self::Entry,
-        items: &[crate::store::inbox::InboxItem],
+        items: &[crate::inbox::InboxItem],
         not_before: chrono::DateTime<chrono::Utc>,
         error: &crate::error::MekaError,
     ) {

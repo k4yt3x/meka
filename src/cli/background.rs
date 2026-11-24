@@ -6,7 +6,8 @@
 
 use crate::{
     error::{MekaError, Result},
-    store::{Store, background::TaskStatus},
+    store::Store,
+    task::TaskStatus,
 };
 
 /// `/task show <id>`: one task, with the id in full.
@@ -37,7 +38,7 @@ pub(crate) async fn show(
 /// One `name: value` line per field, separated from printing so the alignment and the sanitizing
 /// can be asserted. Five of the values are model-authored or server-chosen, and this is the one
 /// surface that prints them untruncated.
-fn show_lines(task: &crate::store::background::BackgroundTask) -> String {
+fn show_lines(task: &crate::task::BackgroundTask) -> String {
     let mut fields = vec![
         ("id", task.id.clone()),
         ("session", task.session_id.to_string()),
@@ -146,7 +147,7 @@ pub(crate) async fn cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::background::BackgroundTask;
+    use crate::task::BackgroundTask;
 
     /// Every field starts its value in the same column, including the one that appears only when
     /// the output overflowed into a scratchpad.

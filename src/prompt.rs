@@ -1358,10 +1358,10 @@ fn build_environment_context(
 /// difference between "answer this now" and "you may already have addressed this". The body is
 /// verbatim: a producer that relays untrusted text fences it itself, as the bridge does with its
 /// nonce, and Meka adds nothing that could be mistaken for the producer's own framing.
-pub(crate) fn render_inbox_item(item: &crate::store::inbox::InboxItem, mid_turn: bool) -> String {
+pub(crate) fn render_inbox_item(item: &crate::inbox::InboxItem, mid_turn: bool) -> String {
     let source = match &item.origin {
-        crate::store::inbox::InboxOrigin::Sent { source } => source,
-        crate::store::inbox::InboxOrigin::Fire(fire) => {
+        crate::inbox::InboxOrigin::Sent { source } => source,
+        crate::inbox::InboxOrigin::Fire(fire) => {
             return render_fire(fire, &item.body, mid_turn);
         }
     };
@@ -1387,11 +1387,7 @@ pub(crate) fn render_inbox_item(item: &crate::store::inbox::InboxItem, mid_turn:
 ///
 /// The header is not decoration: without it the model reads a bare instruction as if a human
 /// had just typed it and answers conversationally, into an empty terminal at 03:00, to nobody.
-pub(crate) fn render_fire(
-    fire: &crate::store::inbox::Fire,
-    prompt: &str,
-    mid_turn: bool,
-) -> String {
+pub(crate) fn render_fire(fire: &crate::inbox::Fire, prompt: &str, mid_turn: bool) -> String {
     let short_id = fire
         .schedule_id
         .get(..crate::text::ID_PREFIX)
@@ -1555,7 +1551,7 @@ pub(crate) struct TurnContext<'a> {
     /// `[session].turn_retention`, for the `[Retention]` section that dates where the record
     /// starts; `None` renders no section.
     pub(crate) turn_retention: Option<std::time::Duration>,
-    pub(crate) background: &'a [crate::store::background::BackgroundTask],
+    pub(crate) background: &'a [crate::task::BackgroundTask],
     pub(crate) resumed: bool,
 }
 
@@ -4772,13 +4768,13 @@ mod tests {
         )]
     }
 
-    fn running_task(short: &str, label: &str) -> crate::store::background::BackgroundTask {
-        crate::store::background::BackgroundTask {
+    fn running_task(short: &str, label: &str) -> crate::task::BackgroundTask {
+        crate::task::BackgroundTask {
             id: format!("{short}-0000-0000-0000-000000000000"),
             session_id: uuid::Uuid::nil(),
             tool: "shell_execute".to_string(),
             label: label.to_string(),
-            status: crate::store::background::TaskStatus::Running,
+            status: crate::task::TaskStatus::Running,
             outcome: None,
             scratchpad_entry: None,
             started_at: chrono::Utc::now(),
@@ -4852,7 +4848,7 @@ mod tests {
     #[test]
     fn background_section_carries_no_outcomes() {
         let mut finished = running_task("7f3a1c22", "cargo test --all");
-        finished.status = crate::store::background::TaskStatus::Completed;
+        finished.status = crate::task::TaskStatus::Completed;
         finished.outcome = Some("42 passed".to_string());
         let context = build_turn_context(TurnContext {
             vision: true,
@@ -5700,11 +5696,11 @@ mod tests {
         let created_at = chrono::DateTime::parse_from_rfc3339("2026-09-23T07:37:00Z")
             .expect("timestamp")
             .with_timezone(&chrono::Utc);
-        let mut item = crate::store::inbox::InboxItem {
+        let mut item = crate::inbox::InboxItem {
             id: uuid::Uuid::nil(),
             session_id: uuid::Uuid::nil(),
             class: crate::store::inbox::InboxClass::Steer,
-            origin: crate::store::inbox::InboxOrigin::Sent { source: None },
+            origin: crate::inbox::InboxOrigin::Sent { source: None },
             body: "what's your workspace?".to_string(),
             created_at,
             attempts: 0,
@@ -5727,7 +5723,7 @@ mod tests {
             "{mid_turn}"
         );
 
-        item.origin = crate::store::inbox::InboxOrigin::Sent {
+        item.origin = crate::inbox::InboxOrigin::Sent {
             source: Some("k4yt3x".to_string()),
         };
         let named = render_inbox_item(&item, false);
@@ -5744,7 +5740,7 @@ mod tests {
     fn a_gates_output_is_quoted_line_by_line_under_its_label() {
         let fired_at = chrono::Utc::now();
         let rendered = render_fire(
-            &crate::store::inbox::Fire {
+            &crate::inbox::Fire {
                 schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
                 gate_output: Some(format!("{}\n\u{1b}[2J", crate::text::FORGING_PAYLOAD)),
                 occurrences: 1,

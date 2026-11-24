@@ -300,7 +300,7 @@ mod direction_tests {
     fn a_fires_direction_counts_the_occurrence_it_delivers() {
         let fire = |late_by: chrono::Duration, occurrences: u32| {
             let fired_at = chrono::Utc::now();
-            crate::store::inbox::Fire {
+            crate::inbox::Fire {
                 schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
                 gate_output: None,
                 occurrences,

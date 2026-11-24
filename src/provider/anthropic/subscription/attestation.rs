@@ -109,7 +109,8 @@ pub(super) fn generate_billing_header(
         .unwrap_or_default();
     let origin = attribution
         .turn_origin
-        .map(|origin| format!(" cc_turn_origin={};", origin.name()))
+        .and_then(cc_turn_origin)
+        .map(|origin| format!(" cc_turn_origin={origin};"))
         .unwrap_or_default();
     let position = attribution
         .turn_position
@@ -149,6 +150,19 @@ pub(super) fn generate_billing_header(
         message_before_compaction,
         position_before_compaction,
     )
+}
+
+/// Who opened a turn, in the word `cc_turn_origin` carries. Claude Code stamps one of four on a
+/// user message and none on a compaction's or a sub-agent's.
+const fn cc_turn_origin(source: crate::turn::TurnSource) -> Option<&'static str> {
+    use crate::turn::TurnSource;
+    match source {
+        TurnSource::Client => Some("human"),
+        TurnSource::Schedule => Some("scheduled"),
+        TurnSource::Inbox => Some("peer"),
+        TurnSource::Background => Some("task_notification"),
+        TurnSource::Compaction | TurnSource::Parent => None,
+    }
 }
 
 /// Whether `id` is a message id `cc_prev_msg` carries: Claude Code's own pattern for the segment,
@@ -1069,7 +1083,7 @@ mod tests {
                 });
             crate::provider::Attribution {
                 prompt_id: Some(prompt_id),
-                turn_origin: Some(crate::provider::TurnOrigin::Human),
+                turn_origin: Some(crate::turn::TurnSource::Client),
                 turn_position: Some(crate::stats::TurnPosition {
                     prompt_index: 3,
                     turn_index: 3,
@@ -1107,7 +1121,7 @@ mod tests {
             worker: Some(crate::provider::WorkerIdentity::for_test()),
             prompt_id: Some(prompt_id),
             previous_request: Some(previous),
-            turn_origin: Some(crate::provider::TurnOrigin::Scheduled),
+            turn_origin: Some(crate::turn::TurnSource::Schedule),
             turn_position: Some(crate::stats::TurnPosition {
                 prompt_index: 2,
                 turn_index: 3,
@@ -1123,7 +1137,7 @@ mod tests {
         // A turn of a session that numbers nothing reports the origin and no
         // position: the pair goes together or not at all.
         let unstamped = crate::provider::Attribution {
-            turn_origin: Some(crate::provider::TurnOrigin::Human),
+            turn_origin: Some(crate::turn::TurnSource::Client),
             ..Default::default()
         };
         let header = generate_billing_header(&[Message::user("hello")], &unstamped);

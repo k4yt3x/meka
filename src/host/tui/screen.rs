@@ -1925,7 +1925,7 @@ impl Screen {
                     .background_tasks()
                     .stop_all(
                         &agent.store().background_store(),
-                        crate::store::background::TaskStatus::Canceled,
+                        crate::task::TaskStatus::Canceled,
                     )
                     .await;
                 if let Some(notice) = crate::host::terminal::background_cancellation_notice(stopped)
@@ -1956,9 +1956,7 @@ impl Screen {
     /// Leave, as an interrupt when the ladder's last press asked. A `!command` still running is
     /// killed too: nothing shows it once the screen is gone, and the process is about to exit.
     fn leave_with(&mut self, interrupted: bool) {
-        self.launch
-            .cancel
-            .cancel(crate::store::turns::CancelReason::Client);
+        self.launch.cancel.cancel(crate::turn::CancelReason::Client);
         if let Some(mut run) = self.shell.take() {
             run.kill();
         }

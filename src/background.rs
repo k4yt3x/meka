@@ -12,15 +12,14 @@
 //! [`crate::agent::Agent::run_turn`] is not resumable mid-tool-loop, so work in flight when the
 //! process dies cannot be recovered. Silence would be worse than never having offered, because the
 //! agent has usually already told someone it would report back. So a task that cannot finish is
-//! [`crate::store::background::TaskStatus::Interrupted`] and is delivered as such, and the lease
-//! that decides *when* a task counts as dead is the session lock itself
-//! ([`crate::store::Store::lock_session`]): holding it means nothing else can still be running that
-//! session's tasks.
+//! [`crate::task::TaskStatus::Interrupted`] and is delivered as such, and the lease that decides
+//! *when* a task counts as dead is the session lock itself ([`crate::store::Store::lock_session`]):
+//! holding it means nothing else can still be running that session's tasks.
 
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::store::background::BackgroundTask;
+use crate::task::BackgroundTask;
 
 /// Live handles for the tasks *this process* started.
 ///
@@ -42,7 +41,7 @@ struct TaskHandle {
     /// The status a [`BackgroundTasks::cancel_all`] signaled this task with, which its outcome
     /// reports in place of the failure its interruption reads as: the stop's own record may have
     /// come before the task's row existed.
-    stopped_as: Option<crate::store::background::TaskStatus>,
+    stopped_as: Option<crate::task::TaskStatus>,
 }
 
 impl BackgroundTasks {
@@ -79,20 +78,16 @@ impl BackgroundTasks {
     /// The status task `id`'s work records: `completed` when it succeeded, else the status a stop
     /// signaled it with, else `failed`. A task stopped while it was starting has no row for the
     /// stop to record on, so its own outcome is the one place that can say why it ended.
-    pub(crate) async fn outcome_status(
-        &self,
-        id: &str,
-        is_error: bool,
-    ) -> crate::store::background::TaskStatus {
+    pub(crate) async fn outcome_status(&self, id: &str, is_error: bool) -> crate::task::TaskStatus {
         if !is_error {
-            return crate::store::background::TaskStatus::Completed;
+            return crate::task::TaskStatus::Completed;
         }
         self.inner
             .lock()
             .await
             .get(id)
             .and_then(|handle| handle.stopped_as)
-            .unwrap_or(crate::store::background::TaskStatus::Failed)
+            .unwrap_or(crate::task::TaskStatus::Failed)
     }
 
     /// Attach the spawned work to a slot already reserved by [`Self::try_reserve`].
@@ -154,7 +149,7 @@ impl BackgroundTasks {
     pub(crate) async fn stop_all(
         &self,
         store: &crate::store::background::BackgroundStore,
-        status: crate::store::background::TaskStatus,
+        status: crate::task::TaskStatus,
     ) -> usize {
         let ids: Vec<String> = self.inner.lock().await.keys().cloned().collect();
         if let Err(error) = store.stop_background_tasks(ids, status).await {
@@ -169,7 +164,7 @@ impl BackgroundTasks {
     /// Signal every task this process is running, each left `status` for its outcome to report,
     /// returning how many were signaled: the signal [`Self::stop_all`] sends once it has recorded
     /// why.
-    pub(crate) async fn cancel_all(&self, status: crate::store::background::TaskStatus) -> usize {
+    pub(crate) async fn cancel_all(&self, status: crate::task::TaskStatus) -> usize {
         let mut guard = self.inner.lock().await;
         for handle in guard.values_mut() {
             handle.stopped_as.get_or_insert(status);
@@ -541,7 +536,7 @@ pub(crate) const TASK_INDEX_TOOL: &str = "task_list";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::background::TaskStatus;
+    use crate::task::TaskStatus;
 
     fn task(status: TaskStatus, outcome: Option<&str>) -> BackgroundTask {
         BackgroundTask {

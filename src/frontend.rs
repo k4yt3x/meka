@@ -390,7 +390,7 @@ impl FireLateness {
     /// ran more than a minute after it was due, or it stands for more than one occurrence. A
     /// tick's worth of delay is normal, and saying so every time would train the model to ignore
     /// the line that matters after an outage.
-    pub(crate) fn of(fire: &crate::store::inbox::Fire) -> Option<Self> {
+    pub(crate) fn of(fire: &crate::inbox::Fire) -> Option<Self> {
         let late_by = fire.fired_at - fire.due_at;
         (late_by > chrono::Duration::minutes(1) || fire.occurrences > 1).then_some(Self {
             late_by,
@@ -427,7 +427,7 @@ pub(crate) enum FrontendEvent {
     /// terminal reads it here rather than inferring one.
     TurnEnded {
         turn_id: Uuid,
-        ending: crate::store::turns::TurnEnding,
+        ending: crate::turn::TurnEnding,
     },
     /// The agent finished a turn cleanly. The screen closes any open streaming text block on this,
     /// as a block boundary; the closing blank belongs to the episode, not to the turn.
@@ -470,7 +470,7 @@ pub(crate) enum FrontendEvent {
     /// `text`, what the model reads, for one that mirrors the conversation. A session with no turn
     /// running is reported to by a turn of its own instead, which the host announces.
     BackgroundReported {
-        tasks: Vec<crate::store::background::BackgroundTask>,
+        tasks: Vec<crate::task::BackgroundTask>,
         text: String,
     },
     /// A user-role message carrying words entered the conversation whole: the message a turn
@@ -482,7 +482,7 @@ pub(crate) enum FrontendEvent {
     /// happened as a stage direction instead.
     MessageAppended {
         message: crate::conversation::Message,
-        outcomes: Vec<crate::store::background::BackgroundTask>,
+        outcomes: Vec<crate::task::BackgroundTask>,
         late: Vec<LateFire>,
     },
     /// A streamed chunk of assistant text. Multiple deltas concatenate into one logical text run;

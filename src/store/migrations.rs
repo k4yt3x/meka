@@ -10737,8 +10737,8 @@ mod tests {
                 .expect("read")
         };
         assert_eq!(
-            status_of("stopped").parse::<crate::store::background::TaskStatus>(),
-            Ok(crate::store::background::TaskStatus::Canceled),
+            status_of("stopped").parse::<crate::task::TaskStatus>(),
+            Ok(crate::task::TaskStatus::Canceled),
             "the row reads back through the one spelling the reader accepts"
         );
         assert_eq!(

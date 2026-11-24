@@ -469,9 +469,9 @@ impl Agent {
     /// together.
     ///
     /// A compaction run between turns is a turn of its own under that id, a row with
-    /// [`TurnSource::Compaction`](crate::store::turns::TurnSource::Compaction) that its boundary
-    /// names and its spend closes, so the session's turns account for everything it spent. One
-    /// run inside a turn is that turn's, and its spend goes on that turn's row.
+    /// [`TurnSource::Compaction`](crate::turn::TurnSource::Compaction) that its boundary names and
+    /// its spend closes, so the session's turns account for everything it spent. One run inside a
+    /// turn is that turn's, and its spend goes on that turn's row.
     pub(crate) async fn compact_session_under(
         &self,
         messages: &mut Conversation,
@@ -551,7 +551,7 @@ impl Agent {
             .open_turn(
                 session_id,
                 id,
-                crate::store::turns::TurnSource::Compaction,
+                crate::turn::TurnSource::Compaction,
                 self.cells.permission.get(),
                 &chrono::Utc::now().to_rfc3339(),
             )
@@ -568,7 +568,7 @@ impl Agent {
         session_id: Uuid,
         id: uuid::Uuid,
         outcome: &Result<CompactionRecord>,
-        reason: Option<crate::store::turns::CancelReason>,
+        reason: Option<crate::turn::CancelReason>,
     ) {
         let spent = std::mem::take(&mut *crate::sync::lock(&self.compaction_spend));
         // As a turn's end persists them, so a resume's `/status` still counts what this spent.
@@ -581,15 +581,15 @@ impl Agent {
         {
             tracing::warn!("failed to persist session stats: {error}");
         }
-        let usage = crate::store::turns::TurnUsage::from(&spent);
+        let usage = crate::turn::TurnUsage::from(&spent);
         let ending = match outcome {
-            Ok(record) => crate::store::turns::TurnEnding::succeeded(record.last_stop(), usage),
+            Ok(record) => crate::turn::TurnEnding::succeeded(record.last_stop(), usage),
             // A stop with no reason given is one asked for, as a turn's is.
-            Err(MekaError::Interrupted) => crate::store::turns::TurnEnding::canceled(
+            Err(MekaError::Interrupted) => crate::turn::TurnEnding::canceled(
                 usage,
-                reason.unwrap_or(crate::store::turns::CancelReason::Client),
+                reason.unwrap_or(crate::turn::CancelReason::Client),
             ),
-            Err(error) => crate::store::turns::TurnEnding::failed(error, usage),
+            Err(error) => crate::turn::TurnEnding::failed(error, usage),
         }
         .served_by(self.serving_fallback());
         if let Err(error) = self.store.turn_store().close_turn(id, &ending).await {
@@ -3125,7 +3125,7 @@ mod tests {
     /// that has reported is copied open again, as the turn's end holds it.
     #[tokio::test]
     async fn a_compaction_copies_an_item_whose_task_has_reported_as_open_again() {
-        use crate::store::background::{BackgroundTask, TaskStatus};
+        use crate::task::{BackgroundTask, TaskStatus};
 
         let provider: Arc<dyn Provider> =
             Arc::new(MockProvider::from_rounds(vec![text_round("the summary")]));
@@ -5440,7 +5440,7 @@ mod tests {
             let cancellation = cancellation.clone();
             async move {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                cancellation.cancel(crate::store::turns::CancelReason::Client);
+                cancellation.cancel(crate::turn::CancelReason::Client);
             }
         });
         let started = std::time::Instant::now();

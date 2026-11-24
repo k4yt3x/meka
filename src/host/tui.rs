@@ -373,7 +373,7 @@ pub(crate) async fn run_interactive(
     let screen_handle = tokio::spawn(async move {
         let outcome = screen_handle.await;
         let (host, cancel) = screen_watch;
-        cancel.cancel(crate::store::turns::CancelReason::Client);
+        cancel.cancel(crate::turn::CancelReason::Client);
         if host.send(HostEvent::Exit { interrupted: false }).is_err() {
             tracing::debug!("the host loop has already ended");
         }
@@ -905,7 +905,7 @@ impl crate::host::scheduler::HostHooks for TuiHooks {
     async fn inbox_deferred(
         &self,
         _entry: &Self::Entry,
-        items: &[crate::store::inbox::InboxItem],
+        items: &[crate::inbox::InboxItem],
         not_before: chrono::DateTime<chrono::Utc>,
         _error: &crate::error::MekaError,
     ) {
@@ -916,7 +916,7 @@ impl crate::host::scheduler::HostHooks for TuiHooks {
     async fn inbox_given_up(
         &self,
         _entry: &Self::Entry,
-        item: &crate::store::inbox::InboxItem,
+        item: &crate::inbox::InboxItem,
         reason: &str,
         _error: Option<&crate::error::MekaError>,
     ) {

@@ -23,7 +23,8 @@ use crate::{
     error::Result,
     permission::Permission,
     provider::ToolDefinition,
-    store::{Store, background::TaskStatus},
+    store::Store,
+    task::TaskStatus,
 };
 
 /// How much of a finished task's output `task_list` shows. Enough to recognize what happened, not
@@ -312,7 +313,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::store::background::BackgroundTask;
+    use crate::task::BackgroundTask;
 
     async fn context() -> (TaskContext, Uuid) {
         let store = Store::for_test().await;

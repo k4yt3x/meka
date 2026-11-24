@@ -598,12 +598,12 @@ impl Agent {
         };
         let label =
             crate::tools::resolve_primary_param(name, input).unwrap_or_else(|| name.to_string());
-        let task = crate::store::background::BackgroundTask {
+        let task = crate::task::BackgroundTask {
             id: Uuid::new_v4().to_string(),
             session_id,
             tool: name.to_string(),
             label,
-            status: crate::store::background::TaskStatus::Running,
+            status: crate::task::TaskStatus::Running,
             outcome: None,
             scratchpad_entry: None,
             started_at: chrono::Utc::now(),
@@ -961,7 +961,7 @@ const OUTCOME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_milli
 async fn record_background_outcome(
     store: &crate::store::Store,
     task_id: &str,
-    status: crate::store::background::TaskStatus,
+    status: crate::task::TaskStatus,
     outcome: String,
     scratchpad_entry: Option<String>,
     named_entry: Option<crate::store::background::SavedOutput>,
@@ -1000,7 +1000,7 @@ async fn record_background_outcome(
     if let Err(error) = background
         .finish_background_task(
             task_id,
-            crate::store::background::TaskStatus::Failed,
+            crate::task::TaskStatus::Failed,
             Some(failure),
             None,
         )
@@ -1794,7 +1794,7 @@ mod tests {
     /// order, so the live list has to be built in source order too.
     #[tokio::test]
     async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
-        use crate::{provider::mock::MockProvider, store::background::TaskStatus};
+        use crate::{provider::mock::MockProvider, task::TaskStatus};
 
         let (agent, store) = agent_with_registry_for_test(
             Arc::new(MockProvider::from_rounds(vec![])),
@@ -1808,7 +1808,7 @@ mod tests {
         agent.cells.session_id.set(session_id);
         store
             .background_store()
-            .start_background_task(&crate::store::background::BackgroundTask {
+            .start_background_task(&crate::task::BackgroundTask {
                 id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
                 session_id,
                 tool: "shell_execute".to_string(),
@@ -2727,7 +2727,7 @@ mod tests {
                 .background_tasks
                 .stop_all(
                     &store.background_store(),
-                    crate::store::background::TaskStatus::Interrupted,
+                    crate::task::TaskStatus::Interrupted,
                 )
                 .await;
             stop.cancel();

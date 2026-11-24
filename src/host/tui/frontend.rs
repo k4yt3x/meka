@@ -82,9 +82,9 @@ pub(crate) enum UiEvent {
         log_end: Option<i64>,
         page: crate::store::LogPage,
         /// The session's recorded turns, which close each turn's rows on the replay.
-        turns: Vec<crate::store::turns::TurnRecord>,
+        turns: Vec<crate::turn::TurnRecord>,
         /// The session's task rows, as on [`Self::HistoryPage`].
-        tasks: Vec<crate::store::background::BackgroundTask>,
+        tasks: Vec<crate::task::BackgroundTask>,
         /// The stretches of the log the session's conversation no longer holds, which the replay
         /// leaves out.
         rewound: Vec<crate::store::Rewound>,
@@ -98,7 +98,7 @@ pub(crate) enum UiEvent {
         above: bool,
         page: crate::store::LogPage,
         /// The session's task rows as of the read, for the direction a replayed report says.
-        tasks: Vec<crate::store::background::BackgroundTask>,
+        tasks: Vec<crate::task::BackgroundTask>,
         /// The stretches of the log the session's conversation no longer holds, read with the
         /// first page after the window was reset and with no other: they change only by a
         /// reload, which reads them again.

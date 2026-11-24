@@ -30,7 +30,7 @@ use crate::{
     },
     permission::Permission,
     schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
-    store::background::TaskStatus,
+    task::TaskStatus,
     view::{BackgroundTaskView, ScheduleView},
 };
 

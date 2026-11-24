@@ -14,12 +14,9 @@ use crate::{
     config::{PromptPadding, TurnEndFact},
     conversation::{Change, ContentBlock, ResultDisplay, Role, ToolResultContent},
     frontend::{FrontendEvent, NoticeLevel},
-    store::{
-        LogRow,
-        inbox::InboxClass,
-        turns::{TurnRecord, TurnStatus},
-    },
+    store::{LogRow, inbox::InboxClass},
     text::sanitize_stream_text,
+    turn::{TurnRecord, TurnStatus},
 };
 
 /// Bytes of a tool's output or result kept for display. Shell output can run to the 64 MiB bound
@@ -302,7 +299,7 @@ pub(crate) struct Transcript {
     settings: Settings,
     /// The session's task rows, for the direction a replayed report says; see
     /// [`Self::remember_background_tasks`].
-    background_tasks: Vec<crate::store::background::BackgroundTask>,
+    background_tasks: Vec<crate::task::BackgroundTask>,
     /// The recorded turns of the session, by id, for the row that closes each turn on a replay.
     turn_records: std::collections::HashMap<Uuid, TurnRecord>,
     /// The permission level the running turn opened under, from its opening until its end:
@@ -677,7 +674,7 @@ impl Transcript {
             .turn_records
             .get(&turn)
             // A compaction's turn is said by its divider, as the live screen says it.
-            .filter(|record| record.source != crate::store::turns::TurnSource::Compaction)?;
+            .filter(|record| record.source != crate::turn::TurnSource::Compaction)?;
         let status = record.status?;
         let ended_at = DateTime::parse_from_rfc3339(record.ended_at.as_deref()?)
             .ok()?
@@ -1982,10 +1979,7 @@ impl Transcript {
     /// Keep the session's task rows, so a replayed report can say which tasks reported and how
     /// they ended: the block names them by id, and the rows hold the facts. Replaces by id, so a
     /// row read again with a later page or finished live supersedes the one held.
-    pub(crate) fn remember_background_tasks(
-        &mut self,
-        tasks: Vec<crate::store::background::BackgroundTask>,
-    ) {
+    pub(crate) fn remember_background_tasks(&mut self, tasks: Vec<crate::task::BackgroundTask>) {
         for task in tasks {
             match self
                 .background_tasks
@@ -2784,9 +2778,9 @@ mod tests {
         );
         live.apply(FrontendEvent::TurnEnded {
             turn_id: Uuid::new_v4(),
-            ending: crate::store::turns::TurnEnding::succeeded(
+            ending: crate::turn::TurnEnding::succeeded(
                 crate::conversation::StopReason::EndTurn,
-                crate::store::turns::TurnUsage::default(),
+                crate::turn::TurnUsage::default(),
             ),
         });
         let followup = live.push(pending("a followup", None));
@@ -4251,7 +4245,7 @@ mod tests {
     fn closed_turn(id: Uuid, status: TurnStatus) -> TurnRecord {
         TurnRecord {
             id,
-            source: crate::store::turns::TurnSource::Client,
+            source: crate::turn::TurnSource::Client,
             started_at: "2026-10-12T12:00:00+00:00".to_string(),
             ended_at: Some("2026-10-12T12:19:19+00:00".to_string()),
             status: Some(status),
@@ -4260,7 +4254,7 @@ mod tests {
             reason: None,
             profile: None,
             permission: crate::permission::Permission::Read,
-            usage: crate::store::turns::TurnUsage::default(),
+            usage: crate::turn::TurnUsage::default(),
         }
     }
 
@@ -4297,9 +4291,9 @@ mod tests {
         transcript.apply(FrontendEvent::TurnFinished);
         transcript.apply(FrontendEvent::TurnEnded {
             turn_id: turn,
-            ending: crate::store::turns::TurnEnding::succeeded(
+            ending: crate::turn::TurnEnding::succeeded(
                 crate::conversation::StopReason::EndTurn,
-                crate::store::turns::TurnUsage {
+                crate::turn::TurnUsage {
                     input_tokens: 1000,
                     output_tokens: 200,
                     cache_creation_input_tokens: 0,
@@ -4324,9 +4318,9 @@ mod tests {
         transcript.apply(FrontendEvent::AssistantTextDelta("Half an".into()));
         transcript.apply(FrontendEvent::TurnEnded {
             turn_id: turn,
-            ending: crate::store::turns::TurnEnding::canceled(
-                crate::store::turns::TurnUsage::default(),
-                crate::store::turns::CancelReason::Client,
+            ending: crate::turn::TurnEnding::canceled(
+                crate::turn::TurnUsage::default(),
+                crate::turn::CancelReason::Client,
             ),
         });
         assert_eq!(
@@ -4346,9 +4340,9 @@ mod tests {
         quiet.apply(FrontendEvent::TurnStarted { turn_id: turn });
         quiet.apply(FrontendEvent::TurnEnded {
             turn_id: turn,
-            ending: crate::store::turns::TurnEnding::failed(
+            ending: crate::turn::TurnEnding::failed(
                 &crate::error::MekaError::Interrupted,
-                crate::store::turns::TurnUsage::default(),
+                crate::turn::TurnUsage::default(),
             ),
         });
         quiet.flush_turn_end();
@@ -4366,9 +4360,9 @@ mod tests {
         transcript.apply(FrontendEvent::AssistantTextDelta("Done.".into()));
         transcript.apply(FrontendEvent::TurnEnded {
             turn_id: turn,
-            ending: crate::store::turns::TurnEnding::succeeded(
+            ending: crate::turn::TurnEnding::succeeded(
                 crate::conversation::StopReason::EndTurn,
-                crate::store::turns::TurnUsage::default(),
+                crate::turn::TurnUsage::default(),
             ),
         });
         assert_eq!(kinds(&transcript), vec!["text"]);
@@ -4382,7 +4376,7 @@ mod tests {
     fn a_replay_shows_what_meka_relayed_as_the_live_screen_did() {
         use crate::{
             conversation::InboxClass,
-            store::background::{BackgroundTask, TaskStatus},
+            task::{BackgroundTask, TaskStatus},
         };
         let finished_at = Utc::now();
         let mut transcript = transcript();
@@ -4683,9 +4677,9 @@ mod tests {
         });
         live.apply(FrontendEvent::TurnEnded {
             turn_id: turn,
-            ending: crate::store::turns::TurnEnding::canceled(
-                crate::store::turns::TurnUsage::default(),
-                crate::store::turns::CancelReason::Client,
+            ending: crate::turn::TurnEnding::canceled(
+                crate::turn::TurnUsage::default(),
+                crate::turn::CancelReason::Client,
             ),
         });
         assert!(calls(&live).is_empty(), "{:?}", calls(&live));
@@ -4981,7 +4975,7 @@ mod tests {
     fn a_turn_s_opening_says_its_report_and_its_fire_as_directions() {
         use crate::{
             conversation::{ContentBlock, Role},
-            store::background::{BackgroundTask, TaskStatus},
+            task::{BackgroundTask, TaskStatus},
         };
         let finished_at = Utc::now();
         let task = BackgroundTask {
@@ -5444,9 +5438,9 @@ mod tests {
         );
         transcript.apply(FrontendEvent::TurnEnded {
             turn_id: Uuid::new_v4(),
-            ending: crate::store::turns::TurnEnding::succeeded(
+            ending: crate::turn::TurnEnding::succeeded(
                 crate::conversation::StopReason::EndTurn,
-                crate::store::turns::TurnUsage::default(),
+                crate::turn::TurnUsage::default(),
             ),
         });
         assert!(
@@ -5593,9 +5587,9 @@ mod tests {
         transcript.apply(FrontendEvent::AssistantTextDelta("- one\n  two".into()));
         transcript.apply(FrontendEvent::TurnEnded {
             turn_id: Uuid::new_v4(),
-            ending: crate::store::turns::TurnEnding::failed(
+            ending: crate::turn::TurnEnding::failed(
                 &crate::error::MekaError::Interrupted,
-                crate::store::turns::TurnUsage::default(),
+                crate::turn::TurnUsage::default(),
             ),
         });
         transcript.push(Item::Error("Stopped".into()));
@@ -5855,9 +5849,9 @@ mod tests {
     fn succeeded() -> FrontendEvent {
         FrontendEvent::TurnEnded {
             turn_id: Uuid::new_v4(),
-            ending: crate::store::turns::TurnEnding::succeeded(
+            ending: crate::turn::TurnEnding::succeeded(
                 crate::conversation::StopReason::EndTurn,
-                crate::store::turns::TurnUsage::default(),
+                crate::turn::TurnUsage::default(),
             ),
         }
     }
@@ -6137,9 +6131,9 @@ mod tests {
         });
         transcript.apply(FrontendEvent::TurnEnded {
             turn_id: Uuid::new_v4(),
-            ending: crate::store::turns::TurnEnding::failed(
+            ending: crate::turn::TurnEnding::failed(
                 &crate::error::MekaError::Usage("down".into()),
-                crate::store::turns::TurnUsage::default(),
+                crate::turn::TurnUsage::default(),
             ),
         });
         assert!(

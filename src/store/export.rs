@@ -231,10 +231,10 @@ pub(crate) struct ExportedTurn {
     pub(crate) profile: Option<String>,
     /// The permission level the turn ran under.
     pub(crate) permission: String,
-    pub(crate) usage: crate::store::turns::TurnUsage,
+    pub(crate) usage: crate::turn::TurnUsage,
 }
-impl From<crate::store::turns::TurnRecord> for ExportedTurn {
-    fn from(turn: crate::store::turns::TurnRecord) -> Self {
+impl From<crate::turn::TurnRecord> for ExportedTurn {
+    fn from(turn: crate::turn::TurnRecord) -> Self {
         let (error_type, detail, refusal) = match turn.error {
             Some(error) => {
                 let kind = Some(error.kind.name().to_string());
@@ -515,11 +515,7 @@ pub(crate) fn plan_import(
             if let Some(ended_at) = &mut turn.ended_at {
                 utc_rfc3339(&session.id, "a turn's ended_at", ended_at)?;
             }
-            if turn
-                .source
-                .parse::<crate::store::turns::TurnSource>()
-                .is_err()
-            {
+            if turn.source.parse::<crate::turn::TurnSource>().is_err() {
                 return Err(crate::error::MekaError::Usage(format!(
                     "session {} in the archive records a turn source Meka does not know: '{}'",
                     session.id, turn.source
@@ -537,7 +533,7 @@ pub(crate) fn plan_import(
                 )));
             }
             if let Some(reason) = &turn.cancel_reason
-                && reason.parse::<crate::store::turns::CancelReason>().is_err()
+                && reason.parse::<crate::turn::CancelReason>().is_err()
             {
                 return Err(crate::error::MekaError::Usage(format!(
                     "session {} in the archive records a cancel reason Meka does not know: \
@@ -546,7 +542,7 @@ pub(crate) fn plan_import(
                 )));
             }
             if let Some(status) = &turn.status
-                && status.parse::<crate::store::turns::TurnStatus>().is_err()
+                && status.parse::<crate::turn::TurnStatus>().is_err()
             {
                 return Err(crate::error::MekaError::Usage(format!(
                     "session {} in the archive records a turn status Meka does not know: '{status}'",
@@ -892,7 +888,7 @@ mod tests {
                 .open_turn(
                     id,
                     turn,
-                    crate::store::turns::TurnSource::Client,
+                    crate::turn::TurnSource::Client,
                     crate::permission::Permission::Read,
                     at,
                 )
@@ -938,9 +934,9 @@ mod tests {
             .turn_store()
             .close_turn(
                 old,
-                &crate::store::turns::TurnEnding::succeeded(
+                &crate::turn::TurnEnding::succeeded(
                     StopReason::EndTurn,
-                    crate::store::turns::TurnUsage::default(),
+                    crate::turn::TurnUsage::default(),
                 ),
             )
             .await
@@ -1015,7 +1011,7 @@ mod tests {
                 .open_turn(
                     id,
                     turn,
-                    crate::store::turns::TurnSource::Client,
+                    crate::turn::TurnSource::Client,
                     crate::permission::Permission::Read,
                     at,
                 )
@@ -1032,9 +1028,9 @@ mod tests {
             .turn_store()
             .close_turn(
                 old,
-                &crate::store::turns::TurnEnding::succeeded(
+                &crate::turn::TurnEnding::succeeded(
                     crate::conversation::StopReason::EndTurn,
-                    crate::store::turns::TurnUsage::default(),
+                    crate::turn::TurnUsage::default(),
                 ),
             )
             .await
@@ -1418,7 +1414,7 @@ mod tests {
             cancel_reason: None,
             profile: None,
             permission: "workspace".to_string(),
-            usage: crate::store::turns::TurnUsage::default(),
+            usage: crate::turn::TurnUsage::default(),
         });
         archive.sessions[0].events.push(ExportedEvent {
             at: "2020-01-01T00:00:00Z".to_string(),
@@ -1489,7 +1485,7 @@ mod tests {
             cancel_reason: None,
             profile: None,
             permission: "read".to_string(),
-            usage: crate::store::turns::TurnUsage::default(),
+            usage: crate::turn::TurnUsage::default(),
         });
         let message = refusal(plan_import(archive, ImportInstallation {
             selected: None,
