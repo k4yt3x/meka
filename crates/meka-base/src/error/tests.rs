@@ -684,17 +684,6 @@ fn probe_client() -> reqwest::Client {
         .expect("a client with no exotic configuration builds")
 }
 
-/// A TCP port with nothing behind it, so connecting to it is refused rather than hung.
-///
-/// Bound and dropped rather than hardcoded: a fixed port is a test that passes until the day
-/// something else on the machine happens to be listening on it.
-fn dead_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
-    let port = listener.local_addr().expect("the bound address").port();
-    drop(listener);
-    port
-}
-
 /// A call that got no answer is retryable, which is the whole point of the function.
 ///
 /// The case that is terminal if `.send()` failures are classified as plain `Provider`: a
@@ -704,7 +693,8 @@ fn dead_port() -> u16 {
 /// explains why the same is not true of the body reads it also classifies.)
 #[tokio::test]
 async fn a_provider_call_that_never_answered_is_retryable() {
-    let url = format!("http://127.0.0.1:{}/v1/messages", dead_port());
+    let refused = RefusedPort::for_test();
+    let url = format!("http://127.0.0.1:{}/v1/messages", refused.port());
     let error = probe_client()
         .get(&url)
         .send()
@@ -832,7 +822,8 @@ async fn a_timeout_is_retryable_whichever_half_of_the_call_it_lands_in() {
 /// plain 1s/2s backoff after a 429 saying "wait 60".
 #[tokio::test]
 async fn a_hint_the_response_gave_survives_a_failed_body_read() {
-    let port = dead_port();
+    let refused = RefusedPort::for_test();
+    let port = refused.port();
     let error = probe_client()
         .get(format!("http://127.0.0.1:{port}/"))
         .send()

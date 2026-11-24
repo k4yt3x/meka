@@ -1204,6 +1204,40 @@ pub const THINKING_BINDING_REJECTION_FOR_TEST: &str = "API returned status 400 B
     \\\"drop_block\\\". The `tools` list differs from the one this block was created with.\"},\
     \"request_id\":\"req_011CgWJHoMS32WKHmmHBhMZz\"}";
 
+/// A TCP port that refuses a connection for as long as the value lives: what a test of a call that
+/// got no answer points its client at. Bound and never listening, so the kernel refuses a connect
+/// and can hand the port to nobody else meanwhile; a port that was bound and dropped can be given
+/// to another test's listener a moment later, and then it answers.
+#[cfg(any(test, feature = "testing"))]
+pub struct RefusedPort {
+    socket: tokio::net::TcpSocket,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl RefusedPort {
+    /// A port on the loopback interface, picked by the kernel.
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    pub fn for_test() -> Self {
+        let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+        socket
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind an ephemeral port");
+        Self { socket }
+    }
+
+    /// The port's number.
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    pub fn port(&self) -> u16 {
+        self.socket.local_addr().expect("the bound address").port()
+    }
+}
+
 /// A failure whose message has already been printed in Meka's own format.
 ///
 /// Returning the error itself would print it twice, since `main`'s `anyhow::Result` prints whatever

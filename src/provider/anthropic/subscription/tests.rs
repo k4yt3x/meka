@@ -52,7 +52,7 @@ fn provider_with_base(base_url: Option<&str>) -> ClaudeSubscriptionProvider {
 /// `ensure_valid_credential` takes no refresh round trip of its own first.
 #[tokio::test]
 async fn a_stream_that_could_not_start_reports_a_retryable_failure() {
-    let provider = provider_on_a_dead_port();
+    let (provider, _refused) = provider_on_a_dead_port();
     let (sender, _receiver) = mpsc::channel(8);
     let error = provider
         .stream(
@@ -80,7 +80,7 @@ async fn a_stream_that_could_not_start_reports_a_retryable_failure() {
 /// a probe that stops calling it is a probe that has grown its own private rules.
 #[tokio::test]
 async fn the_account_probes_report_a_dead_endpoint_as_retryable() {
-    let provider = provider_on_a_dead_port();
+    let (provider, _refused) = provider_on_a_dead_port();
 
     let usage = provider.fetch_usage().await.expect_err("nothing is there");
     assert!(
@@ -209,13 +209,12 @@ async fn a_request_names_the_session_of_its_conversation() {
     );
 }
 
-/// A provider pointed at a port nothing is listening on. The port is bound and dropped, so
-/// connecting is refused rather than answered or left hanging.
-fn provider_on_a_dead_port() -> ClaudeSubscriptionProvider {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
-    let port = listener.local_addr().expect("the bound address").port();
-    drop(listener);
-    provider_with_a_live_token(format!("http://127.0.0.1:{port}"))
+/// A provider pointed at a port that refuses, and the port, which refuses for as long as the
+/// caller holds it.
+fn provider_on_a_dead_port() -> (ClaudeSubscriptionProvider, meka_base::error::RefusedPort) {
+    let refused = meka_base::error::RefusedPort::for_test();
+    let provider = provider_with_a_live_token(format!("http://127.0.0.1:{}", refused.port()));
+    (provider, refused)
 }
 
 /// A provider pointed at `base_url`, with a credential that needs no refresh round trip of

@@ -44,10 +44,10 @@ fn provider_with_base(
 /// that enough.
 #[tokio::test]
 async fn a_backend_that_could_not_reach_its_endpoint_reports_a_retryable_failure() {
-    // Bound and dropped, so the port is refused rather than answered or hung.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
-    let port = listener.local_addr().expect("the bound address").port();
-    drop(listener);
+    // Held to the end of the test: a port bound and dropped can be handed to another test's
+    // listener a moment later, and then it answers.
+    let refused = meka_base::error::RefusedPort::for_test();
+    let port = refused.port();
 
     let provider = provider_with_base(
         "claude-sonnet-4-20250514",
@@ -75,9 +75,10 @@ async fn a_backend_that_could_not_reach_its_endpoint_reports_a_retryable_failure
 /// ended a real session by reporting a connection reset as terminal.
 #[tokio::test]
 async fn a_backend_whose_stream_could_not_start_reports_a_retryable_failure() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
-    let port = listener.local_addr().expect("the bound address").port();
-    drop(listener);
+    // Held to the end of the test: a port bound and dropped can be handed to another test's
+    // listener a moment later, and then it answers.
+    let refused = meka_base::error::RefusedPort::for_test();
+    let port = refused.port();
 
     let provider = provider_with_base(
         "claude-sonnet-4-20250514",

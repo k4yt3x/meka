@@ -26,10 +26,10 @@ fn provider(effort: Option<&str>, base_url: Option<&str>) -> OpenAiResponsesProv
 /// `MekaError::Provider` that the agent loop discards.
 #[tokio::test]
 async fn a_stream_that_could_not_start_reports_a_retryable_failure() {
-    // Bound and dropped, so the port is refused rather than answered or hung.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
-    let port = listener.local_addr().expect("the bound address").port();
-    drop(listener);
+    // Held to the end of the test: a port bound and dropped can be handed to another test's
+    // listener a moment later, and then it answers.
+    let refused = meka_base::error::RefusedPort::for_test();
+    let port = refused.port();
 
     let provider = provider(None, Some(&format!("http://127.0.0.1:{port}/v1")));
     let (sender, _receiver) = mpsc::channel(8);
