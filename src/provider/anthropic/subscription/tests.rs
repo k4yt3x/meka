@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use meka_base::conversation::{ContentBlock, Role, ToolResultContent};
+
 use super::{attestation::CC_VERSION, *};
-use crate::conversation::{ContentBlock, Role, ToolResultContent};
 
 /// The body's keys in the order they will be serialized, which is the order they go on the
 /// wire: `serde_json`'s `preserve_order` feature makes `Map` insertion-ordered, and Claude
@@ -21,7 +22,7 @@ fn provider_for_test() -> ClaudeSubscriptionProvider {
 fn provider_with_base(base_url: Option<&str>) -> ClaudeSubscriptionProvider {
     ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             AuthCredential::ApiKey("test-key".to_string()),
             "claude-sonnet-4-20250514".to_string(),
         )
@@ -33,7 +34,7 @@ fn provider_with_base(base_url: Option<&str>) -> ClaudeSubscriptionProvider {
         .thinking(ThinkingMode::Off, 10000)
         .device_id("a".repeat(64))
         .effort(Some("high".to_string()))
-        .thinking_display(crate::config::ThinkingDisplay::Summarized)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
         .max_output_tokens(None)
         .max_request_bytes(None),
     )
@@ -225,7 +226,7 @@ fn provider_on_a_dead_port() -> ClaudeSubscriptionProvider {
 fn provider_with_a_live_token(base_url: String) -> ClaudeSubscriptionProvider {
     ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             AuthCredential::OAuthToken {
                 access_token: "access-test".to_string(),
                 refresh_token: Some("refresh-test".to_string()),
@@ -242,7 +243,7 @@ fn provider_with_a_live_token(base_url: String) -> ClaudeSubscriptionProvider {
         .thinking(ThinkingMode::Off, 10000)
         .device_id("a".repeat(64))
         .effort(Some("high".to_string()))
-        .thinking_display(crate::config::ThinkingDisplay::Summarized)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
         .max_output_tokens(None)
         .max_request_bytes(None),
     )
@@ -731,7 +732,7 @@ fn oauth_usage_includes_opus_when_present() {
 fn a_claude_subscription_base_url_keeps_the_root_the_oauth_endpoints_hang_off() {
     let provider = ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             AuthCredential::OAuthToken {
                 access_token: "token".to_string(),
                 refresh_token: None,
@@ -750,7 +751,7 @@ fn a_claude_subscription_base_url_keeps_the_root_the_oauth_endpoints_hang_off() 
         .thinking(ThinkingMode::Off, 10000)
         .device_id("a".repeat(64))
         .effort(None)
-        .thinking_display(crate::config::ThinkingDisplay::Summarized)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
         .max_output_tokens(None)
         .max_request_bytes(None),
     )
@@ -764,7 +765,7 @@ fn a_claude_subscription_base_url_keeps_the_root_the_oauth_endpoints_hang_off() 
 fn account_uuid_sourced_from_oauth_credential() {
     let provider = ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             AuthCredential::OAuthToken {
                 access_token: "token".to_string(),
                 refresh_token: None,
@@ -781,7 +782,7 @@ fn account_uuid_sourced_from_oauth_credential() {
         .thinking(ThinkingMode::Off, 10000)
         .device_id("a".repeat(64))
         .effort(Some("high".to_string()))
-        .thinking_display(crate::config::ThinkingDisplay::Summarized)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
         .max_output_tokens(None)
         .max_request_bytes(None),
     )
@@ -819,14 +820,14 @@ fn provider_with(model: &str, thinking: bool) -> ClaudeSubscriptionProvider {
         model,
         thinking,
         "high",
-        crate::config::ThinkingDisplay::Summarized,
+        meka_base::config::ThinkingDisplay::Summarized,
     )
 }
 
 fn provider_effort(model: &str, effort: Option<&str>) -> ClaudeSubscriptionProvider {
     ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             AuthCredential::ApiKey("test-key".to_string()),
             model.to_string(),
         )
@@ -838,7 +839,7 @@ fn provider_effort(model: &str, effort: Option<&str>) -> ClaudeSubscriptionProvi
         .thinking(ThinkingMode::Off, 10000)
         .device_id("a".repeat(64))
         .effort(effort.map(str::to_string))
-        .thinking_display(crate::config::ThinkingDisplay::Summarized)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
         .max_output_tokens(None)
         .max_request_bytes(None),
     )
@@ -849,9 +850,8 @@ fn provider_effort(model: &str, effort: Option<&str>) -> ClaudeSubscriptionProvi
 /// display with thinking on; the other modes return no text, and thinking off returns none.
 #[test]
 fn thinking_is_a_summary_only_under_the_summarized_display() {
+    use meka_base::config::ThinkingDisplay;
     use shared::ClaudeBackend as _;
-
-    use crate::config::ThinkingDisplay;
     for (thinking, display, summarizes) in [
         (true, ThinkingDisplay::Summarized, true),
         (true, ThinkingDisplay::Updates, false),
@@ -873,11 +873,11 @@ fn provider_full(
     model: &str,
     thinking: bool,
     effort: &str,
-    thinking_display: crate::config::ThinkingDisplay,
+    thinking_display: meka_base::config::ThinkingDisplay,
 ) -> ClaudeSubscriptionProvider {
     ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             AuthCredential::ApiKey("test-key".to_string()),
             model.to_string(),
         )
@@ -933,7 +933,7 @@ fn betas_modern_thinking_model_full_set() {
         "claude-opus-5-5",
         true,
         "high",
-        crate::config::ThinkingDisplay::Updates,
+        meka_base::config::ThinkingDisplay::Updates,
     )
     .compute_betas(true, true, false, false)
     .unwrap();
@@ -1167,7 +1167,7 @@ fn output_config_effort_uses_configured_value() {
             "claude-opus-4-6-20250514",
             false,
             value,
-            crate::config::ThinkingDisplay::Summarized,
+            meka_base::config::ThinkingDisplay::Summarized,
         );
         let body = provider.build_request_body(
             "system prompt",
@@ -1543,7 +1543,7 @@ fn display_updates_follows_whether_thinking_is_on() {
         "claude-opus-4-6-20250514",
         true,
         "high",
-        crate::config::ThinkingDisplay::Updates,
+        meka_base::config::ThinkingDisplay::Updates,
     );
     let betas = on.compute_betas(true, true, false, false).unwrap();
     assert!(
@@ -1560,7 +1560,7 @@ fn display_updates_follows_whether_thinking_is_on() {
         "claude-opus-4-6-20250514",
         false,
         "high",
-        crate::config::ThinkingDisplay::Updates,
+        meka_base::config::ThinkingDisplay::Updates,
     );
     let betas = off.compute_betas(true, false, false, false).unwrap();
     assert!(betas.contains("redact-thinking-2026-02-12"), "{betas}");
@@ -1577,7 +1577,7 @@ fn display_summarized_asks_for_summaries_and_never_redacts() {
         "claude-opus-4-6-20250514",
         true,
         "high",
-        crate::config::ThinkingDisplay::Summarized,
+        meka_base::config::ThinkingDisplay::Summarized,
     );
     let betas = on.compute_betas(true, true, false, false).unwrap();
     assert!(!betas.contains("redact-thinking-2026-02-12"), "{betas}");
@@ -1593,7 +1593,7 @@ fn display_summarized_asks_for_summaries_and_never_redacts() {
         "claude-opus-4-6-20250514",
         false,
         "high",
-        crate::config::ThinkingDisplay::Summarized,
+        meka_base::config::ThinkingDisplay::Summarized,
     );
     assert!(
         !off.compute_betas(true, false, false, false)
@@ -1658,7 +1658,7 @@ async fn a_request_that_only_declares_deferred_tools_still_sends_the_beta() {
     // key before it builds a request. Its expiry is a day out so no refresh is attempted.
     let provider = ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             AuthCredential::OAuthToken {
                 access_token: "access-test".to_string(),
                 refresh_token: Some("refresh-test".to_string()),
@@ -1675,7 +1675,7 @@ async fn a_request_that_only_declares_deferred_tools_still_sends_the_beta() {
         .thinking(ThinkingMode::Off, 10000)
         .device_id("a".repeat(64))
         .effort(Some("high".to_string()))
-        .thinking_display(crate::config::ThinkingDisplay::Summarized)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
         .max_output_tokens(None)
         .max_request_bytes(None),
     )
@@ -1743,7 +1743,7 @@ fn betas_under_summaries_match_the_2_1_322_capture() {
         "claude-opus-5-5",
         true,
         "high",
-        crate::config::ThinkingDisplay::Summarized,
+        meka_base::config::ThinkingDisplay::Summarized,
     );
     let betas = provider.compute_betas(true, true, false, false).unwrap();
     assert_eq!(betas.split(',').collect::<Vec<_>>(), vec![
@@ -1774,7 +1774,7 @@ fn display_redacted_keeps_the_redaction_beta_and_sends_no_display() {
         "claude-opus-4-6-20250514",
         true,
         "high",
-        crate::config::ThinkingDisplay::Redacted,
+        meka_base::config::ThinkingDisplay::Redacted,
     );
     let betas = provider.compute_betas(true, true, false, false).unwrap();
     assert!(betas.contains("redact-thinking-2026-02-12"), "{betas}");
@@ -1795,7 +1795,7 @@ fn the_1m_context_beta_follows_the_profiles_window() {
     let with_window = |window: Option<u64>| {
         ClaudeSubscriptionProvider::from_settings(
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::ClaudeSubscription,
+                meka_base::config::Backend::ClaudeSubscription,
                 AuthCredential::ApiKey("test-key".to_string()),
                 "claude-opus-5-5".to_string(),
             )
@@ -2121,18 +2121,21 @@ fn multi_turn_prefix_is_stable() {
 ///   - [`ClaudeSubscriptionProvider::build_request_body`]
 #[tokio::test]
 async fn permission_toggle_preserves_cache_prefix() {
+    use meka_base::permission::{Permission, SharedPermission};
+
     use crate::{
-        permission::{Permission, SharedPermission},
         prompt::{TurnContext, build_system_prompt, build_turn_context},
         store::Store,
         tools::ToolRegistry,
     };
 
     let store = Store::for_test().await;
-    let shared_permission =
-        SharedPermission::new(Permission::Read, crate::permission::EnabledPermissions::ALL);
+    let shared_permission = SharedPermission::new(
+        Permission::Read,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
     let shared_session_id = crate::session::SharedSessionId::default();
-    let checklist = crate::checklist::SharedChecklist::default();
+    let checklist = meka_base::checklist::SharedChecklist::default();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -2140,23 +2143,23 @@ async fn permission_toggle_preserves_cache_prefix() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
-                sandbox_capability: crate::sandbox::detect(),
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
-                backend_probe: crate::sandbox::BackendProbe::Missing {
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
                     reason: "test fixture".to_string(),
                 },
-                builtin_filter: crate::config::BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -2166,9 +2169,9 @@ async fn permission_toggle_preserves_cache_prefix() {
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 shared_permission,
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                std::sync::Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -2192,10 +2195,10 @@ async fn permission_toggle_preserves_cache_prefix() {
             cwd: std::path::Path::new("."),
             roots: &[],
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
             shell_confines_reads: true,
-            directories: &crate::paths::Directories::new(None, None),
+            directories: &meka_base::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -2229,10 +2232,10 @@ async fn permission_toggle_preserves_cache_prefix() {
             cwd: std::path::Path::new("."),
             roots: &[],
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
             shell_confines_reads: true,
-            directories: &crate::paths::Directories::new(None, None),
+            directories: &meka_base::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -2289,8 +2292,9 @@ async fn permission_toggle_preserves_cache_prefix() {
 /// Mirrors [`permission_toggle_preserves_cache_prefix`] structurally.
 #[tokio::test]
 async fn load_tool_preserves_system_prompt_cache() {
+    use meka_base::permission::{Permission, SharedPermission};
+
     use crate::{
-        permission::{Permission, SharedPermission},
         prompt::{build_system_prompt, build_turn_context},
         store::Store,
         tools::ToolRegistry,
@@ -2299,10 +2303,10 @@ async fn load_tool_preserves_system_prompt_cache() {
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
         Permission::Unrestricted,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let shared_session_id = crate::session::SharedSessionId::default();
-    let checklist = crate::checklist::SharedChecklist::default();
+    let checklist = meka_base::checklist::SharedChecklist::default();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -2310,23 +2314,23 @@ async fn load_tool_preserves_system_prompt_cache() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
-                sandbox_capability: crate::sandbox::detect(),
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
-                backend_probe: crate::sandbox::BackendProbe::Missing {
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
                     reason: "test fixture".to_string(),
                 },
-                builtin_filter: crate::config::BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -2336,9 +2340,9 @@ async fn load_tool_preserves_system_prompt_cache() {
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 shared_permission,
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                std::sync::Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -2363,10 +2367,10 @@ async fn load_tool_preserves_system_prompt_cache() {
             cwd: std::path::Path::new("."),
             roots: &[],
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
             shell_confines_reads: true,
-            directories: &crate::paths::Directories::new(None, None),
+            directories: &meka_base::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -2468,17 +2472,14 @@ async fn load_tool_preserves_system_prompt_cache() {
 /// conversation on top of the tools-array cost.
 #[tokio::test]
 async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
-    use crate::{
-        permission::{Permission, SharedPermission},
-        prompt::build_system_prompt,
-        store::Store,
-        tools::ToolRegistry,
-    };
+    use meka_base::permission::{Permission, SharedPermission};
+
+    use crate::{prompt::build_system_prompt, store::Store, tools::ToolRegistry};
 
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
         Permission::Unrestricted,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
@@ -2487,35 +2488,35 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
-                sandbox_capability: crate::sandbox::detect(),
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
-                backend_probe: crate::sandbox::BackendProbe::Missing {
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
                     reason: "test fixture".to_string(),
                 },
-                builtin_filter: crate::config::BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
             session_id: crate::session::SharedSessionId::default(),
             project: Default::default(),
-            checklist: crate::checklist::SharedChecklist::default(),
+            checklist: meka_base::checklist::SharedChecklist::default(),
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 shared_permission,
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                std::sync::Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -2551,11 +2552,11 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
     );
 
     // ...and the change is announced in the block that gets appended instead.
-    let memories: Vec<crate::memory::Memory> = Vec::new();
+    let memories: Vec<meka_base::memory::Memory> = Vec::new();
     let delta = crate::prompt::render_world_state(
         &crate::prompt::WorldSnapshot::new(
             &after_catalog,
-            &crate::skills::SkillIndex::default(),
+            &meka_base::skills::SkillIndex::default(),
             &memories,
             &[],
             &[],
@@ -2563,7 +2564,7 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
         ),
         Some(&crate::prompt::WorldSnapshot::new(
             &before_catalog,
-            &crate::skills::SkillIndex::default(),
+            &meka_base::skills::SkillIndex::default(),
             &memories,
             &[],
             &[],
@@ -2604,9 +2605,12 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
 /// view's logical start.
 #[tokio::test]
 async fn compaction_preserves_loaded_tools_active_set() {
-    use crate::{
+    use meka_base::{
         conversation::{Conversation, Event},
         permission::{Permission, SharedPermission},
+    };
+
+    use crate::{
         store::Store,
         tools::{ToolRegistry, load_tool::extract_loaded_tool_names_from_events},
     };
@@ -2614,10 +2618,10 @@ async fn compaction_preserves_loaded_tools_active_set() {
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
         Permission::Unrestricted,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let shared_session_id = crate::session::SharedSessionId::default();
-    let checklist = crate::checklist::SharedChecklist::default();
+    let checklist = meka_base::checklist::SharedChecklist::default();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -2625,23 +2629,23 @@ async fn compaction_preserves_loaded_tools_active_set() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
-                sandbox_capability: crate::sandbox::detect(),
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
-                backend_probe: crate::sandbox::BackendProbe::Missing {
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
                     reason: "test fixture".to_string(),
                 },
-                builtin_filter: crate::config::BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -2651,9 +2655,9 @@ async fn compaction_preserves_loaded_tools_active_set() {
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 shared_permission,
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                std::sync::Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -2703,7 +2707,7 @@ async fn compaction_preserves_loaded_tools_active_set() {
         vec![Message::user("question 2")],
         pre_loaded.iter().cloned().collect(),
         Default::default(),
-        crate::conversation::CompactionRecord::for_test(),
+        meka_base::conversation::CompactionRecord::for_test(),
     );
 
     // The materialized view shrank, but events are append-only.
@@ -2741,18 +2745,17 @@ async fn compaction_preserves_loaded_tools_active_set() {
 /// any permission state that sneaks back into the cacheable prefix.
 #[tokio::test]
 async fn permission_independence_all_levels() {
-    use crate::{
-        permission::{Permission, SharedPermission},
-        prompt::build_system_prompt,
-        store::Store,
-        tools::ToolRegistry,
-    };
+    use meka_base::permission::{Permission, SharedPermission};
+
+    use crate::{prompt::build_system_prompt, store::Store, tools::ToolRegistry};
 
     let store = Store::for_test().await;
-    let shared_permission =
-        SharedPermission::new(Permission::Read, crate::permission::EnabledPermissions::ALL);
+    let shared_permission = SharedPermission::new(
+        Permission::Read,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
     let shared_session_id = crate::session::SharedSessionId::default();
-    let checklist = crate::checklist::SharedChecklist::default();
+    let checklist = meka_base::checklist::SharedChecklist::default();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -2760,23 +2763,23 @@ async fn permission_independence_all_levels() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
-                sandbox_capability: crate::sandbox::detect(),
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
-                backend_probe: crate::sandbox::BackendProbe::Missing {
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
                     reason: "test fixture".to_string(),
                 },
-                builtin_filter: crate::config::BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -2786,9 +2789,9 @@ async fn permission_independence_all_levels() {
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 shared_permission.clone(),
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                std::sync::Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -3573,7 +3576,7 @@ async fn run_mock_rejecting_refresh_endpoint(
 /// What the token endpoint answered decides the classification, at the site rather than only in
 /// the classifier.
 ///
-/// The wiring rather than the rule: `crate::error::oauth_refresh_error` has its own tests, and
+/// The wiring rather than the rule: `meka_base::error::oauth_refresh_error` has its own tests, and
 /// this asserts that the refresh path calls it. A bare `MekaError::Provider` is dropped by the
 /// agent loop, so a 503 from the token endpoint would end the turn while a 503 from the
 /// messages endpoint two lines later is retried; and since `ensure_valid_credential` runs
@@ -3618,7 +3621,7 @@ async fn what_the_token_endpoint_answered_decides_whether_a_refresh_is_retried()
         };
         let provider = ClaudeSubscriptionProvider::from_settings(
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::ClaudeSubscription,
+                meka_base::config::Backend::ClaudeSubscription,
                 credential,
                 "claude-sonnet-4-20250514".to_string(),
             )
@@ -3630,7 +3633,7 @@ async fn what_the_token_endpoint_answered_decides_whether_a_refresh_is_retried()
             .thinking(ThinkingMode::Off, 10000)
             .device_id("a".repeat(64))
             .effort(None)
-            .thinking_display(crate::config::ThinkingDisplay::Summarized)
+            .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
             .max_output_tokens(None)
             .max_request_bytes(None),
         )
@@ -3707,7 +3710,7 @@ async fn oauth_refresh_fires_once_under_concurrent_demand() {
     let provider = Arc::new(
         ClaudeSubscriptionProvider::from_settings(
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::ClaudeSubscription,
+                meka_base::config::Backend::ClaudeSubscription,
                 credential,
                 "claude-sonnet-4-20250514".to_string(),
             )
@@ -3719,7 +3722,7 @@ async fn oauth_refresh_fires_once_under_concurrent_demand() {
             .thinking(ThinkingMode::Off, 10000)
             .device_id("a".repeat(64))
             .effort(Some("high".to_string()))
-            .thinking_display(crate::config::ThinkingDisplay::Summarized)
+            .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
             .max_output_tokens(None)
             .max_request_bytes(None),
         )
@@ -3786,7 +3789,7 @@ async fn a_refresh_without_an_expiry_does_not_refresh_again_on_the_next_request(
     };
     let provider = ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             credential,
             "claude-sonnet-4-20250514".to_string(),
         )
@@ -3798,7 +3801,7 @@ async fn a_refresh_without_an_expiry_does_not_refresh_again_on_the_next_request(
         .thinking(ThinkingMode::Off, 10000)
         .device_id("a".repeat(64))
         .effort(Some("high".to_string()))
-        .thinking_display(crate::config::ThinkingDisplay::Summarized)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
         .max_output_tokens(None)
         .max_request_bytes(None),
     )
@@ -3924,7 +3927,7 @@ async fn run_rejecting_api(listener: tokio::net::TcpListener, api: Arc<Rejecting
 fn provider_against(local: std::net::SocketAddr) -> ClaudeSubscriptionProvider {
     ClaudeSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ClaudeSubscription,
+            meka_base::config::Backend::ClaudeSubscription,
             AuthCredential::OAuthToken {
                 access_token: "stale-token".to_string(),
                 refresh_token: Some("rt".to_string()),
@@ -3941,7 +3944,7 @@ fn provider_against(local: std::net::SocketAddr) -> ClaudeSubscriptionProvider {
         .thinking(ThinkingMode::Off, 10000)
         .device_id("a".repeat(64))
         .effort(None)
-        .thinking_display(crate::config::ThinkingDisplay::Summarized)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
         .max_output_tokens(None)
         .max_request_bytes(None),
     )

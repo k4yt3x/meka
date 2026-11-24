@@ -1,8 +1,9 @@
 //! Which of a server's tools are registered, eagerly loaded, and at what level: pure config
 //! policy over `[[mcp.servers]]`, with no client state behind it.
 
+use meka_base::config::Deferral;
+
 use super::*;
-use crate::config::Deferral;
 
 /// Decide whether a tool advertised by a server should be registered. Applies `allowed_tools`
 /// (restrict-in, when set and non-empty) then `disabled_tools` (always-remove). Both fields can

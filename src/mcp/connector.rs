@@ -10,6 +10,12 @@ use std::{
     time::Duration,
 };
 
+use meka_base::{
+    config::McpTransport,
+    error::{MekaError, Result},
+    permission::Permission,
+};
+
 use super::{
     MAX_MCP_DESCRIPTION_CHARS, McpClientManager, McpRunningService, McpRuntimeConfig, ServerEntry,
     ServerState,
@@ -17,11 +23,6 @@ use super::{
     resolve_tool_permission, tool_is_allowed,
     transport::{build_http_transport_config, build_stdio_command},
     truncate, warn_on_stale_tool_config,
-};
-use crate::{
-    config::McpTransport,
-    error::{MekaError, Result},
-    permission::Permission,
 };
 
 /// First delay after a failed initial connect. Doubles per attempt up to [`MAX_RETRY_BACKOFF`].
@@ -237,7 +238,7 @@ pub(super) async fn record_connect_failure(
 ) {
     // The cause reaches the log at the default level, the model as the reason the server is
     // unavailable, and every session's history through the tool results that quote it.
-    let cause = crate::text::redact_urls(&cause);
+    let cause = meka_base::text::redact_urls(&cause);
     if is_repeat_failure(found, &cause) {
         tracing::debug!("MCP server '{server_name}' still unavailable: {cause}");
     } else {
@@ -413,7 +414,7 @@ pub(super) async fn build_mcp_tools(
     entry: &Arc<ServerEntry>,
     mcp_default_permission: Option<Permission>,
     timeout: std::time::Duration,
-) -> Result<(Vec<McpTool>, Arc<crate::config::McpServerConfig>)> {
+) -> Result<(Vec<McpTool>, Arc<meka_base::config::McpServerConfig>)> {
     let server_name = entry.server_name.clone();
     let policy = entry.config();
     let server_config = &*policy;
@@ -450,7 +451,7 @@ pub(super) async fn build_mcp_tools(
             .map(|d| d.as_ref().to_string())
             .unwrap_or_default();
         let description = truncate(
-            &crate::text::sanitize_text(&raw_description),
+            &meka_base::text::sanitize_text(&raw_description),
             MAX_MCP_DESCRIPTION_CHARS,
         );
 
@@ -499,7 +500,10 @@ pub(super) async fn build_mcp_tools(
                     None
                 }
             });
-        let title = tool.title.as_ref().map(|t| crate::text::sanitize_text(t));
+        let title = tool
+            .title
+            .as_ref()
+            .map(|t| meka_base::text::sanitize_text(t));
 
         adapters.push(McpTool {
             namespaced_name,
@@ -535,7 +539,7 @@ fn forward_child_stderr(server_name: String, stderr: tokio::process::ChildStderr
     fn emit(server_name: &str, line: &[u8], overlong: bool) {
         // The text is the child's, so it can carry escapes that would repaint the terminal of
         // anyone running with `-v`.
-        let text = crate::text::sanitize_text(&String::from_utf8_lossy(line));
+        let text = meka_base::text::sanitize_text(&String::from_utf8_lossy(line));
         if overlong {
             tracing::debug!("MCP server '{server_name}' stderr: {text}... (line truncated)");
         } else {
@@ -592,7 +596,7 @@ fn forward_child_stderr(server_name: String, stderr: tokio::process::ChildStderr
 fn bearer_for_transport(
     server_name: &str,
     bearer: Option<String>,
-    auth: Option<&crate::config::McpAuthConfig>,
+    auth: Option<&meka_base::config::McpAuthConfig>,
 ) -> Option<String> {
     match (bearer, auth) {
         (Some(_), Some(_)) => {
@@ -672,7 +676,7 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
                 // that genuinely needs a secret asks for it by name, and `${VAR}` in the `env`
                 // table still reads it from Meka's environment.
                 command.env_clear();
-                command.envs(crate::sandbox::sandbox_child_env());
+                command.envs(meka_base::sandbox::sandbox_child_env());
                 if let Some(env) = &config.env {
                     command.envs(env);
                 }
@@ -682,7 +686,7 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
                 // Meka.
                 command.kill_on_drop(true);
                 // rmcp makes the spawn, so the door's two halves are called here, around it.
-                crate::process::prepare(&mut command);
+                meka_base::process::prepare(&mut command);
 
                 // An incoming line is bounded at rmcp's `DEFAULT_MAX_LINE_LENGTH` (16 MiB, an HTTP
                 // event's bound too): `TokioChildProcess` builds its transport with that default
@@ -708,7 +712,7 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
                         },
                     })?;
                 if let Some(process_id) = transport.id() {
-                    crate::process::adopt(process_id);
+                    meka_base::process::adopt(process_id);
                 }
                 if let Some(stderr) = stderr {
                     forward_child_stderr(server_name.to_string(), stderr);
@@ -772,7 +776,7 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
                     super::auth::presented_secret(
                         store,
                         server_name,
-                        crate::error::McpSecretKind::Bearer,
+                        meka_base::error::McpSecretKind::Bearer,
                         url,
                     )
                     .await?

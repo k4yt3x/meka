@@ -19,18 +19,18 @@
 //! - input items:   `codex-rs/protocol/src/models.rs`
 //! - SSE events:    `codex-rs/codex-api/src/sse/responses.rs`
 
+use meka_base::{
+    conversation::{ContentBlock, Message, OpaqueReasoning, ResultPart, Role, ToolResultContent},
+    error::Result,
+    stats::TokenUsage,
+};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    conversation::{ContentBlock, Message, OpaqueReasoning, ResultPart, Role, ToolResultContent},
-    error::Result,
-    provider::{
-        CompletionRequest, DeferredToolDelivery, LOAD_TOOL_NAME, SEARCH_TOOL_NAME, Stop,
-        StopReason, StreamEvent, ToolDefinition, search_tool_parameters,
-        sse::{End, Step},
-    },
-    stats::TokenUsage,
+use crate::provider::{
+    CompletionRequest, DeferredToolDelivery, LOAD_TOOL_NAME, SEARCH_TOOL_NAME, Stop, StopReason,
+    StreamEvent, ToolDefinition, search_tool_parameters,
+    sse::{End, Step},
 };
 
 /// Build the JSON body POSTed to `/responses`. Translates the Meka internal `Message` /
@@ -185,7 +185,7 @@ fn build_tool_result_output(content: &[ToolResultContent]) -> serde_json::Value 
 
 /// Build a Responses API `input_image` content part from an image source. Shared by the tool-result
 /// and user-message encoders.
-fn input_image_part(source: &crate::image::ImageSource) -> serde_json::Value {
+fn input_image_part(source: &meka_base::image::ImageSource) -> serde_json::Value {
     match super::data_url(source) {
         Some(url) => serde_json::json!({
             "type": "input_image",
@@ -194,7 +194,7 @@ fn input_image_part(source: &crate::image::ImageSource) -> serde_json::Value {
         }),
         None => serde_json::json!({
             "type": "input_text",
-            "text": crate::image::UNRESOLVED_IMAGE_PLACEHOLDER,
+            "text": meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER,
         }),
     }
 }
@@ -350,7 +350,7 @@ fn message_part(
     input: &mut Vec<serde_json::Value>,
     open_message: &mut Option<(String, usize)>,
     part: serde_json::Value,
-    provider_fields: Option<&crate::conversation::ProviderFields>,
+    provider_fields: Option<&meka_base::conversation::ProviderFields>,
 ) {
     let id = provider_fields
         .and_then(|fields| fields.get("id"))
@@ -490,7 +490,7 @@ fn encode_assistant_message(
                         "type": "function_call",
                         "name": name,
                         "call_id": id,
-                        "arguments": crate::conversation::call_arguments_text(
+                        "arguments": meka_base::conversation::call_arguments_text(
                             arguments,
                             unparsed.as_ref(),
                         ),
@@ -541,10 +541,10 @@ fn an_emitted_item_follows(content: &[ContentBlock], index: usize) -> bool {
 /// order they came, with the id and `encrypted_content` of the endpoint's seal when it goes back
 /// to the endpoint that sealed it.
 fn reasoning_input_item(
-    parts: &[crate::conversation::ReasoningPart],
+    parts: &[meka_base::conversation::ReasoningPart],
     sealed: Option<(Option<&str>, &str)>,
 ) -> serde_json::Value {
-    use crate::conversation::ReasoningKind;
+    use meka_base::conversation::ReasoningKind;
     let entries = |kind: ReasoningKind, entry_type: &str| -> Vec<serde_json::Value> {
         parts
             .iter()
@@ -643,12 +643,12 @@ pub(super) struct SseState {
     /// one item finds none of them in the terminal output; see [`Self::finish_from_output`].
     named: Vec<ItemIdentity>,
     /// The response's own fields as last stated, which [`Self::response_events`] are told with.
-    fields: Option<crate::conversation::ProviderFields>,
+    fields: Option<meka_base::conversation::ProviderFields>,
     /// Events of the response itself that Meka reads nothing from, ChatGPT's `response.metadata`
     /// among them, each as it came under its type, several of one type as a list. They are the
     /// response's, not its output's, so the reply's record keeps them beside its fields rather
     /// than in its content.
-    response_events: crate::conversation::ProviderFields,
+    response_events: meka_base::conversation::ProviderFields,
 }
 
 /// The fields of the response object that are the response's own: all but its output, which the
@@ -658,9 +658,9 @@ pub(super) struct SseState {
 fn response_fields(
     response: &serde_json::Value,
     restated: &[String],
-) -> Option<crate::conversation::ProviderFields> {
+) -> Option<meka_base::conversation::ProviderFields> {
     let response = response.as_object()?;
-    let fields: crate::conversation::ProviderFields = response
+    let fields: meka_base::conversation::ProviderFields = response
         .iter()
         .filter(|(key, _)| {
             !["output", "model", "status", "incomplete_details"].contains(&key.as_str())
@@ -680,7 +680,7 @@ fn item_fields(
     item: &serde_json::Value,
     held: &[&str],
     parts: &[(&str, &[&str])],
-) -> Option<crate::conversation::ProviderFields> {
+) -> Option<meka_base::conversation::ProviderFields> {
     let item = item.as_object()?;
     let mut fields = crate::provider::fields_beyond(item, held).unwrap_or_default();
     for (key, part_held) in parts {
@@ -756,8 +756,8 @@ impl PartIndex {
     /// The event that begins this part of a reasoning item, with its kind and number.
     fn opening(self) -> StreamEvent {
         let (kind, number) = match self {
-            Self::Summary(number) => (crate::conversation::ReasoningKind::Summary, number),
-            Self::Content(number) => (crate::conversation::ReasoningKind::Reasoning, number),
+            Self::Summary(number) => (meka_base::conversation::ReasoningKind::Summary, number),
+            Self::Content(number) => (meka_base::conversation::ReasoningKind::Reasoning, number),
         };
         StreamEvent::ThinkingPart {
             kind,
@@ -975,7 +975,7 @@ impl SseState {
     /// the response's own events beside them.
     fn fields_with(
         &mut self,
-        stated: Option<crate::conversation::ProviderFields>,
+        stated: Option<meka_base::conversation::ProviderFields>,
     ) -> Option<StreamEvent> {
         if let Some(stated) = stated {
             self.fields = Some(stated);
@@ -1604,7 +1604,7 @@ pub(super) fn process_event(
                 .unwrap_or(&serde_json::Value::Null);
             // The message carries the error cut to a bound, so the log keeps it whole.
             tracing::debug!("Responses response.failed error: {error_object}");
-            return Err(crate::error::provider_stream_error_object(
+            return Err(meka_base::error::provider_stream_error_object(
                 error_object,
                 "the response failed",
             ));
@@ -1623,7 +1623,7 @@ pub(super) fn process_event(
                 .get("error")
                 .filter(|value| value.is_object())
                 .unwrap_or(data);
-            return Err(crate::error::provider_stream_error_object(
+            return Err(meka_base::error::provider_stream_error_object(
                 fields,
                 "the endpoint reported an error in the stream",
             ));
@@ -1811,9 +1811,9 @@ pub(super) async fn stream<B: ResponsesBackend>(
 
     let response = crate::provider::credential::send_with_one_refresh(
         backend,
-        crate::error::ProviderRequest::Completion,
+        meka_base::error::ProviderRequest::Completion,
         |error| {
-            crate::error::provider_transport_error("Responses HTTP request failed", error, None)
+            meka_base::error::provider_transport_error("Responses HTTP request failed", error, None)
         },
         || async {
             Ok(backend
@@ -1854,7 +1854,7 @@ pub(super) fn body_within_budget<B: ResponsesBackend + ?Sized>(
     tools: &[ToolDefinition],
     deferred_tools: &[ToolDefinition],
     attribution: &crate::provider::Attribution,
-) -> Result<(String, Option<crate::frontend::Notice>)> {
+) -> Result<(String, Option<meka_base::frontend::Notice>)> {
     match backend.max_request_bytes() {
         Some(max_request_bytes) => crate::provider::budget::fit_body_to_budget(
             messages,

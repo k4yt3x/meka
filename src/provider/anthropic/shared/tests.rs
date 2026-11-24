@@ -21,7 +21,7 @@ async fn message_start_records_the_message_id_on_the_attribution() {
         .await
         .expect("frame");
     assert_eq!(
-        crate::sync::lock(&slot).as_deref(),
+        meka_base::sync::lock(&slot).as_deref(),
         Some("msg_011Cepw4KgcVvSiBJbcdRbqv")
     );
 }
@@ -32,7 +32,7 @@ async fn message_start_records_the_message_id_on_the_attribution() {
 /// thread nothing is recorded.
 #[tokio::test]
 async fn an_opened_message_is_the_main_thread_s_last_response_and_answers_the_armed_one() {
-    let position = Some(crate::stats::TurnPosition {
+    let position = Some(meka_base::stats::TurnPosition {
         prompt_index: 3,
         turn_index: 4,
     });
@@ -41,7 +41,7 @@ async fn an_opened_message_is_the_main_thread_s_last_response_and_answers_the_ar
         turn_position: None,
     };
     let main_thread = crate::provider::MainThreadResponses::default();
-    *crate::sync::lock(&main_thread.before_compaction) = Some(armed.clone());
+    *meka_base::sync::lock(&main_thread.before_compaction) = Some(armed.clone());
     let attribution = crate::provider::Attribution {
         main_thread: Some(main_thread.clone()),
         turn_position: position,
@@ -49,7 +49,7 @@ async fn an_opened_message_is_the_main_thread_s_last_response_and_answers_the_ar
     };
     attribution.note_response_arrived();
     assert_eq!(
-        *crate::sync::lock(&main_thread.last),
+        *meka_base::sync::lock(&main_thread.last),
         Some(crate::provider::MainResponse {
             message_id: None,
             turn_position: position,
@@ -81,7 +81,7 @@ async fn an_opened_message_is_the_main_thread_s_last_response_and_answers_the_ar
     .await;
     assert!(outcome.is_err(), "the stream ended before a stop reason");
     assert_eq!(
-        *crate::sync::lock(&main_thread.last),
+        *meka_base::sync::lock(&main_thread.last),
         Some(crate::provider::MainResponse {
             message_id: Some("msg_01opened".to_string()),
             turn_position: position,
@@ -97,7 +97,7 @@ async fn an_opened_message_is_the_main_thread_s_last_response_and_answers_the_ar
     elsewhere.note_message_opened("msg_01elsewhere");
     assert_eq!(elsewhere.response_before_compaction(), None);
     assert_eq!(
-        crate::sync::lock(&main_thread.last)
+        meka_base::sync::lock(&main_thread.last)
             .as_ref()
             .and_then(|response| response.message_id.as_deref()),
         Some("msg_01opened"),
@@ -105,8 +105,9 @@ async fn an_opened_message_is_the_main_thread_s_last_response_and_answers_the_ar
     );
 }
 
+use meka_base::image::ImageSource;
+
 use super::*;
-use crate::image::ImageSource;
 
 /// Drive the SSE decoder over a canned body, returning what it emitted and how it ended.
 ///
@@ -230,7 +231,9 @@ fn the_breakpoint_survives_the_trailing_thinking_strip() {
                 provider_fields: None,
             },
             ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning("trailing")],
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning(
+                    "trailing",
+                )],
                 opaque: None,
                 provider_fields: None,
             },
@@ -258,7 +261,7 @@ fn the_breakpoint_survives_the_trailing_thinking_strip() {
 #[test]
 fn a_thinking_only_reply_followed_by_a_nudge_keeps_its_thinking() {
     let signed = ContentBlock::Thinking {
-        parts: vec![crate::conversation::ReasoningPart::reasoning(
+        parts: vec![meka_base::conversation::ReasoningPart::reasoning(
             "the reasoning",
         )],
         opaque: Some(OpaqueReasoning::Signed {
@@ -320,7 +323,7 @@ fn the_context_block_precedes_the_words() {
 /// object the API would reject along with the whole request.
 #[test]
 fn an_unresolved_blob_is_sent_as_the_placeholder() {
-    let source = crate::image::ImageSource::Blob {
+    let source = meka_base::image::ImageSource::Blob {
         hash: "abc".to_string(),
         media_type: "image/png".to_string(),
         size: 3,
@@ -346,12 +349,12 @@ fn an_unresolved_blob_is_sent_as_the_placeholder() {
     assert_eq!(content[0]["type"], "text");
     assert_eq!(
         content[0]["text"],
-        crate::image::UNRESOLVED_IMAGE_PLACEHOLDER
+        meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER
     );
     assert_eq!(content[1]["content"][0]["type"], "text");
     assert_eq!(
         content[1]["content"][0]["text"],
-        crate::image::UNRESOLVED_IMAGE_PLACEHOLDER
+        meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER
     );
 }
 
@@ -667,11 +670,12 @@ fn only_a_trailing_version_segment_is_dropped_from_a_claude_base_url() {
 
 #[test]
 fn convert_messages_serializes_input_image() {
-    let message =
-        crate::conversation::Message::user_with_images("look at this", vec![ImageSource::Base64 {
+    let message = meka_base::conversation::Message::user_with_images("look at this", vec![
+        ImageSource::Base64 {
             media_type: "image/png".to_string(),
             data: "QUJD".to_string(),
-        }]);
+        },
+    ]);
     let converted = convert_messages_to_claude_content(&[message], Some(CacheBreakpoint::OneHour));
     let blocks = converted[0]["content"].as_array().expect("content array");
     assert_eq!(blocks[0]["type"], "text");
@@ -683,8 +687,8 @@ fn convert_messages_serializes_input_image() {
 
 #[test]
 fn redacted_thinking_round_trips_verbatim() {
-    let message = crate::conversation::Message {
-        role: crate::conversation::Role::Assistant,
+    let message = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
         content: vec![
             ContentBlock::RedactedThinking {
                 data: "ENCRYPTED_OPAQUE_BLOB".to_string(),
@@ -740,8 +744,8 @@ fn a_result_keeps_only_the_references_the_request_declares() {
     let reference = |tool_name: &str| ToolResultContent::ToolReference {
         tool_name: tool_name.to_string(),
     };
-    let message = crate::conversation::Message {
-        role: crate::conversation::Role::User,
+    let message = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::User,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: "toolu_1".to_string(),
             content: vec![
@@ -835,8 +839,8 @@ fn a_result_with_no_sendable_reference_names_its_tools_in_text() {
 /// sends; a failed one says `true`.
 #[test]
 fn a_result_names_is_error_only_on_a_failure() {
-    let result = |is_error: bool| crate::conversation::Message {
-        role: crate::conversation::Role::User,
+    let result = |is_error: bool| meka_base::conversation::Message {
+        role: meka_base::conversation::Role::User,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: "toolu_1".to_string(),
             content: vec![ToolResultContent::Text {
@@ -866,8 +870,8 @@ fn a_result_names_is_error_only_on_a_failure() {
 /// A tool reference in a result goes to Claude as the `tool_reference` block the API expands.
 #[test]
 fn a_tool_reference_in_a_result_is_a_reference_block() {
-    let message = crate::conversation::Message {
-        role: crate::conversation::Role::User,
+    let message = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::User,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: "toolu_1".to_string(),
             content: vec![
@@ -904,11 +908,11 @@ fn another_wires_reasoning_is_never_sent_to_claude_as_a_signature() {
         },
         OpaqueReasoning::Verbatim,
     ] {
-        let message = crate::conversation::Message {
-            role: crate::conversation::Role::Assistant,
+        let message = meka_base::conversation::Message {
+            role: meka_base::conversation::Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning(
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning(
                         "the reasoning",
                     )],
                     opaque: Some(opaque.clone()),
@@ -944,11 +948,11 @@ fn another_wires_reasoning_is_never_sent_to_claude_as_a_signature() {
 /// resumes anywhere.
 #[test]
 fn an_unsigned_thinking_block_is_left_out_of_a_claude_request() {
-    let message = crate::conversation::Message {
-        role: crate::conversation::Role::Assistant,
+    let message = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
         content: vec![
             ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning(
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning(
                     "unsigned reasoning",
                 )],
                 opaque: None,
@@ -978,11 +982,11 @@ fn an_unsigned_thinking_block_is_left_out_of_a_claude_request() {
 /// takes it, and one that rejects it says so.
 #[test]
 fn an_empty_signature_goes_back_as_returned() {
-    let message = crate::conversation::Message {
-        role: crate::conversation::Role::Assistant,
+    let message = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
         content: vec![
             ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning(
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning(
                     "openrouter reasoning",
                 )],
                 opaque: Some(OpaqueReasoning::Signed {
@@ -1019,8 +1023,8 @@ fn a_text_block_s_citations_go_back_on_it() {
         text: "cited".to_string(),
         provider_fields: fields.as_object().cloned(),
     };
-    let message = crate::conversation::Message {
-        role: crate::conversation::Role::Assistant,
+    let message = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
         content: vec![
             text(serde_json::json!({"citations": [citation.clone()], "other": 1})),
             text(serde_json::json!({"citations": []})),
@@ -1044,13 +1048,13 @@ fn a_text_block_s_citations_go_back_on_it() {
 #[test]
 fn an_empty_reply_goes_out_as_the_placeholder() {
     let messages = [
-        crate::conversation::Message::user("hi"),
-        crate::conversation::Message {
-            role: crate::conversation::Role::Assistant,
+        meka_base::conversation::Message::user("hi"),
+        meka_base::conversation::Message {
+            role: meka_base::conversation::Role::Assistant,
             content: Vec::new(),
             provider_fields: None,
         },
-        crate::conversation::Message::user("again"),
+        meka_base::conversation::Message::user("again"),
     ];
     let converted = convert_messages_to_claude_content(&messages, None);
     assert_eq!(
@@ -1065,10 +1069,10 @@ fn an_empty_reply_goes_out_as_the_placeholder() {
 #[test]
 fn a_message_of_only_unsigned_thinking_goes_out_as_the_placeholder() {
     let messages = [
-        crate::conversation::Message {
-            role: crate::conversation::Role::Assistant,
+        meka_base::conversation::Message {
+            role: meka_base::conversation::Role::Assistant,
             content: vec![ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning(
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning(
                     "unsigned reasoning",
                 )],
                 opaque: None,
@@ -1076,8 +1080,8 @@ fn a_message_of_only_unsigned_thinking_goes_out_as_the_placeholder() {
             }],
             provider_fields: None,
         },
-        crate::conversation::Message::user("next"),
-        crate::conversation::Message::assistant_text("later"),
+        meka_base::conversation::Message::user("next"),
+        meka_base::conversation::Message::assistant_text("later"),
     ];
     let converted = convert_messages_to_claude_content(&messages, Some(CacheBreakpoint::OneHour));
     let content = converted[0]["content"].as_array().expect("content");
@@ -1093,10 +1097,10 @@ fn a_message_of_only_unsigned_thinking_goes_out_as_the_placeholder() {
 #[test]
 fn whitespace_only_text_never_reaches_the_wire() {
     let messages = [
-        crate::conversation::Message::user("first"),
-        crate::conversation::Message::assistant_text("\n\n"),
-        crate::conversation::Message {
-            role: crate::conversation::Role::User,
+        meka_base::conversation::Message::user("first"),
+        meka_base::conversation::Message::assistant_text("\n\n"),
+        meka_base::conversation::Message {
+            role: meka_base::conversation::Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call".to_string(),
                 content: vec![
@@ -1126,11 +1130,11 @@ fn whitespace_only_text_never_reaches_the_wire() {
 
 #[test]
 fn empty_thinking_block_with_signature_serializes_signature() {
-    let message = crate::conversation::Message {
-        role: crate::conversation::Role::Assistant,
+    let message = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
         content: vec![
             ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning("")],
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning("")],
                 opaque: Some(OpaqueReasoning::Signed {
                     signature: "SIG620".to_string(),
                 }),
@@ -1180,12 +1184,12 @@ fn what_meka_wrote_reaches_the_wire_rendered() {
 fn redact_oldest_images_redacts_input_image() {
     let big = "x".repeat(2_000);
     let messages = vec![
-        crate::conversation::Message::user_with_images("first", vec![ImageSource::Base64 {
+        meka_base::conversation::Message::user_with_images("first", vec![ImageSource::Base64 {
             media_type: "image/png".to_string(),
             data: big,
         }]),
         // A trailing message: the last message is never redacted.
-        crate::conversation::Message::assistant_text("ok"),
+        meka_base::conversation::Message::assistant_text("ok"),
     ];
     let (redacted, stats) = redact_oldest_images(&messages, 1_000);
     assert_eq!(stats.images_redacted, 1);
@@ -1592,7 +1596,7 @@ async fn blocks_fold_in_index_order_when_they_overlap() {
     };
     assert_eq!(cited, "");
     assert_eq!(cited_fields["citations"], serde_json::json!([citation]));
-    assert_eq!(crate::conversation::reasoning_text(parts), "hmm");
+    assert_eq!(meka_base::conversation::reasoning_text(parts), "hmm");
     assert_eq!(signature, "S");
     assert_eq!(answer, "The answer.");
 
@@ -1724,7 +1728,7 @@ async fn a_block_that_arrives_whole_in_its_opening_event_keeps_what_it_carried()
     else {
         panic!("{:?}", completion.message.content);
     };
-    assert_eq!(crate::conversation::reasoning_text(parts), "whole");
+    assert_eq!(meka_base::conversation::reasoning_text(parts), "whole");
     assert_eq!(signature, "S");
     assert_eq!(text, "Hello world");
     assert_eq!(input, &serde_json::json!({"path": "a"}));
@@ -1788,7 +1792,7 @@ async fn a_block_left_open_is_unfinished_and_the_ones_after_it_keep_their_places
     else {
         panic!("{:?}", completion.message.content);
     };
-    assert_eq!(crate::conversation::reasoning_text(parts), "partial");
+    assert_eq!(meka_base::conversation::reasoning_text(parts), "partial");
     assert_eq!(opaque, &None);
     assert_eq!(text, "later");
 
@@ -1815,8 +1819,8 @@ async fn a_block_left_open_is_unfinished_and_the_ones_after_it_keep_their_places
 #[tokio::test]
 async fn summarized_thinking_is_recorded_as_a_summary() {
     for (summarized, kind) in [
-        (true, crate::conversation::ReasoningKind::Summary),
-        (false, crate::conversation::ReasoningKind::Reasoning),
+        (true, meka_base::conversation::ReasoningKind::Summary),
+        (false, meka_base::conversation::ReasoningKind::Reasoning),
     ] {
         let body = concat!(
             "event: content_block_start\n",
@@ -1850,7 +1854,10 @@ async fn summarized_thinking_is_recorded_as_a_summary() {
         };
         assert_eq!(parts.len(), 1, "{parts:?}");
         assert_eq!(parts[0].kind, kind);
-        assert_eq!(crate::conversation::reasoning_as_streamed(parts), "a plan");
+        assert_eq!(
+            meka_base::conversation::reasoning_as_streamed(parts),
+            "a plan"
+        );
     }
 }
 
@@ -1906,7 +1913,7 @@ async fn a_message_delta_without_a_stop_reason_leaves_its_blocks_open() {
     else {
         panic!("{:?}", completion.message.content);
     };
-    assert_eq!(crate::conversation::reasoning_text(parts), "The user");
+    assert_eq!(meka_base::conversation::reasoning_text(parts), "The user");
     assert_eq!(signature, "S");
     assert_eq!(text, "**EPT** is");
     assert_eq!(completion.usage.output_tokens, 4);
@@ -2310,7 +2317,7 @@ fn redact_drops_oldest_image_first() {
     assert_eq!(stats.bytes_freed, 1024);
     // Named tail-relative for the conversation to record: the older of two messages is two
     // from the end, and the image is the first item of its first block.
-    assert_eq!(stats.positions, vec![crate::image::RedactedImage {
+    assert_eq!(stats.positions, vec![meka_base::image::RedactedImage {
         from_end: 2,
         block: 0,
         item: Some(0),
@@ -2323,7 +2330,7 @@ fn redact_drops_oldest_image_first() {
     match &owned[0].content[0] {
         ContentBlock::ToolResult { content, .. } => match &content[0] {
             ToolResultContent::HarnessNote { note } => {
-                assert_eq!(note, crate::conversation::BUDGET_REDACTION_NOTE);
+                assert_eq!(note, meka_base::conversation::BUDGET_REDACTION_NOTE);
             }
             other => panic!("expected text placeholder, got {other:?}"),
         },
@@ -2365,7 +2372,7 @@ fn redact_stops_when_target_reached() {
     match &owned[0].content[0] {
         ContentBlock::ToolResult { content, .. } => match &content[0] {
             ToolResultContent::HarnessNote { note } => {
-                assert_eq!(note, crate::conversation::BUDGET_REDACTION_NOTE);
+                assert_eq!(note, meka_base::conversation::BUDGET_REDACTION_NOTE);
             }
             _ => panic!("first should be redacted"),
         },
@@ -2446,7 +2453,7 @@ fn user_with_image_block(tool_use_id: &str, base64_payload: &str) -> Message {
         content: vec![ContentBlock::ToolResult {
             tool_use_id: tool_use_id.to_string(),
             content: vec![ToolResultContent::Image {
-                source: crate::image::ImageSource::Base64 {
+                source: meka_base::image::ImageSource::Base64 {
                     media_type: "image/png".to_string(),
                     data: base64_payload.to_string(),
                 },
@@ -2482,9 +2489,9 @@ fn downscale_no_op_when_all_within_cap() {
 fn a_repeated_image_is_downscaled_once_and_then_served_from_the_cache() {
     let big = synthesize_png_base64(2400, 1200);
     let message = |data: &str| {
-        vec![crate::conversation::Message::user_with_images(
+        vec![meka_base::conversation::Message::user_with_images(
             "look",
-            vec![crate::image::ImageSource::Base64 {
+            vec![meka_base::image::ImageSource::Base64 {
                 media_type: "image/png".to_string(),
                 data: data.to_string(),
             }],
@@ -2525,9 +2532,9 @@ fn downscale_resizes_oversized_input_image() {
     // A user message with a top-level input image (ACP @-mention / pasted screenshot) must be
     // downscaled the same as a tool-result image, or Anthropic rejects the multi-image request.
     let big = synthesize_png_base64(2400, 1200);
-    let messages = vec![crate::conversation::Message::user_with_images(
+    let messages = vec![meka_base::conversation::Message::user_with_images(
         "look",
-        vec![crate::image::ImageSource::Base64 {
+        vec![meka_base::image::ImageSource::Base64 {
             media_type: "image/png".to_string(),
             data: big,
         }],
@@ -2597,7 +2604,7 @@ fn downscale_resizes_oversized_image() {
 }
 
 /// Locks in the contract that `build_body_within_budget` returns a user-visible
-/// [`crate::frontend::Notice`] (rather than printing to stderr directly) when redaction kicks
+/// [`meka_base::frontend::Notice`] (rather than printing to stderr directly) when redaction kicks
 /// in. The agent loop then forwards it through `Frontend::emit`, which is how ACP clients see
 /// the redaction signal at all.
 #[test]
@@ -2620,19 +2627,22 @@ fn build_body_within_budget_returns_notice_on_redaction() {
         call_count.set(n + 1);
         if n == 0 {
             // First serialization: oversize. Use a slim payload so the test stays cheap; the
-            // function only cares about `.len() > crate::config::ANTHROPIC_MAX_REQUEST_BYTES`.
-            Ok("X".repeat(crate::config::ANTHROPIC_MAX_REQUEST_BYTES + 1024))
+            // function only cares about `.len() > meka_base::config::ANTHROPIC_MAX_REQUEST_BYTES`.
+            Ok("X".repeat(meka_base::config::ANTHROPIC_MAX_REQUEST_BYTES + 1024))
         } else {
             Ok("{}".to_string())
         }
     };
 
-    let (body, notice) =
-        build_body_within_budget(&messages, crate::config::ANTHROPIC_MAX_REQUEST_BYTES, build)
-            .expect("redaction should succeed");
+    let (body, notice) = build_body_within_budget(
+        &messages,
+        meka_base::config::ANTHROPIC_MAX_REQUEST_BYTES,
+        build,
+    )
+    .expect("redaction should succeed");
     assert_eq!(body, "{}");
     let notice = notice.expect("redaction must surface a Notice");
-    assert_eq!(notice.level, crate::frontend::NoticeLevel::Info);
+    assert_eq!(notice.level, meka_base::frontend::NoticeLevel::Info);
     let redaction = notice
         .redaction
         .expect("the notice carries what was removed, for the session to count");
@@ -2654,9 +2664,12 @@ fn build_body_within_budget_returns_notice_on_redaction() {
 fn build_body_within_budget_no_notice_when_within_budget() {
     let messages = vec![assistant_text("hi")];
     let build = |_msgs: &[Message]| -> Result<String> { Ok("{}".to_string()) };
-    let (body, notice) =
-        build_body_within_budget(&messages, crate::config::ANTHROPIC_MAX_REQUEST_BYTES, build)
-            .expect("happy path");
+    let (body, notice) = build_body_within_budget(
+        &messages,
+        meka_base::config::ANTHROPIC_MAX_REQUEST_BYTES,
+        build,
+    )
+    .expect("happy path");
     assert_eq!(body, "{}");
     assert!(notice.is_none());
 }

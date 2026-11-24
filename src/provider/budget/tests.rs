@@ -1,5 +1,6 @@
+use meka_base::conversation::Role;
+
 use super::*;
-use crate::conversation::Role;
 
 fn message(text: &str) -> Message {
     Message {
@@ -53,7 +54,7 @@ fn image_message() -> Message {
     Message {
         role: Role::User,
         content: vec![ContentBlock::Image {
-            source: crate::image::ImageSource::Base64 {
+            source: meka_base::image::ImageSource::Base64 {
                 media_type: "image/png".to_string(),
                 data: "aGk=".to_string(),
             },
@@ -66,7 +67,7 @@ fn image_message() -> Message {
 fn fit_to_image_count(
     messages: &[Message],
     max_images: usize,
-) -> (Vec<Message>, Option<crate::frontend::Notice>) {
+) -> (Vec<Message>, Option<meka_base::frontend::Notice>) {
     let mut sent = Vec::new();
     let (_, notice) = fit_body_to_budget(messages, 1 << 20, Some(max_images), |messages| {
         sent = messages.to_vec();

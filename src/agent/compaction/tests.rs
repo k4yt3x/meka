@@ -1,10 +1,11 @@
+use meka_base::permission::SharedPermission;
+
 use super::*;
 use crate::{
     agent::tests::{
         agent_for_test, agent_with_registry_for_test, alternating_turns, assistant_message,
         assistant_tool_use, tool_result_message, user_message,
     },
-    permission::SharedPermission,
     provider::mock::{MockEvent, MockProvider, MockStopReason, text_round},
     session::CompactRequest,
 };
@@ -241,7 +242,7 @@ fn a_compaction_inside_a_turn_keeps_its_latest_rounds() {
     // Room for the last two rounds and not a third.
     let budget: u64 = messages[messages.len() - 4..]
         .iter()
-        .map(crate::tokens::estimate_message)
+        .map(meka_base::tokens::estimate_message)
         .sum();
     let (head, tail) = compute_compaction_split(&messages, budget);
     assert_eq!(tail.len(), 4, "two rounds, each a call and its result");
@@ -324,8 +325,8 @@ impl crate::tools::Tool for StubTool {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -449,7 +450,7 @@ async fn a_checkpoint_round_names_the_tools_its_earlier_rounds_called() {
         )
         .await
         .expect("compaction");
-    let written = crate::stats::ToolUsed {
+    let written = meka_base::stats::ToolUsed {
         name: "memory_write".to_string(),
         mcp: false,
     };
@@ -470,7 +471,7 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
                 text: "saving the note first".to_string(),
             },
             MockEvent::ThinkingComplete {
-                opaque: Some(crate::conversation::OpaqueReasoning::Signed {
+                opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
                     signature: "sealed".to_string(),
                 }),
             },
@@ -495,8 +496,8 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         }))
         .expect("register stub");
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let mut messages = conversation();
     agent.cells().session_id.set(
         store
@@ -522,10 +523,13 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
             _ => None,
         })
         .expect("the compaction was announced");
-    let Some(crate::conversation::Event::CompactBoundary { record, .. }) = messages
-        .events()
-        .iter()
-        .find(|event| matches!(event, crate::conversation::Event::CompactBoundary { .. }))
+    let Some(meka_base::conversation::Event::CompactBoundary { record, .. }) =
+        messages.events().iter().find(|event| {
+            matches!(
+                event,
+                meka_base::conversation::Event::CompactBoundary { .. }
+            )
+        })
     else {
         panic!("a boundary");
     };
@@ -543,7 +547,7 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         blocks.iter().any(|block| matches!(
             block,
             ContentBlock::Thinking { parts, opaque: Some(_), .. }
-                if crate::conversation::reasoning_text(parts) == "saving the note first"
+                if meka_base::conversation::reasoning_text(parts) == "saving the note first"
         )),
         "the reasoning is kept as returned: {blocks:?}"
     );
@@ -625,7 +629,7 @@ async fn a_compaction_that_fails_leaves_its_rounds_on_record() {
         .expect("load")
         .into_iter()
         .find_map(|(_, event)| match event {
-            crate::conversation::Event::CompactionFailed(failure) => Some(failure),
+            meka_base::conversation::Event::CompactionFailed(failure) => Some(failure),
             _ => None,
         })
         .expect("the failure is on record");
@@ -686,7 +690,7 @@ async fn a_compaction_whose_boundary_cannot_be_saved_keeps_its_rounds() {
         .expect("load")
         .into_iter()
         .find_map(|(_, event)| match event {
-            crate::conversation::Event::CompactionFailed(failure) => Some(failure),
+            meka_base::conversation::Event::CompactionFailed(failure) => Some(failure),
             _ => None,
         })
         .expect("the failure is on record");
@@ -743,10 +747,13 @@ async fn a_checkpoint_record_keeps_every_call_and_result_as_they_happened() {
         )
         .await
         .expect("compaction");
-    let Some(crate::conversation::Event::CompactBoundary { record, .. }) = messages
-        .events()
-        .iter()
-        .find(|event| matches!(event, crate::conversation::Event::CompactBoundary { .. }))
+    let Some(meka_base::conversation::Event::CompactBoundary { record, .. }) =
+        messages.events().iter().find(|event| {
+            matches!(
+                event,
+                meka_base::conversation::Event::CompactBoundary { .. }
+            )
+        })
     else {
         panic!("a boundary");
     };
@@ -801,7 +808,7 @@ async fn the_checkpoint_request_carries_the_turns_catalog_and_images() {
     let (agent, store) = agent_with_registry_and_checkpoint(provider.clone(), registry).await;
     let mut messages = conversation();
     messages.append(Message::user_with_images("and this", vec![
-        crate::image::ImageSource::Base64 {
+        meka_base::image::ImageSource::Base64 {
             media_type: "image/png".to_string(),
             data: "QUJD".to_string(),
         },
@@ -901,7 +908,7 @@ async fn a_call_outside_the_allow_list_is_refused_at_dispatch() {
     let text: String = content
         .iter()
         .filter_map(|item| match item {
-            crate::conversation::ToolResultContent::Text { text } => Some(text.as_str()),
+            meka_base::conversation::ToolResultContent::Text { text } => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -930,7 +937,7 @@ fn a_checkpoint_calling(id: &str, name: &str, input: serde_json::Value) -> MockP
 fn checkpoint_results<'a>(
     record: &'a CompactionRecord,
     id: &str,
-) -> Vec<&'a [crate::conversation::ToolResultContent]> {
+) -> Vec<&'a [meka_base::conversation::ToolResultContent]> {
     record
         .checkpoint
         .iter()
@@ -1011,17 +1018,17 @@ async fn a_checkpoint_call_that_names_a_lent_entry_keeps_its_output_and_says_why
     let registry = crate::tools::ToolRegistry::build_for_subagent(
         &crate::session::SessionMaterials::for_test(Store::for_test().await),
         &crate::session::SessionCells::for_test(
-            crate::permission::SharedPermission::new(
-                crate::permission::Permission::Read,
-                crate::permission::EnabledPermissions::ALL,
+            meka_base::permission::SharedPermission::new(
+                meka_base::permission::Permission::Read,
+                meka_base::permission::EnabledPermissions::ALL,
             ),
-            crate::workspace::cwd_for_test(),
-            crate::workspace::roots_for_test(),
-            Arc::new(crate::frontend::SilentFrontend),
+            meka_base::workspace::cwd_for_test(),
+            meka_base::workspace::roots_for_test(),
+            Arc::new(meka_base::frontend::SilentFrontend),
         ),
         crate::tools::RegistryScope {
             tool_scope: crate::tools::ToolScope::default(),
-            memory_access: crate::config::MemoryAccess::None,
+            memory_access: meka_base::config::MemoryAccess::None,
             parent_session_id: None,
             inherited_scratchpad_names: vec!["lent".to_string()],
             context_ceiling_percent: 80,
@@ -1080,7 +1087,7 @@ async fn a_checkpoint_call_whose_tool_keeps_its_result_inline_is_not_redirected(
         agent_with_registry_and_checkpoint(provider, crate::tools::ToolRegistry::new()).await;
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            skills: crate::skills::SkillCache::disabled(),
+            skills: meka_base::skills::SkillCache::disabled(),
             memories: crate::store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
@@ -1221,7 +1228,7 @@ fn a_turn_in_progress(prompt: &str, rounds: usize) -> Conversation {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call-1".to_string(),
-                content: vec![crate::conversation::ToolResultContent::Text {
+                content: vec![meka_base::conversation::ToolResultContent::Text {
                     text: "x".repeat(5_000),
                 }],
                 is_error: false,
@@ -1290,8 +1297,8 @@ async fn a_nudge_at_the_head_of_the_tail_does_not_stand_in_for_the_request() {
     let prompt = "Read the entry to the end, then reply with exactly two lines.";
     let mut messages = a_turn_in_progress(prompt, 2);
     messages.append(Message::nudge_message(
-        crate::conversation::NudgeKind::VisibleReply,
-        crate::conversation::THINKING_ONLY_NUDGE,
+        meka_base::conversation::NudgeKind::VisibleReply,
+        meka_base::conversation::THINKING_ONLY_NUDGE,
     ));
     // Large enough that the nudge plus these two rounds clear the tail budget's floor, so the
     // window below sets the budget exactly.
@@ -1301,7 +1308,7 @@ async fn a_nudge_at_the_head_of_the_tail_does_not_stand_in_for_the_request() {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call-1".to_string(),
-                content: vec![crate::conversation::ToolResultContent::Text {
+                content: vec![meka_base::conversation::ToolResultContent::Text {
                     text: "x".repeat(10_000),
                 }],
                 is_error: false,
@@ -1313,7 +1320,7 @@ async fn a_nudge_at_the_head_of_the_tail_does_not_stand_in_for_the_request() {
     // Room for the nudge and the two rounds after it, and not the round before.
     let budget: u64 = messages.as_slice()[messages.len() - 5..]
         .iter()
-        .map(crate::tokens::estimate_message)
+        .map(meka_base::tokens::estimate_message)
         .sum();
     // The tail takes two thirds of a tenth of the window, with integer division at each step,
     // so the window that reproduces the budget exactly is found rather than computed.
@@ -1374,7 +1381,7 @@ async fn a_compaction_between_turns_quotes_no_request() {
 /// compaction still finds the item on its task; an empty list adds nothing to either.
 #[tokio::test]
 async fn a_compaction_copies_the_open_checklist_into_the_summary_and_onto_the_boundary() {
-    use crate::checklist::ChecklistState;
+    use meka_base::checklist::ChecklistState;
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider::from_rounds(vec![
         text_round("the summary"),
@@ -1399,7 +1406,7 @@ async fn a_compaction_copies_the_open_checklist_into_the_summary_and_onto_the_bo
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: id.to_string(),
-            content: vec![crate::conversation::ToolResultContent::Text {
+            content: vec![meka_base::conversation::ToolResultContent::Text {
                 text: "ok".to_string(),
             }],
             is_error: false,
@@ -1472,7 +1479,7 @@ async fn a_compaction_copies_the_open_checklist_into_the_summary_and_onto_the_bo
 /// that has reported is copied open again, as the turn's end holds it.
 #[tokio::test]
 async fn a_compaction_copies_an_item_whose_task_has_reported_as_open_again() {
-    use crate::task::{BackgroundTask, TaskStatus};
+    use meka_base::task::{BackgroundTask, TaskStatus};
 
     let provider: Arc<dyn Provider> =
         Arc::new(MockProvider::from_rounds(vec![text_round("the summary")]));
@@ -1531,7 +1538,7 @@ async fn a_compaction_copies_an_item_whose_task_has_reported_as_open_again() {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: id.to_string(),
-                content: vec![crate::conversation::ToolResultContent::Text {
+                content: vec![meka_base::conversation::ToolResultContent::Text {
                     text: "ok".to_string(),
                 }],
                 is_error: false,
@@ -1606,7 +1613,7 @@ async fn a_compaction_whose_kept_tail_holds_checklist_calls_does_not_apply_them_
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: id.to_string(),
-            content: vec![crate::conversation::ToolResultContent::Text {
+            content: vec![meka_base::conversation::ToolResultContent::Text {
                 text: "ok".to_string(),
             }],
             is_error: false,
@@ -1727,7 +1734,7 @@ fn a_long_request_is_quoted_from_both_ends() {
         "{quoted}"
     );
     assert!(
-        quoted.len() < crate::conversation::MAX_INLINE_RESULT_BYTES + 200,
+        quoted.len() < meka_base::conversation::MAX_INLINE_RESULT_BYTES + 200,
         "{}",
         quoted.len()
     );
@@ -1767,7 +1774,7 @@ async fn a_checkpoints_reads_leave_no_reservation_behind() {
         agent_with_checkpoint(Arc::clone(&provider) as Arc<dyn Provider>, true).await;
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            skills: crate::skills::SkillCache::disabled(),
+            skills: meka_base::skills::SkillCache::disabled(),
             memories: crate::store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
@@ -1880,7 +1887,7 @@ async fn a_stopped_compaction_does_not_ask_again_for_an_empty_summary() {
 /// after all beside the inbox items its failure offered again.
 #[tokio::test]
 async fn a_compaction_after_a_failed_save_compacts_what_the_store_holds() {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         MockEvent::Text {
             text: "the summary".to_string(),
@@ -2072,7 +2079,7 @@ async fn a_summary_with_no_text_is_asked_for_once_more() {
 async fn a_summary_rejected_over_a_thinking_signature_is_asked_again_without_the_thinking() {
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailInvalidRequest {
-            message: crate::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
+            message: meka_base::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
         }],
         vec![
             MockEvent::Text {
@@ -2091,10 +2098,10 @@ async fn a_summary_rejected_over_a_thinking_signature_is_asked_again_without_the
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning(format!(
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning(format!(
                         "reasoning {round}"
                     ))],
-                    opaque: Some(crate::conversation::OpaqueReasoning::Signed {
+                    opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
                         signature: format!("sig {round}"),
                     }),
                     provider_fields: None,
@@ -2136,7 +2143,7 @@ async fn a_summary_rejected_over_a_thinking_signature_is_asked_again_without_the
 async fn a_checkpoint_rejected_over_a_thinking_signature_carries_on_without_the_thinking() {
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailInvalidRequest {
-            message: crate::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
+            message: meka_base::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
         }],
         replace_round("what I was doing", None),
     ]));
@@ -2148,10 +2155,10 @@ async fn a_checkpoint_rejected_over_a_thinking_signature_carries_on_without_the_
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning(format!(
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning(format!(
                         "reasoning {round}"
                     ))],
-                    opaque: Some(crate::conversation::OpaqueReasoning::Signed {
+                    opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
                         signature: format!("sig {round}"),
                     }),
                     provider_fields: None,
@@ -2197,8 +2204,10 @@ async fn a_summary_rejected_for_another_reason_keeps_its_thinking() {
         role: Role::Assistant,
         content: vec![
             ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning("reasoning")],
-                opaque: Some(crate::conversation::OpaqueReasoning::Signed {
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning(
+                    "reasoning",
+                )],
+                opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
                     signature: "sig".to_string(),
                 }),
                 provider_fields: None,
@@ -2474,13 +2483,13 @@ async fn a_compaction_arms_the_response_before_it_for_the_main_requests_after() 
     let (agent, store) = agent_with_checkpoint(provider.clone(), true).await;
     let before = crate::provider::MainResponse {
         message_id: Some("msg_01before".to_string()),
-        turn_position: Some(crate::stats::TurnPosition {
+        turn_position: Some(meka_base::stats::TurnPosition {
             prompt_index: 2,
             turn_index: 2,
         }),
     };
-    *crate::sync::lock(&agent.main_thread.last) = Some(before.clone());
-    let armed = || crate::sync::lock(&agent.main_thread.before_compaction).clone();
+    *meka_base::sync::lock(&agent.main_thread.last) = Some(before.clone());
+    let armed = || meka_base::sync::lock(&agent.main_thread.before_compaction).clone();
     let mut messages = conversation();
     compact(
         &agent,
@@ -2490,7 +2499,11 @@ async fn a_compaction_arms_the_response_before_it_for_the_main_requests_after() 
     )
     .await;
     assert_eq!(armed(), Some(before.clone()));
-    assert_eq!(*crate::sync::lock(&agent.main_thread.last), None, "taken");
+    assert_eq!(
+        *meka_base::sync::lock(&agent.main_thread.last),
+        None,
+        "taken"
+    );
 
     for message in conversation().as_slice() {
         messages.append(message.clone());
@@ -2647,8 +2660,8 @@ async fn a_compaction_that_summarizes_the_last_reply_forgets_its_ids() {
             Some(keep_recent),
         )]));
         let (agent, store) = agent_with_checkpoint(provider, true).await;
-        *crate::sync::lock(&agent.previous_message) = Some("msg_01last".to_string());
-        *crate::sync::lock(&agent.previous_request) = Some("req_011last".to_string());
+        *meka_base::sync::lock(&agent.previous_message) = Some("msg_01last".to_string());
+        *meka_base::sync::lock(&agent.previous_request) = Some("req_011last".to_string());
         let mut messages = conversation();
 
         let outcome = compact(&agent, &store, &mut messages, CompactRequest {
@@ -2662,12 +2675,12 @@ async fn a_compaction_that_summarizes_the_last_reply_forgets_its_ids() {
         assert_eq!(outcome.kept_recent, keep_recent);
         let expected = |id: &str| keep_recent.then(|| id.to_string());
         assert_eq!(
-            *crate::sync::lock(&agent.previous_message),
+            *meka_base::sync::lock(&agent.previous_message),
             expected("msg_01last"),
             "keep_recent {keep_recent}"
         );
         assert_eq!(
-            *crate::sync::lock(&agent.previous_request),
+            *meka_base::sync::lock(&agent.previous_request),
             expected("req_011last"),
             "keep_recent {keep_recent}"
         );
@@ -2680,8 +2693,8 @@ async fn a_compaction_that_summarizes_the_last_reply_forgets_its_ids() {
 async fn a_compaction_s_requests_name_the_conversation_s_ids_without_moving_them() {
     let provider = Arc::new(MockProvider::from_rounds(vec![]));
     let (agent, _store) = agent_with_checkpoint(provider, true).await;
-    *crate::sync::lock(&agent.previous_message) = Some("msg_01last".to_string());
-    *crate::sync::lock(&agent.previous_request) = Some("req_011last".to_string());
+    *meka_base::sync::lock(&agent.previous_message) = Some("msg_01last".to_string());
+    *meka_base::sync::lock(&agent.previous_request) = Some("req_011last".to_string());
 
     let attribution = agent.compaction_attribution(&CompactRequest::new(CompactionTrigger::Manual));
     assert_eq!(attribution.request_class(), Some("compaction"));
@@ -2713,12 +2726,12 @@ async fn a_compaction_s_requests_name_the_conversation_s_ids_without_moving_them
         Some("msg_01compaction")
     );
     assert_eq!(
-        crate::sync::lock(&agent.previous_request).as_deref(),
+        meka_base::sync::lock(&agent.previous_request).as_deref(),
         Some("req_011last"),
         "the conversation's request slot is untouched"
     );
     assert_eq!(
-        crate::sync::lock(&agent.previous_message).as_deref(),
+        meka_base::sync::lock(&agent.previous_message).as_deref(),
         Some("msg_01last"),
         "the conversation's message slot is untouched"
     );
@@ -2842,9 +2855,9 @@ async fn a_failed_checkpoint_does_not_honor_keep_recent_false() {
 /// results to the scratchpad; the checkpoint loop is not a turn, so it truncates instead.
 #[test]
 fn checkpoint_tool_results_are_bounded_like_a_normal_turn() {
-    use crate::conversation::ToolResultContent;
+    use meka_base::conversation::ToolResultContent;
 
-    let limit = crate::conversation::MAX_INLINE_RESULT_BYTES;
+    let limit = meka_base::conversation::MAX_INLINE_RESULT_BYTES;
     let bounded = bound_checkpoint_result(vec![ToolResultContent::Text {
         text: "x".repeat(limit * 3),
     }]);
@@ -2870,7 +2883,7 @@ fn checkpoint_tool_results_are_bounded_like_a_normal_turn() {
 
 /// A compaction must not inflate the turn count `/status` reports: it is work Meka did on
 /// its own, not a turn the user asked for. The matching "the tokens *are* billed" half
-/// lives in `crate::stats`, which can observe a non-zero usage the mock cannot produce.
+/// lives in `meka_base::stats`, which can observe a non-zero usage the mock cannot produce.
 #[tokio::test]
 async fn compaction_is_not_counted_as_a_turn() {
     let provider = Arc::new(MockProvider::from_rounds(vec![replace_round("done", None)]));
@@ -2891,7 +2904,7 @@ async fn compaction_is_not_counted_as_a_turn() {
         after.turns, before.turns,
         "a compaction is not a turn the user asked for"
     );
-    // The token half is asserted in `crate::stats`: `MockProvider` reports
+    // The token half is asserted in `meka_base::stats`: `MockProvider` reports
     // `TokenUsage::default()`, so there is nothing here for a total to grow by.
 }
 
@@ -2967,9 +2980,9 @@ fn retained_messages_are_the_newest_that_fit_returned_oldest_first() {
         Message::assistant_text("noted"),
     ];
     // The section's own frame is paid for first, then the entries as rendered.
-    let two_messages = crate::tokens::estimate_text(&retained_section(&[]))
-        + crate::tokens::estimate_text("> second rule: answer in French")
-        + crate::tokens::estimate_text("> third rule: no acronyms");
+    let two_messages = meka_base::tokens::estimate_text(&retained_section(&[]))
+        + meka_base::tokens::estimate_text("> second rule: answer in French")
+        + meka_base::tokens::estimate_text("> third rule: no acronyms");
 
     let retained = retained_messages(&head, None, two_messages);
 
@@ -2987,8 +3000,8 @@ fn the_message_that_overflows_the_budget_keeps_its_head() {
         Message::assistant_text("ok"),
         Message::user("the newest"),
     ];
-    let budget = crate::tokens::estimate_text(&retained_section(&[]))
-        + crate::tokens::estimate_text("> the newest")
+    let budget = meka_base::tokens::estimate_text(&retained_section(&[]))
+        + meka_base::tokens::estimate_text("> the newest")
         + 40;
 
     let retained = retained_messages(&head, None, budget);
@@ -3011,7 +3024,7 @@ fn blank_lines_around_a_message_are_not_quoted() {
     assert_eq!(quote_lines("a line\n\n\n"), "> a line");
     assert_eq!(quote_lines("\n\na line"), "> a line");
     let head = vec![Message::user(format!("\n\n{}", "b".repeat(400)))];
-    let budget = crate::tokens::estimate_text(&retained_section(&[])) + 40;
+    let budget = meka_base::tokens::estimate_text(&retained_section(&[])) + 40;
 
     let retained = retained_messages(&head, None, budget);
 
@@ -3040,7 +3053,7 @@ fn the_first_split_stands_when_the_cut_one_would_copy_nothing() {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call-1".to_string(),
-                content: vec![crate::conversation::ToolResultContent::Text {
+                content: vec![meka_base::conversation::ToolResultContent::Text {
                     text: "x".repeat(6_000),
                 }],
                 is_error: false,
@@ -3081,9 +3094,9 @@ fn the_first_split_stands_when_the_cut_one_would_copy_nothing() {
 fn a_message_is_costed_as_rendered() {
     let many_lines = (0..80).map(|_| "a line").collect::<Vec<_>>().join("\n");
     let head = vec![Message::user(many_lines.clone())];
-    let frame = crate::tokens::estimate_text(&retained_section(&[]));
-    let as_rendered = crate::tokens::estimate_text(&quote_lines(&many_lines));
-    let by_words = crate::tokens::estimate_text(&many_lines);
+    let frame = meka_base::tokens::estimate_text(&retained_section(&[]));
+    let as_rendered = meka_base::tokens::estimate_text(&quote_lines(&many_lines));
+    let by_words = meka_base::tokens::estimate_text(&many_lines);
     assert!(as_rendered > by_words + 20, "{as_rendered} vs {by_words}");
     // Room for the words but not for the rendering.
     let budget = frame + by_words + 10;
@@ -3119,8 +3132,8 @@ fn only_what_a_person_sent_is_retained() {
         },
         Message::assistant_text("ok"),
         Message::nudge_message(
-            crate::conversation::NudgeKind::VisibleReply,
-            crate::conversation::THINKING_ONLY_NUDGE,
+            meka_base::conversation::NudgeKind::VisibleReply,
+            meka_base::conversation::THINKING_ONLY_NUDGE,
         ),
         Message::assistant_text("sorry"),
         Message::user("   \n  "),
@@ -3272,7 +3285,7 @@ fn the_tail_keeps_the_whole_verbatim_budget_when_there_is_nothing_to_copy() {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call-1".to_string(),
-                content: vec![crate::conversation::ToolResultContent::Text {
+                content: vec![meka_base::conversation::ToolResultContent::Text {
                     text: format!("result {round} {}", "x".repeat(300)),
                 }],
                 is_error: false,
@@ -3374,7 +3387,7 @@ async fn the_gauge_after_a_compaction_counts_the_fixed_overhead() {
         .cells()
         .context_tokens
         .load(std::sync::atomic::Ordering::Relaxed);
-    let conversation_alone = crate::tokens::estimate_messages(messages.as_slice());
+    let conversation_alone = meka_base::tokens::estimate_messages(messages.as_slice());
     assert_eq!(
         seeded,
         conversation_alone + 12_000,
@@ -3437,7 +3450,7 @@ async fn a_checkpoint_reports_each_memory_it_wrote_or_edited_once() {
 /// level, so every checkpoint write is a question.
 #[tokio::test]
 async fn approvals_are_honored_inside_the_checkpoint() {
-    use crate::frontend::{PermissionOutcome, testing::RecordingFrontend};
+    use meka_base::frontend::{PermissionOutcome, testing::RecordingFrontend};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -3468,8 +3481,8 @@ async fn approvals_are_honored_inside_the_checkpoint() {
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     agent.cells.frontend = frontend.clone();
     agent.cells.permission = SharedPermission::new(
-        crate::permission::Permission::None,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::Permission::None,
+        meka_base::permission::EnabledPermissions::ALL,
     )
     .with_approvals(true);
     let mut messages = conversation();
@@ -3528,8 +3541,8 @@ async fn the_checkpoint_reads_the_permission_at_each_call() {
         .expect("register stub");
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     agent.cells.permission = SharedPermission::new(
-        crate::permission::Permission::Read,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::Permission::Read,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let permission = agent.cells.permission.clone();
     let mut messages = conversation();
@@ -3544,7 +3557,7 @@ async fn the_checkpoint_reads_the_permission_at_each_call() {
         async {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             permission
-                .try_set(crate::permission::Permission::None)
+                .try_set(meka_base::permission::Permission::None)
                 .expect("none is enabled");
         }
     );
@@ -3561,7 +3574,7 @@ async fn the_checkpoint_reads_the_permission_at_each_call() {
 /// as that call's result.
 #[tokio::test]
 async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
-    use crate::frontend::{PermissionOutcome, testing::RecordingFrontend};
+    use meka_base::frontend::{PermissionOutcome, testing::RecordingFrontend};
 
     struct RefusedAtLevel;
 
@@ -3576,16 +3589,16 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Workspace
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Workspace
         }
 
         async fn refusal_at_level(
             &self,
-            level: crate::permission::Permission,
+            level: meka_base::permission::Permission,
             _input: &serde_json::Value,
         ) -> Option<crate::tools::ToolOutput> {
-            (level != crate::permission::Permission::Unrestricted)
+            (level != meka_base::permission::Permission::Unrestricted)
                 .then(|| crate::tools::ToolOutput::text("refused at this level".to_string(), true))
         }
 
@@ -3622,8 +3635,8 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     agent.cells.frontend = frontend.clone();
     agent.cells.permission = SharedPermission::new(
-        crate::permission::Permission::Read,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::Permission::Read,
+        meka_base::permission::EnabledPermissions::ALL,
     )
     .with_approvals(true);
     let mut messages = conversation();
@@ -3675,8 +3688,8 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
         }))
         .expect("register stub");
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let mut messages = conversation();
     agent.cells().session_id.set(
         store
@@ -3706,7 +3719,7 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
         .iter()
         .position(|event| {
             matches!(event, FrontendEvent::CheckpointCallCompleted { id, name, is_error, .. }
-                if *id == crate::frontend::checkpoint_call_id(&compaction, 1)
+                if *id == meka_base::frontend::checkpoint_call_id(&compaction, 1)
                     && name == "memory_write"
                     && !is_error)
         })
@@ -3783,7 +3796,7 @@ async fn an_interrupt_drops_a_checkpoint_reply_still_being_generated() {
         let cancellation = cancellation.clone();
         async move {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            cancellation.cancel(crate::turn::CancelReason::Client);
+            cancellation.cancel(meka_base::turn::CancelReason::Client);
         }
     });
     let started = std::time::Instant::now();
@@ -4069,14 +4082,15 @@ async fn every_compaction_restores_live_state_only_after_its_save_succeeds() {
                 calls: Arc::new(std::sync::Mutex::new(Vec::new())),
             }))
             .expect("memory tool");
-        agent.memories = store.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+        agent.memories =
+            store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
         let note = |body: &str| crate::store::memory::WriteRequest {
             name: "standing-note".into(),
             description: Some("Current constraints".into()),
             priority: Some(0),
             tags: None,
             body: Some(body.into()),
-            load: Some(crate::memory::Load::Inline),
+            load: Some(meka_base::memory::Load::Inline),
             ..crate::store::memory::WriteRequest::default()
         };
         agent

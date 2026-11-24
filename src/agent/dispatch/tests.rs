@@ -12,7 +12,7 @@ fn an_empty_result_says_it_returned_nothing() {
     assert!(said.is_error);
     assert!(matches!(
         said.content.as_slice(),
-        [crate::conversation::ToolResultContent::Text { text }]
+        [meka_base::conversation::ToolResultContent::Text { text }]
             if text == "mcp__drive__sync returned no output."
     ));
     let kept = said_even_when_empty(
@@ -21,7 +21,7 @@ fn an_empty_result_says_it_returned_nothing() {
     );
     assert!(matches!(
         kept.content.as_slice(),
-        [crate::conversation::ToolResultContent::Text { text }] if text == "words"
+        [meka_base::conversation::ToolResultContent::Text { text }] if text == "words"
     ));
 }
 
@@ -68,8 +68,8 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         fn reports_failure_as_output(&self) -> bool {
@@ -80,13 +80,13 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<crate::tools::ToolOutput> {
+        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
             match self.0 {
                 "command" | "complaining" => {
                     Ok(crate::tools::ToolOutput::text("failed".to_string(), true))
                 }
                 "succeeding" => Ok(crate::tools::ToolOutput::text("done".to_string(), false)),
-                _ => Err(crate::error::MekaError::ToolExecution {
+                _ => Err(meka_base::error::MekaError::ToolExecution {
                     tool_name: self.0.to_string(),
                     message: "refused".to_string(),
                 }),
@@ -103,18 +103,20 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
     }
     let (agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let message = crate::conversation::Message {
-        role: crate::conversation::Role::Assistant,
+    let message = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
         content: names
             .iter()
             .enumerate()
-            .map(|(index, name)| crate::conversation::ContentBlock::ToolUse {
-                id: format!("call-{}", index + 1),
-                name: name.to_string(),
-                input: serde_json::json!({ "scratchpad": "probe" }),
-                unparsed: None,
-                provider_fields: None,
-            })
+            .map(
+                |(index, name)| meka_base::conversation::ContentBlock::ToolUse {
+                    id: format!("call-{}", index + 1),
+                    name: name.to_string(),
+                    input: serde_json::json!({ "scratchpad": "probe" }),
+                    unparsed: None,
+                    provider_fields: None,
+                },
+            )
             .collect(),
         provider_fields: None,
     };
@@ -155,15 +157,15 @@ async fn a_tool_that_panics_is_a_failed_result() {
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<crate::tools::ToolOutput> {
+        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
             panic!("the fixture panics")
         }
     }
@@ -174,9 +176,9 @@ async fn a_tool_that_panics_is_a_failed_result() {
         .expect("registration");
     let (agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let call = crate::conversation::Message {
-        role: crate::conversation::Role::Assistant,
-        content: vec![crate::conversation::ContentBlock::ToolUse {
+    let call = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
+        content: vec![meka_base::conversation::ContentBlock::ToolUse {
             id: "call-1".to_string(),
             name: "panicking".to_string(),
             input: serde_json::json!({}),
@@ -193,14 +195,14 @@ async fn a_tool_that_panics_is_a_failed_result() {
             CancellationToken::new(),
         )
         .await;
-    let crate::conversation::ContentBlock::ToolResult {
+    let meka_base::conversation::ContentBlock::ToolResult {
         content, is_error, ..
     } = &results[0]
     else {
         panic!("a result for the call: {results:?}");
     };
     assert!(is_error);
-    let text = crate::conversation::ContentBlock::tool_result_text_content(content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(content);
     assert!(text.contains("panicked"), "{text}");
 }
 
@@ -221,7 +223,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
 
     struct Fixture {
         name: &'static str,
-        required: crate::permission::Permission,
+        required: meka_base::permission::Permission,
         unconfinable: bool,
     }
 
@@ -236,7 +238,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
+        fn required_permission(&self) -> meka_base::permission::Permission {
             self.required
         }
 
@@ -248,7 +250,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<crate::tools::ToolOutput> {
+        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
             Ok(crate::tools::ToolOutput::text(
                 "dispatched".to_string(),
                 false,
@@ -260,13 +262,17 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
     for (name, required, unconfinable) in [
         (
             "mcp__x__unrestricted",
-            crate::permission::Permission::Unrestricted,
+            meka_base::permission::Permission::Unrestricted,
             true,
         ),
-        ("mcp__x__read", crate::permission::Permission::Read, true),
+        (
+            "mcp__x__read",
+            meka_base::permission::Permission::Read,
+            true,
+        ),
         (
             "builtin_unrestricted",
-            crate::permission::Permission::Unrestricted,
+            meka_base::permission::Permission::Unrestricted,
             false,
         ),
     ] {
@@ -284,7 +290,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
     agent
         .cells
         .permission
-        .try_set(crate::permission::Permission::Workspace)
+        .try_set(meka_base::permission::Permission::Workspace)
         .expect("workspace is enabled in this fixture");
 
     for (name, refused) in [
@@ -345,15 +351,15 @@ async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_ru
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<crate::tools::ToolOutput> {
+        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
             self.0.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(crate::tools::ToolOutput::text("ran".to_string(), false))
         }
@@ -366,7 +372,7 @@ async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_ru
         .expect("registration");
     let (agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let unparsed = crate::conversation::UnparsedArguments {
+    let unparsed = meka_base::conversation::UnparsedArguments {
         text: Some("{\"path\": ".to_string()),
         error: "invalid JSON arguments: EOF while parsing".to_string(),
     };
@@ -414,15 +420,15 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Workspace
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Workspace
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<crate::tools::ToolOutput> {
+        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
             Ok(crate::tools::ToolOutput::text("ran".to_string(), false))
         }
     }
@@ -434,8 +440,8 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
     // Deliberately no `enable_background`: the ceiling is zero, as on a default installation.
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     // Above the level (`read`) with the switch on, so the call would be asked about.
     agent.cells.permission.set_approvals(true);
     agent.cells.session_id.set(Uuid::new_v4());
@@ -483,18 +489,18 @@ async fn a_failed_call_carries_no_change() {
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<crate::tools::ToolOutput> {
+        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
             Ok(
                 crate::tools::ToolOutput::text("ran".to_string(), self.fails).with_metadata(
-                    crate::frontend::ToolOutputMetadata::Diff {
+                    meka_base::frontend::ToolOutputMetadata::Diff {
                         path: None,
                         old_text: Some("before".to_string()),
                         new_text: Some("after".to_string()),
@@ -529,18 +535,18 @@ async fn a_failed_call_carries_no_change() {
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<crate::tools::ToolOutput> {
+        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
             Ok(
                 crate::tools::ToolOutput::text("exit 7".to_string(), true).with_metadata(
-                    crate::frontend::ToolOutputMetadata::CommandExit {
+                    meka_base::frontend::ToolOutputMetadata::CommandExit {
                         exit_code: Some(7),
                         signal: None,
                         reason: None,
@@ -555,7 +561,7 @@ async fn a_failed_call_carries_no_change() {
     assert!(
         matches!(
             exited.frontend_metadata,
-            Some(crate::frontend::ToolOutputMetadata::CommandExit {
+            Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
                 exit_code: Some(7),
                 ..
             })
@@ -577,27 +583,27 @@ async fn a_call_the_level_alone_refuses_is_not_asked_about() {
     let registry = crate::tools::ToolRegistry::new();
     registry
         .register(Arc::new(crate::tools::shell::ExecuteCommandTool {
-            scope: crate::workspace::WriteScope::unconfined(),
+            scope: meka_base::workspace::WriteScope::unconfined(),
             #[cfg(windows)]
-            windows_grants: Arc::new(crate::sandbox::windows::WindowsGrants::default()),
-            sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
-            sandbox_backend: crate::config::SandboxBackend::Landlock,
-            backend_probe: crate::sandbox::BackendProbe::Missing {
+            windows_grants: Arc::new(meka_base::sandbox::windows::WindowsGrants::default()),
+            sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+            sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+            backend_probe: meka_base::sandbox::BackendProbe::Missing {
                 reason: "test fixture".to_string(),
             },
             sandbox_enabled: false,
             site: crate::session::ToolSite::for_test()
-                .with_permission(crate::permission::SharedPermission::new(
-                    crate::permission::Permission::Read,
-                    crate::permission::EnabledPermissions::ALL,
+                .with_permission(meka_base::permission::SharedPermission::new(
+                    meka_base::permission::Permission::Read,
+                    meka_base::permission::EnabledPermissions::ALL,
                 ))
-                .with_cwd(crate::workspace::cwd_for_test()),
+                .with_cwd(meka_base::workspace::cwd_for_test()),
         }))
         .expect("registration");
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     // `read` with the switch on: the tool requires `unrestricted`, so this call is asked about
     // unless something ahead of the prompt has the answer.
     agent.cells.permission.set_approvals(true);
@@ -730,7 +736,7 @@ async fn a_round_reports_the_duration_of_each_call_in_dispatch_order() {
         }))
         .expect("register");
     let message = Message {
-        role: crate::conversation::Role::Assistant,
+        role: meka_base::conversation::Role::Assistant,
         content: vec![
             ContentBlock::ToolUse {
                 id: "call-1".to_string(),
@@ -770,7 +776,9 @@ async fn a_round_reports_the_duration_of_each_call_in_dispatch_order() {
 /// order, so the live list has to be built in source order too.
 #[tokio::test]
 async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
-    use crate::{provider::mock::MockProvider, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockProvider;
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
@@ -784,7 +792,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
     agent.cells.session_id.set(session_id);
     store
         .background_store()
-        .start_background_task(&crate::task::BackgroundTask {
+        .start_background_task(&meka_base::task::BackgroundTask {
             id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
             session_id,
             tool: "shell_execute".to_string(),
@@ -817,9 +825,9 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
         }))
         .expect("registration");
     agent.cells.checklist.update(|state| {
-        state.add(vec![crate::checklist::NewItem {
+        state.add(vec![meka_base::checklist::NewItem {
             text: "build".to_string(),
-            status: crate::checklist::ChecklistStatus::Pending,
+            status: meka_base::checklist::ChecklistStatus::Pending,
         }]);
     });
 
@@ -865,7 +873,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
     let item = &agent.cells.checklist.get().items[0];
     assert_eq!(
         item.status,
-        crate::checklist::ChecklistStatus::InProgress,
+        meka_base::checklist::ChecklistStatus::InProgress,
         "the second edit in the message is the last word, as the replay will read it"
     );
     assert_eq!(item.task, None);
@@ -876,12 +884,14 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
 /// session draws the call as the live run did.
 #[tokio::test]
 async fn a_result_records_what_a_screen_draws_of_it() {
-    use crate::{conversation::ResultDisplay, provider::mock::MockProvider};
+    use meka_base::conversation::ResultDisplay;
+
+    use crate::provider::mock::MockProvider;
 
     struct Reporting {
         name: &'static str,
         fails: bool,
-        metadata: crate::frontend::ToolOutputMetadata,
+        metadata: meka_base::frontend::ToolOutputMetadata,
     }
 
     #[async_trait::async_trait]
@@ -895,15 +905,15 @@ async fn a_result_records_what_a_screen_draws_of_it() {
             }
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<crate::tools::ToolOutput> {
+        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
             Ok(
                 crate::tools::ToolOutput::text("out".to_string(), self.fails)
                     .with_metadata(self.metadata.clone()),
@@ -921,7 +931,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
         .register(Arc::new(Reporting {
             name: "exits",
             fails: true,
-            metadata: crate::frontend::ToolOutputMetadata::CommandExit {
+            metadata: meka_base::frontend::ToolOutputMetadata::CommandExit {
                 exit_code: Some(3),
                 signal: None,
                 reason: None,
@@ -934,7 +944,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
         .register(Arc::new(Reporting {
             name: "changes",
             fails: false,
-            metadata: crate::frontend::ToolOutputMetadata::Diff {
+            metadata: meka_base::frontend::ToolOutputMetadata::Diff {
                 path: None,
                 old_text: Some("a\n".to_string()),
                 new_text: Some("b\n".to_string()),
@@ -1001,7 +1011,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
     assert_eq!(
         displays[1],
         Some(ResultDisplay {
-            change: Some(crate::conversation::Change::between(
+            change: Some(meka_base::conversation::Change::between(
                 Some("a\n"),
                 Some("b\n")
             )),
@@ -1068,8 +1078,8 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
             site: crate::session::ToolSite::for_test(),
         }))
         .expect("registration");
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
 
     let call = |name: &str, input: serde_json::Value| Message {
         role: Role::Assistant,
@@ -1134,15 +1144,15 @@ impl crate::tools::Tool for Echo {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
         &self,
         input: serde_json::Value,
         _context: crate::tools::ToolContext,
-    ) -> crate::error::Result<crate::tools::ToolOutput> {
+    ) -> meka_base::error::Result<crate::tools::ToolOutput> {
         let said = match input["size"].as_u64() {
             Some(size) => "x".repeat(usize::try_from(size).expect("a size")),
             None => input["say"].as_str().unwrap_or_default().to_string(),
@@ -1159,7 +1169,7 @@ async fn agent_making_calls(
 ) -> (
     Agent,
     crate::store::Store,
-    Arc<crate::frontend::testing::RecordingFrontend>,
+    Arc<meka_base::frontend::testing::RecordingFrontend>,
 ) {
     use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
 
@@ -1191,8 +1201,8 @@ async fn agent_making_calls(
         registry,
     )
     .await;
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -1221,7 +1231,7 @@ async fn run_a_turn(agent: &Agent) -> Conversation {
 /// the reference to it; a small output as it is.
 #[tokio::test]
 async fn a_round_announces_each_call_s_end_as_its_result_records_it() {
-    let size = 5 * crate::text::MIB;
+    let size = 5 * meka_base::text::MIB;
     let (agent, _store, frontend) = agent_making_calls(&[
         ("call-1", "echo", serde_json::json!({"size": size})),
         (
@@ -1267,7 +1277,7 @@ async fn a_round_announces_each_call_s_end_as_its_result_records_it() {
             if *size_bytes == size)
     );
     let bytes = serde_json::to_string(large).expect("serialize").len();
-    assert!(bytes < 8 * crate::text::KIB, "{bytes} bytes announced");
+    assert!(bytes < 8 * meka_base::text::KIB, "{bytes} bytes announced");
     let reference = ContentBlock::tool_result_text_content(named);
     assert!(
         reference.contains("scratchpad entry 'notes'"),
@@ -1304,7 +1314,7 @@ async fn a_round_s_call_whose_tool_keeps_its_result_inline_is_not_redirected() {
     .await;
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            skills: crate::skills::SkillCache::disabled(),
+            skills: meka_base::skills::SkillCache::disabled(),
             memories: crate::store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
@@ -1420,8 +1430,8 @@ impl crate::tools::Tool for StartFixture {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     fn as_detachable(&self) -> Option<&dyn crate::tools::Detachable> {
@@ -1432,7 +1442,7 @@ impl crate::tools::Tool for StartFixture {
         &self,
         input: serde_json::Value,
         context: crate::tools::ToolContext,
-    ) -> crate::error::Result<crate::tools::ToolOutput> {
+    ) -> meka_base::error::Result<crate::tools::ToolOutput> {
         crate::tools::start_and_run(self, input, context).await
     }
 }
@@ -1443,7 +1453,7 @@ impl crate::tools::Detachable for StartFixture {
         &self,
         _input: serde_json::Value,
         context: &crate::tools::ToolContext,
-    ) -> crate::error::Result<crate::tools::Started> {
+    ) -> meka_base::error::Result<crate::tools::Started> {
         match self.0 {
             StartAs::Running(subagent) => Ok(crate::tools::Started::running(
                 subagent,
@@ -1535,7 +1545,7 @@ async fn a_detached_call_names_the_sub_agent_its_start_step_drives() {
     };
     assert_eq!(
         metadata.display().background,
-        Some(crate::conversation::BackgroundStart {
+        Some(meka_base::conversation::BackgroundStart {
             task: rows[0].id.clone(),
             subagent: Some(worker),
         })
@@ -1702,7 +1712,7 @@ async fn a_call_stopped_while_it_starts_is_interrupted_and_leaves_no_task() {
             .background_tasks
             .stop_all(
                 &store.background_store(),
-                crate::task::TaskStatus::Interrupted,
+                meka_base::task::TaskStatus::Interrupted,
             )
             .await;
         stop.cancel();
@@ -1736,14 +1746,14 @@ async fn a_call_stopped_while_it_starts_is_interrupted_and_leaves_no_task() {
 /// read-only is refused rather than shadowed, the refusal following the head of a long output.
 #[tokio::test]
 async fn a_background_outcome_takes_the_doors_a_result_takes() {
-    use crate::conversation::ToolResultContent;
+    use meka_base::conversation::ToolResultContent;
 
     let store = crate::store::Store::for_test().await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await
         .expect("a session");
-    let image = crate::image::ImageSource::Base64 {
+    let image = meka_base::image::ImageSource::Base64 {
         media_type: "image/png".to_string(),
         data: "iVBORw0KGgo=".to_string(),
     };

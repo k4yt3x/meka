@@ -11,16 +11,12 @@
 //! bills.
 
 use async_trait::async_trait;
+use meka_base::{config::ThinkingMode, conversation::Message, error::Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::shared::{self, convert_messages_to_claude_content, convert_tools_to_claude_tools};
-use crate::{
-    config::ThinkingMode,
-    conversation::Message,
-    error::Result,
-    provider::{CompletionRequest, Provider, StreamEvent, ToolDefinition},
-};
+use crate::provider::{CompletionRequest, Provider, StreamEvent, ToolDefinition};
 
 /// The `anthropic-messages` backend: one profile's model, endpoint and API key.
 pub(crate) struct AnthropicMessagesProvider {
@@ -30,11 +26,11 @@ pub(crate) struct AnthropicMessagesProvider {
     model: String,
     /// See `AccountConfig::interleaved_thinking`.
     interleaved_thinking: bool,
-    /// See [`crate::config::ProfileConfig::cache_control`].
+    /// See [`meka_base::config::ProfileConfig::cache_control`].
     cache_control: bool,
     /// See `ProfileConfig::deferred_tools`: whether deferred tools are declared with
     /// `defer_loading` and loaded in place, under the `advanced-tool-use-2025-11-20` beta.
-    deferred_tools: crate::config::DeferredTools,
+    deferred_tools: meka_base::config::DeferredTools,
     thinking: ThinkingMode,
     thinking_budget_tokens: u64,
     /// The settled `output_config.effort` for the request body, resolved once at construction from
@@ -44,9 +40,9 @@ pub(crate) struct AnthropicMessagesProvider {
     resolved_effort: Option<String>,
     /// Per-request output token cap from the profile; `None` keeps the built-in default.
     max_output_tokens: Option<u64>,
-    /// See [`crate::config::ProfileConfig::max_request_bytes`].
+    /// See [`meka_base::config::ProfileConfig::max_request_bytes`].
     max_request_bytes: Option<usize>,
-    /// See [`crate::config::ProfileConfig::parameters`].
+    /// See [`meka_base::config::ProfileConfig::parameters`].
     parameters: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -209,7 +205,7 @@ impl shared::ClaudeBackend for AnthropicMessagesProvider {
 
     fn max_request_bytes(&self) -> usize {
         self.max_request_bytes
-            .unwrap_or(crate::config::ANTHROPIC_MAX_REQUEST_BYTES)
+            .unwrap_or(meka_base::config::ANTHROPIC_MAX_REQUEST_BYTES)
     }
 
     fn request_body(
@@ -251,10 +247,12 @@ impl Provider for AnthropicMessagesProvider {
 
     fn deferred_tool_delivery(&self) -> crate::provider::DeferredToolDelivery {
         match self.deferred_tools {
-            crate::config::DeferredTools::Native => {
+            meka_base::config::DeferredTools::Native => {
                 crate::provider::DeferredToolDelivery::Referenced
             }
-            crate::config::DeferredTools::Append => crate::provider::DeferredToolDelivery::Appended,
+            meka_base::config::DeferredTools::Append => {
+                crate::provider::DeferredToolDelivery::Appended
+            }
         }
     }
 

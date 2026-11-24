@@ -17,7 +17,7 @@ async fn wait_for_pending(frontend: &HttpFrontend, count: usize) {
     }
     panic!("{count} pending permission request(s) never registered");
 }
-use crate::frontend::{ElicitationKind, ElicitationPrompt, Frontend, FrontendEvent};
+use meka_base::frontend::{ElicitationKind, ElicitationPrompt, Frontend, FrontendEvent};
 
 /// `subscriber_count` has to see a re-attached second consumer, because that count is the only
 /// thing standing between one slow reader and everyone else's turn.
@@ -345,7 +345,7 @@ async fn a_parked_prompt_outlives_its_attendee_inside_the_grace() {
     let _back = frontend
         .attach_stream(None, true, false)
         .expect("feed installed");
-    let request_id = crate::sync::lock(&frontend.pending)
+    let request_id = meka_base::sync::lock(&frontend.pending)
         .keys()
         .next()
         .cloned()
@@ -383,7 +383,7 @@ async fn a_prompt_parked_between_turns_outlives_its_attendee_inside_the_grace() 
         "still parked inside the grace"
     );
     assert!(!asked.is_finished());
-    let request_id = crate::sync::lock(&frontend.pending)
+    let request_id = meka_base::sync::lock(&frontend.pending)
         .keys()
         .next()
         .cloned()
@@ -414,7 +414,7 @@ async fn a_sub_agents_feed_leaves_the_registry_at_its_terminal() {
     child_frontend
         .emit(FrontendEvent::TurnStarted { turn_id })
         .await;
-    let feed = crate::sync::lock(&children)
+    let feed = meka_base::sync::lock(&children)
         .get(&child)
         .cloned()
         .expect("registered while it runs");
@@ -422,14 +422,14 @@ async fn a_sub_agents_feed_leaves_the_registry_at_its_terminal() {
     child_frontend
         .emit(FrontendEvent::TurnEnded {
             turn_id,
-            ending: crate::turn::TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
-                crate::turn::TurnUsage::default(),
+            ending: meka_base::turn::TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                meka_base::turn::TurnUsage::default(),
             ),
         })
         .await;
     assert!(
-        crate::sync::lock(&children).get(&child).is_none(),
+        meka_base::sync::lock(&children).get(&child).is_none(),
         "gone at the terminal, with the frontend still held"
     );
     let mut receiver = attachment.receiver;
@@ -448,14 +448,14 @@ async fn a_sub_agents_feed_leaves_the_registry_at_its_terminal() {
 /// account in, as every route of this API words it.
 #[test]
 fn a_sub_agent_s_failed_terminal_words_a_spent_login_with_the_login_route() {
-    let spent = crate::error::MekaError::AccountLoginSpent {
+    let spent = meka_base::error::MekaError::AccountLoginSpent {
         account: "sub".to_string(),
         message: "refresh token expired".to_string(),
     };
     let (event_type, data) = subagent_terminal(
         uuid::Uuid::from_u128(0x20),
         uuid::Uuid::from_u128(0x2),
-        &crate::turn::TurnEnding::failed(&spent, crate::turn::TurnUsage::default()),
+        &meka_base::turn::TurnEnding::failed(&spent, meka_base::turn::TurnUsage::default()),
     );
     assert_eq!(event_type, SseEventType::TurnFailed);
     let detail = data["error"]["detail"].as_str().unwrap_or_default();
@@ -471,9 +471,9 @@ fn a_sub_agent_s_failed_terminal_words_a_spent_login_with_the_login_route() {
 #[tokio::test]
 async fn a_turn_s_opening_is_re_issued_only_to_a_reader_that_has_not_had_it() {
     let opening = || FrontendEvent::MessageAppended {
-        message: crate::conversation::Message::turn_opening(
+        message: meka_base::conversation::Message::turn_opening(
             "[Context]",
-            vec![crate::conversation::ContentBlock::Text {
+            vec![meka_base::conversation::ContentBlock::Text {
                 text: "hi".into(),
                 provider_fields: None,
             }],
@@ -570,7 +570,7 @@ async fn a_sub_agent_spawned_under_a_streaming_turn_has_a_feed() {
     let child = uuid::Uuid::from_u128(0x2);
     let root_as_frontend: Arc<dyn Frontend> = Arc::clone(&root) as Arc<dyn Frontend>;
     let _child_frontend = root.for_subagent(root_as_frontend, child, Some("tu_1".into()), true);
-    let under_the_stream = crate::sync::lock(&children).get(&child).is_some();
+    let under_the_stream = meka_base::sync::lock(&children).get(&child).is_some();
     let (_receiver, _ids) = root.begin_turn(
         uuid::Uuid::from_u128(0x8),
         TurnStarter::Client,
@@ -581,7 +581,7 @@ async fn a_sub_agent_spawned_under_a_streaming_turn_has_a_feed() {
     let later = uuid::Uuid::from_u128(0x3);
     let root_as_frontend: Arc<dyn Frontend> = Arc::clone(&root) as Arc<dyn Frontend>;
     let _later_frontend = root.for_subagent(root_as_frontend, later, Some("tu_2".into()), true);
-    let under_the_next_turn = crate::sync::lock(&children).get(&later).is_some();
+    let under_the_next_turn = meka_base::sync::lock(&children).get(&later).is_some();
     assert!(
         under_the_stream && under_the_next_turn,
         "registered under the streaming turn: {under_the_stream}; under the blocking turn \
@@ -722,7 +722,7 @@ async fn a_transient_event_reaches_live_readers_but_never_the_replay() {
 async fn a_drain_hands_back_the_turn_s_facts_and_starts_over() {
     let frontend = HttpFrontend::new();
     let turn_id = uuid::Uuid::from_u128(0x7);
-    let usage = |input_tokens| crate::stats::TokenUsage {
+    let usage = |input_tokens| meka_base::stats::TokenUsage {
         input_tokens,
         ..Default::default()
     };
@@ -735,9 +735,9 @@ async fn a_drain_hands_back_the_turn_s_facts_and_starts_over() {
         FrontendEvent::PromptWithdrawn,
         FrontendEvent::TurnEnded {
             turn_id,
-            ending: crate::turn::TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
-                crate::turn::TurnUsage::default(),
+            ending: meka_base::turn::TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                meka_base::turn::TurnUsage::default(),
             ),
         },
         FrontendEvent::TurnFinished,
@@ -1114,7 +1114,7 @@ async fn a_parked_permission_event_carries_the_arguments_and_the_shared_timeout(
     );
     assert_eq!(
         event.data["expires_in_seconds"],
-        crate::frontend::APPROVAL_TIMEOUT.as_secs()
+        meka_base::frontend::APPROVAL_TIMEOUT.as_secs()
     );
     assert_eq!(
         event.data["expires_in_seconds"], 1800,
@@ -1582,26 +1582,29 @@ async fn the_live_turn_is_a_record_until_it_ends() {
         16,
     );
     let record = frontend
-        .in_flight_turn(crate::permission::Permission::Workspace)
+        .in_flight_turn(meka_base::permission::Permission::Workspace)
         .expect("a turn is live");
     assert_eq!(record.id, turn_id);
-    assert_eq!(record.permission, crate::permission::Permission::Workspace);
-    assert_eq!(record.source, crate::turn::TurnSource::Client);
+    assert_eq!(
+        record.permission,
+        meka_base::permission::Permission::Workspace
+    );
+    assert_eq!(record.source, meka_base::turn::TurnSource::Client);
     assert!(record.status.is_none() && record.ended_at.is_none());
     frontend.push_event(FrontendEvent::TurnOpened {
-        permission: crate::permission::Permission::Read,
+        permission: meka_base::permission::Permission::Read,
     });
     assert_eq!(
         frontend
-            .in_flight_turn(crate::permission::Permission::Workspace)
+            .in_flight_turn(meka_base::permission::Permission::Workspace)
             .map(|record| record.permission),
-        Some(crate::permission::Permission::Read),
+        Some(meka_base::permission::Permission::Read),
         "a level that moved after the opening is not the turn's"
     );
     frontend.end_turn();
     assert!(
         frontend
-            .in_flight_turn(crate::permission::Permission::Workspace)
+            .in_flight_turn(meka_base::permission::Permission::Workspace)
             .is_none()
     );
 }
@@ -1818,7 +1821,7 @@ async fn a_background_sub_agents_feed_names_the_call_that_started_it() {
     child_frontend
         .emit(FrontendEvent::TurnStarted { turn_id })
         .await;
-    let attachment = crate::sync::lock(&children)
+    let attachment = meka_base::sync::lock(&children)
         .get(&child)
         .cloned()
         .expect("registered while it runs")
@@ -1853,7 +1856,7 @@ async fn a_grandchilds_feed_is_its_own_and_names_the_child_as_its_parent() {
         Some("tu_2".into()),
         true,
     );
-    let feed_of = |id: uuid::Uuid| crate::sync::lock(&children).get(&id).cloned();
+    let feed_of = |id: uuid::Uuid| meka_base::sync::lock(&children).get(&id).cloned();
     assert!(feed_of(child).is_some(), "the child's feed is registered");
     let grandchild_feed = feed_of(grandchild).expect("the grandchild's feed is registered");
 

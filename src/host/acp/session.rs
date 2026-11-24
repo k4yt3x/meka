@@ -91,7 +91,7 @@ impl ServerState {
             entry.touch();
             return Some(Ok(entry.clone()));
         }
-        if !crate::sync::lock(&self.released).remove(session_id_str) {
+        if !meka_base::sync::lock(&self.released).remove(session_id_str) {
             return None;
         }
         Some(reopen_released(self, cx, session_id_str, session_uuid).await)
@@ -253,7 +253,7 @@ pub(super) fn spawn_idle_session_sweep(state: Arc<ServerState>) -> tokio::task::
                 // Same teardown `session/close` does: the background work the session left is
                 // stopped and recorded, and its registry leaves the manager's list.
                 entry.release(state.shared.mcp_manager.as_ref()).await;
-                crate::sync::lock(&state.released).insert(id.clone());
+                meka_base::sync::lock(&state.released).insert(id.clone());
                 tracing::info!(
                     "released idle ACP session {id} after {ACP_SESSION_IDLE_TIMEOUT:?}; the next request naming it reopens it"
                 );
@@ -288,7 +288,7 @@ async fn reopen_released(
         .clone()
         .ok_or_else(|| acp_error_for(&MekaError::SessionNotFound(session_uuid), false))
         .and_then(|cwd| {
-            crate::workspace::accept_cwd(&cwd).map_err(|error| acp_error_for(&error, false))
+            meka_base::workspace::accept_cwd(&cwd).map_err(|error| acp_error_for(&error, false))
         })?;
     let permission = state
         .shared
@@ -373,14 +373,14 @@ pub(super) async fn handle_load_session(
     // Refuse if a session with the same id is already loaded. Collisions between different
     // connections aren't possible (one process serves one ACP client) but a re-load of the same
     // session would discard in-flight state.
-    crate::sync::lock(&state.released).remove(&session_id_str);
+    meka_base::sync::lock(&state.released).remove(&session_id_str);
     if state.sessions.read().await.contains_key(&session_id_str) {
         return responder.respond_with_error(invalid_params_error(
             "session is already loaded; call session/close first",
         ));
     }
 
-    let cwd = match crate::workspace::accept_cwd(&request.cwd) {
+    let cwd = match meka_base::workspace::accept_cwd(&request.cwd) {
         Ok(cwd) => cwd,
         Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
     };
@@ -498,10 +498,10 @@ pub(super) async fn handle_load_session(
     let (rows, rewound, first_generation) = replay_log(&state.shared.store, session_uuid).await;
     // The rows are read for a log with a report to say, not on every load.
     let holds_report = rows.iter().any(|row| {
-        matches!(&row.event, crate::conversation::Event::Append(message)
+        matches!(&row.event, meka_base::conversation::Event::Append(message)
         if message.content.iter().any(|block| matches!(
             block,
-            crate::conversation::ContentBlock::BackgroundReport { .. }
+            meka_base::conversation::ContentBlock::BackgroundReport { .. }
         )))
     });
     let tasks = if holds_report {
@@ -567,7 +567,7 @@ pub(super) async fn handle_list_sessions(
     responder: agent_client_protocol::v1::Responder<ListSessionsResponse>,
 ) -> Result<(), agent_client_protocol::Error> {
     const PAGE_SIZE: u32 = 50;
-    let cwd_filter = request.cwd.as_deref().map(crate::workspace::cwd_filter);
+    let cwd_filter = request.cwd.as_deref().map(meka_base::workspace::cwd_filter);
     let cursor = request.cursor.as_deref();
     let (rows, next_cursor) = match state
         .shared
@@ -593,7 +593,7 @@ pub(super) async fn handle_list_sessions(
     // as one that cannot be read does.
     let fallback_cwd = std::env::current_dir()
         .ok()
-        .filter(|directory| crate::workspace::is_unicode(directory))
+        .filter(|directory| meka_base::workspace::is_unicode(directory))
         .unwrap_or_else(|| PathBuf::from("."));
 
     let sessions = rows
@@ -632,14 +632,14 @@ pub(super) async fn handle_resume_session(
         Err(error) => return responder.respond_with_error(error),
     };
 
-    crate::sync::lock(&state.released).remove(&session_id_str);
+    meka_base::sync::lock(&state.released).remove(&session_id_str);
     if state.sessions.read().await.contains_key(&session_id_str) {
         return responder.respond_with_error(invalid_params_error(
             "session is already loaded; call session/close first",
         ));
     }
 
-    let cwd = match crate::workspace::accept_cwd(&request.cwd) {
+    let cwd = match meka_base::workspace::accept_cwd(&request.cwd) {
         Ok(cwd) => cwd,
         Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
     };
@@ -804,7 +804,7 @@ pub(super) async fn handle_fork_session(
         Err(error) => return responder.respond_with_error(error),
     };
 
-    let cwd = match crate::workspace::accept_cwd(&request.cwd) {
+    let cwd = match meka_base::workspace::accept_cwd(&request.cwd) {
         Ok(cwd) => cwd,
         Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
     };
@@ -1014,7 +1014,7 @@ pub(super) async fn handle_fork_session(
     emit_available_commands(&cx, &session_id, &state.shared.skills).await;
     if !checklist.items.is_empty() {
         frontend
-            .emit(crate::frontend::FrontendEvent::ChecklistUpdated {
+            .emit(meka_base::frontend::FrontendEvent::ChecklistUpdated {
                 items: checklist.items,
             })
             .await;
@@ -1046,7 +1046,7 @@ async fn replay_log(
         Vec::new()
     });
     let mut rows = page.rows;
-    let mut events: Vec<crate::conversation::Event> =
+    let mut events: Vec<meka_base::conversation::Event> =
         rows.iter().map(|row| row.event.clone()).collect();
     match store.inline_blobs(&mut events).await {
         Ok(()) => {
@@ -1061,7 +1061,7 @@ async fn replay_log(
         .filter(|row| {
             matches!(
                 row.event,
-                crate::conversation::Event::CompactBoundary { .. }
+                meka_base::conversation::Event::CompactBoundary { .. }
             )
         })
         .count() as u64;
@@ -1082,7 +1082,7 @@ pub(super) async fn handle_close_session(
         Ok(uuid) => uuid,
         Err(error) => return responder.respond_with_error(error),
     };
-    let was_released = crate::sync::lock(&state.released).remove(&session_id_str);
+    let was_released = meka_base::sync::lock(&state.released).remove(&session_id_str);
     let removed = state.sessions.write().await.remove(&session_id_str);
     let Some(entry) = removed else {
         // Released by the idle sweep, and now closed: nothing is left to tear down.
@@ -1096,7 +1096,7 @@ pub(super) async fn handle_close_session(
     };
     // Fire cancel via the sibling cell first; it never blocks on the conversation mutex (which an
     // in-flight prompt may hold for the whole turn).
-    entry.cancel.cancel(crate::turn::CancelReason::Client);
+    entry.cancel.cancel(meka_base::turn::CancelReason::Client);
     // Waits on the conversation mutex, which an in-flight prompt holds for the whole turn. That is
     // safe only because the handler is `cx.spawn`ed: on the dispatch loop it would starve the very
     // response the turn is waiting for. The cancel above does not make the wait short either --
@@ -1113,8 +1113,8 @@ pub(super) async fn handle_close_session(
     responder.respond(CloseSessionResponse::new())
 }
 /// The refusal for a mode id naming no enabled level, listing the levels the picker offers.
-fn unknown_level(given: &str, permission: &crate::permission::SharedPermission) -> String {
-    crate::text::unknown_name(
+fn unknown_level(given: &str, permission: &meka_base::permission::SharedPermission) -> String {
+    meka_base::text::unknown_name(
         "permission level",
         given,
         permission.enabled().iter().map(|level| level.to_string()),
@@ -1377,16 +1377,14 @@ pub(super) async fn handle_set_session_config_option(
             entry.agent.set_project(project);
         }
         unknown => {
-            return responder.respond_with_error(invalid_params_error(crate::text::unknown_name(
-                "configuration option",
-                unknown,
-                [
+            return responder.respond_with_error(invalid_params_error(
+                meka_base::text::unknown_name("configuration option", unknown, [
                     PERMISSION_CONFIG_ID,
                     PROFILE_CONFIG_ID,
                     PROJECT_CONFIG_ID,
                     APPROVALS_CONFIG_ID,
-                ],
-            )));
+                ]),
+            ));
         }
     }
 
@@ -1420,7 +1418,7 @@ pub(super) async fn build_session_runtime(
     // What the editor already shows of the session, which decides the ids its tool calls go
     // under.
     thread: super::frontend::EditorThread,
-    session_lock: crate::fs::FileLock,
+    session_lock: meka_base::fs::FileLock,
     inbox_wake: Arc<tokio::sync::Notify>,
 ) -> anyhow::Result<BuiltSession> {
     let cwd = SharedCwd::new(cwd_path);

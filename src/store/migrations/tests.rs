@@ -732,7 +732,7 @@ fn the_ledger_is_append_only() {
 /// child of `session`, so every item in Meka is reachable as `super::super::…`; a scan for
 /// `crate::` alone accepts `super::super::schedule::Gate::spec`, which is precisely the call
 /// the module docs single out as forbidden. Verified against the earlier form of this test,
-/// which passed it.
+/// which passed it. `meka_base::` is Meka's own code as well, in the crate below.
 ///
 /// The whole file is scanned, its test-only helpers included: cutting at the first
 /// `#[cfg(test)]` would let a helper placed above a migration truncate the scanned region to
@@ -746,11 +746,15 @@ fn no_migration_calls_meka_s_own_code() {
     );
     for line in source.lines() {
         let code = line.trim_start();
-        if code.starts_with("//") || !(code.contains("crate::") || code.contains("super::")) {
+        if code.starts_with("//")
+            || !["crate::", "super::", "meka_base::"]
+                .iter()
+                .any(|path| code.contains(path))
+        {
             continue;
         }
         assert_eq!(
-            code, "use crate::error::{MekaError, Result};",
+            code, "use meka_base::error::{MekaError, Result};",
             "a migration may not reach into Meka's own code, by any path; see the module docs"
         );
     }
@@ -1013,7 +1017,7 @@ fn an_ask_session_becomes_none_with_approvals_and_a_bare_row_adopts_the_default(
 /// conversation replayed the messages the repair had withdrawn.
 #[tokio::test]
 async fn a_repair_row_decodes_again_once_its_thinking_is_retagged() {
-    use crate::conversation::{ContentBlock, Event, OpaqueReasoning};
+    use meka_base::conversation::{ContentBlock, Event, OpaqueReasoning};
 
     let directory = tempfile::tempdir().expect("a directory for the store");
     let path = directory.path().join("meka.db");
@@ -1035,10 +1039,13 @@ async fn a_repair_row_decodes_again_once_its_thinking_is_retagged() {
         plant_message(&connection, &session, "repair", arguments);
     }
 
-    let store =
-        crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-            .await
-            .expect("the store migrates on open");
+    let store = crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
     let events = store
         .load_events(session.parse().expect("a uuid"))
         .await
@@ -1117,9 +1124,13 @@ async fn stored_load_tool_calls_are_renamed_once() {
         plant_message_of_kind(&connection, &session, "assistant", arguments);
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let after = stored_messages(&connection);
@@ -1196,9 +1207,13 @@ async fn stored_calls_take_their_class_first_names() {
             .expect("a task");
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let after = stored_messages(&connection);
@@ -1273,9 +1288,13 @@ async fn stored_gates_name_their_tools_class_first() {
         }
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let gates = |connection: &rusqlite::Connection| -> Vec<(String, String)> {
@@ -1310,10 +1329,9 @@ async fn stored_gates_name_their_tools_class_first() {
 /// sees an old one. Driven through the door itself, since that is the path an import takes.
 #[test]
 fn a_previous_archive_is_brought_forward_at_the_door() {
-    use crate::{
-        conversation::{ContentBlock, Event},
-        store::export::{SESSION_EXPORT_FORMAT_VERSION, parse_session_export},
-    };
+    use meka_base::conversation::{ContentBlock, Event};
+
+    use crate::store::export::{SESSION_EXPORT_FORMAT_VERSION, parse_session_export};
 
     let archive = serde_json::json!({
         "format_version": 3,
@@ -1330,7 +1348,7 @@ fn a_previous_archive_is_brought_forward_at_the_door() {
             "capabilities_json": null,
             "profile": "work",
             "subagent_spec_json": "{\"permission\":\"read\",\"denied_tools\":[\"write_file\",\"todo\"]}",
-            "stats": crate::stats::SessionStatsSnapshot::default(),
+            "stats": meka_base::stats::SessionStatsSnapshot::default(),
             "events": [{
                 "at": "2020-01-01T00:00:00Z",
                 "event": {"Append": {"role": "assistant", "content": [
@@ -1401,7 +1419,7 @@ fn a_0_64_archive_takes_the_fields_it_never_wrote_at_the_door() {
             "cwd": null,
             "permission": "read",
             "capabilities_json": null,
-            "stats": crate::stats::SessionStatsSnapshot::default(),
+            "stats": meka_base::stats::SessionStatsSnapshot::default(),
             "events": [],
             "scratchpad_entries": {},
         }],
@@ -1532,7 +1550,7 @@ fn a_format_5_archive_takes_a_turn_position_by_its_turns() {
     assert_eq!(export.sessions[0].stats.turn_position, None);
     assert_eq!(
         export.sessions[1].stats.turn_position,
-        Some(crate::stats::TurnPosition::default())
+        Some(meka_base::stats::TurnPosition::default())
     );
 }
 
@@ -1621,9 +1639,13 @@ async fn nudge_rows_become_blocks_and_the_persons_rows_do_not() {
         );
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let after = stored_messages(&connection);
@@ -1651,11 +1673,11 @@ async fn nudge_rows_become_blocks_and_the_persons_rows_do_not() {
         "words that open like a nudge were a nudge when written as one row of text, which \
              only the loop wrote"
     );
-    let blocks: Vec<crate::conversation::ContentBlock> =
+    let blocks: Vec<meka_base::conversation::ContentBlock> =
         serde_json::from_str(&after[2].1).expect("the row decodes under the current shape");
     assert!(matches!(blocks.as_slice(), [
-        crate::conversation::ContentBlock::Nudge {
-            kind: crate::conversation::NudgeKind::Checklist,
+        meka_base::conversation::ContentBlock::Nudge {
+            kind: meka_base::conversation::NudgeKind::Checklist,
             ..
         }
     ]));
@@ -1787,7 +1809,7 @@ fn a_format_8_archive_takes_the_nudges_block() {
     .expect("the converted archive parses under the current shape");
     assert!(matches!(
         &export.sessions[0].events[1].event,
-        crate::conversation::Event::Append(message) if message.is_nudge()
+        meka_base::conversation::Event::Append(message) if message.is_nudge()
     ));
 }
 
@@ -1810,9 +1832,13 @@ async fn boundary_rows_take_the_checklist_they_never_recorded() {
         plant_message_of_kind(&connection, &session, "compact_boundary", boundary);
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let after = stored_messages(&connection);
@@ -1825,11 +1851,11 @@ async fn boundary_rows_take_the_checklist_they_never_recorded() {
         value["CompactBoundary"]["loaded_tools_snapshot"],
         serde_json::json!(["web_fetch"])
     );
-    let event: crate::conversation::Event =
+    let event: meka_base::conversation::Event =
         serde_json::from_str(&after[0].1).expect("the row decodes under the current shape");
     assert!(matches!(
         event,
-        crate::conversation::Event::CompactBoundary { .. }
+        meka_base::conversation::Event::CompactBoundary { .. }
     ));
 
     let transaction = connection.transaction().expect("begin");
@@ -1927,7 +1953,7 @@ fn a_format_7_archive_takes_the_checklist_names_and_the_snapshot_it_never_wrote(
         .expect("a converted archive reads");
     assert!(matches!(
         export.sessions[0].events[1].event,
-        crate::conversation::Event::CompactBoundary { .. }
+        meka_base::conversation::Event::CompactBoundary { .. }
     ));
 }
 
@@ -2810,7 +2836,7 @@ fn the_step_reports_the_profile_it_adopted_and_only_then() {
     // empty-profile complaint above it is a warning; capturing both keeps one test honest
     // about which level each uses.
     let migrate = |plant: bool, default: Option<&str>| -> String {
-        let captured = crate::streams::capture::capture_logs(tracing::Level::INFO);
+        let captured = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
         let mut connection = store_as_0_42_left_it();
         if plant {
             plant_session(&connection, "carried");
@@ -2988,7 +3014,7 @@ fn dangling_references_are_counted_rather_than_assumed() {
 /// the empty case and stay green.
 #[test]
 fn only_a_store_with_unreadable_gates_is_warned_about() {
-    let logs = crate::streams::capture::capture_logs(tracing::Level::WARN);
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::WARN);
 
     let mut clean = store_as_0_42_left_it();
     plant_job(&clean, "fine", Some("gh pr checks"), Some("on-change"));
@@ -3584,8 +3610,8 @@ fn a_task_status_spelled_with_two_ls_reads_back_as_canceled() {
             .expect("read")
     };
     assert_eq!(
-        status_of("stopped").parse::<crate::task::TaskStatus>(),
-        Ok(crate::task::TaskStatus::Canceled),
+        status_of("stopped").parse::<meka_base::task::TaskStatus>(),
+        Ok(meka_base::task::TaskStatus::Canceled),
         "the row reads back through the one spelling the reader accepts"
     );
     assert_eq!(
@@ -4654,7 +4680,10 @@ fn meka_s_own_content_is_typed_in_every_wording_and_place() {
 /// is a change to stored data, and wants a step of its own.
 #[test]
 fn the_budget_note_a_step_writes_is_the_one_the_replay_computes() {
-    assert_eq!(BUDGET_NOTE_0_92, crate::conversation::BUDGET_REDACTION_NOTE);
+    assert_eq!(
+        BUDGET_NOTE_0_92,
+        meka_base::conversation::BUDGET_REDACTION_NOTE
+    );
 }
 
 /// The step gives every copy a compaction kept, a copy of a copy included, the turn and the
@@ -4957,9 +4986,13 @@ async fn sessions_name_their_working_directory_renames_the_columns_and_restates_
         }
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let columns = table_columns(&connection, "sessions").expect("columns");
@@ -5182,9 +5215,13 @@ async fn inbox_items_fires_and_reports_are_blocks_types_what_meka_relayed() {
         plant_message_of_kind(&connection, "s", "user", "plain words");
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let rows = |connection: &rusqlite::Connection| -> Vec<(String, serde_json::Value)> {
@@ -5327,8 +5364,8 @@ fn a_format_10_archive_takes_the_relayed_blocks() {
         .expect("a converted archive reads");
     assert!(matches!(
         &export.sessions[0].events[0].event,
-        crate::conversation::Event::Append(message)
-            if matches!(message.content[1], crate::conversation::ContentBlock::BackgroundReport { .. })
+        meka_base::conversation::Event::Append(message)
+            if matches!(message.content[1], meka_base::conversation::ContentBlock::BackgroundReport { .. })
     ));
 }
 
@@ -5360,9 +5397,13 @@ async fn repairs_take_the_relayed_blocks_types_the_replacement_messages() {
         plant_message_of_kind(&connection, "s", "repair", empty);
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let converted = stored_messages(&connection);
@@ -5450,9 +5491,13 @@ async fn background_reports_name_only_their_tasks_reads_the_id_lines() {
         );
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
 
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let converted = stored_messages(&connection);
@@ -5546,8 +5591,8 @@ fn a_format_10_archive_types_its_repairs_and_names_only_the_tasks() {
         .expect("a converted archive reads");
     assert!(matches!(
         &export.sessions[0].events[0].event,
-        crate::conversation::Event::Repair { messages, .. }
-            if matches!(messages[0].content[1], crate::conversation::ContentBlock::BackgroundReport { .. })
+        meka_base::conversation::Event::Repair { messages, .. }
+            if matches!(messages[0].content[1], meka_base::conversation::ContentBlock::BackgroundReport { .. })
     ));
 }
 
@@ -5617,9 +5662,9 @@ fn a_format_11_archive_takes_only_its_stamp_and_its_links() {
         .expect("a 0.76 archive reads");
     assert!(matches!(
         &export.sessions[0].events[0].event,
-        crate::conversation::Event::Append(message)
-            if matches!(&message.content[0], crate::conversation::ContentBlock::Thinking {
-                opaque: Some(crate::conversation::OpaqueReasoning::Signed { .. }), ..
+        meka_base::conversation::Event::Append(message)
+            if matches!(&message.content[0], meka_base::conversation::ContentBlock::Thinking {
+                opaque: Some(meka_base::conversation::OpaqueReasoning::Signed { .. }), ..
             })
     ));
 }
@@ -5779,7 +5824,7 @@ fn a_format_13_archive_s_turns_take_only_a_level() {
 /// without it would be dropped with a warning and the resume would lose the summary.
 #[tokio::test]
 async fn a_boundary_from_before_0_84_takes_the_commonest_record() {
-    use crate::conversation::{CompactionSource, CompactionTrigger, Event};
+    use meka_base::conversation::{CompactionSource, CompactionTrigger, Event};
 
     let directory = tempfile::tempdir().expect("a directory for the store");
     let path = directory.path().join("meka.db");
@@ -5800,10 +5845,13 @@ async fn a_boundary_from_before_0_84_takes_the_commonest_record() {
         plant_message_of_kind(&connection, &session, "compact_boundary", recorded);
     }
 
-    let store =
-        crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-            .await
-            .expect("the store migrates on open");
+    let store = crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
     let events = store
         .load_events(session.parse().expect("a uuid"))
         .await
@@ -5855,7 +5903,7 @@ async fn a_boundary_from_before_0_84_takes_the_commonest_record() {
 /// `Store::open` and `load_events`, because the checkpoint is required at decode.
 #[tokio::test]
 async fn a_boundary_from_before_0_88_records_an_empty_checkpoint() {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
 
     let directory = tempfile::tempdir().expect("a directory for the store");
     let path = directory.path().join("meka.db");
@@ -5876,10 +5924,13 @@ async fn a_boundary_from_before_0_88_records_an_empty_checkpoint() {
         plant_message_of_kind(&connection, &session, "compact_boundary", recorded);
     }
 
-    let store =
-        crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-            .await
-            .expect("the store migrates on open");
+    let store = crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
     let events = store
         .load_events(session.parse().expect("a uuid"))
         .await
@@ -5989,10 +6040,13 @@ async fn a_turn_from_before_0_88_records_the_level_its_opening_told_the_model() 
         }
     }
 
-    let store =
-        crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-            .await
-            .expect("the store migrates on open");
+    let store = crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
     let mut levels = Vec::new();
     for (_, session, ..) in &sessions {
         let turns = store
@@ -6002,7 +6056,7 @@ async fn a_turn_from_before_0_88_records_the_level_its_opening_told_the_model() 
             .expect("load");
         levels.extend(turns.into_iter().map(|turn| turn.permission));
     }
-    use crate::permission::Permission;
+    use meka_base::permission::Permission;
     assert_eq!(levels, vec![
         Permission::Unrestricted,
         Permission::Workspace,
@@ -6114,10 +6168,13 @@ async fn a_session_from_before_0_92_names_no_tool_it_called() {
         plant_session(&connection, &session);
     }
 
-    let store =
-        crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-            .await
-            .expect("the store migrates on open");
+    let store = crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
     let stats = store
         .load_session_stats(session.parse().expect("a uuid"))
         .await
@@ -6160,7 +6217,7 @@ fn a_format_25_archive_s_sessions_take_no_tools() {
 /// `load_events`, because the summary is required at decode.
 #[tokio::test]
 async fn a_boundary_from_before_0_88_records_the_summary_its_message_holds() {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
 
     let directory = tempfile::tempdir().expect("a directory for the store");
     let path = directory.path().join("meka.db");
@@ -6204,10 +6261,13 @@ async fn a_boundary_from_before_0_88_records_the_summary_its_message_holds() {
         }
     }
 
-    let store =
-        crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-            .await
-            .expect("the store migrates on open");
+    let store = crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
     let events = store
         .load_events(session.parse().expect("a uuid"))
         .await
@@ -6357,9 +6417,13 @@ async fn a_boundary_from_before_0_93_that_kept_a_lone_prompt_kept_no_recent_turn
         }
     }
 
-    crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-        .await
-        .expect("the store migrates on open");
+    crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
     let mut connection = rusqlite::Connection::open(&path).expect("reopen");
     let kept: Vec<serde_json::Value> = stored_messages(&connection)
         .into_iter()
@@ -6456,7 +6520,7 @@ fn a_format_26_archive_counts_a_lone_prompt_as_no_recent_turn() {
 /// it was. A replay rewrites nothing.
 #[tokio::test]
 async fn a_failure_from_before_0_95_on_a_spent_login_records_its_refusal() {
-    use crate::error::{RecordedFailure, RecordedRefusal};
+    use meka_base::error::{RecordedFailure, RecordedRefusal};
     let directory = tempfile::tempdir().expect("a directory for the store");
     let path = directory.path().join("meka.db");
     let session = uuid::Uuid::new_v4();
@@ -6510,10 +6574,13 @@ async fn a_failure_from_before_0_95_on_a_spent_login_records_its_refusal() {
         }
     }
 
-    let store =
-        crate::store::Store::open(&path, &Context::default(), crate::clock::Clock::system())
-            .await
-            .expect("the store migrates on open");
+    let store = crate::store::Store::open(
+        &path,
+        &Context::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("the store migrates on open");
     let refusal = |account: &str| {
         RecordedFailure::Refusal(RecordedRefusal::AccountLoginSpent {
             account: account.to_string(),
@@ -6539,7 +6606,7 @@ async fn a_failure_from_before_0_95_on_a_spent_login_records_its_refusal() {
         .expect("events")
         .into_iter()
         .filter_map(|event| match event {
-            crate::conversation::Event::CompactionFailed(failure) => Some(failure.error),
+            meka_base::conversation::Event::CompactionFailed(failure) => Some(failure.error),
             _ => None,
         })
         .collect();
@@ -6583,7 +6650,7 @@ async fn a_failure_from_before_0_95_on_a_spent_login_records_its_refusal() {
 /// was, and a replay changes nothing.
 #[test]
 fn a_format_28_archive_records_a_spent_login_as_its_refusal() {
-    use crate::error::{RecordedFailure, RecordedRefusal};
+    use meka_base::error::{RecordedFailure, RecordedRefusal};
     let spent = "account 'sub' must sign in again; run `meka account login sub`";
     let provider = "the provider rejected or failed this turn";
     let turn = |id: &str, detail: &str| {
@@ -6638,7 +6705,7 @@ fn a_format_28_archive_records_a_spent_login_as_its_refusal() {
         .iter()
         .map(
             |event| match serde_json::from_value(event["event"].clone()).expect("an event") {
-                crate::conversation::Event::CompactionFailed(failure) => failure.error,
+                meka_base::conversation::Event::CompactionFailed(failure) => failure.error,
                 other => panic!("every event is a failed compaction: {other:?}"),
             },
         )
@@ -6657,11 +6724,10 @@ fn a_format_28_archive_records_a_spent_login_as_its_refusal() {
 /// and a replay changes nothing.
 #[tokio::test]
 async fn a_format_29_archive_names_a_fire_s_schedule_by_schedule_id() {
-    use crate::{
-        conversation::{ContentBlock, Event, Message, Role},
-        store::export::{
-            SESSION_EXPORT_FORMAT_VERSION, build_session_export, parse_session_export,
-        },
+    use meka_base::conversation::{ContentBlock, Event, Message, Role};
+
+    use crate::store::export::{
+        SESSION_EXPORT_FORMAT_VERSION, build_session_export, parse_session_export,
     };
     fn as_format_29(value: &mut serde_json::Value) {
         match value {
@@ -6792,10 +6858,10 @@ fn a_fire_typed_from_an_old_archive_s_text_names_its_schedule_by_schedule_id() {
         .expect("a converted archive reads");
     assert!(matches!(
         &export.sessions[0].events[0].event,
-        crate::conversation::Event::Append(message)
+        meka_base::conversation::Event::Append(message)
             if matches!(
                 &message.content[0],
-                crate::conversation::ContentBlock::Scheduled { schedule_id, .. }
+                meka_base::conversation::ContentBlock::Scheduled { schedule_id, .. }
                     if schedule_id == "1a2b3c4d"
             )
     ));

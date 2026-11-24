@@ -29,13 +29,13 @@ pub(crate) async fn run_interactive(
     config: ResolvedConfig,
     store: Store,
     token_store: TokenStore,
-    opening: Option<crate::conversation::ContentBlock>,
+    opening: Option<meka_base::conversation::ContentBlock>,
     mcp_manager: Option<Arc<crate::mcp::McpClientManager>>,
 ) -> anyhow::Result<()> {
     let config = Arc::new(config);
     // Where the shell was. Kept apart from the per-session `cwd` below because the two part
     // company the moment a resumed session opens somewhere else, and a bare `/cd` returns here.
-    let launch_cwd = crate::workspace::launch_directory()?;
+    let launch_cwd = meka_base::workspace::launch_directory()?;
 
     // From here on every log line is the screen's to show, including the MCP connection warnings
     // that fire while the session is still being assembled: the screen drains the queue once it
@@ -82,7 +82,7 @@ pub(crate) async fn run_interactive(
     // Per-session working directory, shared by reference between the screen (the status row and
     // `/cd`) and the agent. The process directory is never moved. A resumed session opens where it
     // recorded rather than where this shell is; see `resume_working_directory`.
-    let cwd = crate::workspace::SharedCwd::new(resume_working_directory(
+    let cwd = meka_base::workspace::SharedCwd::new(resume_working_directory(
         recorded_cwd,
         &launch_cwd,
         session_id,
@@ -121,16 +121,16 @@ pub(crate) async fn run_interactive(
 
     let shared_permission = SharedPermission::new(start_permission, config.enabled_permissions)
         .with_approvals(start_approvals);
-    let sandbox_state = crate::sandbox::SandboxState::new(
+    let sandbox_state = meka_base::sandbox::SandboxState::new(
         config.sandbox,
         config.confine_reads,
         config.network,
         &shared.sandbox,
     );
-    if start_permission == crate::permission::Permission::Read {
-        crate::sandbox::warn_if_sandbox_issues(
+    if start_permission == meka_base::permission::Permission::Read {
+        meka_base::sandbox::warn_if_sandbox_issues(
             &sandbox_state,
-            crate::sandbox::WarnContext::InitialReadLevel,
+            meka_base::sandbox::WarnContext::InitialReadLevel,
         );
     }
 
@@ -159,13 +159,13 @@ pub(crate) async fn run_interactive(
     let context_window_gauge = Arc::new(std::sync::atomic::AtomicU64::new(
         config
             .session_context_window
-            .unwrap_or(crate::config::DEFAULT_CONTEXT_WINDOW),
+            .unwrap_or(meka_base::config::DEFAULT_CONTEXT_WINDOW),
     ));
     let context_tokens = Arc::new(std::sync::atomic::AtomicU64::new(0));
     // Seeded with an estimate on a resume, so the gauge is not blank until the first turn measures.
     if !messages.is_empty() {
         context_tokens.store(
-            crate::tokens::estimate_messages(messages.as_slice()),
+            meka_base::tokens::estimate_messages(messages.as_slice()),
             std::sync::atomic::Ordering::Relaxed,
         );
     }
@@ -182,12 +182,12 @@ pub(crate) async fn run_interactive(
     let agent = match build_session_agent(&shared, SessionSpec {
         session_id,
         permission: shared_permission.clone(),
-        frontend: Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>,
+        frontend: Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>,
         cwd: cwd.clone(),
-        roots: crate::workspace::SharedRoots::new(
+        roots: meka_base::workspace::SharedRoots::new(
             config.request.additional_workspace_directories.clone(),
         ),
-        read_only_roots: crate::workspace::SharedRoots::new(
+        read_only_roots: meka_base::workspace::SharedRoots::new(
             config.request.additional_readable_directories.clone(),
         ),
         context_tokens: Arc::clone(&context_tokens),
@@ -252,7 +252,7 @@ pub(crate) async fn run_interactive(
         });
     }
     // Typed words are drawn as typed; an invocation is said where its message is appended.
-    if let Some(crate::conversation::ContentBlock::Text { text, .. }) = opening {
+    if let Some(meka_base::conversation::ContentBlock::Text { text, .. }) = opening {
         transcript.push(model::Item::Prompt {
             text,
             class: None,
@@ -367,7 +367,7 @@ pub(crate) async fn run_interactive(
         mouse: config.mouse,
         wheel_rows: config.wheel_rows,
         busy: initial_turn_pending,
-        pick_session: config.request.session_resume == Some(crate::config::SessionResume::Pick),
+        pick_session: config.request.session_resume == Some(meka_base::config::SessionResume::Pick),
         pick_project: config.request.requested_project.clone(),
     }));
     // Ends the host loop when the screen stops on its own, a panic included: the loop otherwise
@@ -376,7 +376,7 @@ pub(crate) async fn run_interactive(
     let screen_handle = tokio::spawn(async move {
         let outcome = screen_handle.await;
         let (host, cancel) = screen_watch;
-        cancel.cancel(crate::turn::CancelReason::Client);
+        cancel.cancel(meka_base::turn::CancelReason::Client);
         if host.send(HostEvent::Exit { interrupted: false }).is_err() {
             tracing::debug!("the host loop has already ended");
         }
@@ -411,7 +411,7 @@ pub(crate) async fn run_interactive(
                 agent: shared_agent.clone(),
             }),
             crate::scheduler::SchedulerScope::Schedules(Arc::new(
-                move |schedule: &crate::schedule::Schedule| {
+                move |schedule: &meka_base::schedule::Schedule| {
                     !INTERRUPT_RELAY.is_told_to_leave()
                         && on_screen.get().session_id() == Some(schedule.session_id)
                 },
@@ -436,7 +436,7 @@ pub(crate) async fn run_interactive(
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                let Some(current) = *crate::sync::read(&shared_session_id) else {
+                let Some(current) = *meka_base::sync::read(&shared_session_id) else {
                     continue;
                 };
                 // Behind no switch, unlike the one below: the inbox exists whenever the screen
@@ -572,7 +572,7 @@ pub(crate) async fn run_interactive(
                 .await
                 {
                     Ok(_) => {}
-                    Err(crate::error::MekaError::Interrupted) => {
+                    Err(meka_base::error::MekaError::Interrupted) => {
                         ui.item(model::Item::interrupted());
                         report_background_survivors_to(&agent, &ui).await;
                     }
@@ -631,7 +631,7 @@ pub(crate) async fn run_interactive(
                     // waits for the session's first page, as a launch's does.
                     ui.switched();
                     ui.send(UiEvent::Agent(
-                        crate::frontend::FrontendEvent::ChecklistUpdated {
+                        meka_base::frontend::FrontendEvent::ChecklistUpdated {
                             items: opened.cells().checklist.get().items,
                         },
                     ));
@@ -664,7 +664,7 @@ pub(crate) async fn run_interactive(
             }
         }
         // The loop's own `session_id` is authoritative; the watcher reads this mirror.
-        *crate::sync::write(&shared_session_id) = session_id;
+        *meka_base::sync::write(&shared_session_id) = session_id;
         if resident.as_ref().map(|entry| entry.id) != session_id {
             // The loop has moved from one session to another (`/fork`, `/resume`), so what was
             // answered "for the rest of the session" ends here.
@@ -751,7 +751,7 @@ pub(crate) async fn run_interactive(
     // After the teardown, so the ladder's last press leaves nothing behind that `/exit` would
     // not; `main` turns this into the silent exit status 130.
     if interrupted_exit {
-        return Err(crate::error::MekaError::Interrupted.into());
+        return Err(meka_base::error::MekaError::Interrupted.into());
     }
     Ok(())
 }
@@ -759,11 +759,11 @@ pub(crate) async fn run_interactive(
 /// The inbox class a configured send class names. Two enums for one set of words, because the
 /// config is read below the store; this is where they meet, and the test below holds them to the
 /// same spellings.
-fn inbox_class(class: crate::config::SendClass) -> crate::store::inbox::InboxClass {
+fn inbox_class(class: meka_base::config::SendClass) -> crate::store::inbox::InboxClass {
     match class {
-        crate::config::SendClass::Steer => crate::store::inbox::InboxClass::Steer,
-        crate::config::SendClass::Followup => crate::store::inbox::InboxClass::Followup,
-        crate::config::SendClass::Interrupt => crate::store::inbox::InboxClass::Interrupt,
+        meka_base::config::SendClass::Steer => crate::store::inbox::InboxClass::Steer,
+        meka_base::config::SendClass::Followup => crate::store::inbox::InboxClass::Followup,
+        meka_base::config::SendClass::Interrupt => crate::store::inbox::InboxClass::Interrupt,
     }
 }
 
@@ -795,7 +795,7 @@ impl std::ops::Deref for SessionEntry {
 fn on_screen(
     session_id: Option<uuid::Uuid>,
     agent: &Arc<Agent>,
-    conversation: &Arc<tokio::sync::Mutex<crate::conversation::Conversation>>,
+    conversation: &Arc<tokio::sync::Mutex<meka_base::conversation::Conversation>>,
     cancel: &crate::host::CancelCell,
 ) -> Option<crate::host::ResidentSession> {
     session_id.map(|id| {
@@ -861,11 +861,11 @@ impl SharedAgent {
 
     /// The agent of the session on screen now.
     pub(crate) fn get(&self) -> Arc<Agent> {
-        Arc::clone(&crate::sync::read(&self.0))
+        Arc::clone(&meka_base::sync::read(&self.0))
     }
 
     fn set(&self, agent: Arc<Agent>) {
-        *crate::sync::write(&self.0) = agent;
+        *meka_base::sync::write(&self.0) = agent;
     }
 }
 
@@ -874,7 +874,7 @@ impl crate::scheduler::ResidentPermissions for ScreenResidents {
     async fn live_permission_of(
         &self,
         session_id: uuid::Uuid,
-    ) -> Option<crate::permission::Permission> {
+    ) -> Option<meka_base::permission::Permission> {
         let agent = self.agent.get();
         (agent.session_id() == Some(session_id)).then(|| agent.cells().permission.get())
     }
@@ -885,7 +885,7 @@ impl crate::scheduler::ResidentPermissions for TuiHooks {
     async fn live_permission_of(
         &self,
         session_id: uuid::Uuid,
-    ) -> Option<crate::permission::Permission> {
+    ) -> Option<meka_base::permission::Permission> {
         (self.entry.id == session_id).then(|| self.entry.agent.cells().permission.get())
     }
 }
@@ -908,9 +908,9 @@ impl crate::host::scheduler::HostHooks for TuiHooks {
     async fn inbox_deferred(
         &self,
         _entry: &Self::Entry,
-        items: &[crate::inbox::InboxItem],
+        items: &[meka_base::inbox::InboxItem],
         not_before: chrono::DateTime<chrono::Utc>,
-        _error: &crate::error::MekaError,
+        _error: &meka_base::error::MekaError,
     ) {
         self.ui
             .note(crate::host::scheduler::deferral_notice(items, not_before));
@@ -919,15 +919,15 @@ impl crate::host::scheduler::HostHooks for TuiHooks {
     async fn inbox_given_up(
         &self,
         _entry: &Self::Entry,
-        item: &crate::inbox::InboxItem,
+        item: &meka_base::inbox::InboxItem,
         reason: &str,
-        _error: Option<&crate::error::MekaError>,
+        _error: Option<&meka_base::error::MekaError>,
     ) {
         self.ui.send(UiEvent::InboxWithdrawn {
             item_ids: vec![item.id],
         });
         self.ui.item(model::Item::Notice {
-            level: crate::frontend::NoticeLevel::Warn,
+            level: meka_base::frontend::NoticeLevel::Warn,
             text: crate::host::scheduler::give_up_notice(item, reason),
         });
     }
@@ -942,11 +942,11 @@ impl crate::host::scheduler::HostHooks for TuiHooks {
         &self,
         entry: &Self::Entry,
         _origin: &crate::host::scheduler::TurnStarter,
-        outcome: &Result<(), crate::error::MekaError>,
+        outcome: &Result<(), meka_base::error::MekaError>,
     ) {
         match outcome {
             Ok(()) => {}
-            Err(crate::error::MekaError::Interrupted) => {
+            Err(meka_base::error::MekaError::Interrupted) => {
                 self.ui.item(model::Item::interrupted());
                 report_background_survivors_to(&entry.agent, &self.ui).await;
             }

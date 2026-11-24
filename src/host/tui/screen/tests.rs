@@ -71,7 +71,7 @@ fn an_integer_field_s_whole_number_is_sent_as_an_integer() {
 /// call's row alone.
 #[tokio::test]
 async fn an_approval_panel_names_the_sub_agent_asking() {
-    use crate::frontend::{Frontend, PermissionRequest};
+    use meka_base::frontend::{Frontend, PermissionRequest};
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let frontend = std::sync::Arc::new(super::super::frontend::TuiFrontend::new(
         super::super::frontend::Ui::new(sender),
@@ -230,7 +230,7 @@ fn a_picker_s_columns_fit_the_row() {
     );
     assert_eq!(
         SessionColumns::fit(180, 20, 40, 6).profile,
-        crate::text::NAME_WIDTH
+        meka_base::text::NAME_WIDTH
     );
     let narrow = SessionColumns::fit(60, 20, 17, 6);
     assert_eq!(narrow.directory, 0, "too narrow for a directory column");
@@ -315,8 +315,8 @@ fn a_folded_code_row_copies_as_the_line_it_was() {
 fn clipboard_pixels_become_a_png() {
     let png = png_from_rgba(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).expect("a png");
     assert!(matches!(
-        crate::image::classify_bytes(&png),
-        crate::image::ImageHandling::PassThrough(image::ImageFormat::Png)
+        meka_base::image::classify_bytes(&png),
+        meka_base::image::ImageHandling::PassThrough(image::ImageFormat::Png)
     ));
     assert!(
         png_from_rgba(2, 2, vec![0; 4]).is_err(),
@@ -345,7 +345,7 @@ fn a_log_line_becomes_the_row_its_level_asks_for() {
     assert_eq!(
         log_item(line(tracing::Level::WARN, "retrying")),
         Item::Notice {
-            level: crate::frontend::NoticeLevel::Warn,
+            level: meka_base::frontend::NoticeLevel::Warn,
             text: "retrying".to_string(),
         }
     );
@@ -375,14 +375,18 @@ async fn a_page_s_pictures_are_read_from_the_store() {
     ))
     .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
     .expect("encode");
-    let message = crate::conversation::Message::user_with_images("look", vec![
-        crate::image::ImageSource::Base64 {
+    let message = meka_base::conversation::Message::user_with_images("look", vec![
+        meka_base::image::ImageSource::Base64 {
             media_type: "image/png".into(),
             data: base64::engine::general_purpose::STANDARD.encode(&png),
         },
     ]);
     store
-        .save_event(session, &crate::conversation::Event::Append(message), None)
+        .save_event(
+            session,
+            &meka_base::conversation::Event::Append(message),
+            None,
+        )
         .await
         .expect("save");
     let page = store
@@ -421,7 +425,7 @@ async fn a_command_whose_output_outlives_it_keeps_what_it_printed() {
     let output = output.expect("the command ran");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "printed\n");
     assert!(
-        matches!(output.ended, crate::process::Ended::Exited(status) if status.success()),
+        matches!(output.ended, meka_base::process::Ended::Exited(status) if status.success()),
         "{:?}",
         output.ended
     );

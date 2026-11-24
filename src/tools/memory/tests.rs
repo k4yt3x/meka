@@ -20,7 +20,7 @@ async fn a_write_and_a_delete_report_the_memory_before_and_after() {
     };
     let context = || crate::tools::ToolContext::for_test(CancellationToken::new());
     let change = |output: &ToolOutput| match output.frontend_metadata.clone() {
-        Some(crate::frontend::ToolOutputMetadata::Diff {
+        Some(meka_base::frontend::ToolOutputMetadata::Diff {
             path,
             old_text,
             new_text,
@@ -117,7 +117,7 @@ async fn omitting_a_description_keeps_the_stored_one() {
         .expect("still there");
     assert_eq!(
         stored.description,
-        crate::entry::normalize_description(&long),
+        meka_base::entry::normalize_description(&long),
         "refining the body must not rewrite the description"
     );
     assert_eq!(stored.body.as_deref(), Some("second"));
@@ -667,8 +667,8 @@ async fn write_clamps_priority_like_the_file_path() {
     };
 
     let cases = [
-        ("low", -5, crate::entry::MIN_PRIORITY),
-        ("high", 99, crate::entry::MAX_PRIORITY),
+        ("low", -5, meka_base::entry::MIN_PRIORITY),
+        ("high", 99, meka_base::entry::MAX_PRIORITY),
         ("mid", 3, 3),
     ];
     for (name, given, _) in cases {
@@ -2259,7 +2259,7 @@ async fn memory_edit_changes_the_body_in_place() {
         all.text_content()
     );
     match all.frontend_metadata.clone() {
-        Some(crate::frontend::ToolOutputMetadata::Diff {
+        Some(meka_base::frontend::ToolOutputMetadata::Diff {
             path: None,
             old_text: Some(old),
             new_text: Some(new),

@@ -4,23 +4,22 @@
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
+use meka_base::{
+    config::{BuiltinToolFilter, InstructionAccess, MemoryAccess},
+    error::{MekaError, Result},
+    permission::{EnabledPermissions, Permission, SharedPermission},
+    workspace::{
+        ParentReach, SharedCwd, SharedRoots, WorkerScope, accept_worker_scope,
+        admit_within_parent_reach,
+    },
+};
 use uuid::Uuid;
 
 use super::{
     Tool, ToolOutput, ToolRegistry, ToolScope,
     util::{optional_str, string_or_list},
 };
-use crate::{
-    config::{BuiltinToolFilter, InstructionAccess, MemoryAccess},
-    error::{MekaError, Result},
-    permission::{EnabledPermissions, Permission, SharedPermission},
-    provider::ToolDefinition,
-    session::AgentOptions,
-    workspace::{
-        ParentReach, SharedCwd, SharedRoots, WorkerScope, accept_worker_scope,
-        admit_within_parent_reach,
-    },
-};
+use crate::{provider::ToolDefinition, session::AgentOptions};
 
 /// Hard ceiling on sub-agent nesting depth, independent of the tunable `[subagents].max_depth`
 /// budget. Guarantees recursion always terminates even if an agent re-grants `max_depth` at every
@@ -41,7 +40,7 @@ pub(crate) trait ChildSessions: Send + Sync {
         parent: &ToolBuilderParams,
         parent_session: Uuid,
         terms: ChildTerms,
-        task: crate::conversation::ContentBlock,
+        task: meka_base::conversation::ContentBlock,
         call: &crate::tools::ToolContext,
     ) -> Result<StartedChild>;
 
@@ -85,7 +84,7 @@ pub(crate) struct StartedChild {
 /// How a child's turn ended, as the call that ran it reports it.
 pub(crate) struct ChildEnding {
     /// How the turn stopped, or the error it failed with.
-    pub(crate) outcome: Result<crate::conversation::StopReason>,
+    pub(crate) outcome: Result<meka_base::conversation::StopReason>,
     /// The last words the child said, when it said any.
     pub(crate) last_text: Option<String>,
 }
@@ -103,7 +102,7 @@ pub(crate) fn no_children_for_test() -> Arc<dyn ChildSessions> {
             _parent: &ToolBuilderParams,
             _parent_session: Uuid,
             _terms: ChildTerms,
-            _task: crate::conversation::ContentBlock,
+            _task: meka_base::conversation::ContentBlock,
             _call: &crate::tools::ToolContext,
         ) -> Result<StartedChild> {
             Err(MekaError::ToolExecution {
@@ -250,8 +249,8 @@ pub(crate) struct SubagentSpec {
     /// What the worker's shell and `web_fetch` may reach, never wider than its parent's at the
     /// spawn, and narrowed to the parent's setting now on a follow-up. A spec that lost the field
     /// holds `none`, the restrictive reading.
-    #[serde(default = "crate::config::Network::none")]
-    pub(crate) network: crate::config::Network,
+    #[serde(default = "meka_base::config::Network::none")]
+    pub(crate) network: meka_base::config::Network,
     /// The profile the spawn call chose, when it chose one. Absent for a worker that runs on what
     /// its parent runs on now and follows it across a switch; named, it pins the worker to that
     /// profile on every follow-up. Absent on the wire too, so the document does not say whether
@@ -365,7 +364,7 @@ impl SubagentSpec {
 }
 
 /// Whether a call to the tool named `tool_name` runs a worker of its own, and so builds a
-/// frontend for it through [`crate::frontend::Frontend::for_subagent`].
+/// frontend for it through [`meka_base::frontend::Frontend::for_subagent`].
 pub(crate) fn runs_a_worker(tool_name: &str) -> bool {
     matches!(tool_name, "agent_spawn" | "agent_followup")
 }
@@ -447,7 +446,7 @@ pub(crate) fn agent_spawn_definition(profile_choices: &[String]) -> ToolDefiniti
             },
             "network": {
                 "type": "string",
-                "enum": crate::config::Network::ALL.map(crate::config::Network::name),
+                "enum": meka_base::config::Network::ALL.map(meka_base::config::Network::name),
                 "description": "What the sub-agent's shell and `web_fetch` may reach. Defaults \
                                 to your own; `remote` (other machines, not this one) and `none` \
                                 narrow it and need a sandboxed level. An MCP server keeps its \
@@ -846,7 +845,7 @@ impl crate::tools::Detachable for AgentSpawnTool {
         // resolve against the skill rather than the sub-agent's working directory.
         let skill_body = match &skill {
             Some(skill) => {
-                let body = crate::skills::load_skill_body(
+                let body = meka_base::skills::load_skill_body(
                     skill,
                     self.tool_builder_params.materials.skills.root(),
                 )
@@ -896,7 +895,7 @@ impl crate::tools::Detachable for AgentSpawnTool {
         let scope_lines = scope_report(
             &workspace,
             sub_perm,
-            crate::sandbox::held_network(
+            meka_base::sandbox::held_network(
                 &self.tool_builder_params.materials.core.sandbox_capability,
                 workspace.network,
             ),
@@ -1000,8 +999,8 @@ fn worker_report(
 }
 
 /// The line a report opens with when the sub-agent's last reply did not end as an answer.
-fn stop_line(stop_reason: crate::conversation::StopReason) -> Option<&'static str> {
-    use crate::conversation::StopReason;
+fn stop_line(stop_reason: meka_base::conversation::StopReason) -> Option<&'static str> {
+    use meka_base::conversation::StopReason;
     match stop_reason {
         StopReason::EndTurn | StopReason::ToolUse => None,
         StopReason::MaxTokens => {
@@ -1158,8 +1157,8 @@ fn match_child(
     let wanted = wanted.trim();
     let mut matches: Vec<crate::store::SessionMetaRow> = if let Ok(id) = Uuid::parse_str(wanted) {
         children.into_iter().filter(|row| row.id == id).collect()
-    } else if crate::text::is_usable_id_prefix(wanted) {
-        let prefix = crate::text::id_prefix_for_matching(wanted);
+    } else if meka_base::text::is_usable_id_prefix(wanted) {
+        let prefix = meka_base::text::id_prefix_for_matching(wanted);
         children
             .into_iter()
             .filter(|row| row.id.to_string().starts_with(&prefix))
@@ -1346,7 +1345,7 @@ impl Tool for AgentListTool {
             ));
         }
         Ok(ToolOutput::text(
-            crate::text::format_columns(
+            meka_base::text::format_columns(
                 &[
                     "ID",
                     "Status",
@@ -1497,7 +1496,7 @@ struct FollowupGuard {
 
 impl FollowupGuard {
     fn claim(in_flight: &InFlightFollowups, agent_id: Uuid) -> Option<Self> {
-        let mut guard = crate::sync::lock(in_flight);
+        let mut guard = meka_base::sync::lock(in_flight);
         if !guard.insert(agent_id) {
             return None;
         }
@@ -1511,7 +1510,7 @@ impl FollowupGuard {
 
 impl Drop for FollowupGuard {
     fn drop(&mut self) {
-        crate::sync::lock(&self.in_flight).remove(&self.agent_id);
+        meka_base::sync::lock(&self.in_flight).remove(&self.agent_id);
     }
 }
 
@@ -1738,7 +1737,7 @@ impl crate::tools::Detachable for AgentFollowupTool {
         let scope_lines = scope_report(
             &workspace,
             effective_permission,
-            crate::sandbox::held_network(
+            meka_base::sandbox::held_network(
                 &self.tool_builder_params.materials.core.sandbox_capability,
                 workspace.network,
             ),
@@ -1892,10 +1891,11 @@ pub(crate) struct WorkerWorkspace {
     /// [`SubagentSpec::additional_readable_directories`].
     pub(crate) read_only_roots: SharedRoots,
     /// Whether the worker's reads are confined, and to what beyond its roots: the parent's
-    /// boundary, or one its scope switched on ([`crate::workspace::ReadBoundary::for_worker`]).
-    pub(crate) read_boundary: crate::workspace::ReadBoundary,
+    /// boundary, or one its scope switched on
+    /// ([`meka_base::workspace::ReadBoundary::for_worker`]).
+    pub(crate) read_boundary: meka_base::workspace::ReadBoundary,
     /// What the worker's shell and `web_fetch` may reach; see [`SubagentSpec::network`].
-    pub(crate) network: crate::config::Network,
+    pub(crate) network: meka_base::config::Network,
 }
 
 /// The workspace a worker holds: its own, from the `scope` its spawn stated, or its parent's
@@ -1906,7 +1906,7 @@ fn worker_workspace(
     cells: &crate::session::SessionCells,
     scope: Option<&WorkerScope>,
     bare_cwd: PathBuf,
-    network: crate::config::Network,
+    network: meka_base::config::Network,
 ) -> WorkerWorkspace {
     match scope {
         Some(scope) => WorkerWorkspace {
@@ -1932,11 +1932,11 @@ fn worker_workspace(
 fn scope_report(
     workspace: &WorkerWorkspace,
     level: Permission,
-    shell_network: crate::config::Network,
+    shell_network: meka_base::config::Network,
 ) -> String {
     let cwd = workspace.cwd.get();
     let roots = workspace.roots.get();
-    let readable = crate::workspace::additional_readable_directories(
+    let readable = meka_base::workspace::additional_readable_directories(
         workspace.read_boundary.confined,
         level,
         &workspace.cwd,
@@ -1946,7 +1946,7 @@ fn scope_report(
     );
     format!(
         "Permission: {level}\n{}",
-        crate::workspace::render_scope_lines(&crate::workspace::ScopeLines {
+        meka_base::workspace::render_scope_lines(&meka_base::workspace::ScopeLines {
             permission: level,
             cwd: &cwd,
             roots: &roots,
@@ -2052,9 +2052,9 @@ fn parse_subagent_permission(requested: Option<&str>) -> Result<Option<Permissio
 /// `unrestricted`, which would state one the shell cannot hold.
 fn resolve_subagent_network(
     requested: Option<&str>,
-    parent: crate::config::Network,
+    parent: meka_base::config::Network,
     level: Permission,
-) -> Result<crate::config::Network> {
+) -> Result<meka_base::config::Network> {
     let refuse = |message: String| MekaError::ToolExecution {
         tool_name: "agent_spawn".to_string(),
         message,
@@ -2062,11 +2062,11 @@ fn resolve_subagent_network(
     let Some(requested) = requested else {
         return Ok(parent);
     };
-    let requested: crate::config::Network = requested
+    let requested: meka_base::config::Network = requested
         .parse()
         .map_err(|error: String| refuse(format!("`network`: {error}")))?;
     if requested.narrowest(parent) != requested {
-        let within: Vec<String> = crate::config::Network::LADDER
+        let within: Vec<String> = meka_base::config::Network::LADDER
             .iter()
             .skip_while(|value| **value != parent)
             .map(|value| format!("`{value}`"))
@@ -2078,7 +2078,7 @@ fn resolve_subagent_network(
             within.join(" or ")
         )));
     }
-    if requested != crate::config::Network::Host && level == Permission::Unrestricted {
+    if requested != meka_base::config::Network::Host && level == Permission::Unrestricted {
         return Err(refuse(format!(
             "`network: \"{requested}\"` cannot hold at `unrestricted`, whose shell is not \
              sandboxed; name a lower level"
@@ -2157,20 +2157,20 @@ fn child_spawn_depth(
 }
 
 /// Compose the sub-agent's first-turn message from an optional parent directive and an optional
-/// skill with its rendered body: the invocation [`crate::skills::invocation`] makes when there is
-/// a skill, the directive as words when not. Returns `None` only when both inputs are absent; the
-/// caller treats that as an error.
+/// skill with its rendered body: the invocation [`meka_base::skills::invocation`] makes when there
+/// is a skill, the directive as words when not. Returns `None` only when both inputs are absent;
+/// the caller treats that as an error.
 fn compose_subagent_task(
     prompt: Option<&str>,
     skill: Option<(&str, String)>,
-) -> Option<crate::conversation::ContentBlock> {
+) -> Option<meka_base::conversation::ContentBlock> {
     match (prompt, skill) {
-        (prompt, Some((name, body))) => Some(crate::skills::invocation(
+        (prompt, Some((name, body))) => Some(meka_base::skills::invocation(
             name,
             prompt.unwrap_or_default().to_string(),
             body,
         )),
-        (Some(prompt), None) => Some(crate::conversation::ContentBlock::Text {
+        (Some(prompt), None) => Some(meka_base::conversation::ContentBlock::Text {
             text: prompt.to_string(),
             provider_fields: None,
         }),

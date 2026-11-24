@@ -11,9 +11,8 @@
 
 use std::path::Path;
 
+use meka_base::error::{MekaError, Result};
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
-
-use crate::error::{MekaError, Result};
 
 /// Which rows a search covers: an id window, exclusive at both ends, and a text match. Time, cwd,
 /// hostname and exit filters do not exist here because recall never records them.
@@ -63,7 +62,7 @@ pub(crate) struct RecallStore {
     connection: Connection,
     /// What an entry's `created_at` reads, the store's own, so the retention sweep compares
     /// entries on the clock it compares sessions on.
-    clock: crate::clock::Clock,
+    clock: meka_base::clock::Clock,
     /// Maximum number of entries retained; older rows are pruned on append. `0` disables storage.
     capacity: usize,
 }
@@ -74,7 +73,7 @@ impl RecallStore {
     pub(crate) fn open(
         db_path: &Path,
         capacity: usize,
-        clock: crate::clock::Clock,
+        clock: meka_base::clock::Clock,
     ) -> Result<Self> {
         let connection = Connection::open(db_path).map_err(database)?;
         connection

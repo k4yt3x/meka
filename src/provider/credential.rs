@@ -3,10 +3,9 @@
 
 use std::{sync::Arc, time::Duration};
 
-use crate::{
-    error::{MekaError, ProviderRequest, Result},
-    store::{AuthCredential, TokenStore},
-};
+use meka_base::error::{MekaError, ProviderRequest, Result};
+
+use crate::store::{AuthCredential, TokenStore};
 
 /// How long before an access token's stated expiry to refresh it, so a token cannot expire between
 /// the header being built and the request arriving.
@@ -84,8 +83,8 @@ pub(crate) trait RefreshesCredential {
 /// any status other than a rejection is the caller's to read.
 ///
 /// `cancellation` ends the wait for the response headers, and the read of a reply that rejected the
-/// credential for good; `crate::error::read_whole_reply` is the other half for every other body.
-/// Dropping the send is what aborts a
+/// credential for good; `meka_base::error::read_whole_reply` is the other half for every other
+/// body. Dropping the send is what aborts a
 /// request on the wire, so a stop reaches a whole reply the provider is still generating as fast as
 /// it reaches a stream, and this is the one place every request a turn makes goes out. `build` is
 /// deliberately outside the race: a backend may be refreshing its credential there, an exchange
@@ -133,11 +132,11 @@ where
             retried_after_rejection = true;
             continue;
         }
-        let retry_after = crate::error::parse_retry_after(response.headers());
-        let window_reset = crate::error::parse_window_reset(response.headers());
-        let text = crate::error::read_whole_reply(response, retry_after, cancellation).await?;
+        let retry_after = meka_base::error::parse_retry_after(response.headers());
+        let window_reset = meka_base::error::parse_window_reset(response.headers());
+        let text = meka_base::error::read_whole_reply(response, retry_after, cancellation).await?;
         return Err(
-            refresher.with_login_remedy(crate::error::provider_http_error(
+            refresher.with_login_remedy(meka_base::error::provider_http_error(
                 status,
                 &text,
                 retry_after,
@@ -233,9 +232,10 @@ pub(crate) fn row_is_at_least_as_new(memory: &AuthCredential, row: &AuthCredenti
 /// await it, so an endpoint that accepts the connection and then goes quiet would otherwise hold
 /// the command for as long as the process lives.
 ///
-/// It cannot usefully go below `CONNECT_TIMEOUT`, for the reason [`crate::oauth::REFRESH_TIMEOUT`]
-/// gives: reqwest's per-request `timeout` runs from the start of connecting, so a value under 30
-/// seconds would abandon a connection the client is still willing to spend 30 seconds establishing.
+/// It cannot usefully go below `CONNECT_TIMEOUT`, for the reason
+/// [`meka_base::oauth::REFRESH_TIMEOUT`] gives: reqwest's per-request `timeout` runs from the start
+/// of connecting, so a value under 30 seconds would abandon a connection the client is still
+/// willing to spend 30 seconds establishing.
 pub(crate) const ACCOUNT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Everything an OAuth refresh-token exchange needs, named rather than positional.
 ///
@@ -249,7 +249,7 @@ pub(crate) struct RefreshExchange<'a> {
     /// The OAuth client this profile authenticated as.
     pub(crate) client_id: &'a str,
     /// The grant being spent. Single-use under rotation; see
-    /// [`crate::error::oauth_refresh_error`].
+    /// [`meka_base::error::oauth_refresh_error`].
     pub(crate) refresh_token: &'a str,
     /// The account whose credential this is, named in the error so a user knows which one to log
     /// back in to.
@@ -268,16 +268,16 @@ pub(crate) struct RefreshExchange<'a> {
 /// has to prove it reaches this function at all.
 ///
 /// Errors are classified where they belong rather than here: a call that got no answer through
-/// [`crate::error::provider_transport_error`], and an answered one through
-/// [`crate::error::oauth_refresh_error`], which is the function that knows a spent grant from an
-/// unwell server.
+/// [`meka_base::error::provider_transport_error`], and an answered one through
+/// [`meka_base::error::oauth_refresh_error`], which is the function that knows a spent grant from
+/// an unwell server.
 pub(crate) async fn exchange_refresh_token<T: serde::de::DeserializeOwned>(
     exchange: RefreshExchange<'_>,
 ) -> Result<T> {
     let response = exchange
         .client
         .post(exchange.token_url)
-        .timeout(crate::oauth::REFRESH_TIMEOUT)
+        .timeout(meka_base::oauth::REFRESH_TIMEOUT)
         // One order for both backends, which otherwise list the same three fields in two different
         // orders. `serde_json` is built with `preserve_order`, so this does change the bytes the
         // Claude endpoint receives; it cannot change what they mean, because a JSON object is an
@@ -294,7 +294,7 @@ pub(crate) async fn exchange_refresh_token<T: serde::de::DeserializeOwned>(
             // Retryable like any other call that got no answer. The grant's fate is the one
             // wrinkle, and `oauth_refresh_error` records why a possible replay is still the better
             // trade than ending a turn on a blip.
-            crate::error::provider_transport_error(
+            meka_base::error::provider_transport_error(
                 &format!("{} request failed", exchange.context),
                 &error,
                 None,
@@ -302,13 +302,13 @@ pub(crate) async fn exchange_refresh_token<T: serde::de::DeserializeOwned>(
         })?;
 
     let status = response.status();
-    let retry_after = crate::error::parse_retry_after(response.headers());
+    let retry_after = meka_base::error::parse_retry_after(response.headers());
     // Through the bounded reader like every other reply. The token nothing fires: the exchange is
     // bounded by `REFRESH_TIMEOUT` rather than by a turn's stop, for the reason that constant
     // gives.
     let never = tokio_util::sync::CancellationToken::new();
     if !status.is_success() {
-        let body = crate::error::read_whole_reply(response, retry_after, &never)
+        let body = meka_base::error::read_whole_reply(response, retry_after, &never)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(
@@ -317,7 +317,7 @@ pub(crate) async fn exchange_refresh_token<T: serde::de::DeserializeOwned>(
                 );
                 String::new()
             });
-        return Err(crate::error::oauth_refresh_error(
+        return Err(meka_base::error::oauth_refresh_error(
             &format!("{} failed", exchange.context),
             status,
             &body,
@@ -327,7 +327,7 @@ pub(crate) async fn exchange_refresh_token<T: serde::de::DeserializeOwned>(
     }
 
     let unreadable = |detail: String| {
-        crate::error::oauth_refresh_error(
+        meka_base::error::oauth_refresh_error(
             &format!(
                 "{context} failed to read the response",
                 context = exchange.context
@@ -338,7 +338,7 @@ pub(crate) async fn exchange_refresh_token<T: serde::de::DeserializeOwned>(
             exchange.account,
         )
     };
-    let body = crate::error::read_whole_reply(response, None, &never)
+    let body = meka_base::error::read_whole_reply(response, None, &never)
         .await
         .map_err(|error| unreadable(error.to_string()))?;
     serde_json::from_str::<T>(&body).map_err(|error| unreadable(error.to_string()))
@@ -507,7 +507,7 @@ impl SubscriptionCredential {
             Some(sent) => Some(sent.to_string()),
             None => current,
         };
-        *crate::sync::lock(&self.rejected_access_token) = refused;
+        *meka_base::sync::lock(&self.rejected_access_token) = refused;
     }
 
     /// The row's credential, installed and returned, when the row has moved past `observed_version`
@@ -556,7 +556,7 @@ impl SubscriptionCredential {
             account_id: account_id.clone(),
         };
         *self.credential.write().await = latest.credential;
-        crate::sync::lock(&self.rejected_access_token).take();
+        meka_base::sync::lock(&self.rejected_access_token).take();
         Some(access)
     }
 
@@ -580,7 +580,7 @@ impl SubscriptionCredential {
         // Compared, not consumed: the rejection stands until a refresh replaces the token it
         // names, so a second request carrying the same rejected bearer refreshes too instead of
         // finding a flag the first one spent.
-        let refused = crate::sync::lock(&self.rejected_access_token).clone();
+        let refused = meka_base::sync::lock(&self.rejected_access_token).clone();
         let (rejected, entry_access_token) = {
             let credential = self.credential.read().await;
             let AuthCredential::OAuthToken {
@@ -764,7 +764,7 @@ impl SubscriptionCredential {
         *self.credential.write().await = new_credential;
         // The rejected token is gone, whatever the issuer minted; a rejection of the replacement is
         // recorded afresh by the request that meets it.
-        crate::sync::lock(&self.rejected_access_token).take();
+        meka_base::sync::lock(&self.rejected_access_token).take();
         Ok(access)
     }
 }

@@ -14,6 +14,7 @@
 //! a switch turned off is the remedy rather than a guess made for every endpoint.
 
 use async_trait::async_trait;
+use meka_base::{conversation::Message, error::Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -21,11 +22,7 @@ use super::responses_wire::{
     ResponsesBackend, build_request_body_for, include_encrypted_reasoning,
     request_reasoning_summary,
 };
-use crate::{
-    conversation::Message,
-    error::Result,
-    provider::{CompletionRequest, Provider, StreamEvent, ToolDefinition},
-};
+use crate::provider::{CompletionRequest, Provider, StreamEvent, ToolDefinition};
 
 /// The `openai-responses` backend: one profile's model, endpoint and API key.
 pub(crate) struct OpenAiResponsesProvider {
@@ -40,18 +37,18 @@ pub(crate) struct OpenAiResponsesProvider {
     resolved_effort: Option<String>,
     /// Per-request output token cap from the profile; `None` leaves the endpoint's default.
     max_output_tokens: Option<u64>,
-    /// See [`crate::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
+    /// See [`meka_base::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
     max_request_bytes: Option<usize>,
     /// See `ProfileConfig::deferred_tools`: whether deferred tools are declared with
     /// `defer_loading` and loaded through the endpoint's own `tool_search`.
-    deferred_tools: crate::config::DeferredTools,
+    deferred_tools: meka_base::config::DeferredTools,
     /// See `ProfileConfig::encrypted_reasoning`.
     encrypted_reasoning: bool,
     /// See `ProfileConfig::reasoning_summary`.
     reasoning_summary: bool,
     /// See `AccountConfig::prompt_cache_key`.
     prompt_cache_key: bool,
-    /// See [`crate::config::ProfileConfig::parameters`].
+    /// See [`meka_base::config::ProfileConfig::parameters`].
     parameters: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -194,7 +191,7 @@ impl ResponsesBackend for OpenAiResponsesProvider {
         _attribution: &crate::provider::Attribution,
     ) -> Result<reqwest::RequestBuilder> {
         Ok(request
-            .header("Authorization", crate::text::bearer(&self.api_key))
+            .header("Authorization", meka_base::text::bearer(&self.api_key))
             .header("Accept", "text/event-stream"))
     }
 }
@@ -207,8 +204,12 @@ impl Provider for OpenAiResponsesProvider {
 
     fn deferred_tool_delivery(&self) -> crate::provider::DeferredToolDelivery {
         match self.deferred_tools {
-            crate::config::DeferredTools::Native => crate::provider::DeferredToolDelivery::Searched,
-            crate::config::DeferredTools::Append => crate::provider::DeferredToolDelivery::Appended,
+            meka_base::config::DeferredTools::Native => {
+                crate::provider::DeferredToolDelivery::Searched
+            }
+            meka_base::config::DeferredTools::Append => {
+                crate::provider::DeferredToolDelivery::Appended
+            }
         }
     }
 

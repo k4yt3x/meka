@@ -11,9 +11,13 @@ async fn session_db_file_mode() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let db_path = temp_dir.path().join("data").join("meka.db");
 
-    let _manager = Store::open(&db_path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("open session");
+    let _manager = Store::open(
+        &db_path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open session");
 
     let db_mode = std::fs::metadata(&db_path)
         .expect("stat db")
@@ -80,9 +84,13 @@ async fn a_first_open_waits_out_a_writer_instead_of_failing() {
         blocker.execute_batch("COMMIT;").expect("release");
     });
 
-    let store = Store::open(&db_path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("a contended first open must wait, not fail");
+    let store = Store::open(
+        &db_path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("a contended first open must wait, not fail");
     released.join().expect("the writer thread finishes");
 
     let mode: String = store
@@ -111,7 +119,7 @@ async fn a_transaction_that_reads_before_it_writes_waits_for_another_writer() {
     let store = Store::open(
         &database_path,
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("open");
@@ -173,7 +181,7 @@ async fn a_store_another_process_holds_is_not_migrated_under_it() {
     let holder = Store::open(
         &database_path,
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("the first open builds the store");
@@ -192,7 +200,7 @@ async fn a_store_another_process_holds_is_not_migrated_under_it() {
     let Err(refused) = Store::open(
         &database_path,
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     else {
@@ -207,7 +215,7 @@ async fn a_store_another_process_holds_is_not_migrated_under_it() {
     let reopened = Store::open(
         &database_path,
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("with nobody else on it, the store is carried forward");
@@ -246,7 +254,7 @@ async fn two_hosts_opening_one_unmigrated_store_migrate_it_once() {
             Store::open(
                 &database_path,
                 &Default::default(),
-                crate::clock::Clock::system(),
+                meka_base::clock::Clock::system(),
             )
             .await
         }
@@ -257,7 +265,7 @@ async fn two_hosts_opening_one_unmigrated_store_migrate_it_once() {
             Store::open(
                 &database_path,
                 &Default::default(),
-                crate::clock::Clock::system(),
+                meka_base::clock::Clock::system(),
             )
             .await
         }

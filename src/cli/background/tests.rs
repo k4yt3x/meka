@@ -1,5 +1,6 @@
+use meka_base::task::BackgroundTask;
+
 use super::*;
-use crate::task::BackgroundTask;
 
 /// Every field starts its value in the same column, including the one that appears only when
 /// the output overflowed into a scratchpad.
@@ -94,7 +95,7 @@ async fn manager_with_session() -> (Store, uuid::Uuid) {
     let manager = Store::open(
         std::path::Path::new(":memory:"),
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("in-memory db");

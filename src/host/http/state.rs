@@ -199,7 +199,7 @@ impl SessionEntry {
     /// wall-clock `updated_at` the API reports.
     pub(crate) fn touch(&self) {
         self.resident.touch();
-        *crate::sync::write(&self.updated_at) = chrono::Utc::now();
+        *meka_base::sync::write(&self.updated_at) = chrono::Utc::now();
     }
 }
 

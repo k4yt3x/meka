@@ -1,10 +1,11 @@
 //! Sessions and their event logs: the `sessions` and `messages` tables.
 
+use meka_base::permission::Permission;
+
 use super::{turns::turn_from_row, *};
-use crate::permission::Permission;
 
 /// Raw row from the `messages` table, the on-disk shape of a single
-/// [`crate::conversation::Event`]. Internal to the session module: only the encoder and decoder
+/// [`meka_base::conversation::Event`]. Internal to the session module: only the encoder and decoder
 /// helpers handle these directly. External consumers go through [`Store::save_event`] /
 /// [`Store::load_events`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,17 +20,18 @@ pub(super) struct StoredMessage {
     pub(super) said_turn_id: Option<String>,
     /// For a copy a compaction kept, when it was said; see [`SaidStamp`].
     pub(super) said_at: Option<String>,
-    /// For a reply, its [`crate::conversation::ReplyRecord`] as JSON.
+    /// For a reply, its [`meka_base::conversation::ReplyRecord`] as JSON.
     pub(super) reply: Option<String>,
-    /// For an appended message, its own fields ([`crate::conversation::Message::provider_fields`])
-    /// as JSON, beside the blocks `content` holds.
+    /// For an appended message, its own fields
+    /// ([`meka_base::conversation::Message::provider_fields`]) as JSON, beside the blocks
+    /// `content` holds.
     pub(super) provider_fields: Option<String>,
 }
 
 impl StoredMessage {
     /// What the provider said about the reply the row `id` appends, when it recorded that. A
     /// record this build cannot read is warned about and read as none, as a row is.
-    fn reply_record(&self, id: i64) -> Option<crate::conversation::ReplyRecord> {
+    fn reply_record(&self, id: i64) -> Option<meka_base::conversation::ReplyRecord> {
         let reply = self.reply.as_deref()?;
         match serde_json::from_str(reply) {
             Ok(record) => Some(record),
@@ -69,25 +71,25 @@ type StoredSaid = (Option<String>, String);
 /// appends one.
 #[derive(Debug, Clone)]
 pub(crate) struct RecordedEvent {
-    pub(crate) event: crate::conversation::Event,
-    pub(crate) reply: Option<crate::conversation::ReplyRecord>,
+    pub(crate) event: meka_base::conversation::Event,
+    pub(crate) reply: Option<meka_base::conversation::ReplyRecord>,
 }
 
 impl RecordedEvent {
     /// The append of `message`, a reply the provider said `record` about.
     pub(crate) fn reply(
-        message: crate::conversation::Message,
-        record: crate::conversation::ReplyRecord,
+        message: meka_base::conversation::Message,
+        record: meka_base::conversation::ReplyRecord,
     ) -> Self {
         Self {
-            event: crate::conversation::Event::Append(message),
+            event: meka_base::conversation::Event::Append(message),
             reply: Some(record),
         }
     }
 }
 
-impl From<crate::conversation::Event> for RecordedEvent {
-    fn from(event: crate::conversation::Event) -> Self {
+impl From<meka_base::conversation::Event> for RecordedEvent {
+    fn from(event: meka_base::conversation::Event) -> Self {
         Self { event, reply: None }
     }
 }
@@ -110,7 +112,7 @@ pub(crate) struct EventStamp {
     /// Where a copy a compaction kept was said, standing alone or not.
     pub(crate) said: Option<SaidStamp>,
     /// What the provider said about the reply the row appends, when it recorded that.
-    pub(crate) reply: Option<crate::conversation::ReplyRecord>,
+    pub(crate) reply: Option<meka_base::conversation::ReplyRecord>,
 }
 
 /// One row of the log with its id, for a reader that walks the log in pages.
@@ -125,23 +127,23 @@ pub(crate) struct LogRow {
     /// Where it was said, for a copy a compaction kept: the turn and time history names it by once
     /// it stands alone.
     pub(crate) said: Option<SaidStamp>,
-    pub(crate) event: crate::conversation::Event,
+    pub(crate) event: meka_base::conversation::Event,
     /// What the provider said about the reply the row appends, when it recorded that.
-    pub(crate) reply: Option<crate::conversation::ReplyRecord>,
+    pub(crate) reply: Option<meka_base::conversation::ReplyRecord>,
 }
 
 /// What a row of the log is in the session's history, the one statement of it for every surface
 /// that shows history: the screen, an editor's reload and the HTTP API.
 pub(crate) enum Said<'a> {
     /// A message, where it was said.
-    Message(&'a crate::conversation::Message),
+    Message(&'a meka_base::conversation::Message),
     /// A compaction, where it happened.
     Compaction {
-        record: &'a crate::conversation::CompactionRecord,
+        record: &'a meka_base::conversation::CompactionRecord,
     },
     /// A compaction that failed or was stopped, where it ended.
     CompactionFailed {
-        failure: &'a crate::conversation::FailedCompaction,
+        failure: &'a meka_base::conversation::FailedCompaction,
     },
     /// A rewind: the runs of history rows it took, and how many turns they held.
     Rewind {
@@ -163,7 +165,7 @@ impl LogRow {
     /// ([`Store::rewound`]); see [`Said`]. Without them a rewind and a join say nothing, and the
     /// rows they took say what they hold.
     pub(crate) fn said<'a>(&'a self, rewound: &'a [Rewound]) -> Said<'a> {
-        use crate::conversation::Event;
+        use meka_base::conversation::Event;
         if is_rewound(rewound, self.id) {
             return Said::Nothing;
         }
@@ -218,17 +220,17 @@ pub(crate) struct HistoryEntry {
 pub(crate) enum HistoryKind {
     /// A message, with what the provider said about it when it is a reply that recorded that.
     Message {
-        message: crate::conversation::Message,
-        reply: Option<Box<crate::conversation::ReplyRecord>>,
+        message: meka_base::conversation::Message,
+        reply: Option<Box<meka_base::conversation::ReplyRecord>>,
     },
     /// A compaction: its record, and which compaction it was, counting from 1.
     Compaction {
-        record: crate::conversation::CompactionRecord,
+        record: meka_base::conversation::CompactionRecord,
         generation: u64,
     },
     /// A compaction that failed or was stopped, with what it did on the way.
     CompactionFailed {
-        failure: crate::conversation::FailedCompaction,
+        failure: meka_base::conversation::FailedCompaction,
     },
     /// A rewind, the runs of positions it took out of the history, and how many turns they held.
     Rewind {
@@ -245,8 +247,8 @@ pub(crate) enum HistoryKind {
 /// A message of a session's history, with what its provider said about it when it is a reply that
 /// recorded that.
 pub(crate) type HistoryReply = (
-    crate::conversation::Message,
-    Option<Box<crate::conversation::ReplyRecord>>,
+    meka_base::conversation::Message,
+    Option<Box<meka_base::conversation::ReplyRecord>>,
 );
 
 /// Which way a page of history is read: below a position (from the end when `None`), or above one.
@@ -276,7 +278,7 @@ pub(crate) fn history_entries(
     for row in rows {
         if matches!(
             row.event,
-            crate::conversation::Event::CompactBoundary { .. }
+            meka_base::conversation::Event::CompactBoundary { .. }
         ) {
             generation = generation.saturating_add(1);
         }
@@ -497,7 +499,7 @@ pub(crate) struct ImportSessionRecord {
     pub(crate) title: Option<String>,
     /// When the archived session was pinned, restored as it was written.
     pub(crate) pinned_at: Option<String>,
-    pub(crate) stats: crate::stats::SessionStatsSnapshot,
+    pub(crate) stats: meka_base::stats::SessionStatsSnapshot,
     /// The session's turns, under the ids the archive's events were remapped to.
     pub(crate) turns: Vec<super::export::ExportedTurn>,
     /// The events in chronological order.
@@ -509,7 +511,7 @@ pub(crate) struct ImportSessionRecord {
 pub(crate) struct ImportedEvent {
     /// When the row was written, preserved verbatim.
     pub(crate) at: String,
-    pub(crate) event: crate::conversation::Event,
+    pub(crate) event: meka_base::conversation::Event,
     /// The turn that added the row, one of the record's `turns`, or none.
     pub(crate) turn_id: Option<Uuid>,
     /// The position among the record's events of the one this copies, for a copy a compaction
@@ -518,7 +520,7 @@ pub(crate) struct ImportedEvent {
     /// Where a copy a compaction kept was said, its turn one of the record's `turns`.
     pub(crate) said: Option<SaidStamp>,
     /// What the provider said about the reply the event appends, as the archive recorded it.
-    pub(crate) reply: Option<crate::conversation::ReplyRecord>,
+    pub(crate) reply: Option<meka_base::conversation::ReplyRecord>,
 }
 /// A row's evidence that another session spawned it. See [`Store::spawn_terms`].
 #[derive(Debug, Clone, Copy)]
@@ -701,7 +703,7 @@ pub(crate) struct SessionSummary {
     /// `Utc::now()` on every reconstruction.
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
-    /// The title a user set, else [`crate::conversation::Conversation::title`], the first user
+    /// The title a user set, else [`meka_base::conversation::Conversation::title`], the first user
     /// message's words. One string, because every surface labels a session with it and none of
     /// them asks which it was.
     pub(crate) title: String,
@@ -745,11 +747,11 @@ pub(crate) struct SessionSummary {
     /// pinned sessions first, newest pin on top.
     pub(crate) pinned_at: Option<String>,
     /// The latest turn, however it stands, or `None` for a session no turn has begun on.
-    pub(crate) last_turn: Option<crate::turn::TurnRecord>,
+    pub(crate) last_turn: Option<meka_base::turn::TurnRecord>,
     /// How many turns the session has on record, every host's: its rows of `turns`.
     pub(crate) turn_count: u64,
     /// What those turns spent, each its rounds and the compactions it ran.
-    pub(crate) usage: crate::turn::TurnUsage,
+    pub(crate) usage: meka_base::turn::TurnUsage,
 }
 /// What a sweep over many sessions did, so its caller can say what it left behind.
 ///
@@ -769,7 +771,7 @@ impl SessionSweep {
     /// The sentence the retention sweep logs for the sessions it deleted.
     pub(crate) fn describe(&self, window: std::time::Duration) -> String {
         let deleted = self.deleted;
-        let window = crate::text::format_duration_words(window);
+        let window = meka_base::text::format_duration_words(window);
         format!("deleted {deleted} session(s) not updated in {window} (`[session].retention`)")
     }
 }
@@ -793,7 +795,7 @@ impl TurnSweep {
     /// The one sentence every door logs for a sweep that deleted something.
     pub(crate) fn describe(&self, window: std::time::Duration) -> String {
         let TurnSweep { turns, rows } = self;
-        let window = crate::text::format_duration_words(window);
+        let window = meka_base::text::format_duration_words(window);
         format!(
             "deleted {rows} row(s) of {turns} turn(s) older than {window} \
              (`[session].turn_retention`)"
@@ -1041,11 +1043,11 @@ pub(super) const COMPACTION_FAILED_KIND: &str = "compaction_failed";
 /// `sessions s`: the first user message that carries words. A `user_blocks` row is a JSON array
 /// of blocks and is passed over while none of them carries a person's words, a `text` block, an
 /// `inbox` item's body, a `scheduled` fire's prompt or an `invocation`, which always names what it
-/// invoked ([`crate::conversation::ContentBlock::spoken_words`] spelled in SQL), so an image sent
-/// alone does not leave the session unlabeled once words follow. Blank text is not words; a note
-/// Meka wrote is a block of its own type and never selected. A compaction summary
+/// invoked ([`meka_base::conversation::ContentBlock::spoken_words`] spelled in SQL), so an image
+/// sent alone does not leave the session unlabeled once words follow. Blank text is not words; a
+/// note Meka wrote is a block of its own type and never selected. A compaction summary
 /// is under its own kind and is never selected either. This is
-/// [`crate::conversation::Conversation::title`]'s rule over the log, and
+/// [`meka_base::conversation::Conversation::title`]'s rule over the log, and
 /// [`title_of_first_user_row`] then applies that function to the row it selects, so the two cannot
 /// pick different rows.
 static TITLE_ROW_WHERE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -1069,7 +1071,7 @@ static TITLE_ROW_WHERE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
 });
 /// Characters a title a user sets may hold: what every wire keeps of a derived one, so a surface
 /// that fits the one fits the other.
-const TITLE_MAX_CHARS: usize = crate::conversation::TITLE_CHARS;
+const TITLE_MAX_CHARS: usize = meka_base::conversation::TITLE_CHARS;
 
 /// A title as every door that sets one accepts it: control characters dropped, since a title
 /// reaches terminals and nothing in one is meant to be obeyed; whitespace runs collapsed to one
@@ -1103,9 +1105,9 @@ fn effective_title(set: Option<String>, session: &str, content: String, chars: u
 
 /// A session's title from the `user_blocks` row [`TITLE_ROW_WHERE_SQL`] selects, its blocks as
 /// JSON, cut to `chars`, through the one definition in
-/// [`crate::conversation::Conversation::title_within`]. Empty when no row was selected.
+/// [`meka_base::conversation::Conversation::title_within`]. Empty when no row was selected.
 pub(super) fn title_of_first_user_row(session: &str, content: &str, chars: usize) -> String {
-    use crate::conversation::{ContentBlock, Conversation, Event, Message, Role};
+    use meka_base::conversation::{ContentBlock, Conversation, Event, Message, Role};
     if content.is_empty() {
         return String::new();
     }
@@ -1132,7 +1134,7 @@ pub(super) fn title_of_first_user_row(session: &str, content: &str, chars: usize
 /// [`Self::from_event`] is the only way to build one and [`insert_event`] the only door that
 /// writes one, so a row can carry image bytes inline only by bypassing both.
 pub(super) struct PreparedEvent {
-    event: crate::conversation::Event,
+    event: meka_base::conversation::Event,
     blobs: Vec<super::blobs::NewBlob>,
     references: Vec<String>,
     copy_of: Option<i64>,
@@ -1143,11 +1145,11 @@ pub(super) struct PreparedEvent {
     /// writes it.
     kept: bool,
     /// What the provider said about the reply the event appends, for its row.
-    reply: Option<crate::conversation::ReplyRecord>,
+    reply: Option<meka_base::conversation::ReplyRecord>,
 }
 
 impl PreparedEvent {
-    pub(super) fn from_event(event: &crate::conversation::Event) -> Self {
+    pub(super) fn from_event(event: &meka_base::conversation::Event) -> Self {
         let (event, blobs) = super::blobs::externalize_images(event);
         let references = super::blobs::blob_references(&event);
         Self {
@@ -1224,7 +1226,7 @@ pub(super) fn insert_event(
         .transpose()
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     let provider_fields = match &prepared.event {
-        crate::conversation::Event::Append(message) => message.provider_fields.as_ref(),
+        meka_base::conversation::Event::Append(message) => message.provider_fields.as_ref(),
         _ => None,
     }
     .map(serde_json::to_string)
@@ -1268,13 +1270,13 @@ fn link_kept_copies(
     session_id: &str,
     prepared: &mut Vec<PreparedEvent>,
 ) -> rusqlite::Result<()> {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
     if !prepared.iter().any(|event| event.kept) {
         return Ok(());
     }
     let mut originals: std::collections::HashMap<
         i64,
-        (Event, Option<crate::conversation::ReplyRecord>),
+        (Event, Option<meka_base::conversation::ReplyRecord>),
     > = std::collections::HashMap::new();
     // Each row with whether it holds a message, and where it was said: its own turn and time, or
     // for a copy an earlier compaction kept, where that copy says, so a copy of a copy says what
@@ -1307,7 +1309,7 @@ fn link_kept_copies(
             Some(((id, holds_a_message, said), event))
         })
         .collect();
-    let view = crate::conversation::materialize_annotated(&events);
+    let view = meka_base::conversation::materialize_annotated(&events);
     // A summary is its boundary's, and a message a repair put back in place of others is the
     // repair's: neither is a row a copy could stand for.
     let shown: Vec<&(i64, bool, StoredSaid)> = view
@@ -1411,13 +1413,13 @@ fn align_in_order<T: PartialEq>(copies: &[T], rows: &[T]) -> Vec<Option<usize>> 
     paired
 }
 
-/// Encode an [`crate::conversation::Event`] into the `(kind, content)` columns of the `messages`
-/// table. `Event::Append` is stored under the message's role; `Event::CompactBoundary`,
+/// Encode an [`meka_base::conversation::Event`] into the `(kind, content)` columns of the
+/// `messages` table. `Event::Append` is stored under the message's role; `Event::CompactBoundary`,
 /// `Event::Repair` and `Event::Redact` write a JSON envelope under a kind of their own.
 pub(super) fn encode_event_for_db(
-    event: &crate::conversation::Event,
+    event: &meka_base::conversation::Event,
 ) -> std::result::Result<(String, String), serde_json::Error> {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
 
     match event {
         Event::Append(message) => encode_message_for_db(message),
@@ -1445,9 +1447,9 @@ pub(super) fn encode_event_for_db(
 }
 /// The kind and content of the row an appended `message` is stored as.
 pub(super) fn encode_message_for_db(
-    message: &crate::conversation::Message,
+    message: &meka_base::conversation::Message,
 ) -> std::result::Result<(String, String), serde_json::Error> {
-    use crate::conversation::{ContentBlock, Role};
+    use meka_base::conversation::{ContentBlock, Role};
     let (kind, content) = match message.role {
         Role::User => {
             if message
@@ -1465,12 +1467,12 @@ pub(super) fn encode_message_for_db(
     Ok((kind.to_string(), content))
 }
 
-/// Decode one persisted row back into an [`crate::conversation::Event`]. Returns `Ok(None)` when
-/// the row's kind is unrecognized (forward compatibility for new variants).
+/// Decode one persisted row back into an [`meka_base::conversation::Event`]. Returns `Ok(None)`
+/// when the row's kind is unrecognized (forward compatibility for new variants).
 pub(super) fn decode_event_from_row(
     row: &StoredMessage,
-) -> std::result::Result<Option<crate::conversation::Event>, serde_json::Error> {
-    use crate::conversation::{ContentBlock, Event, Message, Role};
+) -> std::result::Result<Option<meka_base::conversation::Event>, serde_json::Error> {
+    use meka_base::conversation::{ContentBlock, Event, Message, Role};
 
     // A message's own fields this build cannot read are said and read as none, rather than
     // costing the message.
@@ -1587,11 +1589,11 @@ const SPENT_COLUMNS: &str = "(SELECT COUNT(*) FROM turns t WHERE t.session_id = 
 fn spent_from_row(
     row: &rusqlite::Row<'_>,
     offset: usize,
-) -> rusqlite::Result<(u64, crate::turn::TurnUsage)> {
+) -> rusqlite::Result<(u64, meka_base::turn::TurnUsage)> {
     let count = |index: usize| -> rusqlite::Result<u64> {
         Ok(row.get::<_, i64>(offset + index)?.max(0) as u64)
     };
-    Ok((count(0)?, crate::turn::TurnUsage {
+    Ok((count(0)?, meka_base::turn::TurnUsage {
         input_tokens: count(1)?,
         output_tokens: count(2)?,
         cache_creation_input_tokens: count(3)?,
@@ -1612,7 +1614,7 @@ fn warn_once_about_row(
     kind: &str,
     error: Option<&serde_json::Error>,
 ) -> bool {
-    if !crate::sync::lock(warned).insert(id) {
+    if !meka_base::sync::lock(warned).insert(id) {
         return false;
     }
     match error {
@@ -1658,7 +1660,7 @@ fn decode_log_rows(stored: Vec<(i64, StoredMessage)>, warned: &WarnedRows) -> Ve
 fn decode_rows(
     stored: Vec<(i64, StoredMessage)>,
     warned: &WarnedRows,
-) -> Vec<(EventStamp, crate::conversation::Event)> {
+) -> Vec<(EventStamp, meka_base::conversation::Event)> {
     let mut events = Vec::with_capacity(stored.len());
     for (id, row) in stored {
         match decode_event_from_row(&row) {
@@ -1789,7 +1791,7 @@ impl Store {
     ) -> Result<Uuid> {
         self.create_session_with_metadata(
             cwd,
-            crate::permission::Permission::Read.to_string(),
+            meka_base::permission::Permission::Read.to_string(),
             false,
             None,
             None,
@@ -1810,7 +1812,7 @@ impl Store {
     ) -> Result<Uuid> {
         self.create_session_with_metadata(
             cwd,
-            crate::permission::Permission::Read.to_string(),
+            meka_base::permission::Permission::Read.to_string(),
             false,
             None,
             None,
@@ -2926,7 +2928,7 @@ impl Store {
     pub(crate) async fn save_event(
         &self,
         session_id: Uuid,
-        event: &crate::conversation::Event,
+        event: &meka_base::conversation::Event,
         turn: Option<Uuid>,
     ) -> Result<()> {
         self.save_event_marking_inbox(session_id, event, &[], turn)
@@ -2940,7 +2942,7 @@ impl Store {
     pub(crate) async fn save_event_marking_inbox(
         &self,
         session_id: Uuid,
-        event: &crate::conversation::Event,
+        event: &meka_base::conversation::Event,
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
     ) -> Result<()> {
@@ -2956,7 +2958,7 @@ impl Store {
     pub(crate) async fn save_event_resetting_inbox(
         &self,
         session_id: Uuid,
-        event: &crate::conversation::Event,
+        event: &meka_base::conversation::Event,
         inbox_items: &[Uuid],
         not_before: chrono::DateTime<chrono::Utc>,
         turn: Option<Uuid>,
@@ -3024,13 +3026,13 @@ impl Store {
     pub(crate) async fn save_compaction(
         &self,
         session_id: Uuid,
-        boundary: &crate::conversation::Event,
-        kept: &[crate::conversation::Message],
+        boundary: &meka_base::conversation::Event,
+        kept: &[meka_base::conversation::Message],
         turn: Option<Uuid>,
     ) -> Result<()> {
         let prepared: Vec<PreparedEvent> = std::iter::once(PreparedEvent::from_event(boundary))
             .chain(kept.iter().map(|message| {
-                PreparedEvent::from_event(&crate::conversation::Event::Append(message.clone()))
+                PreparedEvent::from_event(&meka_base::conversation::Event::Append(message.clone()))
                     .kept()
             }))
             .collect();
@@ -3124,7 +3126,7 @@ impl Store {
             project: String,
             title: Option<String>,
             pinned_at: Option<String>,
-            stats: crate::stats::SessionStatsSnapshot,
+            stats: meka_base::stats::SessionStatsSnapshot,
             tools_used: String,
             turns: Vec<super::export::ExportedTurn>,
             events: PreparedRows,
@@ -3351,7 +3353,7 @@ impl Store {
     pub(crate) async fn load_events(
         &self,
         session_id: Uuid,
-    ) -> Result<Vec<crate::conversation::Event>> {
+    ) -> Result<Vec<meka_base::conversation::Event>> {
         let stored = self.load_rows(session_id, RowRange::All).await?;
         Ok(decode_rows(stored, &self.warned_rows)
             .into_iter()
@@ -3379,7 +3381,7 @@ impl Store {
     pub(crate) async fn history_messages(
         &self,
         session_id: Uuid,
-    ) -> Result<Vec<crate::conversation::Message>> {
+    ) -> Result<Vec<meka_base::conversation::Message>> {
         Ok(self
             .history_replies(session_id)
             .await?
@@ -3412,8 +3414,8 @@ impl Store {
     /// it with its summary and carries the loaded-tool snapshot itself, so a resume that read the
     /// rows before it would decode, clone and inline images for history it then discards, at a
     /// cost that grew with the session's whole life rather than its window. The result is the log
-    /// [`crate::conversation::Conversation::prune_compacted_events`] leaves behind, so a session
-    /// looks the same whether it was compacted in this process or an earlier one.
+    /// [`meka_base::conversation::Conversation::prune_compacted_events`] leaves behind, so a
+    /// session looks the same whether it was compacted in this process or an earlier one.
     ///
     /// The floor is the boundary row's existence, not its content: one this build cannot decode
     /// is dropped with a warning like any other row, and the view is then the tail alone, without
@@ -3421,7 +3423,7 @@ impl Store {
     pub(crate) async fn load_view_events(
         &self,
         session_id: Uuid,
-    ) -> Result<Vec<crate::conversation::Event>> {
+    ) -> Result<Vec<meka_base::conversation::Event>> {
         let stored = self
             .load_rows(session_id, RowRange::FromLastBoundary)
             .await?;
@@ -3440,12 +3442,12 @@ impl Store {
     pub(crate) async fn load_conversation(
         &self,
         session_id: Uuid,
-    ) -> Result<crate::conversation::Conversation> {
+    ) -> Result<meka_base::conversation::Conversation> {
         let mut events = self.load_view_events(session_id).await?;
         // The rows hold image references; a turn needs the bytes, so they come back here, once,
         // and only for images the view still shows.
         self.inline_blobs(&mut events).await?;
-        let mut conversation = crate::conversation::Conversation::from_events(events);
+        let mut conversation = meka_base::conversation::Conversation::from_events(events);
 
         // Anthropic's API rejects an orphaned `tool_use`, so a log a crash cut mid-tool-call is
         // repaired on the way in, and the repair is saved: a view in memory shorter than the
@@ -3462,7 +3464,7 @@ impl Store {
                 .content
                 .iter()
                 .filter_map(|block| match block {
-                    crate::conversation::ContentBlock::ToolUse { id, .. } => Some(id.clone()),
+                    meka_base::conversation::ContentBlock::ToolUse { id, .. } => Some(id.clone()),
                     _ => None,
                 })
                 .collect();
@@ -3492,7 +3494,7 @@ impl Store {
     pub(crate) async fn load_events_with_timestamps(
         &self,
         session_id: Uuid,
-    ) -> Result<Vec<(EventStamp, crate::conversation::Event)>> {
+    ) -> Result<Vec<(EventStamp, meka_base::conversation::Event)>> {
         let stored = self.load_rows(session_id, RowRange::All).await?;
         Ok(decode_rows(stored, &self.warned_rows))
     }
@@ -3543,7 +3545,7 @@ impl Store {
                         created_at: row.get(2)?,
                         updated_at: row.get(3)?,
                         cwd: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
-                        permission: crate::permission::parse_recorded_permission(
+                        permission: meka_base::permission::parse_recorded_permission(
                             row.get::<_, Option<String>>(5)?.as_deref(),
                             &format_args!("session {id}"),
                         ),
@@ -3649,7 +3651,7 @@ impl Store {
     pub(crate) async fn save_session_stats(
         &self,
         session_id: Uuid,
-        stats: &crate::stats::SessionStatsSnapshot,
+        stats: &meka_base::stats::SessionStatsSnapshot,
     ) -> Result<()> {
         // SQLite has no u64; counts never realistically exceed i64::MAX, so cast on the way in/out.
         let stats = stats.clone();
@@ -3704,7 +3706,7 @@ impl Store {
     pub(crate) async fn load_session_stats(
         &self,
         session_id: Uuid,
-    ) -> Result<crate::stats::SessionStatsSnapshot> {
+    ) -> Result<meka_base::stats::SessionStatsSnapshot> {
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let result = connection.query_row(
@@ -3720,14 +3722,14 @@ impl Store {
                         let turn_position =
                             match (row.get::<_, Option<i64>>(8)?, row.get::<_, Option<i64>>(9)?) {
                                 (Some(prompt_index), Some(turn_index)) => {
-                                    Some(crate::stats::TurnPosition {
+                                    Some(meka_base::stats::TurnPosition {
                                         prompt_index: prompt_index as u64,
                                         turn_index: turn_index as u64,
                                     })
                                 }
                                 _ => None,
                             };
-                        Ok(crate::stats::SessionStatsSnapshot {
+                        Ok(meka_base::stats::SessionStatsSnapshot {
                             turns: row.get::<_, i64>(0)? as u64,
                             turn_position,
                             input_tokens: row.get::<_, i64>(1)? as u64,
@@ -3752,7 +3754,7 @@ impl Store {
                 match result {
                     Ok(snapshot) => Ok(snapshot),
                     Err(rusqlite::Error::QueryReturnedNoRows) => {
-                        Ok(crate::stats::SessionStatsSnapshot::default())
+                        Ok(meka_base::stats::SessionStatsSnapshot::default())
                     }
                     Err(error) => Err(error),
                 }
@@ -3789,7 +3791,7 @@ impl Store {
     pub(crate) async fn save_rewind(
         &self,
         session_id: Uuid,
-        event: &crate::conversation::Event,
+        event: &meka_base::conversation::Event,
     ) -> Result<()> {
         let prepared = PreparedEvent::from_event(event);
         let now = self.clock.now().to_rfc3339();
@@ -3981,14 +3983,15 @@ impl Store {
             return Ok(Vec::new());
         };
         let shape = (taken, following, counted);
-        if let Some((cached, stretches)) = crate::sync::lock(&self.rewound_cache).get(&session_id)
+        if let Some((cached, stretches)) =
+            meka_base::sync::lock(&self.rewound_cache).get(&session_id)
             && *cached == shape
         {
             return Ok(stretches.clone());
         }
         let stretches = self.compute_rewound(session_id).await?;
         {
-            let mut cache = crate::sync::lock(&self.rewound_cache);
+            let mut cache = meka_base::sync::lock(&self.rewound_cache);
             if cache.len() >= REWOUND_CACHE_SESSIONS {
                 cache.clear();
             }
@@ -4010,7 +4013,7 @@ impl Store {
             .copied()
             .filter(|id| !copies.contains_key(id))
             .collect();
-        let events: Vec<(RowStamp, crate::conversation::Event)> =
+        let events: Vec<(RowStamp, meka_base::conversation::Event)> =
             decode_log_rows(stored, &self.warned_rows)
                 .into_iter()
                 .map(|row| {
@@ -4026,7 +4029,7 @@ impl Store {
             .iter()
             .map(|(stamp, _)| (stamp.id, stamp.said_in))
             .collect();
-        Ok(crate::conversation::rewinds(&events)
+        Ok(meka_base::conversation::rewinds(&events)
             .into_iter()
             .filter_map(|taken| {
                 // A prompt that came straight back joined, whatever its row names: in a log
@@ -4345,7 +4348,7 @@ impl Store {
     pub(crate) async fn load_view_events_with_stamps(
         &self,
         session_id: Uuid,
-    ) -> Result<Vec<(EventStamp, crate::conversation::Event)>> {
+    ) -> Result<Vec<(EventStamp, meka_base::conversation::Event)>> {
         let stored = self
             .load_rows(session_id, RowRange::FromLastBoundary)
             .await?;
@@ -4400,8 +4403,9 @@ impl Store {
     ///
     /// Read from the database rather than the in-memory log because that log begins at the most
     /// recent boundary, whether [`Self::load_view_events`] hydrated it there or
-    /// [`crate::conversation::Conversation::prune_compacted_events`] cut it there, so it holds at
-    /// most one no matter how many compactions have run. Every boundary is still its own row here.
+    /// [`meka_base::conversation::Conversation::prune_compacted_events`] cut it there, so it holds
+    /// at most one no matter how many compactions have run. Every boundary is still its own row
+    /// here.
     ///
     /// Worth surfacing to the model: a fourth summary-of-a-summary has lost far more than a first,
     /// and an agent that knows its generation can compensate by writing to memory more readily.
@@ -4469,20 +4473,20 @@ impl Store {
     /// Resolve what a user typed for a session to one id: a full UUID that exists, or a prefix that
     /// matches exactly one session.
     ///
-    /// A full id that is not there is [`crate::error::MekaError::SessionNotFound`], the refusal
-    /// every host maps; the prefix errors are [`crate::error::MekaError::Usage`], because the words
-    /// are for the person who typed the value.
+    /// A full id that is not there is [`meka_base::error::MekaError::SessionNotFound`], the refusal
+    /// every host maps; the prefix errors are [`meka_base::error::MekaError::Usage`], because the
+    /// words are for the person who typed the value.
     pub(crate) async fn resolve_session_id(&self, value: &str) -> Result<Uuid> {
         if let Ok(id) = value.parse::<Uuid>() {
             if !self.session_exists(id).await? {
-                return Err(crate::error::MekaError::SessionNotFound(id));
+                return Err(meka_base::error::MekaError::SessionNotFound(id));
             }
             return Ok(id);
         }
 
         let matches = self.find_sessions_by_prefix(value).await?;
         match matches.as_slice() {
-            [] => Err(crate::error::MekaError::Usage(format!(
+            [] => Err(meka_base::error::MekaError::Usage(format!(
                 "no session matches prefix '{value}'"
             ))),
             [one] => Ok(*one),
@@ -4491,7 +4495,7 @@ impl Store {
                 // "at least" once the scan's own bound is reached, because the count would
                 // otherwise be the cap rather than the truth. Every id it did fetch
                 // is named either way, which is what the caller needs to pick one.
-                Err(crate::error::MekaError::Usage(format!(
+                Err(meka_base::error::MekaError::Usage(format!(
                     "ambiguous prefix '{}' matches {}{} sessions: {}",
                     value,
                     if matches.len() >= PREFIX_MATCH_CAP {
@@ -4554,7 +4558,7 @@ impl Store {
     /// a prefix can't match any real session ID and to keep SQL `LIKE` wildcards (`%`, `_`) from
     /// sneaking through.
     pub(crate) async fn find_sessions_by_prefix(&self, prefix: &str) -> Result<Vec<Uuid>> {
-        if !crate::text::is_usable_id_prefix(prefix) {
+        if !meka_base::text::is_usable_id_prefix(prefix) {
             return Ok(Vec::new());
         }
         let pattern = format!("{prefix}%");
@@ -4609,13 +4613,18 @@ impl Store {
         cursor: Option<&str>,
         filter: &SessionFilter,
     ) -> Result<(Vec<SessionSummary>, Option<String>)> {
-        self.list_sessions_titled_within(limit, cursor, filter, crate::conversation::TITLE_CHARS)
-            .await
+        self.list_sessions_titled_within(
+            limit,
+            cursor,
+            filter,
+            meka_base::conversation::TITLE_CHARS,
+        )
+        .await
     }
 
     /// [`Self::list_sessions`] with each derived title cut to `title_chars` rather than the
-    /// [`crate::conversation::TITLE_CHARS`] every wire carries, for a surface that lays the title
-    /// out itself and has the room, as the screen's session picker does.
+    /// [`meka_base::conversation::TITLE_CHARS`] every wire carries, for a surface that lays the
+    /// title out itself and has the room, as the screen's session picker does.
     pub(crate) async fn list_sessions_titled_within(
         &self,
         limit: u32,
@@ -4759,7 +4768,7 @@ impl Store {
                         updated_at,
                         title,
                         cwd: cwd.map(PathBuf::from),
-                        permission: crate::permission::parse_recorded_permission(
+                        permission: meka_base::permission::parse_recorded_permission(
                             permission.as_deref(),
                             &format_args!("session {id}"),
                         ),
@@ -4830,7 +4839,7 @@ impl Store {
                     let set_title: Option<String> = row.get(11)?;
                     let pinned_at: Option<String> = row.get(12)?;
                     let project: String = row.get(13)?;
-                    let title = effective_title(set_title, &id_str, row.get(14)?, crate::conversation::TITLE_CHARS);
+                    let title = effective_title(set_title, &id_str, row.get(14)?, meka_base::conversation::TITLE_CHARS);
                     let spent = spent_from_row(row, 15)?;
                     let last_turn = turn_from_row(row, 20)?;
                     Ok((
@@ -4881,7 +4890,7 @@ impl Store {
                             updated_at,
                             title,
                             cwd: cwd.map(PathBuf::from),
-                            permission: crate::permission::parse_recorded_permission(
+                            permission: meka_base::permission::parse_recorded_permission(
                                 permission.as_deref(),
                                 &format_args!("session {id}"),
                             ),

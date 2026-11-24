@@ -15,6 +15,11 @@
 
 use std::{collections::HashMap, sync::LazyLock};
 
+use meka_base::{
+    conversation::{ContentBlock, Event, Message, Role},
+    error::{MekaError, Result},
+    text::is_unspaced_script,
+};
 use uuid::Uuid;
 
 use super::{
@@ -23,11 +28,6 @@ use super::{
     sessions::{
         COMPACT_BOUNDARY_KIND, SessionReach, SessionSummary, StoredMessage, decode_event_from_row,
     },
-};
-use crate::{
-    conversation::{ContentBlock, Event, Message, Role},
-    error::{MekaError, Result},
-    text::is_unspaced_script,
 };
 
 /// Characters an excerpt keeps, enough of a line to recognize the conversation by.
@@ -313,7 +313,7 @@ pub(super) struct NewMessage<'a> {
     pub(super) said_turn_id: Option<&'a str>,
     /// For a copy a compaction kept, when it was said.
     pub(super) said_at: Option<&'a str>,
-    /// For a reply, its [`crate::conversation::ReplyRecord`] as JSON.
+    /// For a reply, its [`meka_base::conversation::ReplyRecord`] as JSON.
     pub(super) reply: Option<&'a str>,
     /// For an appended message, its own fields as JSON.
     pub(super) provider_fields: Option<&'a str>,

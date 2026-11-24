@@ -1,8 +1,8 @@
+use meka_base::task::BackgroundTask;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::task::BackgroundTask;
 
 async fn context() -> (TaskContext, Uuid) {
     let store = Store::for_test().await;

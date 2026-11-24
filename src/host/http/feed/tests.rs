@@ -94,7 +94,7 @@ fn a_ring_holds_what_fits_its_bytes_and_says_the_hole_a_huge_event_leaves() {
     };
     let mut ring = Ring::new(256);
     for _ in 0..3 {
-        ring.record(event(6 * crate::text::MIB));
+        ring.record(event(6 * meka_base::text::MIB));
     }
     assert_eq!(
         ring.replay(None, &ids).backlog.len(),

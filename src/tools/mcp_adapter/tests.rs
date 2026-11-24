@@ -47,7 +47,7 @@ fn structured_content_is_carried_as_data_and_still_rendered_for_the_model() {
         .content
         .iter()
         .filter_map(|block| match block {
-            crate::conversation::ToolResultContent::Text { text } => Some(text.as_str()),
+            meka_base::conversation::ToolResultContent::Text { text } => Some(text.as_str()),
             _ => None,
         })
         .collect::<String>();
@@ -74,7 +74,7 @@ fn structured_content_a_text_block_states_is_not_rendered_again() {
         .content
         .iter()
         .filter_map(|block| match block {
-            crate::conversation::ToolResultContent::Text { text } => Some(text.as_str()),
+            meka_base::conversation::ToolResultContent::Text { text } => Some(text.as_str()),
             _ => None,
         })
         .collect::<String>();

@@ -24,7 +24,7 @@ async fn skill_tool_unknown_skill() {
         .expect("should return Ok with error output");
 
     assert!(result.is_error);
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&result.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&result.content);
     assert!(text.contains("not found"));
 }
 
@@ -62,7 +62,7 @@ async fn skill_tool_prepends_context_header() {
         .expect("should load");
 
     assert!(!result.is_error);
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&result.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&result.content);
     assert!(text.starts_with("Base directory for this skill and its bundled files:"));
     assert!(text.contains(&temp.path().join("demo").display().to_string()));
     assert!(text.contains("Run helper.py to do the thing."));
@@ -70,23 +70,23 @@ async fn skill_tool_prepends_context_header() {
 
 #[test]
 fn an_index_tells_absent_from_unreadable() {
-    let skill = crate::skills::Skill {
+    let skill = meka_base::skills::Skill {
         name: "foo".to_string(),
         source_dir: std::path::PathBuf::from("/tmp"),
         description: "desc".to_string(),
         license: None,
         compatibility: None,
         allowed_tools: None,
-        priority: crate::entry::DEFAULT_PRIORITY,
+        priority: meka_base::entry::DEFAULT_PRIORITY,
         metadata: None,
         extra: yaml_serde::Mapping::new(),
-        conformance: crate::skills::Conformance::default(),
+        conformance: meka_base::skills::Conformance::default(),
         body_path: std::path::PathBuf::from("/tmp/SKILL.md"),
         root: std::path::PathBuf::from("/tmp"),
     };
-    let index = crate::skills::SkillIndex {
+    let index = meka_base::skills::SkillIndex {
         skills: vec![skill],
-        skipped: vec![crate::skills::SkippedSkill {
+        skipped: vec![meka_base::skills::SkippedSkill {
             name: "broken".to_string(),
             reason: "missing YAML frontmatter".to_string(),
             root: std::path::PathBuf::from("/tmp"),
@@ -193,7 +193,7 @@ async fn a_write_and_a_delete_report_the_file_before_and_after() {
         skills: skills.clone(),
     };
     let change = |output: &ToolOutput| match output.frontend_metadata.clone() {
-        Some(crate::frontend::ToolOutputMetadata::Diff {
+        Some(meka_base::frontend::ToolOutputMetadata::Diff {
             path,
             old_text,
             new_text,
@@ -296,7 +296,7 @@ async fn omitting_a_skill_description_keeps_the_stored_one() {
     let skill = stored.find("triage").expect("still installed");
     assert_eq!(
         skill.description,
-        crate::entry::normalize_description(&long),
+        meka_base::entry::normalize_description(&long),
         "refining the body must not rewrite the description"
     );
 
@@ -1001,7 +1001,7 @@ async fn skill_edit_changes_the_body_in_place() {
         all.text_content()
     );
     match all.frontend_metadata.clone() {
-        Some(crate::frontend::ToolOutputMetadata::Diff {
+        Some(meka_base::frontend::ToolOutputMetadata::Diff {
             path: Some(path),
             old_text: Some(old),
             new_text: Some(new),

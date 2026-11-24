@@ -1,10 +1,10 @@
-use tokio_util::sync::CancellationToken;
-
-use super::*;
-use crate::{
+use meka_base::{
     checklist::ChecklistStatus,
     conversation::{Event, Message, Role},
 };
+use tokio_util::sync::CancellationToken;
+
+use super::*;
 
 struct Family {
     add: ChecklistAddTool,
@@ -184,7 +184,7 @@ async fn a_deferral_on_an_unknown_task_is_refused() {
 /// not reported, is one the report will reopen the item for, so it is allowed.
 #[tokio::test]
 async fn a_deferral_on_a_task_that_has_already_reported_is_refused() {
-    use crate::task::{BackgroundTask, TaskStatus};
+    use meka_base::task::{BackgroundTask, TaskStatus};
 
     let store = Store::for_test().await;
     let session_id = store
@@ -340,7 +340,7 @@ fn call_block(id: &str, name: &str, input: serde_json::Value) -> ContentBlock {
 fn result_block(id: &str, is_error: bool) -> ContentBlock {
     ContentBlock::ToolResult {
         tool_use_id: id.to_string(),
-        content: vec![crate::conversation::ToolResultContent::Text {
+        content: vec![meka_base::conversation::ToolResultContent::Text {
             text: "ok".to_string(),
         }],
         is_error,
@@ -494,7 +494,7 @@ fn the_replay_starts_from_the_last_boundarys_snapshot() {
         Event::CompactBoundary {
             summary: Message::user("summary"),
             replaced_count: 2,
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: before,
         },

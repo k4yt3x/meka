@@ -1,4 +1,4 @@
-use crate::checklist::{
+use meka_base::checklist::{
     ChecklistState, ChecklistStatus, ItemEdit, NewItem, ReportedTask, StatusWord,
 };
 

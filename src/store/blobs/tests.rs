@@ -18,7 +18,7 @@ async fn an_image_is_stored_once_and_comes_back_whole() {
         .expect("session");
     let first = Event::Append(Message::user_with_images("look", vec![image("aGVsbG8=")]));
     let second = Event::Append(Message {
-        role: crate::conversation::Role::User,
+        role: meka_base::conversation::Role::User,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: "u1".to_string(),
             content: vec![ToolResultContent::Image {

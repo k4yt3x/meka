@@ -29,6 +29,7 @@ use axum::{
     },
 };
 use futures::Stream;
+use meka_base::{frontend::NoticeView, turn::CancelReason};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
@@ -36,7 +37,6 @@ use uuid::Uuid;
 
 use crate::{
     agent::TurnOutcome,
-    frontend::NoticeView,
     host::{
         TurnGuard,
         http::{
@@ -50,7 +50,6 @@ use crate::{
             state::ServerState,
         },
     },
-    turn::CancelReason,
 };
 
 /// Live broadcast capacity for a streaming turn. A consumer that falls this far behind is killed
@@ -120,7 +119,7 @@ pub(crate) struct TurnOptions {
     /// regardless.
     #[serde(default)]
     #[schema(value_type = String)]
-    pub(crate) unanswered_message: crate::conversation::PromptRetention,
+    pub(crate) unanswered_message: meka_base::conversation::PromptRetention,
 }
 
 /// A turn a request held to its end: its record, what it wrote, and what Meka said about it.
@@ -267,7 +266,7 @@ pub(crate) async fn submit_turn(
         })?;
         // Sanitized: the reason names the file, and the skills directory is the operator's to
         // read about in the log rather than the caller's.
-        let skill_body = crate::skills::load_skill_body(skill, state.shared.skills.root())
+        let skill_body = meka_base::skills::load_skill_body(skill, state.shared.skills.root())
             .await
             .map_err(|error| {
                 ProblemDetail::internal_sanitized(
@@ -275,7 +274,7 @@ pub(crate) async fn submit_turn(
                     error,
                 )
             })?;
-        Some(crate::skills::invocation(
+        Some(meka_base::skills::invocation(
             skill_name,
             body.message.clone(),
             skill_body,
@@ -554,14 +553,14 @@ async fn commit_idempotency(
     ticket: Option<crate::host::http::idempotency::IdempotencyTicket>,
     session_id: Uuid,
     response: &Result<Json<TurnResponse>, ProblemDetail>,
-    failure: Option<&crate::error::MekaError>,
+    failure: Option<&meka_base::error::MekaError>,
 ) {
     let Some(ticket) = ticket else {
         return;
     };
     let skip_cache = matches!(
         failure,
-        Some(crate::error::MekaError::AccountLoginSpent { .. })
+        Some(meka_base::error::MekaError::AccountLoginSpent { .. })
     ) || matches!(
         response,
         Err(problem) if problem.status >= 500
@@ -630,13 +629,13 @@ fn invalid_image(index: usize, what: &str) -> ProblemDetail {
 
 /// One entry after the blocking work, waiting only on the store.
 enum PendingImage {
-    Decoded(crate::image::ImageSource),
+    Decoded(meka_base::image::ImageSource),
     Stored { hash: String },
 }
 
 /// Resolve the request's `images` into what the turn carries, in their order: uploaded bytes
 /// decoded and validated through the shared image pipeline
-/// ([`crate::image::decode_base64_image`]), so an HTTP attachment gets exactly the size cap and
+/// ([`meka_base::image::decode_base64_image`]), so an HTTP attachment gets exactly the size cap and
 /// format conversion an ACP `image` content block does, and a hash answered from the store.
 ///
 /// `vision` is the session's answer from `ResidentSession::accepts_images`. Attachments are
@@ -657,7 +656,7 @@ async fn resolve_turn_images(
     vision: bool,
     store: &crate::store::Store,
     session_id: Uuid,
-) -> Result<Vec<crate::image::ImageSource>, ProblemDetail> {
+) -> Result<Vec<meka_base::image::ImageSource>, ProblemDetail> {
     if images.is_empty() {
         return Ok(Vec::new());
     }
@@ -673,7 +672,7 @@ async fn resolve_turn_images(
             .enumerate()
             .map(|(index, entry)| match entry {
                 ImageEntry::Upload { media_type, data } => {
-                    crate::image::decode_base64_image(&data, &media_type)
+                    meka_base::image::decode_base64_image(&data, &media_type)
                         .map(PendingImage::Decoded)
                         .map_err(|message| invalid_image(index, &format!("is invalid: {message}")))
                 }
@@ -708,14 +707,14 @@ async fn stored_image(
     session_id: Uuid,
     index: usize,
     hash: &str,
-) -> Result<crate::image::ImageSource, ProblemDetail> {
+) -> Result<meka_base::image::ImageSource, ProblemDetail> {
     use base64::Engine as _;
     let blob = store
         .load_session_blob(session_id, hash)
         .await
         .map_err(|error| ProblemDetail::internal_sanitized("failed to load an image", error))?
         .ok_or_else(|| invalid_image(index, "names a hash this session holds no image for"))?;
-    Ok(crate::image::ImageSource::Base64 {
+    Ok(meka_base::image::ImageSource::Base64 {
         media_type: blob.media_type,
         data: base64::engine::general_purpose::STANDARD.encode(&blob.bytes),
     })
@@ -798,7 +797,7 @@ impl Drop for StreamGuard {
 
 /// The `202 Accepted` a detached request is answered with: the turn as its record, and where to
 /// read it from now on.
-fn accepted_response(session_id: Uuid, record: &crate::turn::TurnRecord) -> Response {
+fn accepted_response(session_id: Uuid, record: &meka_base::turn::TurnRecord) -> Response {
     let location = format!("/v1/sessions/{session_id}/turns/{}", record.id);
     (
         StatusCode::ACCEPTED,
@@ -817,7 +816,7 @@ fn accepted_response(session_id: Uuid, record: &crate::turn::TurnRecord) -> Resp
 /// resource's to report.
 async fn commit_accepted(
     ticket: Option<crate::host::http::idempotency::IdempotencyTicket>,
-    record: &crate::turn::TurnRecord,
+    record: &meka_base::turn::TurnRecord,
 ) {
     let Some(ticket) = ticket else {
         return;
@@ -843,7 +842,7 @@ async fn commit_accepted(
 async fn run_json_turn(
     state: ServerState,
     entry: crate::host::http::state::SessionEntry,
-    mut conversation: tokio::sync::OwnedMutexGuard<crate::conversation::Conversation>,
+    mut conversation: tokio::sync::OwnedMutexGuard<meka_base::conversation::Conversation>,
     session_id: Uuid,
     input: crate::agent::TurnInput,
     turn_guard: TurnGuard,
@@ -972,7 +971,7 @@ async fn run_json_turn(
             Err(error) => {
                 // `Interrupted` is a cancellation, and `notify_turn_end` drops those on the floor;
                 // routing it through keeps the classification in one place.
-                let event_type = if matches!(error, crate::error::MekaError::Interrupted) {
+                let event_type = if matches!(error, meka_base::error::MekaError::Interrupted) {
                     crate::host::http::sse::SseEventType::TurnCanceled
                 } else {
                     crate::host::http::sse::SseEventType::TurnFailed
@@ -1030,7 +1029,7 @@ async fn run_json_turn(
 async fn run_streaming_turn(
     state: ServerState,
     entry: crate::host::http::state::SessionEntry,
-    owned_conversation: tokio::sync::OwnedMutexGuard<crate::conversation::Conversation>,
+    owned_conversation: tokio::sync::OwnedMutexGuard<meka_base::conversation::Conversation>,
     session_id: Uuid,
     input: crate::agent::TurnInput,
     turn_guard: TurnGuard,
@@ -1280,7 +1279,7 @@ fn build_sse_stream(
 )]
 pub(crate) fn terminal_event_parts(
     turn_result: std::result::Result<
-        std::result::Result<&TurnOutcome, &crate::error::MekaError>,
+        std::result::Result<&TurnOutcome, &meka_base::error::MekaError>,
         tokio::task::JoinError,
     >,
     cancel_reason: CancelReason,
@@ -1294,7 +1293,7 @@ pub(crate) fn terminal_event_parts(
 ) -> (crate::host::http::sse::SseEventType, serde_json::Value) {
     let (event_type, mut data) = match turn_result {
         Ok(Ok(outcome)) => finished_parts(outcome, usage, turn_id, session_id),
-        Ok(Err(crate::error::MekaError::Interrupted)) => {
+        Ok(Err(meka_base::error::MekaError::Interrupted)) => {
             // Every stop surfaces as `Interrupted` by the time the agent loop unwinds; who asked
             // for it is carried alongside.
             canceled_parts(cancel_reason.name(), message_withdrawn, turn_id, session_id)
@@ -1558,7 +1557,7 @@ async fn turn_response(
     store: &crate::store::Store,
     session_id: Uuid,
     turn_id: Uuid,
-    opened: Option<crate::turn::TurnRecord>,
+    opened: Option<meka_base::turn::TurnRecord>,
     outcome: &TurnOutcome,
     facts: &TurnFacts,
 ) -> Result<TurnResponse, ProblemDetail> {
@@ -1754,7 +1753,7 @@ pub(crate) async fn session_feed(
     let last_event_id = last_event_id_of(&headers, query.last_event_id);
     // A sub-agent's feed exists for as long as this process runs it, and is read rather than
     // attended: its prompts are parked on its parent's feed, where the one answerer is.
-    let child = crate::sync::lock(&state.child_feeds).get(&id).cloned();
+    let child = meka_base::sync::lock(&state.child_feeds).get(&id).cloned();
     if let Some(feed) = child {
         if query.attend {
             return Err(ProblemDetail::new(
@@ -1931,7 +1930,7 @@ pub(crate) async fn server_feed(
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, ProblemDetail> {
     let last_event_id = last_event_id_of(&headers, query.last_event_id);
-    let attachment = crate::sync::lock(&state.server_feed).attach(last_event_id);
+    let attachment = meka_base::sync::lock(&state.server_feed).attach(last_event_id);
     let shutdown = state.shutdown;
     let server_feed = Arc::clone(&state.server_feed);
     let stream = async_stream::stream! {
@@ -1960,7 +1959,7 @@ pub(crate) async fn server_feed(
                     tracing::warn!(
                         "server feed SSE consumer lagged, skipped {skipped} events; catching up"
                     );
-                    let caught_up = crate::sync::lock(&server_feed).attach(last_delivered);
+                    let caught_up = meka_base::sync::lock(&server_feed).attach(last_delivered);
                     receiver = caught_up.receiver;
                     if let Some(gap) = caught_up.gap {
                         yield Ok(gap.event(None).into_axum());

@@ -5,13 +5,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
+use meka_base::{
+    config::InstructionAccess,
+    conversation::Conversation,
+    error::{MekaError, Result},
+};
 use uuid::Uuid;
 
 use crate::{
     agent::Agent,
-    config::InstructionAccess,
-    conversation::Conversation,
-    error::{MekaError, Result},
     session::AgentOptions,
     tools::{
         ToolRegistry,
@@ -34,7 +36,7 @@ impl ChildSessions for ChildAgents {
         parent: &ToolBuilderParams,
         parent_session: Uuid,
         terms: ChildTerms,
-        task: crate::conversation::ContentBlock,
+        task: meka_base::conversation::ContentBlock,
         call: &crate::tools::ToolContext,
     ) -> Result<StartedChild> {
         let turn = crate::agent::TurnInput::sent(vec![task], Vec::new()).map_err(|empty| {
@@ -158,7 +160,7 @@ impl ChildSessions for ChildAgents {
                                 turn,
                                 crate::agent::TurnCancellation::child_of(
                                     &context.cancellation,
-                                    crate::turn::CancelReason::Parent,
+                                    meka_base::turn::CancelReason::Parent,
                                 ),
                             )
                             .await;
@@ -337,7 +339,7 @@ impl ChildSessions for ChildAgents {
                                 turn,
                                 crate::agent::TurnCancellation::child_of(
                                     &context.cancellation,
-                                    crate::turn::CancelReason::Parent,
+                                    meka_base::turn::CancelReason::Parent,
                                 ),
                             )
                             .await;
@@ -408,14 +410,14 @@ pub(crate) async fn build_subagent(
     // A fresh, private checklist so the worker's `checklist_*` calls don't touch the parent's.
     // Empty here; the worker's first turn reads it back from its own conversation, so a
     // follow-up still owes what the worker left open.
-    let sub_checklist = crate::checklist::SharedChecklist::default();
+    let sub_checklist = meka_base::checklist::SharedChecklist::default();
     let sub_shared_session_id = crate::session::SharedSessionId::new(Some(sub_session_id));
     // Wrap so approval prompts surface in the parent's UI while emits stay silent (the sub-agent's
     // output flows back as the result of the call that asked for it, not as live notifications).
     // The one exception is the sub-agent's tool calls, which are rolled up into that call's own
     // display so a long run is not an opaque spinner, hence the tool-call id, while that display is
     // live.
-    let sub_frontend: Arc<dyn crate::frontend::Frontend> = params.cells.frontend.for_subagent(
+    let sub_frontend: Arc<dyn meka_base::frontend::Frontend> = params.cells.frontend.for_subagent(
         Arc::clone(&params.cells.frontend),
         sub_session_id,
         call.tool_call_id.clone(),

@@ -8,7 +8,7 @@ use super::*;
 /// for a key prefix would pull a value out of `config.toml`.
 #[tokio::test]
 async fn search_contents_steps_around_meka_s_own_directories_below_unrestricted() {
-    use crate::permission::{EnabledPermissions, Permission, SharedPermission};
+    use meka_base::permission::{EnabledPermissions, Permission, SharedPermission};
 
     let home = tempfile::tempdir().expect("tempdir");
     let config_dir = home.path().join("meka-config");
@@ -25,17 +25,17 @@ async fn search_contents_steps_around_meka_s_own_directories_below_unrestricted(
         home.path().join("link.toml"),
     )
     .expect("symlink into the store");
-    let directories = crate::paths::Directories::new(Some(config_dir.clone()), None);
+    let directories = meka_base::paths::Directories::new(Some(config_dir.clone()), None);
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test())
             .with_permission(SharedPermission::new(
                 Permission::Read,
                 EnabledPermissions::ALL,
             ))
-            .with_read_boundary(crate::workspace::ReadBoundary::unconfined(&directories)),
+            .with_read_boundary(meka_base::workspace::ReadBoundary::unconfined(&directories)),
     };
     let named = tool
         .execute(
@@ -84,8 +84,8 @@ async fn an_unreadable_file_is_reported_not_skipped() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -116,8 +116,8 @@ async fn search_contents_returns_every_matching_line() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -148,8 +148,8 @@ async fn search_contents_reaches_cwd_through_an_ancestor_root() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(nested.clone()))
-            .with_roots(crate::workspace::SharedRoots::new(vec![
+            .with_cwd(meka_base::workspace::SharedCwd::new(nested.clone()))
+            .with_roots(meka_base::workspace::SharedRoots::new(vec![
                 top.path().to_path_buf(),
             ])),
     };
@@ -188,8 +188,8 @@ async fn search_contents_deeply_nested_tree() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -215,8 +215,8 @@ async fn search_contents_inline_capped_at_100() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -246,8 +246,8 @@ async fn a_limit_lowers_the_inline_cap_and_is_clamped_to_it() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     for (limit, shown) in [(10, 10), (1_000, MAX_INLINE_MATCHES)] {
         let result = tool
@@ -281,8 +281,8 @@ async fn an_explicit_limit_beats_the_scratchpad_lift() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -310,8 +310,8 @@ async fn search_contents_invalid_glob_errors() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let error = tool
         .execute(
@@ -339,8 +339,8 @@ async fn search_contents_scratchpad_lifts_cap() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -377,8 +377,8 @@ async fn search_contents_canceled_search_is_interrupted() {
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let cancellation = CancellationToken::new();
     cancellation.cancel();
@@ -416,8 +416,8 @@ async fn a_directory_that_cannot_be_read_is_disclosed_not_counted_as_no_match() 
 
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -461,9 +461,9 @@ fn search_discloses_roots_left_unsearched_when_the_cap_fills() {
         None,
         MAX_INLINE_MATCHES,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
     )
     .expect("search should return, not error");
@@ -503,9 +503,9 @@ fn search_does_not_blame_the_cap_for_a_stale_root() {
         None,
         MAX_INLINE_MATCHES,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
     )
     .expect("search should return, not error");
@@ -532,9 +532,9 @@ fn expired_budget_reports_timeout_not_missing_path() {
         None,
         MAX_INLINE_MATCHES,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
     )
     .expect("an expired budget must not be reported as a missing path");
@@ -556,9 +556,9 @@ fn search_with_grep_discloses_timeout_with_no_matches() {
         None,
         MAX_INLINE_MATCHES,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
     )
     .expect("search should return, not error");
@@ -789,8 +789,8 @@ fn a_stop_that_arrives_mid_file_ends_its_search() {
 #[tokio::test]
 async fn a_confined_search_refuses_a_base_outside_the_roots_and_skips_a_link_out() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let work = crate::workspace::canonical_for_test(temp.path()).join("work");
-    let elsewhere = crate::workspace::canonical_for_test(temp.path()).join("elsewhere");
+    let work = meka_base::workspace::canonical_for_test(temp.path()).join("work");
+    let elsewhere = meka_base::workspace::canonical_for_test(temp.path()).join("elsewhere");
     std::fs::create_dir_all(&work).expect("mkdir");
     std::fs::create_dir_all(&elsewhere).expect("mkdir");
     std::fs::write(work.join("inside.txt"), "needle here").expect("write");
@@ -798,16 +798,16 @@ async fn a_confined_search_refuses_a_base_outside_the_roots_and_skips_a_link_out
     std::os::unix::fs::symlink(elsewhere.join("secret.txt"), work.join("link.txt")).expect("link");
     let tool = SearchContentsTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(work.clone()))
-            .with_roots(crate::workspace::roots_for_test())
-            .with_permission(crate::permission::SharedPermission::new(
-                crate::permission::Permission::Read,
-                crate::permission::EnabledPermissions::ALL,
+            .with_cwd(meka_base::workspace::SharedCwd::new(work.clone()))
+            .with_roots(meka_base::workspace::roots_for_test())
+            .with_permission(meka_base::permission::SharedPermission::new(
+                meka_base::permission::Permission::Read,
+                meka_base::permission::EnabledPermissions::ALL,
             ))
-            .with_read_boundary(crate::workspace::ReadBoundary {
+            .with_read_boundary(meka_base::workspace::ReadBoundary {
                 confined: true,
                 base: Vec::new(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             }),
     };
     let refused = tool

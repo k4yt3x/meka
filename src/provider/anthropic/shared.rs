@@ -6,18 +6,18 @@
 
 use std::{borrow::Cow, collections::HashSet};
 
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
-
-use crate::{
+use meka_base::{
     config::ThinkingMode,
     conversation::{ContentBlock, Message, OpaqueReasoning, ResultPart, Role, ToolResultContent},
     error::{MekaError, Result},
-    provider::{
-        CompletionRequest, Stop, StopReason, StreamEvent, ToolDefinition,
-        sse::{End, Step},
-    },
     stats::TokenUsage,
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::provider::{
+    CompletionRequest, Stop, StopReason, StreamEvent, ToolDefinition,
+    sse::{End, Step},
 };
 
 /// Normalize a Claude-family base URL: trailing slashes, then one trailing `/v1`.
@@ -357,15 +357,15 @@ impl CacheBreakpoint {
 /// a blob reference the store did not resolve is not an image the API can take, so it goes out as
 /// the same placeholder text the OpenAI encoders send, rather than as a shape the API rejects
 /// whole.
-fn claude_image_block(source: &crate::image::ImageSource) -> serde_json::Value {
+fn claude_image_block(source: &meka_base::image::ImageSource) -> serde_json::Value {
     match source {
-        crate::image::ImageSource::Base64 { .. } => serde_json::json!({
+        meka_base::image::ImageSource::Base64 { .. } => serde_json::json!({
             "type": "image",
             "source": source,
         }),
-        crate::image::ImageSource::Blob { .. } => serde_json::json!({
+        meka_base::image::ImageSource::Blob { .. } => serde_json::json!({
             "type": "text",
-            "text": crate::image::UNRESOLVED_IMAGE_PLACEHOLDER,
+            "text": meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER,
         }),
     }
 }
@@ -415,7 +415,7 @@ pub(super) fn convert_messages_to_claude_content(
                         | ContentBlock::Resource { .. }
                         | ContentBlock::Refusal { .. } => {
                             let text = block.model_text()?;
-                            if crate::text::is_blank(&text) {
+                            if meka_base::text::is_blank(&text) {
                                 return None;
                             }
                             let mut text_block = serde_json::json!({
@@ -459,7 +459,7 @@ pub(super) fn convert_messages_to_claude_content(
                             let content: Vec<serde_json::Value> = content
                                 .iter()
                                 .filter(|item| {
-                                    !matches!(item, ToolResultContent::Text { text } if crate::text::is_blank(text))
+                                    !matches!(item, ToolResultContent::Text { text } if meka_base::text::is_blank(text))
                                 })
                                 .map(|item| match item.wire_part() {
                                     ResultPart::Text(text) => {
@@ -500,7 +500,7 @@ pub(super) fn convert_messages_to_claude_content(
                             };
                             serde_json::json!({
                                 "type": "thinking",
-                                "thinking": crate::conversation::reasoning_as_streamed(parts),
+                                "thinking": meka_base::conversation::reasoning_as_streamed(parts),
                                 "signature": signature,
                             })
                         }
@@ -709,7 +709,7 @@ pub(super) trait ClaudeBackend:
     /// The URL a completion is posted to.
     fn endpoint(&self) -> String;
     /// Largest request body this backend sends before redacting old images: the profile's
-    /// `max_request_bytes`, else [`crate::config::ANTHROPIC_MAX_REQUEST_BYTES`].
+    /// `max_request_bytes`, else [`meka_base::config::ANTHROPIC_MAX_REQUEST_BYTES`].
     fn max_request_bytes(&self) -> usize;
     /// The request body for one completion, before serialization.
     #[allow(
@@ -760,10 +760,10 @@ pub(super) trait ClaudeBackend:
 /// `String` is allocated on the failure path only: every provider request pays for what happens
 /// here, and the value is read by none of the ones that succeed.
 fn transport_error(body_length: usize, error: &reqwest::Error) -> MekaError {
-    crate::error::provider_transport_error(
+    meka_base::error::provider_transport_error(
         &format!(
             "HTTP request failed (body {})",
-            crate::text::format_size(body_length)
+            meka_base::text::format_size(body_length)
         ),
         error,
         None,
@@ -828,7 +828,7 @@ pub(super) async fn stream<B: ClaudeBackend>(
 
     let response = crate::provider::credential::send_with_one_refresh(
         backend,
-        crate::error::ProviderRequest::Completion,
+        meka_base::error::ProviderRequest::Completion,
         |error| transport_error(body_length, error),
         || async {
             Ok(backend
@@ -952,17 +952,17 @@ enum BlockKind {
     /// block by its `index`.
     Unread(Vec<serde_json::Value>),
     /// A text block, with its fields beyond its type and text.
-    Text(Option<crate::conversation::ProviderFields>),
+    Text(Option<meka_base::conversation::ProviderFields>),
     Thinking {
         signature: Option<String>,
         /// The block's fields beyond its type, thinking and signature.
-        fields: Option<crate::conversation::ProviderFields>,
+        fields: Option<meka_base::conversation::ProviderFields>,
     },
     /// A `redacted_thinking` block, with the opaque `data` its start carried whole and its fields
     /// beyond its type and data.
     Redacted {
         data: String,
-        fields: Option<crate::conversation::ProviderFields>,
+        fields: Option<meka_base::conversation::ProviderFields>,
     },
     Call {
         id: String,
@@ -973,7 +973,7 @@ enum BlockKind {
         /// when no `input_json_delta` follows, as the reference client keeps it.
         opened_with: Option<serde_json::Value>,
         /// The block's fields beyond its type, id, name and input.
-        fields: Option<crate::conversation::ProviderFields>,
+        fields: Option<meka_base::conversation::ProviderFields>,
     },
 }
 
@@ -1019,7 +1019,7 @@ impl ClaudeStream {
     /// stopped, which the reply and its record hold. The raw `usage` stays, and so does a stop
     /// the message states before any `message_delta` does, which the record never receives, and
     /// content other than the empty list the spec opens the message with, which no block holds.
-    fn response_fields(&self) -> Option<crate::conversation::ProviderFields> {
+    fn response_fields(&self) -> Option<meka_base::conversation::ProviderFields> {
         let mut held = vec!["role", "model"];
         if self
             .response
@@ -1145,7 +1145,7 @@ impl ClaudeStream {
                 });
                 if self.summarized_thinking {
                     events.push(StreamEvent::ThinkingPart {
-                        kind: crate::conversation::ReasoningKind::Summary,
+                        kind: meka_base::conversation::ReasoningKind::Summary,
                         number: None,
                     });
                 }
@@ -1518,7 +1518,10 @@ impl ClaudeStream {
                     .and_then(|message| message.as_str())
                     .unwrap_or("stream error event")
                     .to_string();
-                return Err(crate::error::provider_stream_error(&error_type, message));
+                return Err(meka_base::error::provider_stream_error(
+                    &error_type,
+                    message,
+                ));
             }
             // An event of a type Meka does not read, kept whole where it came, or after the block
             // it came inside.
@@ -1577,12 +1580,12 @@ fn downscale_cache_key(source_base64: &str) -> DownscaleCacheKey {
 }
 
 fn downscale_cache_get(source_base64: &str) -> Option<(&'static str, String)> {
-    let cache = crate::sync::lock(&DOWNSCALE_CACHE);
+    let cache = meka_base::sync::lock(&DOWNSCALE_CACHE);
     cache.get(&downscale_cache_key(source_base64)).cloned()
 }
 
 fn downscale_cache_put(source_base64: &str, media_type: &'static str, downscaled_base64: &str) {
-    let mut cache = crate::sync::lock(&DOWNSCALE_CACHE);
+    let mut cache = meka_base::sync::lock(&DOWNSCALE_CACHE);
     if cache.len() >= DOWNSCALE_CACHE_ENTRIES {
         cache.clear();
     }
@@ -1594,13 +1597,13 @@ fn downscale_cache_put(source_base64: &str, media_type: &'static str, downscaled
 
 /// Walk `messages` and downscale any image whose pixel dimensions exceed
 /// [`MAX_IMAGE_DIMENSION_PX`] on either axis. The body bytes (base64) for those images are replaced
-/// with a re-encoding that fits within the cap ([`crate::image::downscale_to_dim_cap`]); smaller
-/// images are left alone. Returns
+/// with a re-encoding that fits within the cap ([`meka_base::image::downscale_to_dim_cap`]);
+/// smaller images are left alone. Returns
 /// `Cow::Borrowed` when no work was needed.
 ///
 /// Anthropic-specific: the 2000 px cap only matters for Anthropic's multi-image requests, so the
 /// other backends do not run it. Decode and resize cost is incurred per turn for each oversized
-/// image, but typical sessions have few, and the cheap [`crate::image::read_image_dimensions`]
+/// image, but typical sessions have few, and the cheap [`meka_base::image::read_image_dimensions`]
 /// header read short-circuits the common case.
 pub(super) fn downscale_oversized_images(messages: &[Message]) -> Cow<'_, [Message]> {
     use base64::Engine;
@@ -1611,7 +1614,7 @@ pub(super) fn downscale_oversized_images(messages: &[Message]) -> Cow<'_, [Messa
     }
 
     // True when this image decodes and exceeds the per-axis pixel cap.
-    fn oversized(source: &crate::image::ImageSource) -> bool {
+    fn oversized(source: &meka_base::image::ImageSource) -> bool {
         let Some(format) = parse_format(source.media_type()) else {
             return false;
         };
@@ -1621,16 +1624,16 @@ pub(super) fn downscale_oversized_images(messages: &[Message]) -> Cow<'_, [Messa
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
             return false;
         };
-        crate::image::read_image_dimensions(&bytes, format)
+        meka_base::image::read_image_dimensions(&bytes, format)
             .map(|(w, h)| w > MAX_IMAGE_DIMENSION_PX || h > MAX_IMAGE_DIMENSION_PX)
             .unwrap_or(false)
     }
 
     // Re-encode `source` within the cap in place; no-op if it can't be decoded or already fits.
     // Served from the cache when this exact payload has been downscaled before.
-    fn downscale_in_place(source: &mut crate::image::ImageSource) {
+    fn downscale_in_place(source: &mut meka_base::image::ImageSource) {
         // A reference has no bytes to downscale; hydration resolves every one before a request.
-        let crate::image::ImageSource::Base64 { media_type, data } = source else {
+        let meka_base::image::ImageSource::Base64 { media_type, data } = source else {
             return;
         };
         let Some(format) = parse_format(media_type) else {
@@ -1645,13 +1648,13 @@ pub(super) fn downscale_oversized_images(messages: &[Message]) -> Cow<'_, [Messa
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&*data) else {
             return;
         };
-        let Ok((w, h)) = crate::image::read_image_dimensions(&bytes, format) else {
+        let Ok((w, h)) = meka_base::image::read_image_dimensions(&bytes, format) else {
             return;
         };
         if w <= MAX_IMAGE_DIMENSION_PX && h <= MAX_IMAGE_DIMENSION_PX {
             return;
         }
-        match crate::image::downscale_to_dim_cap(&bytes, format, MAX_IMAGE_DIMENSION_PX) {
+        match meka_base::image::downscale_to_dim_cap(&bytes, format, MAX_IMAGE_DIMENSION_PX) {
             Ok((downscaled_type, downscaled)) => {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(&downscaled);
                 downscale_cache_put(&original, downscaled_type, &encoded);
@@ -1709,7 +1712,7 @@ pub(super) fn build_body_within_budget<F>(
     messages: &[Message],
     max_request_bytes: usize,
     build: F,
-) -> Result<(String, Option<crate::frontend::Notice>)>
+) -> Result<(String, Option<meka_base::frontend::Notice>)>
 where
     F: FnMut(&[Message]) -> Result<String>,
 {

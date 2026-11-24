@@ -16,7 +16,7 @@ fn use_sets_the_default_and_refuses_an_unknown_profile() {
         ),
     )
     .expect("write config");
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let refused = run_use("ghost", &directories);
     let set = run_use("personal", &directories);
     assert!(refused.is_err(), "an unknown profile is not a default");
@@ -89,7 +89,7 @@ fn a_flag_the_backend_never_sends_is_refused_and_one_it_sends_is_kept() {
 
     // `thinking_display` gates a beta header only `claude-subscription` sends.
     let display = || ProfileTuning {
-        thinking_display: Some(crate::config::ThinkingDisplay::Redacted),
+        thinking_display: Some(meka_base::config::ThinkingDisplay::Redacted),
         ..thinking()
     };
     let Err(refused) = resolve_tuning(
@@ -115,7 +115,7 @@ fn a_flag_the_backend_never_sends_is_refused_and_one_it_sends_is_kept() {
     .expect("the one backend that sends it");
     assert_eq!(
         subscription.thinking_display,
-        Some(crate::config::ThinkingDisplay::Redacted)
+        Some(meka_base::config::ThinkingDisplay::Redacted)
     );
 
     // A parameter the backend writes itself is refused here too, in the words load uses.
@@ -299,7 +299,7 @@ fn add_refuses_an_empty_model_flag_before_anything_is_written() {
         ..Default::default()
     };
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = run_add(
         "blank",
         Some("work"),
@@ -369,7 +369,7 @@ fn each_profile_key_parses_the_way_its_add_flag_does() {
     assert!(parse_profile_change("vision", Some("no")).is_err());
     assert_eq!(
         parsed("thinking", "budgeted").thinking,
-        Patch::Set(crate::config::ThinkingMode::Budgeted)
+        Patch::Set(meka_base::config::ThinkingMode::Budgeted)
     );
     assert!(parse_profile_change("thinking", Some("sideways")).is_err());
     assert_eq!(
@@ -496,7 +496,7 @@ fn an_unknown_key_is_refused_whether_or_not_a_value_came_with_it() {
 /// of `resolve_tuning` a test cannot drive.
 #[test]
 fn the_budget_is_asked_for_under_budgeted_and_nothing_else() {
-    use crate::config::ThinkingMode;
+    use meka_base::config::ThinkingMode;
     assert!(budget_is_worth_asking_about(Some(ThinkingMode::Budgeted)));
     assert!(!budget_is_worth_asking_about(Some(ThinkingMode::Adaptive)));
     assert!(!budget_is_worth_asking_about(Some(ThinkingMode::Off)));
@@ -582,7 +582,7 @@ fn a_fallbacks_value_is_a_comma_separated_list() {
 /// separate lists in separate files diverge, under a doc comment claiming they match.
 #[test]
 fn the_settable_keys_are_the_canonical_order_minus_what_set_refuses() {
-    let expected: Vec<&str> = crate::config::PROFILE_KEY_ORDER
+    let expected: Vec<&str> = meka_base::config::PROFILE_KEY_ORDER
         .iter()
         .copied()
         .filter(|key| *key != "account")

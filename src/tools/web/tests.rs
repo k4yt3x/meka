@@ -437,7 +437,7 @@ async fn a_request_that_cannot_be_built_is_refused_at_the_start() {
         refuse_private_destinations: false,
         refuse_own_addresses: false,
         client: build_web_client(&WebClientConfig::default(), false).expect("client"),
-        headers: crate::config::default_web_headers(),
+        headers: meka_base::config::default_web_headers(),
     };
     for (input, says) in [
         (
@@ -483,7 +483,7 @@ async fn a_fetch_stops_when_the_turn_is_canceled() {
 
         refuse_own_addresses: false,
         client: build_web_client(&WebClientConfig::default(), false).expect("client"),
-        headers: crate::config::default_web_headers(),
+        headers: meka_base::config::default_web_headers(),
     };
     let cancellation = tokio_util::sync::CancellationToken::new();
     let stop = tokio::spawn({
@@ -622,7 +622,7 @@ fn an_own_address_is_one_this_machine_holds() {
 /// this machine's addresses.
 #[test]
 fn web_fetch_is_registered_unless_the_network_is_none() {
-    use crate::config::Network;
+    use meka_base::config::Network;
     assert!(web_fetch_registered(Network::Host));
     assert!(web_fetch_registered(Network::Remote));
     assert!(!web_fetch_registered(Network::None));

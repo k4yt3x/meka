@@ -29,13 +29,13 @@ fn withheld_reasoning_is_its_own_event() {
 fn translate_message_appended_as_the_messages_endpoint_types_it() {
     use base64::Engine as _;
     let bytes = b"not really a png";
-    let message = crate::conversation::Message::turn_opening(
+    let message = meka_base::conversation::Message::turn_opening(
         "[Context]",
-        vec![crate::conversation::ContentBlock::Text {
+        vec![meka_base::conversation::ContentBlock::Text {
             text: "look".into(),
             provider_fields: None,
         }],
-        vec![crate::image::ImageSource::Base64 {
+        vec![meka_base::image::ImageSource::Base64 {
             media_type: "image/png".into(),
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         }],
@@ -70,7 +70,7 @@ fn translate_message_appended_as_the_messages_endpoint_types_it() {
 /// the second with the whole record, the third with why it did not land.
 #[test]
 fn translate_the_compaction_events_under_one_id() {
-    use crate::conversation::{CompactionRecord, CompactionSource, CompactionTrigger};
+    use meka_base::conversation::{CompactionRecord, CompactionSource, CompactionTrigger};
     let (kind, data) = translate(
         FrontendEvent::CompactionStarted {
             id: "c1".to_string(),
@@ -146,7 +146,7 @@ fn translate_the_compaction_events_under_one_id() {
         FrontendEvent::CompactionFailed {
             id: "c1".to_string(),
             trigger: CompactionTrigger::Proactive,
-            error: crate::error::RecordedFailure::Sentence("Interrupted".to_string()),
+            error: meka_base::error::RecordedFailure::Sentence("Interrupted".to_string()),
             interrupted: true,
         },
         SessionCapabilities::default(),
@@ -262,7 +262,7 @@ fn translate_tool_call_completed_carries_the_change() {
         id: "tu_1".into(),
         name: "memory_write".into(),
         is_error: false,
-        content: vec![crate::conversation::ToolResultContent::Text {
+        content: vec![meka_base::conversation::ToolResultContent::Text {
             text: "Saved".into(),
         }],
         metadata,
@@ -271,7 +271,7 @@ fn translate_tool_call_completed_carries_the_change() {
     let translated = |metadata| {
         translate(completed(metadata), SessionCapabilities::default()).expect("translates")
     };
-    let (event_type, data) = translated(Some(crate::frontend::ToolOutputMetadata::Diff {
+    let (event_type, data) = translated(Some(meka_base::frontend::ToolOutputMetadata::Diff {
         path: None,
         old_text: None,
         new_text: Some("---\ndescription: d\n---\n\nbody\n".into()),
@@ -282,7 +282,7 @@ fn translate_tool_call_completed_carries_the_change() {
         data["change"].get("path").is_none() && data["change"].get("old").is_none(),
         "a memory has no file and a create no before: {data}"
     );
-    let (_, data) = translated(Some(crate::frontend::ToolOutputMetadata::Diff {
+    let (_, data) = translated(Some(meka_base::frontend::ToolOutputMetadata::Diff {
         path: Some("/s/demo/SKILL.md".into()),
         old_text: Some("gone\n".into()),
         new_text: None,

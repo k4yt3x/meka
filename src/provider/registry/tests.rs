@@ -104,7 +104,7 @@ async fn a_resume_that_needs_a_default_reports_why_there_is_none() {
         .await
         .expect_err("no default to fall back to");
 
-    let crate::error::MekaError::Config(message) = error else {
+    let meka_base::error::MekaError::Config(message) = error else {
         panic!("a missing default is a configuration error: {error}");
     };
     assert_eq!(message, ambiguous);
@@ -125,7 +125,7 @@ async fn an_account_resolves_its_own_provider_without_a_profile() {
         .await
         .expect("save");
     let registry = crate::provider::ProviderRegistry::for_test_over(
-        [("work".to_string(), crate::config::AccountConfig {
+        [("work".to_string(), meka_base::config::AccountConfig {
             backend: "anthropic-messages".to_string(),
             ..Default::default()
         })]
@@ -168,7 +168,7 @@ async fn a_build_that_spans_a_catalog_swap_is_not_cached() {
         )
         .await
         .expect("save");
-    let file = |effort: &str| -> crate::config::ConfigFile {
+    let file = |effort: &str| -> meka_base::config::ConfigFile {
         toml::from_str(&format!(
             "[accounts.work]\nbackend = \"anthropic-messages\"\n\n[profiles.p]\naccount = \
                  \"work\"\nmodel = \"m\"\neffort = \"{effort}\"\n"
@@ -190,10 +190,10 @@ async fn a_build_that_spans_a_catalog_swap_is_not_cached() {
             .is_none(),
         "a build from the replaced catalog is not handed back as current"
     );
-    assert!(crate::sync::lock(&registry.built).is_empty());
+    assert!(meka_base::sync::lock(&registry.built).is_empty());
     let (_, settings) = registry.resolve("p").await.expect("resolved");
     assert_eq!(settings.effort.as_deref(), Some("high"));
-    assert_eq!(crate::sync::lock(&registry.built).len(), 1);
+    assert_eq!(meka_base::sync::lock(&registry.built).len(), 1);
 }
 
 /// An endpoint on a free loopback port that hands back the body of the one request it takes,
@@ -266,7 +266,7 @@ async fn body_sent_for(
         .save_account_credential("work", &credential)
         .await
         .expect("save");
-    let file: crate::config::ConfigFile = toml::from_str(file).expect("a config");
+    let file: meka_base::config::ConfigFile = toml::from_str(file).expect("a config");
     let registry = crate::provider::ProviderRegistry::for_test_over(
         file.accounts,
         file.profiles,
@@ -277,7 +277,7 @@ async fn body_sent_for(
         .complete(
             crate::provider::CompletionRequest::new(
                 "",
-                &[crate::conversation::Message::user("hi")],
+                &[meka_base::conversation::Message::user("hi")],
                 &[],
             ),
             tokio_util::sync::CancellationToken::new(),
@@ -339,7 +339,7 @@ async fn a_profile_s_cyber_access_program_reaches_the_wire() {
 #[tokio::test]
 async fn a_served_file_s_fallbacks_are_the_ones_its_profiles_resolve_on() {
     let store = crate::store::Store::for_test().await;
-    let file: crate::config::ConfigFile = toml::from_str(
+    let file: meka_base::config::ConfigFile = toml::from_str(
         "[accounts.work]\nbackend = \"anthropic-messages\"\n\n[profiles.p]\naccount = \
              \"work\"\nmodel = \"m\"\nthinking = \"budgeted\"\n\n[thinking]\nbudget = 4000\n\n\
              [session]\ncontext_window = 123456\n",

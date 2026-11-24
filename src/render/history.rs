@@ -4,12 +4,12 @@
 /// live run announced a checklist nudge with its counts, which the message does not carry, so the
 /// replay says what it can; the nudge for a visible reply was announced by nothing, and stands for
 /// nothing here.
-pub(crate) fn nudge_direction(message: &crate::conversation::Message) -> Option<&'static str> {
+pub(crate) fn nudge_direction(message: &meka_base::conversation::Message) -> Option<&'static str> {
     match message.nudge() {
-        Some((crate::conversation::NudgeKind::Checklist, _)) => {
+        Some((meka_base::conversation::NudgeKind::Checklist, _)) => {
             Some("Checklist: items still open, continuing")
         }
-        Some((crate::conversation::NudgeKind::VisibleReply, _)) | None => None,
+        Some((meka_base::conversation::NudgeKind::VisibleReply, _)) | None => None,
     }
 }
 

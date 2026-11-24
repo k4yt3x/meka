@@ -1,5 +1,6 @@
+use meka_base::config::BuiltinToolFilter;
+
 use super::*;
-use crate::config::BuiltinToolFilter;
 
 /// A gate resolves a built-in through the registry, so `[tools] tool_permissions` applies.
 ///
@@ -13,17 +14,17 @@ fn a_gate_resolves_a_builtin_through_the_registry_so_overrides_apply() {
         mcp: None,
         core: crate::session::CoreMaterials {
             sandbox_enabled: false,
-            sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
+            sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
             builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), overrides),
             ..crate::session::CoreMaterials::for_test()
         },
-        read_boundary: crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(
-            None, None,
-        )),
-        network: crate::config::Network::Host,
+        read_boundary: meka_base::workspace::ReadBoundary::unconfined(
+            &meka_base::paths::Directories::new(None, None),
+        ),
+        network: meka_base::config::Network::Host,
         resolution: std::sync::OnceLock::new(),
     };
-    use crate::schedule::GateTools;
+    use meka_base::schedule::GateTools;
 
     assert_eq!(
         toolset(HashMap::new()).resolve("web_fetch"),
@@ -41,8 +42,8 @@ fn a_gate_resolves_a_builtin_through_the_registry_so_overrides_apply() {
         "an operator who raised it must be obeyed here as well as at dispatch"
     );
     assert!(
-        crate::schedule::gate_probe_is_authorized(
-            &crate::schedule::GateProbe::Tool {
+        meka_base::schedule::gate_probe_is_authorized(
+            &meka_base::schedule::GateProbe::Tool {
                 name: "web_fetch".to_string(),
                 arguments: serde_json::json!({}),
             },
@@ -58,22 +59,22 @@ fn a_gate_resolves_a_builtin_through_the_registry_so_overrides_apply() {
 /// session has no `web_fetch`, and a gate must not get one on a timer either.
 #[test]
 fn a_gate_has_no_web_fetch_where_the_network_is_off() {
-    use crate::schedule::GateTools;
+    use meka_base::schedule::GateTools;
     let toolset = |network| GateToolset {
         mcp: None,
         core: crate::session::CoreMaterials::for_test(),
-        read_boundary: crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(
-            None, None,
-        )),
+        read_boundary: meka_base::workspace::ReadBoundary::unconfined(
+            &meka_base::paths::Directories::new(None, None),
+        ),
         network,
         resolution: std::sync::OnceLock::new(),
     };
     assert_eq!(
-        toolset(crate::config::Network::Host).resolve("web_fetch"),
+        toolset(meka_base::config::Network::Host).resolve("web_fetch"),
         Some(Permission::Read)
     );
     assert_eq!(
-        toolset(crate::config::Network::None).resolve("web_fetch"),
+        toolset(meka_base::config::Network::None).resolve("web_fetch"),
         None,
         "a probe reached a tool the session's network setting withholds"
     );
@@ -97,7 +98,7 @@ fn a_gate_has_no_web_fetch_where_the_network_is_off() {
 /// `!output.is_error` and stay green.
 #[tokio::test]
 async fn a_gate_tool_call_returns_the_tools_text_and_its_success() {
-    use crate::schedule::GateTools;
+    use meka_base::schedule::GateTools;
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("watched.json");
     std::fs::write(&path, r#"{"chats": ["one"]}"#).expect("write");
@@ -106,14 +107,14 @@ async fn a_gate_tool_call_returns_the_tools_text_and_its_success() {
         mcp: None,
         core: crate::session::CoreMaterials {
             sandbox_enabled: false,
-            sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
+            sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
             builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), HashMap::new()),
             ..crate::session::CoreMaterials::for_test()
         },
-        read_boundary: crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(
-            None, None,
-        )),
-        network: crate::config::Network::Host,
+        read_boundary: meka_base::workspace::ReadBoundary::unconfined(
+            &meka_base::paths::Directories::new(None, None),
+        ),
+        network: meka_base::config::Network::Host,
         resolution: std::sync::OnceLock::new(),
     };
 
@@ -157,19 +158,19 @@ async fn a_gate_tool_call_returns_the_tools_text_and_its_success() {
 /// A dispatcher with no MCP manager cannot have anything mid-handshake.
 #[test]
 fn a_gate_without_mcp_never_claims_a_server_is_still_connecting() {
-    use crate::schedule::GateTools;
+    use meka_base::schedule::GateTools;
     let toolset = GateToolset {
         mcp: None,
         core: crate::session::CoreMaterials {
             sandbox_enabled: false,
-            sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
+            sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
             builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), HashMap::new()),
             ..crate::session::CoreMaterials::for_test()
         },
-        read_boundary: crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(
-            None, None,
-        )),
-        network: crate::config::Network::Host,
+        read_boundary: meka_base::workspace::ReadBoundary::unconfined(
+            &meka_base::paths::Directories::new(None, None),
+        ),
+        network: meka_base::config::Network::Host,
         resolution: std::sync::OnceLock::new(),
     };
     assert!(
@@ -184,21 +185,21 @@ fn a_gate_without_mcp_never_claims_a_server_is_still_connecting() {
 #[test]
 fn a_gate_may_admit_execute_command_only_where_it_will_be_sandboxed() {
     let toolset =
-        |sandbox_enabled: bool, capability: crate::sandbox::SandboxCapability| GateToolset {
+        |sandbox_enabled: bool, capability: meka_base::sandbox::SandboxCapability| GateToolset {
             mcp: None,
             core: crate::session::CoreMaterials {
                 sandbox_enabled,
                 sandbox_capability: capability,
                 ..crate::session::CoreMaterials::for_test()
             },
-            read_boundary: crate::workspace::ReadBoundary::unconfined(
-                &crate::paths::Directories::new(None, None),
+            read_boundary: meka_base::workspace::ReadBoundary::unconfined(
+                &meka_base::paths::Directories::new(None, None),
             ),
-            network: crate::config::Network::Host,
+            network: meka_base::config::Network::Host,
             resolution: std::sync::OnceLock::new(),
         };
-    use crate::schedule::GateTools;
-    let probe = crate::schedule::GateProbe::Tool {
+    use meka_base::schedule::GateTools;
+    let probe = meka_base::schedule::GateProbe::Tool {
         name: "shell_execute".to_string(),
         arguments: serde_json::json!({ "command": "true" }),
     };
@@ -206,11 +207,11 @@ fn a_gate_may_admit_execute_command_only_where_it_will_be_sandboxed() {
     // Whatever this platform's usable backend is; the rule under test is "anything but
     // `Unavailable`", not any particular one.
     #[cfg(target_os = "linux")]
-    let usable = crate::sandbox::SandboxCapability::Landlock { abi_version: 5 };
+    let usable = meka_base::sandbox::SandboxCapability::Landlock { abi_version: 5 };
     #[cfg(target_os = "macos")]
-    let usable = crate::sandbox::SandboxCapability::SandboxExec;
+    let usable = meka_base::sandbox::SandboxCapability::SandboxExec;
     #[cfg(target_os = "windows")]
-    let usable = crate::sandbox::SandboxCapability::RestrictedToken;
+    let usable = meka_base::sandbox::SandboxCapability::RestrictedToken;
 
     let sandboxed = toolset(true, usable);
     assert_eq!(
@@ -219,7 +220,7 @@ fn a_gate_may_admit_execute_command_only_where_it_will_be_sandboxed() {
         "with a usable sandbox the shell is a read-level tool"
     );
     assert!(
-        crate::schedule::gate_probe_is_authorized(&probe, Permission::Read, Some(&sandboxed))
+        meka_base::schedule::gate_probe_is_authorized(&probe, Permission::Read, Some(&sandboxed))
             .is_ok(),
         "so a gate at `read` may call it, the door this test exists to bound"
     );
@@ -230,7 +231,7 @@ fn a_gate_may_admit_execute_command_only_where_it_will_be_sandboxed() {
              `unrestricted` is the only level that spawns a bare shell"
     );
 
-    let unconfined = toolset(false, crate::sandbox::SandboxCapability::Unavailable);
+    let unconfined = toolset(false, meka_base::sandbox::SandboxCapability::Unavailable);
     assert_eq!(
         unconfined.resolve("shell_execute"),
         Some(Permission::Unrestricted),
@@ -238,12 +239,12 @@ fn a_gate_may_admit_execute_command_only_where_it_will_be_sandboxed() {
     );
     assert!(
         matches!(
-            crate::schedule::gate_probe_is_authorized(
+            meka_base::schedule::gate_probe_is_authorized(
                 &probe,
                 Permission::Unrestricted,
                 Some(&unconfined)
             ),
-            Err(crate::schedule::GateRefusal::ToolNotReadOnly(_))
+            Err(meka_base::schedule::GateRefusal::ToolNotReadOnly(_))
         ),
         "so the gate door refuses it at every level, rather than running a command with no \
              boundary on a timer"

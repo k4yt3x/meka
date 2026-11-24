@@ -48,7 +48,7 @@ async fn a_turn_ending_on_a_call_keeps_the_block_before_it() {
 #[tokio::test]
 async fn a_nudge_starts_a_new_block() {
     let nudge = FrontendEvent::Nudged {
-        kind: crate::conversation::NudgeKind::Checklist,
+        kind: meka_base::conversation::NudgeKind::Checklist,
         text: String::new(),
     };
     assert_eq!(
@@ -86,7 +86,7 @@ async fn an_elicitation_nobody_can_answer_is_declined() {
             message: "authorize?".to_string(),
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
             subagent_id: None,
-            kind: crate::frontend::ElicitationKind::Url {
+            kind: meka_base::frontend::ElicitationKind::Url {
                 url: "https://example.com/".to_string(),
             },
         })

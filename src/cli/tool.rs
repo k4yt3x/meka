@@ -1,20 +1,19 @@
 //! `meka tool`: the built-in tool catalog as the model would see it, and any one built-in's schema.
 
-use crate::{
-    config::ResolvedConfig, error::MekaError, permission::SharedPermission, store::Store,
-    tools::ToolRegistry, view::ToolDefinitionView,
-};
+use meka_base::{config::ResolvedConfig, error::MekaError, permission::SharedPermission};
+
+use crate::{store::Store, tools::ToolRegistry, view::ToolDefinitionView};
 
 /// The columns of both tool tables, `meka tool list` and `meka mcp tools`: they answer the same
 /// questions about a tool and are read side by side. The name is what the reader retypes into
 /// `[tools]`, a per-tool `permission` or `--eager-load-tool`, and no command prints it in full
 /// elsewhere, so it is never cut.
-pub(super) const TOOL_TABLE_COLUMNS: [crate::text::Column; 5] = [
-    crate::text::Column::content("Name"),
-    crate::text::Column::content("Permission"),
-    crate::text::Column::content("Source"),
-    crate::text::Column::content("Status"),
-    crate::text::Column::remainder("Description"),
+pub(super) const TOOL_TABLE_COLUMNS: [meka_base::text::Column; 5] = [
+    meka_base::text::Column::content("Name"),
+    meka_base::text::Column::content("Permission"),
+    meka_base::text::Column::content("Source"),
+    meka_base::text::Column::content("Status"),
+    meka_base::text::Column::remainder("Description"),
 ];
 
 /// Handle `meka tool <action>`.
@@ -22,8 +21,8 @@ pub(crate) fn run_tool_subcommand(
     store: &Store,
     action: &crate::cli::ToolAction,
     cli_args: &crate::cli::Cli,
-    environment: &crate::config::Environment,
-    directories: &crate::paths::Directories,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let config = ResolvedConfig::resolve(cli_args.overrides(), environment, directories);
     // The permission and status columns come from config, so rendering them off defaults would
@@ -44,11 +43,11 @@ pub(crate) fn run_tool_subcommand(
                         view.tool.required_permission.to_string(),
                         view.permission_source.to_string(),
                         status_word(view.enabled, view.tool.deferred).to_string(),
-                        crate::text::prose_cell(&view.tool.description),
+                        meka_base::text::prose_cell(&view.tool.description),
                     ]
                 })
                 .collect();
-            crate::render::write_stdout(crate::text::format_table(&TOOL_TABLE_COLUMNS, &rows))?;
+            crate::render::write_stdout(meka_base::text::format_table(&TOOL_TABLE_COLUMNS, &rows))?;
         }
         crate::cli::ToolAction::Show { name, format } => {
             let shown = ReferenceTools::build(store, &config)?.show(name)?;
@@ -76,14 +75,14 @@ fn status_word(enabled: bool, deferred: bool) -> &'static str {
 /// that remove a family whole.
 struct ReferenceTools {
     registry: ToolRegistry,
-    filter: crate::config::BuiltinToolFilter,
+    filter: meka_base::config::BuiltinToolFilter,
     agent_family_registered: bool,
     web_fetch_registered: bool,
 }
 
 impl ReferenceTools {
     fn build(store: &Store, config: &ResolvedConfig) -> anyhow::Result<Self> {
-        let filter = crate::config::BuiltinToolFilter::from_config(
+        let filter = meka_base::config::BuiltinToolFilter::from_config(
             config.builtin_allowed_tools.clone(),
             config.builtin_disabled_tools.clone(),
             config.builtin_tool_permissions.clone(),
@@ -105,29 +104,29 @@ impl ReferenceTools {
         // sandbox is on and usable, so a listing built with the sandbox off would print
         // `unrestricted` on every machine whose sessions run the tool at `read`. The warning is
         // the one a session start gives, and it explains an `unrestricted` row.
-        let sandbox = crate::sandbox::resolve_backend(config.sandbox_backend, config.sandbox);
-        crate::sandbox::warn_if_sandbox_issues(
-            &crate::sandbox::SandboxState::new(
+        let sandbox = meka_base::sandbox::resolve_backend(config.sandbox_backend, config.sandbox);
+        meka_base::sandbox::warn_if_sandbox_issues(
+            &meka_base::sandbox::SandboxState::new(
                 config.sandbox,
                 config.confine_reads,
                 config.network,
                 &sandbox,
             ),
-            crate::sandbox::WarnContext::ToolListing,
+            meka_base::sandbox::WarnContext::ToolListing,
         );
         let materials = crate::session::SessionMaterials {
             core: crate::session::CoreMaterials::from_config(
                 config,
-                crate::config::BuiltinToolFilter::default(),
+                meka_base::config::BuiltinToolFilter::default(),
                 &sandbox,
             ),
             // Only the catalog is read, so neither store's metadata is read and the filesystem
             // walk is skipped. The switches still have to be honored: this listing exists to show
             // what a real session would have.
             skills: if config.skills_enabled {
-                crate::skills::SkillCache::for_root(None)
+                meka_base::skills::SkillCache::for_root(None)
             } else {
-                crate::skills::SkillCache::disabled()
+                meka_base::skills::SkillCache::disabled()
             },
             skills_agent_managed: config.skills_agent_managed,
             memories: if config.memory_enabled {
@@ -138,22 +137,22 @@ impl ReferenceTools {
             store,
             providers,
             mcp_manager: None,
-            session_stats: std::sync::Arc::new(crate::stats::SessionStats::default()),
+            session_stats: std::sync::Arc::new(meka_base::stats::SessionStats::default()),
             schedule: config.schedule.clone(),
             background: config.background.clone(),
             // At least one, so the `agent_*` family is registered and can be listed; whether a
             // real session would have it is asked below, against the configured depth.
-            subagents: crate::config::ResolvedSubagentsConfig {
+            subagents: meka_base::config::ResolvedSubagentsConfig {
                 max_depth: config.subagents.max_depth.max(1),
                 ..config.subagents.clone()
             },
         };
         let cells = crate::session::SessionCells::new(
             shared_permission,
-            crate::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
-            crate::workspace::SharedRoots::default(),
+            meka_base::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
+            meka_base::workspace::SharedRoots::default(),
             crate::provider::PublishedProfile::unbound(),
-            std::sync::Arc::new(crate::frontend::SilentFrontend),
+            std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             &config.directories,
         );
         let registry = ToolRegistry::build_default(
@@ -192,7 +191,7 @@ impl ReferenceTools {
         (name, description, required, deferred): (
             String,
             String,
-            crate::permission::Permission,
+            meka_base::permission::Permission,
             bool,
         ),
     ) -> crate::view::ConfiguredToolView {
@@ -254,12 +253,12 @@ fn render_shown(shown: &ToolDefinitionView) -> serde_json::Result<String> {
         ),
         ("description", String::new()),
     ];
-    let mut out = crate::text::format_fields(&fields);
+    let mut out = meka_base::text::format_fields(&fields);
     for line in tool.tool.description.lines() {
         // A blank line stays blank rather than ending in the indent.
         if !line.trim().is_empty() {
             out.push_str("  ");
-            out.push_str(&crate::text::sanitize_to_line(line, usize::MAX));
+            out.push_str(&meka_base::text::sanitize_to_line(line, usize::MAX));
         }
         out.push('\n');
     }

@@ -10,17 +10,17 @@
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
+use meka_base::{
+    conversation::{ContentBlock, Message, ToolResultContent},
+    error::Result,
+};
 use sha2::Digest;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    conversation::{ContentBlock, Message, ToolResultContent},
-    error::Result,
-    provider::{
-        AccountIdentity, AccountUsage, Completion, CompletionRequest, DeferredToolDelivery,
-        Provider, SEARCH_TOOL_NAME, StreamEvent, ToolDefinition, UsageStats,
-    },
+use crate::provider::{
+    AccountIdentity, AccountUsage, Completion, CompletionRequest, DeferredToolDelivery, Provider,
+    SEARCH_TOOL_NAME, StreamEvent, ToolDefinition, UsageStats,
 };
 
 /// Hex digits of the digest a cut name ends with.

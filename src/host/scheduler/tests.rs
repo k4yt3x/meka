@@ -31,11 +31,11 @@ fn an_inbox_retry_waits_the_backoff_or_the_upstream_s_sooner_word() {
 #[test]
 fn an_item_s_deadline_is_its_enqueue_plus_the_ceiling() {
     let created_at = chrono::Utc::now();
-    let item = crate::inbox::InboxItem {
+    let item = meka_base::inbox::InboxItem {
         id: uuid::Uuid::nil(),
         session_id: uuid::Uuid::nil(),
-        class: crate::conversation::InboxClass::Steer,
-        origin: crate::inbox::InboxOrigin::Sent { source: None },
+        class: meka_base::conversation::InboxClass::Steer,
+        origin: meka_base::inbox::InboxOrigin::Sent { source: None },
         body: "hi".to_string(),
         created_at,
         attempts: 0,
@@ -85,10 +85,10 @@ fn an_item_s_deadline_is_its_enqueue_plus_the_ceiling() {
 /// turn opened on several.
 #[test]
 fn a_notice_names_a_fire_by_its_schedule_and_counts_each_kind() {
-    let item = |origin| crate::inbox::InboxItem {
+    let item = |origin| meka_base::inbox::InboxItem {
         id: uuid::Uuid::new_v4(),
         session_id: uuid::Uuid::nil(),
-        class: crate::conversation::InboxClass::Steer,
+        class: meka_base::conversation::InboxClass::Steer,
         origin,
         body: "check the deploy".to_string(),
         created_at: chrono::Utc::now(),
@@ -102,7 +102,7 @@ fn a_notice_names_a_fire_by_its_schedule_and_counts_each_kind() {
     };
     let message = || item(InboxOrigin::Sent { source: None });
     let fire = || {
-        item(InboxOrigin::Fire(crate::inbox::Fire {
+        item(InboxOrigin::Fire(meka_base::inbox::Fire {
             schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
             gate_output: None,
             occurrences: 1,
@@ -111,7 +111,7 @@ fn a_notice_names_a_fire_by_its_schedule_and_counts_each_kind() {
         }))
     };
     let at = chrono::Utc::now();
-    let when = crate::text::format_timestamp(at, crate::text::Precision::Seconds);
+    let when = meka_base::text::format_timestamp(at, meka_base::text::Precision::Seconds);
     assert_eq!(
         deferral_notice(&[message()], at),
         format!("Trying the message again at {when}")
@@ -217,7 +217,7 @@ enum Meanwhile {
     Withdraw,
     /// Queue one more occurrence of this fire's schedule, once, which joins the fire that
     /// waits.
-    Join(std::sync::Mutex<Option<crate::inbox::Fire>>),
+    Join(std::sync::Mutex<Option<meka_base::inbox::Fire>>),
 }
 
 /// A host holding one session, whose bindings step does something to the inbox between the
@@ -248,7 +248,7 @@ impl crate::scheduler::ResidentPermissions for MeanwhileHooks {
     async fn live_permission_of(
         &self,
         _session_id: uuid::Uuid,
-    ) -> Option<crate::permission::Permission> {
+    ) -> Option<meka_base::permission::Permission> {
         None
     }
 }
@@ -274,14 +274,14 @@ impl HostHooks for MeanwhileHooks {
                 }
             }
             Meanwhile::Join(fire) => {
-                let fire = crate::sync::lock(fire).take();
+                let fire = meka_base::sync::lock(fire).take();
                 if let Some(fire) = fire {
                     let queued = self
                         .store
                         .schedule_store()
                         .queue_fire_for_test(entry.id, "Check.", fire)
                         .await?;
-                    *crate::sync::lock(&self.joined) = Some(queued.item_id);
+                    *meka_base::sync::lock(&self.joined) = Some(queued.item_id);
                 }
             }
         }
@@ -296,7 +296,7 @@ impl HostHooks for MeanwhileHooks {
         outcome: &Result<crate::agent::TurnOutcome, MekaError>,
         _cancellation: &crate::agent::TurnCancellation,
     ) {
-        crate::sync::lock(&self.closed).push(
+        meka_base::sync::lock(&self.closed).push(
             outcome
                 .as_ref()
                 .map(|_| ())
@@ -310,7 +310,7 @@ impl HostHooks for MeanwhileHooks {
         _origin: &TurnStarter,
         _outcome: &Result<(), MekaError>,
     ) {
-        *crate::sync::lock(&self.finished) += 1;
+        *meka_base::sync::lock(&self.finished) += 1;
     }
 
     fn background_enabled(&self) -> bool {
@@ -334,7 +334,7 @@ async fn a_turn_whose_items_were_withdrawn_as_it_opened_is_said_to_have_failed_n
         .enqueue(
             crate::store::inbox::NewInboxItem::from_parts(
                 session_id,
-                crate::conversation::InboxClass::Steer,
+                meka_base::conversation::InboxClass::Steer,
                 None,
                 "taken back",
             )
@@ -353,12 +353,12 @@ async fn a_turn_whose_items_were_withdrawn_as_it_opened_is_said_to_have_failed_n
 
     assert_eq!(run_inbox_turns(&hooks, session_id).await, InboxDrain::Done);
     assert_eq!(
-        *crate::sync::lock(&hooks.closed),
+        *meka_base::sync::lock(&hooks.closed),
         [Err("Interrupted".to_string())],
         "the turn closes as one somebody stopped"
     );
     assert_eq!(
-        *crate::sync::lock(&hooks.finished),
+        *meka_base::sync::lock(&hooks.finished),
         0,
         "and no host is told how it went"
     );
@@ -372,7 +372,7 @@ async fn a_fire_joined_while_its_turn_starts_is_dealt_with_under_the_id_it_has_t
     let store = Store::for_test().await;
     let (session_id, session) = held_session(&store).await;
     let now = chrono::Utc::now();
-    let fire = crate::inbox::Fire {
+    let fire = meka_base::inbox::Fire {
         schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
         gate_output: None,
         occurrences: 1,
@@ -395,9 +395,9 @@ async fn a_fire_joined_while_its_turn_starts_is_dealt_with_under_the_id_it_has_t
     };
 
     assert_eq!(run_inbox_turns(&hooks, session_id).await, InboxDrain::Done);
-    let joined = crate::sync::lock(&hooks.joined).expect("an occurrence joined the fire");
+    let joined = meka_base::sync::lock(&hooks.joined).expect("an occurrence joined the fire");
     assert_ne!(joined, first, "the joined fire has another id");
-    let closed = crate::sync::lock(&hooks.closed).clone();
+    let closed = meka_base::sync::lock(&hooks.closed).clone();
     assert!(
         matches!(closed.as_slice(), [Err(error)] if error != "Interrupted"),
         "the turn opened on the fire and failed: {closed:?}"
@@ -409,7 +409,7 @@ async fn a_fire_joined_while_its_turn_starts_is_dealt_with_under_the_id_it_has_t
         .expect("get")
         .expect("the fire");
     assert!(
-        item.state() == crate::inbox::InboxState::Withdrawn
+        item.state() == meka_base::inbox::InboxState::Withdrawn
             || item.not_before.is_some_and(|at| at > chrono::Utc::now()),
         "the fire is given up or put off, under the id it has now: {item:?}"
     );
@@ -425,7 +425,7 @@ async fn an_item_put_off_after_a_failed_turn_is_offered_once_the_store_s_clock_p
         .expect("a fixed instant")
         .with_timezone(&chrono::Utc);
     let store =
-        Store::with_clock_for_test(crate::clock::Clock::following_tokio_for_test(start)).await;
+        Store::with_clock_for_test(meka_base::clock::Clock::following_tokio_for_test(start)).await;
     let (session_id, session) = held_session(&store).await;
     // The upstream is out of quota: a failure waiting can change, so the driver puts the item
     // off rather than giving it up.
@@ -448,7 +448,7 @@ async fn an_item_put_off_after_a_failed_turn_is_offered_once_the_store_s_clock_p
         .enqueue(
             crate::store::inbox::NewInboxItem::from_parts(
                 session_id,
-                crate::conversation::InboxClass::Steer,
+                meka_base::conversation::InboxClass::Steer,
                 None,
                 "Check the build.",
             )
@@ -471,7 +471,11 @@ async fn an_item_put_off_after_a_failed_turn_is_offered_once_the_store_s_clock_p
         .await
         .expect("get")
         .expect("the item");
-    assert_eq!(item.state(), crate::inbox::InboxState::Pending, "{item:?}");
+    assert_eq!(
+        item.state(),
+        meka_base::inbox::InboxState::Pending,
+        "{item:?}"
+    );
     assert_eq!(item.attempts, 1, "the failed attempt is counted: {item:?}");
     let not_before = item.not_before.expect("the item is put off");
     let wait = (not_before - store.clock().now())
@@ -510,13 +514,13 @@ async fn held_session(store: &Store) -> (uuid::Uuid, HeldSession) {
         .await
         .expect("a session");
     let cells = crate::session::SessionCells::for_test(
-        crate::permission::SharedPermission::new(
-            crate::permission::Permission::Unrestricted,
-            crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::SharedPermission::new(
+            meka_base::permission::Permission::Unrestricted,
+            meka_base::permission::EnabledPermissions::ALL,
         ),
-        crate::workspace::SharedCwd::new(std::env::temp_dir()),
-        crate::workspace::SharedRoots::default(),
-        std::sync::Arc::new(crate::frontend::SilentFrontend),
+        meka_base::workspace::SharedCwd::new(std::env::temp_dir()),
+        meka_base::workspace::SharedRoots::default(),
+        std::sync::Arc::new(meka_base::frontend::SilentFrontend),
     );
     let agent = crate::host::assemble_agent(
         crate::session::SessionMaterials::for_test(store.clone()),
@@ -530,7 +534,7 @@ async fn held_session(store: &Store) -> (uuid::Uuid, HeldSession) {
         session_id,
         std::sync::Arc::new(agent),
         std::sync::Arc::new(tokio::sync::Mutex::new(
-            crate::conversation::Conversation::new(),
+            meka_base::conversation::Conversation::new(),
         )),
         crate::host::CancelCell::default(),
     );

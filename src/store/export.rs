@@ -4,10 +4,10 @@
 use super::*;
 
 /// On-wire format version for `meka session export --format json`. Bumped when the envelope shape
-/// or the underlying [`crate::conversation::Event`] serialization changes, a field added or taken
-/// away included: the reader takes this version's shape alone, and an older archive the migration
-/// module knows is brought forward before it is read. `meka session import` refuses any other
-/// version.
+/// or the underlying [`meka_base::conversation::Event`] serialization changes, a field added or
+/// taken away included: the reader takes this version's shape alone, and an older archive the
+/// migration module knows is brought forward before it is read. `meka session import` refuses any
+/// other version.
 pub(crate) const SESSION_EXPORT_FORMAT_VERSION: u32 = 30;
 /// Decode an archive, refusing one written for another `format_version` before its shape is read.
 ///
@@ -15,7 +15,7 @@ pub(crate) const SESSION_EXPORT_FORMAT_VERSION: u32 = 30;
 /// the version, and an archive from one is better refused by the number that names the remedy
 /// than by whichever field it spelled differently. [`plan_import`] checks the version again for a
 /// caller that built the envelope itself.
-pub(crate) fn parse_session_export(raw: &[u8]) -> crate::error::Result<SessionExport> {
+pub(crate) fn parse_session_export(raw: &[u8]) -> meka_base::error::Result<SessionExport> {
     #[derive(serde::Deserialize)]
     struct Envelope {
         format_version: u32,
@@ -40,7 +40,7 @@ pub(crate) fn parse_session_export(raw: &[u8]) -> crate::error::Result<SessionEx
 }
 
 /// Whether this build reads archives of `version` as they are.
-fn check_format_version(version: u32) -> crate::error::Result<()> {
+fn check_format_version(version: u32) -> meka_base::error::Result<()> {
     if version != SESSION_EXPORT_FORMAT_VERSION {
         return Err(unsupported_format_version(version));
     }
@@ -109,14 +109,14 @@ pub(crate) struct ImportInstallation<'a> {
     /// tests: `meka session import` refuses ahead of planning when `config.toml` cannot be read,
     /// and the HTTP server always holds a parsed one.
     pub(crate) configured:
-        Option<&'a std::collections::BTreeMap<String, crate::config::ProfileConfig>>,
+        Option<&'a std::collections::BTreeMap<String, meka_base::config::ProfileConfig>>,
     /// The projects this installation's store has, which a project the archive records has to be
     /// among.
     pub(crate) projects: Vec<String>,
     /// The level a new session starts at on the importing run, which every root session the
     /// archive carries takes whatever it recorded, and which a sub-agent's row is held within.
     /// `--permission` is the explicit act for another level, as `--profile` is for the profile.
-    pub(crate) permission: crate::permission::Permission,
+    pub(crate) permission: meka_base::permission::Permission,
     /// `[permissions].approvals`, which every imported session takes.
     pub(crate) approvals: bool,
     /// The rule every door that records a directory holds one to, answering its canonical
@@ -137,7 +137,7 @@ impl ImportInstallation<'static> {
             default: None,
             configured: None,
             projects: Vec::new(),
-            permission: crate::permission::Permission::Read,
+            permission: meka_base::permission::Permission::Read,
             approvals: false,
             accept_directory: |directory| Ok(directory.to_path_buf()),
         }
@@ -161,7 +161,7 @@ pub(crate) struct ExportedSession {
     pub(crate) working_directory: Option<std::path::PathBuf>,
     /// The level the session ran at, as its one spelling; an archive naming anything else is
     /// refused at parse rather than written to a row no reader could resolve.
-    pub(crate) permission: Option<crate::permission::Permission>,
+    pub(crate) permission: Option<meka_base::permission::Permission>,
     /// Whether calls above the level were submitted for approval.
     pub(crate) approvals: bool,
     pub(crate) capabilities_json: Option<String>,
@@ -184,7 +184,7 @@ pub(crate) struct ExportedSession {
     /// When the session was pinned; absent when it was not, restored as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pinned_at: Option<String>,
-    pub(crate) stats: crate::stats::SessionStatsSnapshot,
+    pub(crate) stats: meka_base::stats::SessionStatsSnapshot,
     /// Every turn that began on the session, oldest first, as its rows record them.
     pub(crate) turns: Vec<ExportedTurn>,
     pub(crate) events: Vec<ExportedEvent>,
@@ -194,7 +194,7 @@ pub(crate) struct ExportedSession {
 pub(crate) struct ExportedEvent {
     /// RFC 3339 timestamp the event row was persisted; preserved across import.
     pub(crate) at: String,
-    pub(crate) event: crate::conversation::Event,
+    pub(crate) event: meka_base::conversation::Event,
     /// The turn that added the row, one of the session's `turns`, or none.
     pub(crate) turn_id: Option<String>,
     /// For a copy a compaction kept, the position among the session's `events` of the one it
@@ -210,7 +210,7 @@ pub(crate) struct ExportedEvent {
     /// For a reply, what its provider said about it beside its content; absent on every other
     /// event and on a reply written before Meka recorded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) reply: Option<crate::conversation::ReplyRecord>,
+    pub(crate) reply: Option<meka_base::conversation::ReplyRecord>,
 }
 /// A turn as its row records it: the stored names (`status`, `error_type`) rather than the API's
 /// spellings, so an import writes the row back as it was.
@@ -225,24 +225,26 @@ pub(crate) struct ExportedTurn {
     pub(crate) error_type: Option<String>,
     pub(crate) detail: Option<String>,
     /// What a turn that failed on a refusal records in place of `detail`.
-    pub(crate) refusal: Option<crate::error::RecordedRefusal>,
+    pub(crate) refusal: Option<meka_base::error::RecordedRefusal>,
     pub(crate) cancel_reason: Option<String>,
     /// The profile that served the turn when it was not the session's own.
     pub(crate) profile: Option<String>,
     /// The permission level the turn ran under.
     pub(crate) permission: String,
-    pub(crate) usage: crate::turn::TurnUsage,
+    pub(crate) usage: meka_base::turn::TurnUsage,
 }
-impl From<crate::turn::TurnRecord> for ExportedTurn {
-    fn from(turn: crate::turn::TurnRecord) -> Self {
+impl From<meka_base::turn::TurnRecord> for ExportedTurn {
+    fn from(turn: meka_base::turn::TurnRecord) -> Self {
         let (error_type, detail, refusal) = match turn.error {
             Some(error) => {
                 let kind = Some(error.kind.name().to_string());
                 match error.failure {
-                    crate::error::RecordedFailure::Sentence(sentence) => {
+                    meka_base::error::RecordedFailure::Sentence(sentence) => {
                         (kind, Some(sentence), None)
                     }
-                    crate::error::RecordedFailure::Refusal(refusal) => (kind, None, Some(refusal)),
+                    meka_base::error::RecordedFailure::Refusal(refusal) => {
+                        (kind, None, Some(refusal))
+                    }
                 }
             }
             None => (None, None, None),
@@ -271,7 +273,7 @@ impl From<crate::turn::TurnRecord> for ExportedTurn {
 pub(crate) async fn build_session_export(
     store: &Store,
     root: uuid::Uuid,
-) -> crate::error::Result<SessionExport> {
+) -> meka_base::error::Result<SessionExport> {
     let tree = store.load_session_tree(root).await?;
     let mut sessions = Vec::with_capacity(tree.len());
     let mut referenced: Vec<String> = Vec::new();
@@ -366,9 +368,9 @@ pub(crate) async fn build_session_export(
 /// An archive stamp as the store writes one: RFC 3339 in UTC, the shape every reader compares as
 /// text, so an archive's `+05:00` or `Z` is converted here rather than misordered against the
 /// store's own stamps. A stamp that is not RFC 3339 is refused.
-fn utc_rfc3339(session: &str, what: &str, stamp: &mut String) -> crate::error::Result<()> {
+fn utc_rfc3339(session: &str, what: &str, stamp: &mut String) -> meka_base::error::Result<()> {
     let parsed = chrono::DateTime::parse_from_rfc3339(stamp).map_err(|error| {
-        crate::error::MekaError::Usage(format!(
+        meka_base::error::MekaError::Usage(format!(
             "session '{session}' carries a `{what}` that is not RFC 3339 ('{stamp}'): {error}"
         ))
     })?;
@@ -386,10 +388,10 @@ pub(crate) fn plan_import(
     // How each session's profile and authority are settled, here rather than at the reader
     // because an import is where a session enters *this* installation.
     installation: ImportInstallation<'_>,
-) -> crate::error::Result<ImportPlan> {
+) -> meka_base::error::Result<ImportPlan> {
     check_format_version(export.format_version)?;
     if export.sessions.is_empty() {
-        return Err(crate::error::MekaError::Usage(
+        return Err(meka_base::error::MekaError::Usage(
             "session export contains no sessions".to_string(),
         ));
     }
@@ -398,7 +400,7 @@ pub(crate) fn plan_import(
     let mut seen = std::collections::HashSet::with_capacity(export.sessions.len());
     for session in &export.sessions {
         if !seen.insert(session.id.clone()) {
-            return Err(crate::error::MekaError::Usage(format!(
+            return Err(meka_base::error::MekaError::Usage(format!(
                 "session export contains duplicate id '{}'",
                 session.id
             )));
@@ -432,7 +434,7 @@ pub(crate) fn plan_import(
         .map(|session| (session.id.clone(), uuid::Uuid::new_v4()))
         .collect();
     let root_new_id = remap.get(&export.root_session_id).copied().ok_or_else(|| {
-        crate::error::MekaError::Usage(
+        meka_base::error::MekaError::Usage(
             "root_session_id is not present in the sessions list".to_string(),
         )
     })?;
@@ -446,8 +448,8 @@ pub(crate) fn plan_import(
 
     // Checked once, ahead of any session being planned: a flag naming nothing moves nothing.
     if let (Some(name), Some(configured)) = (installation.selected, installation.configured) {
-        crate::config::require_profile(name, configured).map_err(|refusal| {
-            crate::error::MekaError::Usage(format!(
+        meka_base::config::require_profile(name, configured).map_err(|refusal| {
+            meka_base::error::MekaError::Usage(format!(
                 "{refusal}; pass a configured name to `--profile`"
             ))
         })?;
@@ -462,22 +464,22 @@ pub(crate) fn plan_import(
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(blob.data.as_bytes())
             .map_err(|error| {
-                crate::error::MekaError::Usage(format!(
+                meka_base::error::MekaError::Usage(format!(
                     "archive blob {} is not base64: {error}",
                     blob.hash
                 ))
             })?;
         // Served back as the `Content-Type` of the blob route, so a label that is not an image
         // would have a client's browser render the bytes as whatever it names.
-        if !crate::image::is_raster_media_type(&blob.media_type) {
-            return Err(crate::error::MekaError::Usage(format!(
+        if !meka_base::image::is_raster_media_type(&blob.media_type) {
+            return Err(meka_base::error::MekaError::Usage(format!(
                 "archive blob {} is labeled '{}', which is not an image type",
                 blob.hash, blob.media_type
             )));
         }
         let actual = super::blobs::content_hash(&bytes);
         if actual != blob.hash {
-            return Err(crate::error::MekaError::Usage(format!(
+            return Err(meka_base::error::MekaError::Usage(format!(
                 "archive blob {} does not hash to its name (bytes hash to {actual})",
                 blob.hash
             )));
@@ -493,12 +495,12 @@ pub(crate) fn plan_import(
     let mut records = Vec::with_capacity(order.len());
     for index in order {
         let session = slots.get_mut(index).and_then(Option::take).ok_or_else(|| {
-            crate::error::MekaError::Usage(
+            meka_base::error::MekaError::Usage(
                 "duplicate session index while ordering import".to_string(),
             )
         })?;
         let new_id = remap.get(&session.id).copied().ok_or_else(|| {
-            crate::error::MekaError::Usage(
+            meka_base::error::MekaError::Usage(
                 "internal error: session id missing from id remap".to_string(),
             )
         })?;
@@ -515,44 +517,44 @@ pub(crate) fn plan_import(
             if let Some(ended_at) = &mut turn.ended_at {
                 utc_rfc3339(&session.id, "a turn's ended_at", ended_at)?;
             }
-            if turn.source.parse::<crate::turn::TurnSource>().is_err() {
-                return Err(crate::error::MekaError::Usage(format!(
+            if turn.source.parse::<meka_base::turn::TurnSource>().is_err() {
+                return Err(meka_base::error::MekaError::Usage(format!(
                     "session {} in the archive records a turn source Meka does not know: '{}'",
                     session.id, turn.source
                 )));
             }
             if turn
                 .permission
-                .parse::<crate::permission::Permission>()
+                .parse::<meka_base::permission::Permission>()
                 .is_err()
             {
-                return Err(crate::error::MekaError::Usage(format!(
+                return Err(meka_base::error::MekaError::Usage(format!(
                     "session {} in the archive records a permission level Meka does not know: \
                      '{}'",
                     session.id, turn.permission
                 )));
             }
             if let Some(reason) = &turn.cancel_reason
-                && reason.parse::<crate::turn::CancelReason>().is_err()
+                && reason.parse::<meka_base::turn::CancelReason>().is_err()
             {
-                return Err(crate::error::MekaError::Usage(format!(
+                return Err(meka_base::error::MekaError::Usage(format!(
                     "session {} in the archive records a cancel reason Meka does not know: \
                      '{reason}'",
                     session.id
                 )));
             }
             if let Some(status) = &turn.status
-                && status.parse::<crate::turn::TurnStatus>().is_err()
+                && status.parse::<meka_base::turn::TurnStatus>().is_err()
             {
-                return Err(crate::error::MekaError::Usage(format!(
+                return Err(meka_base::error::MekaError::Usage(format!(
                     "session {} in the archive records a turn status Meka does not know: '{status}'",
                     session.id
                 )));
             }
             if let Some(error_type) = &turn.error_type
-                && crate::error::ErrorKind::from_name(error_type).is_none()
+                && meka_base::error::ErrorKind::from_name(error_type).is_none()
             {
-                return Err(crate::error::MekaError::Usage(format!(
+                return Err(meka_base::error::MekaError::Usage(format!(
                     "session {} in the archive records an error type Meka does not know: \
                      '{error_type}'",
                     session.id
@@ -578,15 +580,15 @@ pub(crate) fn plan_import(
         for event in session.events {
             if matches!(
                 event.event,
-                crate::conversation::Event::CompactBoundary { .. }
+                meka_base::conversation::Event::CompactBoundary { .. }
             ) {
-                let window: Vec<(usize, crate::conversation::Event)> = events
+                let window: Vec<(usize, meka_base::conversation::Event)> = events
                     .iter()
                     .enumerate()
                     .skip(since_boundary)
                     .map(|(position, earlier)| (position, earlier.event.clone()))
                     .collect();
-                let view = crate::conversation::materialize_annotated(&window);
+                let view = meka_base::conversation::materialize_annotated(&window);
                 replaced = since_boundary..events.len();
                 shown_before_boundary = view.whole.then(|| {
                     view.messages
@@ -595,7 +597,7 @@ pub(crate) fn plan_import(
                         .filter(|(_, position)| {
                             matches!(
                                 events.get(**position).map(|earlier| &earlier.event),
-                                Some(crate::conversation::Event::Append(_))
+                                Some(meka_base::conversation::Event::Append(_))
                             )
                         })
                         .filter_map(|(message, position)| {
@@ -608,10 +610,10 @@ pub(crate) fn plan_import(
                 });
                 since_boundary = events.len();
             }
-            let carried = |turn: Option<String>| -> crate::error::Result<Option<uuid::Uuid>> {
+            let carried = |turn: Option<String>| -> meka_base::error::Result<Option<uuid::Uuid>> {
                 match turn {
                     Some(old) => Ok(Some(turn_ids.get(&old).copied().ok_or_else(|| {
-                        crate::error::MekaError::Usage(format!(
+                        meka_base::error::MekaError::Usage(format!(
                             "session {} in the archive has an event naming turn '{old}', which \
                              the archive does not carry",
                             session.id
@@ -623,7 +625,7 @@ pub(crate) fn plan_import(
             let turn = carried(event.turn_id)?;
             let said = match (event.said_turn_id, event.said_at) {
                 (turn, Some(at))
-                    if matches!(event.event, crate::conversation::Event::Append(_)) =>
+                    if matches!(event.event, meka_base::conversation::Event::Append(_)) =>
                 {
                     Some(crate::store::SaidStamp {
                         turn_id: carried(turn)?,
@@ -631,7 +633,7 @@ pub(crate) fn plan_import(
                     })
                 }
                 (_, Some(_)) => {
-                    return Err(crate::error::MekaError::Usage(format!(
+                    return Err(meka_base::error::MekaError::Usage(format!(
                         "session {} in the archive has event {position} saying where it was said, \
                          which only a message does",
                         session.id,
@@ -640,7 +642,7 @@ pub(crate) fn plan_import(
                 }
                 (None, None) => None,
                 (Some(_), None) => {
-                    return Err(crate::error::MekaError::Usage(format!(
+                    return Err(meka_base::error::MekaError::Usage(format!(
                         "session {} in the archive has event {position} naming the turn it was \
                          said in but not when",
                         session.id,
@@ -654,25 +656,25 @@ pub(crate) fn plan_import(
             // boundary the original is above. On anything else it would hide what it names.
             if let Some(original) = event.copy_of {
                 let stands_for = match (&event.event, &shown_before_boundary) {
-                    (crate::conversation::Event::Append(message), Some(shown)) => {
+                    (meka_base::conversation::Event::Append(message), Some(shown)) => {
                         super::sessions::encode_message_for_db(message)
                             .is_ok_and(|held| shown.contains(&(original, held)))
                     }
-                    (crate::conversation::Event::Append(_), None) => {
+                    (meka_base::conversation::Event::Append(_), None) => {
                         replaced.contains(&original)
                             && matches!(
                                 events.get(original).map(|earlier| &earlier.event),
-                                Some(crate::conversation::Event::Append(_))
+                                Some(meka_base::conversation::Event::Append(_))
                             )
                     }
                     _ => false,
                 };
-                let repeats = |earlier: &crate::conversation::Event| {
+                let repeats = |earlier: &meka_base::conversation::Event| {
                     matches!(
                         (earlier, &event.event),
                         (
-                            crate::conversation::Event::Append(_),
-                            crate::conversation::Event::Append(_)
+                            meka_base::conversation::Event::Append(_),
+                            meka_base::conversation::Event::Append(_)
                         )
                     ) && matches!(
                         (
@@ -688,11 +690,11 @@ pub(crate) fn plan_import(
                     && events.iter().skip(original + 1).any(|between| {
                         matches!(
                             between.event,
-                            crate::conversation::Event::CompactBoundary { .. }
+                            meka_base::conversation::Event::CompactBoundary { .. }
                         )
                     });
                 if !stands_for && !copies_a_message {
-                    return Err(crate::error::MekaError::Usage(format!(
+                    return Err(meka_base::error::MekaError::Usage(format!(
                         "session {} in the archive has event {position} copying event {original}, \
                          which is not an earlier message it repeats from before a compaction",
                         session.id,
@@ -732,7 +734,7 @@ pub(crate) fn plan_import(
                 if let Some(configured) = installation.configured
                     && !configured.contains_key(&session.profile)
                 {
-                    return Err(crate::error::MekaError::ImportNamesUnknownProfile {
+                    return Err(meka_base::error::MekaError::ImportNamesUnknownProfile {
                         name: session.profile,
                         known: configured.keys().cloned().collect(),
                     });
@@ -743,7 +745,7 @@ pub(crate) fn plan_import(
             // Refused rather than left blank, for the same reason: a session with no profile
             // cannot run, and a blank is a state no other door can produce.
             (None, true, None) => {
-                return Err(crate::error::MekaError::ImportNamesNoProfile);
+                return Err(meka_base::error::MekaError::ImportNamesNoProfile);
             }
         };
         // A directory this installation would refuse from a client is left out rather than
@@ -766,7 +768,7 @@ pub(crate) fn plan_import(
         // Refused rather than written, as a profile is: a row naming a project this installation
         // lacks is a session every resume refuses by name.
         if !session.project.is_empty() && !installation.projects.contains(&session.project) {
-            return Err(crate::error::MekaError::ImportNamesUnknownProject {
+            return Err(meka_base::error::MekaError::ImportNamesUnknownProject {
                 name: session.project,
                 known: installation.projects,
             });
@@ -816,7 +818,7 @@ pub(crate) fn plan_import(
 /// relationship. Sessions whose parent is absent from the set are treated as roots.
 pub(crate) fn parents_first_order(
     nodes: &[(String, Option<String>)],
-) -> crate::error::Result<Vec<usize>> {
+) -> meka_base::error::Result<Vec<usize>> {
     use std::collections::{HashMap, VecDeque};
 
     let index_of: HashMap<&str, usize> = nodes
@@ -855,7 +857,7 @@ pub(crate) fn parents_first_order(
         }
     }
     if order.len() != nodes.len() {
-        return Err(crate::error::MekaError::Usage(
+        return Err(meka_base::error::MekaError::Usage(
             "session export has a cyclic parent relationship".to_string(),
         ));
     }

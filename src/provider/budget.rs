@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 
-use crate::{
+use meka_base::{
     conversation::{ContentBlock, Message, ToolResultContent},
     error::{MekaError, Result},
     image::RedactedImage,
@@ -43,7 +43,7 @@ fn image_count(messages: &[Message]) -> usize {
 /// Mirrors Claude Code's `apiMicrocompact` watermark (180k → 140k = ~78% of trigger): a stable
 /// cache prefix between redactions matters more than minimum-impact redaction per event. For the
 /// Anthropic default of 30 MiB this lands at 24 MiB.
-pub(super) const REDACTION_HEADROOM_BYTES: usize = 6 * crate::text::MIB;
+pub(super) const REDACTION_HEADROOM_BYTES: usize = 6 * meka_base::text::MIB;
 
 /// Where a redaction stops for a given ceiling: [`REDACTION_HEADROOM_BYTES`] below it, capped at
 /// half the ceiling so a small one still leaves something to send.
@@ -61,7 +61,7 @@ pub(super) fn image_redaction_target(max_images: usize) -> usize {
     max_images - max_images / 5
 }
 
-use crate::conversation::BUDGET_REDACTION_NOTE;
+use meka_base::conversation::BUDGET_REDACTION_NOTE;
 
 /// The request body as the bytes that go on the wire, which is what the budget measures.
 pub(super) fn serialize_body(body: &serde_json::Value) -> Result<String> {
@@ -181,17 +181,17 @@ fn redact_oldest_images_until(
 /// `build` takes a `messages` slice and returns the serialized JSON. It is called once on the
 /// messages as given and, if oversized, a second time on the redacted set.
 ///
-/// Returns the serialized body plus an optional [`crate::frontend::Notice`]: on a redaction pass,
-/// the notice describes what was dropped, for the agent to forward to the frontend and count
-/// against the session through the [`crate::stats::Redaction`] it carries. On the happy path the
-/// notice is `None`.
+/// Returns the serialized body plus an optional [`meka_base::frontend::Notice`]: on a redaction
+/// pass, the notice describes what was dropped, for the agent to forward to the frontend and count
+/// against the session through the [`meka_base::stats::Redaction`] it carries. On the happy path
+/// the notice is `None`.
 pub(super) fn fit_body_to_budget<F>(
     messages: &[Message],
     max_request_bytes: usize,
     // The most images a request may carry, on a wire whose API counts them.
     max_images: Option<usize>,
     mut build: F,
-) -> Result<(String, Option<crate::frontend::Notice>)>
+) -> Result<(String, Option<meka_base::frontend::Notice>)>
 where
     F: FnMut(&[Message]) -> Result<String>,
 {
@@ -232,8 +232,8 @@ where
         return Err(MekaError::RequestTooLarge(format!(
             "request body is {} after redacting old tool-result images, over this profile's \
              `max_request_bytes` of {}; run `/compact`",
-            crate::text::format_size(body_json.len()),
-            crate::text::format_size(max_request_bytes),
+            meka_base::text::format_size(body_json.len()),
+            meka_base::text::format_size(max_request_bytes),
         )));
     }
 
@@ -241,22 +241,22 @@ where
         "Redacted {} old image{} (~{} freed).",
         stats.images_redacted,
         if stats.images_redacted == 1 { "" } else { "s" },
-        crate::text::format_size(stats.bytes_freed),
+        meka_base::text::format_size(stats.bytes_freed),
     );
     tracing::warn!(
         "redacted {images_redacted} old tool-result image(s); body now {size}",
         images_redacted = stats.images_redacted,
-        size = crate::text::format_size(body_json.len()),
+        size = meka_base::text::format_size(body_json.len()),
     );
     Ok((
         body_json,
-        Some(
-            crate::frontend::Notice::info(notice_text).reporting(crate::stats::Redaction {
+        Some(meka_base::frontend::Notice::info(notice_text).reporting(
+            meka_base::stats::Redaction {
                 images: stats.images_redacted as u64,
                 bytes: stats.bytes_freed as u64,
                 positions: stats.positions,
-            }),
-        ),
+            },
+        )),
     ))
 }
 

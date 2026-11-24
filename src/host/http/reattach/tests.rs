@@ -17,7 +17,7 @@ fn a_worker_refusal_reaches_the_client_verbatim_as_422() {
     let problem = agent_build_problem(
         id,
         "failed to rebuild session agent",
-        crate::error::MekaError::SessionNotDrivable(
+        meka_base::error::MekaError::SessionNotDrivable(
             "session A was spawned by session B; continue it with `agent_followup`".to_string(),
         ),
     );
@@ -42,7 +42,7 @@ fn an_installation_fault_is_sanitized_rather_than_answered_as_a_refusal() {
     let problem = agent_build_problem(
         Uuid::from_u128(0xca),
         "failed to build session agent",
-        crate::error::MekaError::Installation(
+        meka_base::error::MekaError::Installation(
             "[web].proxy: invalid URL 'socks5://10.0.0.1:1080': …".to_string(),
         ),
     );
@@ -59,7 +59,7 @@ fn a_missing_credential_answers_with_the_login_route() {
     let problem = agent_build_problem(
         id,
         "failed to build session agent",
-        anyhow::Error::new(crate::error::MekaError::AccountLoginRequired {
+        anyhow::Error::new(meka_base::error::MekaError::AccountLoginRequired {
             account: "work".to_string(),
         }),
     );
@@ -81,7 +81,7 @@ fn a_typed_refusal_answers_as_its_own_type_says() {
     let problem = agent_build_problem(
         Uuid::new_v4(),
         "failed to build session agent",
-        anyhow::Error::new(crate::error::MekaError::ProfileNamesNoModel {
+        anyhow::Error::new(meka_base::error::MekaError::ProfileNamesNoModel {
             profile: "work".to_string(),
         }),
     );
@@ -160,7 +160,7 @@ fn a_configuration_refusal_reaches_the_caller_instead_of_becoming_a_500() {
     let problem = agent_build_problem(
         id,
         "failed to build session agent",
-        anyhow::Error::new(crate::error::MekaError::Config(
+        anyhow::Error::new(meka_base::error::MekaError::Config(
             "profile 'work' has no stored credential".to_string(),
         )),
     );

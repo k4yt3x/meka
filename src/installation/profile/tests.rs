@@ -124,7 +124,7 @@ async fn remove_of_the_default_unsets_it_and_keeps_the_siblings() {
     .expect("write config");
     let manager = crate::store::Store::for_test().await;
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_profile("work", &manager, &directories).await;
     result.expect("removing the default succeeds");
 
@@ -185,7 +185,7 @@ async fn rename_moves_the_default_and_every_session_and_keeps_the_table_in_place
         .await
         .expect("other");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = rename_profile("work", "main", &store, &directories).await;
     result.expect("the rename succeeds");
 
@@ -253,7 +253,7 @@ async fn rename_leaves_a_default_that_names_another_profile_alone() {
     .expect("write config");
     let store = crate::store::Store::for_test().await;
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = rename_profile("work", "main", &store, &directories).await;
     result.expect("the rename succeeds");
 
@@ -286,7 +286,7 @@ async fn rename_refuses_a_name_that_sessions_already_record() {
         .await
         .expect("left behind by a removal");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = rename_profile("work", "main", &store, &directories).await;
 
     let error = match result {
@@ -324,11 +324,11 @@ async fn rename_refuses_an_unknown_profile_and_a_taken_name_without_moving_a_row
         .await
         .expect("root");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let unknown = rename_profile("nope", "fresh", &store, &directories).await;
     let taken = rename_profile("work", "personal", &store, &directories).await;
 
-    let message = |result: crate::error::Result<Vec<uuid::Uuid>>| match result {
+    let message = |result: meka_base::error::Result<Vec<uuid::Uuid>>| match result {
         Ok(_) => panic!("the rename must be refused"),
         Err(error) => error.to_string(),
     };
@@ -375,7 +375,7 @@ async fn a_config_write_that_fails_moves_the_sessions_back() {
     std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o555))
         .expect("read-only dir");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = rename_profile("work", "main", &store, &directories).await;
     std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o755))
         .expect("writable again");
@@ -400,7 +400,7 @@ async fn remove_refuses_a_name_that_is_not_a_profile() {
     .expect("write config");
     let manager = crate::store::Store::for_test().await;
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_profile("typo", &manager, &directories).await;
 
     let error = match result {
@@ -532,7 +532,7 @@ fn an_add_reads_a_blank_string_setting_as_unstated() {
     )
     .expect("write config");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let written = write_profile(
         "p",
         "oai",
@@ -568,7 +568,7 @@ fn write_profile_refuses_an_account_the_locked_file_does_not_have() {
     )
     .expect("write config");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let refused = write_profile(
         "daily",
         "gone",
@@ -605,7 +605,7 @@ fn write_profile_refuses_an_account_the_locked_file_does_not_have() {
 #[test]
 fn a_second_profile_keeps_the_first_as_the_default() {
     let add = |dir: &std::path::Path, name: &str, make_default: bool| {
-        let directories = crate::paths::Directories::new(Some(dir.to_path_buf()), None);
+        let directories = meka_base::paths::Directories::new(Some(dir.to_path_buf()), None);
         let written = write_profile(
             name,
             "work",
@@ -654,7 +654,7 @@ fn set_default_profile_refuses_a_name_the_locked_file_does_not_have() {
     )
     .expect("write config");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let refused = edit_profile("ghost", &ProfileChanges::default(), true, &directories);
 
     let error = refused
@@ -877,7 +877,7 @@ fn the_flag_only_settings_reach_the_profile_and_only_when_given() {
             thinking_budget: Some(4_096),
             vision: Some(false),
             max_output_tokens: Some(32_000),
-            thinking_display: Some(crate::config::ThinkingDisplay::Summarized),
+            thinking_display: Some(meka_base::config::ThinkingDisplay::Summarized),
             max_request_bytes: Some(8_388_608),
             cache_control: Some(false),
             parameters: vec![
@@ -902,7 +902,7 @@ fn the_flag_only_settings_reach_the_profile_and_only_when_given() {
     assert_eq!(profile.max_output_tokens, Some(32_000));
     assert_eq!(
         profile.thinking_display,
-        Some(crate::config::ThinkingDisplay::Summarized)
+        Some(meka_base::config::ThinkingDisplay::Summarized)
     );
     assert_eq!(profile.max_request_bytes, Some(8_388_608));
     assert_eq!(profile.cache_control, Some(false));

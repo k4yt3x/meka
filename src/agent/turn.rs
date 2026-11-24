@@ -1,8 +1,10 @@
 //! One turn of the loop: admission, the streaming rounds against the provider, and what the turn
 //! settles to. Everything here runs under a held session lock.
 
+use meka_base::{conversation::PromptRetention, turn::CancelReason};
+
 use super::*;
-use crate::{conversation::PromptRetention, session::CompactRequest, turn::CancelReason};
+use crate::session::CompactRequest;
 
 /// How an [`Agent::run_turn`] invocation finished cleanly: the class of its last reply's stop, and
 /// on a refusal the model's own words. A stop is `Err(MekaError::Interrupted)` instead, so the
@@ -45,11 +47,11 @@ pub(crate) struct OpenedOn(Arc<std::sync::Mutex<Vec<Uuid>>>);
 impl OpenedOn {
     /// The ids the opening took, in the order its message carries them.
     pub(crate) fn ids(&self) -> Vec<Uuid> {
-        crate::sync::lock(&self.0).clone()
+        meka_base::sync::lock(&self.0).clone()
     }
 
     fn record(&self, ids: &[Uuid]) {
-        *crate::sync::lock(&self.0) = ids.to_vec();
+        *meka_base::sync::lock(&self.0) = ids.to_vec();
     }
 }
 
@@ -58,10 +60,10 @@ impl OpenedOn {
 /// age, so the same schedule and the same `created_at` are the same fire; one queued after the fire
 /// handed in was withdrawn is another fire, which the turn was not opened on.
 pub(crate) fn stands_for_any(
-    item: &crate::inbox::InboxItem,
-    handed_in: &[crate::inbox::InboxItem],
+    item: &meka_base::inbox::InboxItem,
+    handed_in: &[meka_base::inbox::InboxItem],
 ) -> bool {
-    use crate::inbox::InboxOrigin;
+    use meka_base::inbox::InboxOrigin;
     handed_in.iter().any(|given| {
         given.id == item.id
             || (given.created_at == item.created_at
@@ -83,16 +85,16 @@ pub(crate) struct TurnInput {
     images: Vec<ImageSource>,
     retention: PromptRetention,
     /// Finished background work folded in ahead of the prompt, already claimed.
-    riding: Vec<crate::task::BackgroundTask>,
+    riding: Vec<meka_base::task::BackgroundTask>,
     /// Inbox items carried after the words. Empty from every host door, and the turn then reads
     /// what is waiting for itself once it knows its session, so no door can forget; a driver
     /// that opens a turn on items it already read hands them over here instead.
-    inbox: Vec<crate::inbox::InboxItem>,
+    inbox: Vec<meka_base::inbox::InboxItem>,
     /// Where the driver that handed items in is told which the opening took.
     opened_on: OpenedOn,
     /// Who opens the turn. Each door sets its own; a turn opened on fires alone is a schedule's,
     /// since its words are typed by nobody.
-    origin: crate::turn::TurnSource,
+    origin: meka_base::turn::TurnSource,
     /// The id the turn's row and every event about it carry. Minted here, and replaced by a host
     /// that announces the turn under an id of its own, so the feed and the rows agree.
     turn_id: Uuid,
@@ -103,7 +105,7 @@ enum Prompt {
     /// invocation, the resources an editor attached among the words, in the order sent. Empty
     /// for a turn opened on images or inbox items alone.
     Sent(Vec<ContentBlock>),
-    Outcomes(Vec<crate::task::BackgroundTask>),
+    Outcomes(Vec<meka_base::task::BackgroundTask>),
 }
 
 impl TurnInput {
@@ -113,7 +115,7 @@ impl TurnInput {
     pub(crate) fn from_parts(
         prompt: String,
         images: Vec<ImageSource>,
-    ) -> crate::error::Result<Self> {
+    ) -> meka_base::error::Result<Self> {
         if prompt.trim().is_empty() && images.is_empty() {
             return Err(MekaError::EmptyPrompt);
         }
@@ -132,21 +134,21 @@ impl TurnInput {
             riding: Vec::new(),
             inbox: Vec::new(),
             opened_on: OpenedOn::default(),
-            origin: crate::turn::TurnSource::Client,
+            origin: meka_base::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
         })
     }
 
     /// What was sent as blocks: an editor's words and the resources attached among them in its
-    /// order, an invocation from [`crate::skills::invocation`] or an MCP prompt. Refused when it
-    /// holds nothing but blank words and no image, for the reason [`Self::from_parts`] refuses
+    /// order, an invocation from [`meka_base::skills::invocation`] or an MCP prompt. Refused when
+    /// it holds nothing but blank words and no image, for the reason [`Self::from_parts`] refuses
     /// blank text.
     pub(crate) fn sent(
         parts: Vec<ContentBlock>,
         images: Vec<ImageSource>,
-    ) -> crate::error::Result<Self> {
+    ) -> meka_base::error::Result<Self> {
         let says_something = parts.iter().any(|part| match part {
-            ContentBlock::Text { text, .. } => !crate::text::is_blank(text),
+            ContentBlock::Text { text, .. } => !meka_base::text::is_blank(text),
             _ => true,
         });
         if !says_something && images.is_empty() {
@@ -159,7 +161,7 @@ impl TurnInput {
             riding: Vec::new(),
             inbox: Vec::new(),
             opened_on: OpenedOn::default(),
-            origin: crate::turn::TurnSource::Client,
+            origin: meka_base::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
         })
     }
@@ -167,13 +169,13 @@ impl TurnInput {
     /// A turn opened on inbox items alone, by a driver that found the session idle with them
     /// waiting: a schedule's turn when every item is a fire, a peer's otherwise. Refused empty for
     /// the reason [`Self::from_parts`] refuses blank words.
-    pub(crate) fn inbox(items: Vec<crate::inbox::InboxItem>) -> crate::error::Result<Self> {
+    pub(crate) fn inbox(items: Vec<meka_base::inbox::InboxItem>) -> meka_base::error::Result<Self> {
         if items.is_empty() {
             return Err(MekaError::EmptyPrompt);
         }
-        let origin = match crate::inbox::fired_schedules(&items) {
-            Some(_) => crate::turn::TurnSource::Schedule,
-            None => crate::turn::TurnSource::Inbox,
+        let origin = match meka_base::inbox::fired_schedules(&items) {
+            Some(_) => meka_base::turn::TurnSource::Schedule,
+            None => meka_base::turn::TurnSource::Inbox,
         };
         Ok(Self {
             prompt: Prompt::Sent(Vec::new()),
@@ -200,7 +202,7 @@ impl TurnInput {
     /// A batch of outcomes that earned a turn of its own. Always kept: the rows are stamped
     /// delivered before the turn starts, and handed out again only if the turn is refused before
     /// it opens or cannot store them.
-    pub(crate) fn outcomes(outcomes: Vec<crate::task::BackgroundTask>) -> Self {
+    pub(crate) fn outcomes(outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
         Self {
             prompt: Prompt::Outcomes(outcomes),
             images: Vec::new(),
@@ -208,7 +210,7 @@ impl TurnInput {
             riding: Vec::new(),
             inbox: Vec::new(),
             opened_on: OpenedOn::default(),
-            origin: crate::turn::TurnSource::Background,
+            origin: meka_base::turn::TurnSource::Background,
             turn_id: Uuid::new_v4(),
         }
     }
@@ -234,7 +236,7 @@ impl TurnInput {
 
     /// Fold claimed outcomes in ahead of the prompt. A prompt carrying outcomes is kept whatever
     /// its own retention says, because the rows exist nowhere else once stamped.
-    pub(crate) fn riding(mut self, outcomes: Vec<crate::task::BackgroundTask>) -> Self {
+    pub(crate) fn riding(mut self, outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
         self.retention = crate::background::retention_carrying(&outcomes, self.retention);
         self.riding = outcomes;
         self
@@ -245,7 +247,7 @@ impl TurnInput {
     fn words(&self) -> String {
         match &self.prompt {
             Prompt::Sent(parts) => Message {
-                role: crate::conversation::Role::User,
+                role: meka_base::conversation::Role::User,
                 content: parts.clone(),
                 provider_fields: None,
             }
@@ -265,7 +267,7 @@ impl TurnInput {
 
     /// The rows behind the report block [`Self::report`] builds, for the announcement of the
     /// message that carries it.
-    fn outcome_rows(&self) -> Vec<crate::task::BackgroundTask> {
+    fn outcome_rows(&self) -> Vec<meka_base::task::BackgroundTask> {
         match &self.prompt {
             Prompt::Outcomes(outcomes) => outcomes.clone(),
             Prompt::Sent(_) => self.riding.clone(),
@@ -295,17 +297,17 @@ impl TurnInput {
 /// The block an inbox item takes in the conversation: what the model reads, the header Meka
 /// writes with the item's words under it, beside the item's own facts, so every reader shows the
 /// words as the person's, or a fire's as its schedule's, without reading the header back.
-fn inbox_block(item: &crate::inbox::InboxItem, mid_turn: bool) -> ContentBlock {
+fn inbox_block(item: &meka_base::inbox::InboxItem, mid_turn: bool) -> ContentBlock {
     let text = prompt::render_inbox_item(item, mid_turn);
     match &item.origin {
-        crate::inbox::InboxOrigin::Sent { source } => ContentBlock::Inbox {
+        meka_base::inbox::InboxOrigin::Sent { source } => ContentBlock::Inbox {
             item_id: Some(item.id),
             class: Some(item.class),
             source: source.clone(),
             body: item.body.clone(),
             text,
         },
-        crate::inbox::InboxOrigin::Fire(fire) => ContentBlock::Scheduled {
+        meka_base::inbox::InboxOrigin::Fire(fire) => ContentBlock::Scheduled {
             schedule_id: fire.schedule_id.clone(),
             prompt: item.body.clone(),
             text,
@@ -315,18 +317,23 @@ fn inbox_block(item: &crate::inbox::InboxItem, mid_turn: bool) -> ContentBlock {
 
 /// The fires among `items` whose lateness is worth saying, for the announcement of the blocks
 /// they are read in, where the items' blocks start at `first`.
-fn late_fires(items: &[crate::inbox::InboxItem], first: usize) -> Vec<crate::frontend::LateFire> {
+fn late_fires(
+    items: &[meka_base::inbox::InboxItem],
+    first: usize,
+) -> Vec<meka_base::frontend::LateFire> {
     items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| match &item.origin {
-            crate::inbox::InboxOrigin::Fire(fire) => {
-                crate::frontend::FireLateness::of(fire).map(|lateness| crate::frontend::LateFire {
-                    block: first + index,
-                    lateness,
+            meka_base::inbox::InboxOrigin::Fire(fire) => {
+                meka_base::frontend::FireLateness::of(fire).map(|lateness| {
+                    meka_base::frontend::LateFire {
+                        block: first + index,
+                        lateness,
+                    }
                 })
             }
-            crate::inbox::InboxOrigin::Sent { .. } => None,
+            meka_base::inbox::InboxOrigin::Sent { .. } => None,
         })
         .collect()
 }
@@ -494,7 +501,7 @@ pub(super) fn should_nudge_thinking_only(
 /// place, `None` when the context keeps it whole.
 fn cut_reply_rows(
     reply: &Message,
-    record: crate::conversation::ReplyRecord,
+    record: meka_base::conversation::ReplyRecord,
     kept: bool,
 ) -> Option<(Vec<crate::store::RecordedEvent>, Option<Vec<Message>>)> {
     if reply.content.is_empty() && record.cut.is_some() {
@@ -511,7 +518,7 @@ fn cut_reply_rows(
     let mut rows = vec![crate::store::RecordedEvent::reply(reply.clone(), record)];
     if let Some(messages) = &view {
         rows.push(
-            crate::conversation::Event::Repair {
+            meka_base::conversation::Event::Repair {
                 replaced_count: 1,
                 messages: messages.clone(),
             }
@@ -543,7 +550,7 @@ fn warn_unless_interrupted(what: &str, error: &MekaError) {
 /// markers and truncate large text blocks, and the long strings of a tool call's arguments, which
 /// on a session that wrote files are most of what it holds.
 pub(super) fn strip_images_and_truncate(content: &mut [ContentBlock]) {
-    use crate::conversation::ToolResultContent;
+    use meka_base::conversation::ToolResultContent;
 
     for block in content.iter_mut() {
         match block {
@@ -637,16 +644,16 @@ struct TurnMaterials {
     /// The words the turn answers, as the blocks the message carries; see [`TurnInput::spoken`].
     spoken: Vec<ContentBlock>,
     images: Vec<ImageSource>,
-    inbox: Vec<crate::inbox::InboxItem>,
+    inbox: Vec<meka_base::inbox::InboxItem>,
     /// Told which inbox items the opening takes; see [`OpenedOn`].
     opened_on: OpenedOn,
     /// The finished background work the turn delivers; see [`TurnInput::report`].
     report: Option<ContentBlock>,
     /// The rows behind `report`, for the announcement of the opening.
-    outcomes: Vec<crate::task::BackgroundTask>,
+    outcomes: Vec<meka_base::task::BackgroundTask>,
     turn_id: Uuid,
     /// Who opened the turn, in the API's words, for its row.
-    source: crate::turn::TurnSource,
+    source: meka_base::turn::TurnSource,
 }
 
 /// Clears the agent's current turn on every exit of the run that set it, so a row written after
@@ -657,7 +664,7 @@ pub(super) struct TurnScope<'a> {
 
 impl Drop for TurnScope<'_> {
     fn drop(&mut self) {
-        *crate::sync::lock(&self.agent.current_turn) = None;
+        *meka_base::sync::lock(&self.agent.current_turn) = None;
         // A fallback serves one turn; the session's own profile is what the next one starts on.
         self.agent.restore_named_profile();
     }
@@ -679,7 +686,7 @@ impl Agent {
         if serving.vision {
             return Ok(());
         }
-        let images = crate::conversation::count_images(messages.as_slice());
+        let images = meka_base::conversation::count_images(messages.as_slice());
         if images == 0 {
             return Ok(());
         }
@@ -693,14 +700,14 @@ impl Agent {
 
     /// The turn this agent is running, or none between turns.
     pub(super) fn current_turn(&self) -> Option<Uuid> {
-        *crate::sync::lock(&self.current_turn)
+        *meka_base::sync::lock(&self.current_turn)
     }
 
     /// [`Store::save_event`] naming the turn this agent is running.
     pub(super) async fn save_event(
         &self,
         session_id: Uuid,
-        event: &crate::conversation::Event,
+        event: &meka_base::conversation::Event,
     ) -> Result<()> {
         self.note_save(
             self.store
@@ -713,7 +720,7 @@ impl Agent {
     pub(super) async fn save_event_marking_inbox(
         &self,
         session_id: Uuid,
-        event: &crate::conversation::Event,
+        event: &meka_base::conversation::Event,
         inbox_items: &[Uuid],
     ) -> Result<()> {
         self.note_save(
@@ -727,7 +734,7 @@ impl Agent {
     pub(super) async fn save_event_resetting_inbox(
         &self,
         session_id: Uuid,
-        event: &crate::conversation::Event,
+        event: &meka_base::conversation::Event,
         inbox_items: &[Uuid],
         not_before: chrono::DateTime<chrono::Utc>,
     ) -> Result<()> {
@@ -750,12 +757,12 @@ impl Agent {
     pub(super) fn reply_record(
         &self,
         stop: Option<Stop>,
-        cut: Option<crate::conversation::ReplyCut>,
+        cut: Option<meka_base::conversation::ReplyCut>,
         model: Option<String>,
-        usage: &crate::stats::TokenUsage,
-        provider_fields: Option<crate::conversation::ProviderFields>,
-    ) -> crate::conversation::ReplyRecord {
-        crate::conversation::ReplyRecord {
+        usage: &meka_base::stats::TokenUsage,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
+    ) -> meka_base::conversation::ReplyRecord {
+        meka_base::conversation::ReplyRecord {
             stop,
             cut,
             model,
@@ -808,7 +815,7 @@ impl Agent {
 
     /// Put `outcomes`, claimed for a message that will not carry them after all, back in the
     /// undelivered pool: a later turn then reads them, where otherwise nothing would.
-    pub(super) async fn put_back(&self, outcomes: &[crate::task::BackgroundTask]) {
+    pub(super) async fn put_back(&self, outcomes: &[meka_base::task::BackgroundTask]) {
         if outcomes.is_empty() {
             return;
         }
@@ -830,15 +837,15 @@ impl Agent {
 /// rendered once, so the text the conversation holds is the text the frontend is shown; the items
 /// are stamped with the round's save ([`Agent::save_carrying`]).
 pub(super) struct Arrivals {
-    items: Vec<crate::inbox::InboxItem>,
-    outcomes: Vec<crate::task::BackgroundTask>,
+    items: Vec<meka_base::inbox::InboxItem>,
+    outcomes: Vec<meka_base::task::BackgroundTask>,
     report: Option<String>,
 }
 
 impl Arrivals {
     fn new(
-        items: Vec<crate::inbox::InboxItem>,
-        outcomes: Vec<crate::task::BackgroundTask>,
+        items: Vec<meka_base::inbox::InboxItem>,
+        outcomes: Vec<meka_base::task::BackgroundTask>,
     ) -> Self {
         let report =
             (!outcomes.is_empty()).then(|| crate::background::render_outcomes_mid_turn(&outcomes));
@@ -853,7 +860,7 @@ impl Arrivals {
         self.items.is_empty() && self.outcomes.is_empty()
     }
 
-    pub(super) fn items(&self) -> &[crate::inbox::InboxItem] {
+    pub(super) fn items(&self) -> &[meka_base::inbox::InboxItem] {
         &self.items
     }
 
@@ -863,7 +870,7 @@ impl Arrivals {
 
     /// The outcomes among the blocks: each row is stamped, so the message that holds them is
     /// their only copy.
-    pub(super) fn outcomes(&self) -> &[crate::task::BackgroundTask] {
+    pub(super) fn outcomes(&self) -> &[meka_base::task::BackgroundTask] {
         &self.outcomes
     }
 
@@ -883,7 +890,7 @@ impl Arrivals {
     /// [`Self::blocks`] puts them there: what reported, then the items where they landed. That the
     /// items were read is announced when the provider reads them
     /// ([`FrontendEvent::InboxDelivered`]).
-    pub(super) async fn announce(self, frontend: &Arc<dyn crate::frontend::Frontend>) {
+    pub(super) async fn announce(self, frontend: &Arc<dyn meka_base::frontend::Frontend>) {
         if let Some(text) = self.report {
             frontend
                 .emit(FrontendEvent::BackgroundReported {
@@ -915,7 +922,7 @@ struct TurnOpening {
     /// The outcomes the message carries, claimed already, which a message that fails to save puts
     /// back, as a round's failed save does ([`Agent::save_carrying`]), on the same terms: a
     /// session that stays loaded may read them twice.
-    outcomes: Vec<crate::task::BackgroundTask>,
+    outcomes: Vec<meka_base::task::BackgroundTask>,
     /// The world snapshot the model had seen before this turn rendered its own, for a turn that
     /// is withdrawn.
     world_state_rollback: Option<prompt::WorldSnapshot>,
@@ -989,7 +996,7 @@ struct TurnRun {
     user_message: Message,
     recovery: TurnRecovery,
     /// Token usage across every provider call within the turn.
-    turn_usage: crate::stats::TokenUsage,
+    turn_usage: meka_base::stats::TokenUsage,
     /// What the previous round ran, for every request until the next round replaces it: a repair
     /// or a mid-turn compaction re-sends the same continuation, which Claude Code reports the
     /// same way.
@@ -1036,7 +1043,7 @@ impl Agent {
     pub(super) async fn read_world_snapshot(
         &self,
         session_id: Uuid,
-        permission: crate::permission::Permission,
+        permission: meka_base::permission::Permission,
     ) -> prompt::WorldSnapshot {
         let catalog = self.tool_registry.tool_catalog();
         let skills = self.skills.current().await;
@@ -1120,7 +1127,7 @@ impl Agent {
         world_state: &str,
         budget: Option<prompt::ContextBudget>,
         resumed: bool,
-        permission: crate::permission::Permission,
+        permission: meka_base::permission::Permission,
     ) -> String {
         let catalog = self.tool_registry.tool_catalog();
         // Running tasks are state; completed outcomes belong to the turn that delivers them and
@@ -1237,8 +1244,8 @@ impl Agent {
     /// the agent's own, so a conversation names its own last response and never a sibling's.
     fn turn_attribution(
         &self,
-        origin: crate::turn::TurnSource,
-        turn_position: Option<crate::stats::TurnPosition>,
+        origin: meka_base::turn::TurnSource,
+        turn_position: Option<meka_base::stats::TurnPosition>,
     ) -> crate::provider::Attribution {
         let worker = self.role.is_worker();
         crate::provider::Attribution {
@@ -1263,13 +1270,13 @@ impl Agent {
     /// turn before its first request, which the counter keeps within the process regardless.
     fn open_turn_position(
         &self,
-        origin: crate::turn::TurnSource,
-    ) -> Option<crate::stats::TurnPosition> {
+        origin: meka_base::turn::TurnSource,
+    ) -> Option<meka_base::stats::TurnPosition> {
         if self.role.is_worker() {
             return None;
         }
         self.session_stats
-            .stamp_turn(origin == crate::turn::TurnSource::Client)
+            .stamp_turn(origin == meka_base::turn::TurnSource::Client)
     }
 
     /// Park the lock on a session this agent has just created where the host can reach it.
@@ -1282,8 +1289,8 @@ impl Agent {
     /// [`crate::store::Store::create_session_locked`] has already warned about. The turn runs
     /// regardless: the only way to get here is a filesystem problem with the lock directory, and
     /// refusing to run over that would break installations that work today.
-    fn hold_the_lock_on_a_created_session(&self, lock: Option<crate::fs::FileLock>) {
-        *crate::sync::lock(&self.cells.session_lock) = lock;
+    fn hold_the_lock_on_a_created_session(&self, lock: Option<meka_base::fs::FileLock>) {
+        *meka_base::sync::lock(&self.cells.session_lock) = lock;
     }
 
     pub(super) async fn run_attributed_turn(
@@ -1305,10 +1312,10 @@ impl Agent {
             turn_id,
             ..
         } = input;
-        *crate::sync::lock(&self.current_turn) = Some(turn_id);
+        *meka_base::sync::lock(&self.current_turn) = Some(turn_id);
         let _turn_scope = TurnScope { agent: self };
         // A compaction that ran in a turn no row closed belongs to no turn.
-        *crate::sync::lock(&self.compaction_spend) = crate::stats::TokenUsage::default();
+        *meka_base::sync::lock(&self.compaction_spend) = meka_base::stats::TokenUsage::default();
         // Every repair and redaction this turn records is counted on memory and replayed on the
         // store, so a turn after a failed save starts from what the store holds, and the gates
         // below judge that.
@@ -1361,7 +1368,7 @@ impl Agent {
 
         // A worker's turns are opened by its parent, through a spawn or a follow-up.
         let source = if self.role.is_worker() {
-            crate::turn::TurnSource::Parent
+            meka_base::turn::TurnSource::Parent
         } else {
             origin
         };
@@ -1392,7 +1399,7 @@ impl Agent {
             }
         };
         // What a reload brought back is not known accepted, wherever the reload ran.
-        if let Some(from) = *crate::sync::lock(&self.unaccepted_from) {
+        if let Some(from) = *meka_base::sync::lock(&self.unaccepted_from) {
             opening.suspect_floor = opening.suspect_floor.min(from);
         }
         let system_prompt: Arc<str> = match &self.options.system_prompt_override {
@@ -1441,7 +1448,7 @@ impl Agent {
             // Accumulated across every provider call within this turn so the per-turn display
             // reflects the whole turn (including tool-execution loops), not just the final
             // round-trip.
-            turn_usage: crate::stats::TokenUsage::default(),
+            turn_usage: meka_base::stats::TokenUsage::default(),
             last_round_durations: Vec::new(),
         };
 
@@ -1518,7 +1525,7 @@ impl Agent {
         if let Err(error) = self
             .compact_session(
                 messages,
-                CompactRequest::new(crate::conversation::CompactionTrigger::Reactive),
+                CompactRequest::new(meka_base::conversation::CompactionTrigger::Reactive),
                 cancellation.clone(),
             )
             .await
@@ -1544,7 +1551,7 @@ impl Agent {
         if messages.len() <= 1 {
             return false;
         }
-        let cutoff = crate::text::horizon_before(self.store.clock().now(), window);
+        let cutoff = meka_base::text::horizon_before(self.store.clock().now(), window);
         match self
             .store
             .view_holds_a_turn_older_than(session_id, cutoff)
@@ -1557,10 +1564,10 @@ impl Agent {
                 return false;
             }
         }
-        let window = crate::text::format_duration_words(window);
+        let window = meka_base::text::format_duration_words(window);
         tracing::info!("compacting for turn retention: a turn in context ended over {window} ago");
         let request = CompactRequest {
-            trigger: crate::conversation::CompactionTrigger::Retention,
+            trigger: meka_base::conversation::CompactionTrigger::Retention,
             instructions: Some(format!(
                 "Turns older than {window} are deleted once this summary stands in for them; \
                  cover what still matters from them."
@@ -1584,7 +1591,7 @@ impl Agent {
         let Some(window) = self.options.turn_retention else {
             return;
         };
-        let cutoff = crate::text::horizon_before(self.store.clock().now(), window);
+        let cutoff = meka_base::text::horizon_before(self.store.clock().now(), window);
         match self
             .store
             .delete_expired_turns(cutoff, Some(session_id))
@@ -1716,7 +1723,7 @@ impl Agent {
         // Persist the user message eagerly, before the first provider call, or a crash during the
         // provider round trip would lose it from disk. On a transient database failure the lazy
         // save path retries; `user_eagerly_saved` suppresses double-writes on the happy path.
-        let user_event = crate::conversation::Event::Append(user_message.clone());
+        let user_event = meka_base::conversation::Event::Append(user_message.clone());
         // The row every message of this turn names, written ahead of the prompt so the prompt is
         // the first row to name it. Best-effort like the counters: a row that could not be
         // written costs the turn its bookkeeping, not its run.
@@ -1796,8 +1803,8 @@ impl Agent {
         if messages.len() <= 1 {
             return false;
         }
-        let projected = crate::tokens::estimate_messages(messages.as_slice())
-            .saturating_add(crate::tokens::estimate_text(system_prompt));
+        let projected = meka_base::tokens::estimate_messages(messages.as_slice())
+            .saturating_add(meka_base::tokens::estimate_text(system_prompt));
         if projected <= ceiling {
             return false;
         }
@@ -1809,7 +1816,7 @@ impl Agent {
         match self
             .compact_session(
                 messages,
-                CompactRequest::new(crate::conversation::CompactionTrigger::Proactive),
+                CompactRequest::new(meka_base::conversation::CompactionTrigger::Proactive),
                 cancellation.clone(),
             )
             .await
@@ -1951,7 +1958,7 @@ impl Agent {
                         if let Some(partial) = progress.partial.take() {
                             let record = self.reply_record(
                                 None,
-                                Some(crate::conversation::ReplyCut::Failed),
+                                Some(meka_base::conversation::ReplyCut::Failed),
                                 partial.model,
                                 &partial.usage,
                                 partial.response_fields,
@@ -1976,7 +1983,7 @@ impl Agent {
                     {
                         self.cells
                             .frontend
-                            .emit(FrontendEvent::Notice(crate::frontend::Notice::warn(
+                            .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
                                 THINKING_RETRY_NOTICE.to_string(),
                             )))
                             .await;
@@ -1997,7 +2004,7 @@ impl Agent {
                             if self.role.is_root() {
                                 self.cells
                                     .frontend
-                                    .emit(FrontendEvent::Notice(crate::frontend::Notice::warn(
+                                    .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
                                         switch_rejected_notice(&previous),
                                     )))
                                     .await;
@@ -2059,7 +2066,7 @@ impl Agent {
             // a fact about the request the provider just accepted rather than about how the round
             // ends. Before the round's own messages are appended, since the positions are
             // relative to the tail of the view as the request saw it.
-            let redacted = std::mem::take(&mut *crate::sync::lock(&self.pending_redactions));
+            let redacted = std::mem::take(&mut *meka_base::sync::lock(&self.pending_redactions));
             if !redacted.is_empty() {
                 let redaction = messages.redact_images(redacted);
                 // Its own write rather than part of the round's, which the exits below never
@@ -2076,9 +2083,9 @@ impl Agent {
                 // stream, and the context keeps it without the calls that never ran, which no
                 // result would answer.
                 let record = if progress.cut {
-                    crate::conversation::ReplyRecord {
+                    meka_base::conversation::ReplyRecord {
                         stop: None,
-                        cut: Some(crate::conversation::ReplyCut::Stopped),
+                        cut: Some(meka_base::conversation::ReplyCut::Stopped),
                         ..record
                     }
                 } else {
@@ -2108,9 +2115,9 @@ impl Agent {
                 // An inbox interrupt cut the stream after the provider had answered. What arrived
                 // is kept as the answer so far, the message follows it, and the turn goes on:
                 // same turn, no terminal, the way a person is cut off and told the next thing.
-                let record = crate::conversation::ReplyRecord {
+                let record = meka_base::conversation::ReplyRecord {
                     stop: None,
-                    cut: Some(crate::conversation::ReplyCut::Interrupted),
+                    cut: Some(meka_base::conversation::ReplyCut::Interrupted),
                     ..record
                 };
                 self.absorb_interrupt(
@@ -2148,7 +2155,7 @@ impl Agent {
                 &stop_reason,
                 run.recovery.thinking_only_nudged,
             ) {
-                let reply = crate::conversation::RecordedMessage {
+                let reply = meka_base::conversation::RecordedMessage {
                     message: assistant_message,
                     reply: Some(record),
                 };
@@ -2175,7 +2182,7 @@ impl Agent {
                     run.recovery.checklist_nudges_this_turn,
                 ) {
                     let nudge = prompt::render_checklist_nudge(&state, &reported);
-                    let reply = crate::conversation::RecordedMessage {
+                    let reply = meka_base::conversation::RecordedMessage {
                         message: assistant_message,
                         reply: Some(record),
                     };
@@ -2188,13 +2195,13 @@ impl Agent {
                     // Whichever bound ended it; the turn's own is the last word when both did.
                     let notice =
                         if run.recovery.checklist_nudges_this_turn >= CHECKLIST_NUDGES_PER_TURN {
-                            crate::frontend::Notice::checklist_left_open(
+                            meka_base::frontend::Notice::checklist_left_open(
                                 open,
                                 CHECKLIST_NUDGES_PER_TURN,
                                 true,
                             )
                         } else {
-                            crate::frontend::Notice::checklist_left_open(
+                            meka_base::frontend::Notice::checklist_left_open(
                                 open,
                                 CHECKLIST_NUDGE_LIMIT,
                                 false,
@@ -2366,7 +2373,7 @@ impl Agent {
     /// read off the wire serving now.
     pub(super) fn request_tools(
         &self,
-        events: &[crate::conversation::Event],
+        events: &[meka_base::conversation::Event],
     ) -> (Vec<String>, crate::tools::ActiveTools) {
         let loaded = crate::tools::load_tool::extract_loaded_tool_names_from_events(
             events,
@@ -2388,7 +2395,7 @@ impl Agent {
     ) -> (Result<crate::provider::Completion>, Vec<String>) {
         // Whatever a request that never reached this point reported is not about the view this
         // request is built from.
-        crate::sync::lock(&self.pending_redactions).clear();
+        meka_base::sync::lock(&self.pending_redactions).clear();
         // The conversation as it stands, whole. The context ceiling and compaction are its only
         // bound: a cap on the message count drops history nothing has summarized, and the model
         // forgets it with no trace on any surface. Copied for the streaming path alone, whose
@@ -2415,7 +2422,8 @@ impl Agent {
         // model's decision, while the agent's own thresholds run off the provider's exact
         // numbers.
         self.cells.context_overhead.store(
-            crate::tokens::estimate_text(&run.system_prompt).saturating_add(active.schema_tokens),
+            meka_base::tokens::estimate_text(&run.system_prompt)
+                .saturating_add(active.schema_tokens),
             std::sync::atomic::Ordering::Relaxed,
         );
 
@@ -2480,7 +2488,7 @@ impl Agent {
         &self,
         run: &mut TurnRun,
         sent_len: usize,
-        usage: &crate::stats::TokenUsage,
+        usage: &meka_base::stats::TokenUsage,
         cut: bool,
     ) {
         // Only what comes after the accepted body can be blamed for a later rejection, what a
@@ -2488,7 +2496,7 @@ impl Agent {
         self.last_accepted_len
             .store(sent_len, std::sync::atomic::Ordering::Relaxed);
         self.note_served();
-        *crate::sync::lock(&self.unaccepted_from) = None;
+        *meka_base::sync::lock(&self.unaccepted_from) = None;
         run.recovery.note_request_accepted();
 
         // Total of all tiers including output = everything in context as of this exchange, which
@@ -2553,9 +2561,11 @@ impl Agent {
                 // show, and the two must not disagree about that or a resumed transcript gains a
                 // block the live turn skipped.
                 ContentBlock::Thinking { parts, .. }
-                    if !crate::conversation::reasoning_text(parts).trim().is_empty() =>
+                    if !meka_base::conversation::reasoning_text(parts)
+                        .trim()
+                        .is_empty() =>
                 {
-                    let thinking = crate::conversation::reasoning_text(parts);
+                    let thinking = meka_base::conversation::reasoning_text(parts);
                     self.cells
                         .frontend
                         .emit(FrontendEvent::ThinkingDelta(thinking.clone()))
@@ -2663,7 +2673,7 @@ impl Agent {
         // the round leaves disk one round behind memory until the next turn, which starts from what
         // the store holds, as a resume does: a prompt with no reply, never a half round, since the
         // pair is written as one unit or not at all.
-        round_events.push(crate::conversation::Event::Append(result_message.clone()).into());
+        round_events.push(meka_base::conversation::Event::Append(result_message.clone()).into());
         let tool_calls = result_message.content.len();
         messages.append(result_message);
         self.save_carrying(session_id, round_events, &arrivals)
@@ -2692,7 +2702,7 @@ impl Agent {
     ) -> bool {
         // The guard is dropped before the `.await` below; held across one it would make this
         // future non-`Send` and break every `tokio::spawn` of a turn.
-        let Some(request) = crate::sync::lock(&self.cells.pending_compaction).take() else {
+        let Some(request) = meka_base::sync::lock(&self.cells.pending_compaction).take() else {
             return false;
         };
         // An early-out, not the safety net. `context_compact` ignores its cancellation token, so
@@ -2771,7 +2781,7 @@ impl Agent {
                 match self
                     .compact_session(
                         messages,
-                        CompactRequest::new(crate::conversation::CompactionTrigger::Reactive)
+                        CompactRequest::new(meka_base::conversation::CompactionTrigger::Reactive)
                             .answering(run.recovery.request_in_flight.clone()),
                         run.cancellation.token().clone(),
                     )
@@ -2793,11 +2803,11 @@ impl Agent {
         &self,
         session_id: Uuid,
         turn_id: Uuid,
-        source: crate::turn::TurnSource,
+        source: meka_base::turn::TurnSource,
         error: &MekaError,
         compacted: bool,
     ) {
-        let spent = std::mem::take(&mut *crate::sync::lock(&self.compaction_spend));
+        let spent = std::mem::take(&mut *meka_base::sync::lock(&self.compaction_spend));
         if spent.is_empty() && !compacted {
             return;
         }
@@ -2825,14 +2835,14 @@ impl Agent {
             tracing::warn!("failed to record the turn: {error}");
             return;
         }
-        let usage = crate::turn::TurnUsage::from(&spent);
+        let usage = meka_base::turn::TurnUsage::from(&spent);
         let ending = match error {
             // Everything the turn was opened on was taken back while it was starting. Nothing
             // failed, and its driver closes it as a turn somebody stopped; the row says the same.
             MekaError::EmptyPrompt => {
-                crate::turn::TurnEnding::canceled(usage, CancelReason::Client)
+                meka_base::turn::TurnEnding::canceled(usage, CancelReason::Client)
             }
-            _ => crate::turn::TurnEnding::failed(error, usage),
+            _ => meka_base::turn::TurnEnding::failed(error, usage),
         }
         .served_by(self.serving_fallback());
         if let Err(error) = self.store.turn_store().close_turn(turn_id, &ending).await {
@@ -2871,7 +2881,7 @@ impl Agent {
         }
         // Its rounds and the compactions it ran, whose spend the counters took as each ran.
         let mut spent = turn_usage;
-        spent.add(&std::mem::take(&mut *crate::sync::lock(
+        spent.add(&std::mem::take(&mut *meka_base::sync::lock(
             &self.compaction_spend,
         )));
         // Persist the cumulative counters onto the session row so `/status` survives resume.
@@ -2892,16 +2902,16 @@ impl Agent {
         // it ended and what it spent. Closed for a sub-agent's turn as well: the counter write
         // skips a sub-agent to keep the parent's totals off the child, and a turn is the child's
         // own.
-        let usage = crate::turn::TurnUsage::from(&spent);
+        let usage = meka_base::turn::TurnUsage::from(&spent);
         let ending = match result {
-            Ok(outcome) => crate::turn::TurnEnding::succeeded(outcome.stop_reason, usage),
+            Ok(outcome) => meka_base::turn::TurnEnding::succeeded(outcome.stop_reason, usage),
             // Every stop goes through the signal and names itself; a bare one, which nothing
             // fires, reads as asked for.
-            Err(MekaError::Interrupted) => crate::turn::TurnEnding::canceled(
+            Err(MekaError::Interrupted) => meka_base::turn::TurnEnding::canceled(
                 usage,
                 cancellation.reason().unwrap_or(CancelReason::Client),
             ),
-            Err(error) => crate::turn::TurnEnding::failed(error, usage),
+            Err(error) => meka_base::turn::TurnEnding::failed(error, usage),
         }
         // Read before the turn's scope drops and the named profile comes back.
         .served_by(self.serving_fallback());
@@ -2949,7 +2959,8 @@ impl Agent {
                 }
             }
             Err(MekaError::Interrupted) if !recovery.user_saved => {
-                let user_event = crate::conversation::Event::Append(opening.user_message.clone());
+                let user_event =
+                    meka_base::conversation::Event::Append(opening.user_message.clone());
                 if let Err(error) = self
                     .save_event_marking_inbox(session_id, &user_event, &recovery.inbox_ids)
                     .await
@@ -2970,7 +2981,8 @@ impl Agent {
                     && !recovery.user_saved
                     && retention == PromptRetention::Keep =>
             {
-                let user_event = crate::conversation::Event::Append(opening.user_message.clone());
+                let user_event =
+                    meka_base::conversation::Event::Append(opening.user_message.clone());
                 if let Err(error) = self
                     .save_event_marking_inbox(session_id, &user_event, &recovery.inbox_ids)
                     .await
@@ -3004,7 +3016,7 @@ impl Agent {
         // just popped or repaired its own messages, and emptied so it cannot fire against a later,
         // unrelated turn; the agent can ask again on a turn that works. A turn that ended well
         // drained its request already, since a tool call is never a turn's last round.
-        drop(crate::sync::lock(&self.cells.pending_compaction).take());
+        drop(meka_base::sync::lock(&self.cells.pending_compaction).take());
     }
 
     /// Hand a provider advisory to the frontend, counting what it reports against this session.
@@ -3012,14 +3024,14 @@ impl Agent {
     /// Counted here rather than by the provider, which is cached per profile and cannot tell whose
     /// session the request was. The one door for the turn's two attempt paths and both compaction
     /// requests, so a redaction during a summary reaches `/status` like one during a turn.
-    pub(super) async fn forward_notice(&self, notice: crate::frontend::Notice) {
+    pub(super) async fn forward_notice(&self, notice: meka_base::frontend::Notice) {
         if let Some(redaction) = &notice.redaction {
             // A retried attempt rebuilds the same body and reports the same positions again. Each
             // is recorded once, and a report that adds none is neither counted nor shown: the
             // counters would otherwise grow with every transient failure, and the user would read
             // one redaction as two.
             let adds_nothing = {
-                let mut pending = crate::sync::lock(&self.pending_redactions);
+                let mut pending = meka_base::sync::lock(&self.pending_redactions);
                 let fresh: Vec<_> = redaction
                     .positions
                     .iter()
@@ -3058,7 +3070,7 @@ impl Agent {
         recovery: &mut TurnRecovery,
         prompt: &Message,
         reply: Message,
-        record: crate::conversation::ReplyRecord,
+        record: meka_base::conversation::ReplyRecord,
         kept: bool,
     ) {
         let Some((rows, view)) = cut_reply_rows(&reply, record, kept) else {
@@ -3098,7 +3110,7 @@ impl Agent {
             content: arrivals.blocks(),
             provider_fields: None,
         };
-        round_events.push(crate::conversation::Event::Append(arrived.clone()).into());
+        round_events.push(meka_base::conversation::Event::Append(arrived.clone()).into());
         self.save_carrying(session_id, round_events, &arrivals)
             .await?;
         messages.append(arrived.clone());
@@ -3147,9 +3159,9 @@ impl Agent {
         messages: &mut Conversation,
         recovery: &mut TurnRecovery,
         prompt: &Message,
-        partial: Option<(Message, crate::conversation::ReplyRecord)>,
+        partial: Option<(Message, meka_base::conversation::ReplyRecord)>,
     ) -> Result<()> {
-        use crate::conversation::Event;
+        use meka_base::conversation::Event;
 
         // The cut is spent either way: with nothing to carry, the request is repeated as it stood,
         // and what arrived of the reply is recorded and left out of the context.
@@ -3265,9 +3277,9 @@ impl Agent {
             tracing::info!("an inbox interrupt cut the provider call; {count} item(s) appended");
             let text = match arrivals.items() {
                 [
-                    crate::inbox::InboxItem {
+                    meka_base::inbox::InboxItem {
                         origin:
-                            crate::inbox::InboxOrigin::Sent {
+                            meka_base::inbox::InboxOrigin::Sent {
                                 source: Some(source),
                             },
                         ..
@@ -3278,7 +3290,9 @@ impl Agent {
             };
             self.cells
                 .frontend
-                .emit(FrontendEvent::Notice(crate::frontend::Notice::info(text)))
+                .emit(FrontendEvent::Notice(meka_base::frontend::Notice::info(
+                    text,
+                )))
                 .await;
         }
         // A report inside a message appended whole is announced with that message; one joined

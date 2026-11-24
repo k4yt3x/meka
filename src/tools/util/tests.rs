@@ -1,3 +1,7 @@
+use base64::Engine;
+use image::ImageFormat;
+use meka_base::image::{MAX_IMAGE_RAW_BYTES, testing::synthesize_image_bytes};
+
 use super::*;
 
 #[test]
@@ -35,7 +39,10 @@ async fn canonicalize_for_tool_resolves_existing() {
     let canonical = canonicalize_for_tool("tool_for_test", &file_path)
         .await
         .expect("canonicalize");
-    assert_eq!(canonical, crate::workspace::canonical_for_test(&file_path));
+    assert_eq!(
+        canonical,
+        meka_base::workspace::canonical_for_test(&file_path)
+    );
     // And specifically not the raw spelling: every other door in the tree normalizes, so one
     // that did not would hand back a key nothing else could match.
     assert!(
@@ -302,4 +309,66 @@ fn a_blank_string_is_a_missing_parameter() {
         require_str_allowing_empty(&input, "content", "t").expect("empty content is content"),
         ""
     );
+}
+
+#[test]
+fn build_image_tool_output_pass_through_png() {
+    let png = synthesize_image_bytes(ImageFormat::Png);
+    let output = build_image_tool_output(
+        "Image fetched from https://example.com/a.png",
+        ImageHandling::PassThrough(ImageFormat::Png),
+        &png,
+    );
+    assert!(!output.is_error);
+    assert_eq!(output.content.len(), 2);
+    match &output.content[0] {
+        ToolResultContent::ImageCaption { caption } => {
+            assert!(caption.contains("https://example.com/a.png"));
+        }
+        _ => panic!("first block should be the caption"),
+    }
+    match &output.content[1] {
+        ToolResultContent::Image { source } => {
+            assert_eq!(source.media_type(), "image/png");
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(source.base64_data().expect("inline bytes"))
+                .expect("valid base64");
+            assert_eq!(decoded, png);
+        }
+        _ => panic!("second block should be Image"),
+    }
+}
+
+#[test]
+fn build_image_tool_output_oversized_returns_error() {
+    let bytes = vec![0u8; MAX_IMAGE_RAW_BYTES + 1];
+    let output = build_image_tool_output(
+        "Image fetched from https://example.com/big.png",
+        ImageHandling::PassThrough(ImageFormat::Png),
+        &bytes,
+    );
+    assert!(output.is_error);
+    let text = match &output.content[0] {
+        ToolResultContent::Text { text } => text.clone(),
+        _ => panic!("expected Text block"),
+    };
+    assert!(text.contains("too large"));
+    assert!(text.contains("big.png"));
+}
+
+#[test]
+fn build_image_tool_output_converts_tiff_to_png() {
+    let tiff = synthesize_image_bytes(ImageFormat::Tiff);
+    let output = build_image_tool_output(
+        "rendered image",
+        ImageHandling::Convert(ImageFormat::Tiff),
+        &tiff,
+    );
+    assert!(!output.is_error);
+    match &output.content[1] {
+        ToolResultContent::Image { source } => {
+            assert_eq!(source.media_type(), "image/png");
+        }
+        _ => panic!("expected Image block"),
+    }
 }

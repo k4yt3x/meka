@@ -1,4 +1,4 @@
-//! `HttpFrontend`, the `meka serve` impl of [`crate::frontend::Frontend`].
+//! `HttpFrontend`, the `meka serve` impl of [`meka_base::frontend::Frontend`].
 //!
 //! Blocking mode folds every emitted event into the turn's [`TurnFacts`]; mid-turn pause primitives
 //! (permission approval, MCP elicitation) short-circuit to their safe defaults (`Deny`,
@@ -24,14 +24,14 @@ use std::{
 };
 
 use async_trait::async_trait;
+use meka_base::frontend::{
+    APPROVAL_TIMEOUT, ELICITATION_TIMEOUT, ElicitationKind, ElicitationPrompt, ElicitationResponse,
+    Frontend, FrontendEvent, Notice, PermissionOutcome, PermissionRequest, StickyApprovals,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot};
 
 use super::sse::{EventIdGenerator, SseEvent, SseEventType, translate};
-use crate::frontend::{
-    APPROVAL_TIMEOUT, ELICITATION_TIMEOUT, ElicitationKind, ElicitationPrompt, ElicitationResponse,
-    Frontend, FrontendEvent, Notice, PermissionOutcome, PermissionRequest, StickyApprovals,
-};
 
 /// How often the parked `request_permission` poll checks whether the SSE consumer has
 /// disconnected. `tokio::sync::broadcast::Sender` has no async "wait for subscriber count
@@ -212,7 +212,7 @@ impl ParkedElicitation<'_> {
 impl Drop for ParkedElicitation<'_> {
     fn drop(&mut self) {
         let closed_as = self.closed_as.unwrap_or("canceled");
-        crate::sync::lock(&self.frontend.pending).remove(&self.request_id);
+        meka_base::sync::lock(&self.frontend.pending).remove(&self.request_id);
         let resolved = serde_json::json!({ "request_id": self.request_id, "outcome": closed_as });
         self.frontend
             .push_sse(SseEventType::ElicitationResolved, resolved.clone());
@@ -288,9 +288,9 @@ pub(crate) struct TurnFacts {
     /// Whether a `PromptWithdrawn` passed.
     pub(crate) prompt_withdrawn: bool,
     /// The last usage reported.
-    pub(crate) usage: Option<crate::stats::TokenUsage>,
+    pub(crate) usage: Option<meka_base::stats::TokenUsage>,
     /// How each turn that ended said it ended, by its id.
-    pub(crate) endings: HashMap<uuid::Uuid, crate::turn::TurnEnding>,
+    pub(crate) endings: HashMap<uuid::Uuid, meka_base::turn::TurnEnding>,
     /// The notices said, in the order they came.
     pub(crate) notices: Vec<Notice>,
 }
@@ -333,7 +333,7 @@ impl HttpFrontend {
     /// The id the feed issued first, which a test reads positions from.
     #[cfg(test)]
     fn first_event_id(&self) -> u64 {
-        crate::sync::lock(&self.feed)
+        meka_base::sync::lock(&self.feed)
             .as_ref()
             .map(|feed| feed.ids.origin())
             .expect("a feed is installed")
@@ -347,7 +347,7 @@ impl HttpFrontend {
     /// What the request that opened the live turn is to it. With no turn in flight, or one a
     /// driver opened, nothing holds it and nothing renders it.
     fn opener(&self) -> Opener {
-        let guard = crate::sync::lock(&self.feed);
+        let guard = meka_base::sync::lock(&self.feed);
         guard
             .as_ref()
             .and_then(|feed| feed.turn.as_ref())
@@ -357,7 +357,7 @@ impl HttpFrontend {
     /// How many readers are attending the session right now: the SSE response of a `POST /turns`
     /// on a session that said it shows prompts, and every feed reader that said so itself.
     fn attending(&self) -> usize {
-        let guard = crate::sync::lock(&self.feed);
+        let guard = meka_base::sync::lock(&self.feed);
         guard.as_ref().map_or(0, |feed| {
             feed.attending.load(std::sync::atomic::Ordering::SeqCst)
         })
@@ -382,7 +382,7 @@ impl HttpFrontend {
     /// parked prompt's `expires_at` is told on the clock the store stamps by. A frontend wired to
     /// no store reads the system's clock.
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        crate::sync::lock(&self.wiring)
+        meka_base::sync::lock(&self.wiring)
             .as_ref()
             .and_then(|wiring| wiring.background.as_ref())
             .map_or_else(chrono::Utc::now, |background| background.clock().now())
@@ -403,14 +403,14 @@ impl HttpFrontend {
     /// grace is the feed's, not a live turn's: a detached sub-agent parks its prompt after the
     /// parent's turn has ended.
     fn attenders_gone(&self) -> bool {
-        let guard = crate::sync::lock(&self.feed);
+        let guard = meka_base::sync::lock(&self.feed);
         let Some(feed) = guard.as_ref() else {
             return true;
         };
         if feed.attending.load(std::sync::atomic::Ordering::SeqCst) > 0 {
             return false;
         }
-        let Some(since) = *crate::sync::lock(&feed.unattended_since) else {
+        let Some(since) = *meka_base::sync::lock(&feed.unattended_since) else {
             return true;
         };
         let grace = feed.reattach_grace;
@@ -433,7 +433,7 @@ impl HttpFrontend {
         resolution: PermissionResolution,
     ) -> bool {
         let entry = {
-            let mut guard = crate::sync::lock(&self.pending);
+            let mut guard = meka_base::sync::lock(&self.pending);
             match guard.get(request_id) {
                 Some(Pending::Permission(_)) => guard.remove(request_id),
                 _ => None,
@@ -453,7 +453,7 @@ impl HttpFrontend {
         response: ElicitationResponse,
     ) -> bool {
         let entry = {
-            let mut guard = crate::sync::lock(&self.pending);
+            let mut guard = meka_base::sync::lock(&self.pending);
             match guard.get(request_id) {
                 Some(Pending::Elicitation { .. }) => guard.remove(request_id),
                 _ => None,
@@ -467,7 +467,7 @@ impl HttpFrontend {
 
     /// Which prompt `request_id` names, while it is parked.
     pub(crate) fn pending_kind(&self, request_id: &str) -> Option<PendingKind> {
-        match crate::sync::lock(&self.pending).get(request_id) {
+        match meka_base::sync::lock(&self.pending).get(request_id) {
             Some(Pending::Permission(_)) => Some(PendingKind::Permission),
             Some(Pending::Elicitation { form, .. }) => {
                 Some(PendingKind::Elicitation { form: *form })
@@ -478,14 +478,14 @@ impl HttpFrontend {
 
     /// How many requests, approvals and elicitations, are parked on this session right now.
     pub(crate) fn requests_pending(&self) -> u64 {
-        crate::sync::lock(&self.pending).len() as u64
+        meka_base::sync::lock(&self.pending).len() as u64
     }
 
     /// Swap the turn's facts out for empty ones and return what was collected. Called by the
     /// turn handler after `run_turn` returns; the per-session `HttpFrontend` lives across
     /// turns so consuming `self` isn't an option.
     pub(crate) fn drain(&self) -> TurnFacts {
-        let mut guard = crate::sync::lock(&self.facts);
+        let mut guard = meka_base::sync::lock(&self.facts);
         std::mem::take(&mut *guard)
     }
 
@@ -493,7 +493,7 @@ impl HttpFrontend {
     /// what ends every `GET /feed` still reading it, since the stream holds this frontend and
     /// nothing else would. A turn on the frontend afterwards installs a fresh one.
     pub(crate) fn close_feed(&self) {
-        crate::sync::lock(&self.feed).take();
+        meka_base::sync::lock(&self.feed).take();
     }
 
     /// Install the session's feed. Once, when the session becomes resident; a second call is a
@@ -501,8 +501,8 @@ impl HttpFrontend {
     pub(crate) fn install_feed(&self, session_id: uuid::Uuid, wiring: &FeedWiring) {
         // The wiring is kept with the feed: a streaming turn installs a bare one, and the
         // session's is what registers the feed of every sub-agent the session spawns.
-        crate::sync::lock(&self.wiring).get_or_insert_with(|| wiring.clone());
-        let mut guard = crate::sync::lock(&self.feed);
+        meka_base::sync::lock(&self.wiring).get_or_insert_with(|| wiring.clone());
+        let mut guard = meka_base::sync::lock(&self.feed);
         guard.get_or_insert_with(|| {
             SessionFeed::new(
                 session_id,
@@ -533,10 +533,10 @@ impl HttpFrontend {
         let Some(child) = subagent_id else {
             return;
         };
-        let feed = crate::sync::lock(&self.wiring)
+        let feed = meka_base::sync::lock(&self.wiring)
             .as_ref()
             .and_then(|wiring| wiring.children.as_ref())
-            .and_then(|children| crate::sync::lock(children).get(&child).cloned());
+            .and_then(|children| meka_base::sync::lock(children).get(&child).cloned());
         if let Some(feed) = feed {
             feed.push_sse(event_type, data.clone());
         }
@@ -557,7 +557,7 @@ impl HttpFrontend {
         reattach_grace: Duration,
         replay_capacity: usize,
     ) -> (broadcast::Receiver<SseEvent>, Arc<EventIdGenerator>) {
-        let mut guard = crate::sync::lock(&self.feed);
+        let mut guard = meka_base::sync::lock(&self.feed);
         // A frontend nobody installed a feed on gets one here rather than publishing nowhere;
         // every resident session's was installed with its session id when it was loaded.
         let feed = guard.get_or_insert_with(|| {
@@ -627,13 +627,13 @@ impl HttpFrontend {
     /// the level moves first. `None` between turns.
     pub(crate) fn in_flight_turn(
         &self,
-        permission: crate::permission::Permission,
-    ) -> Option<crate::turn::TurnRecord> {
-        let guard = crate::sync::lock(&self.feed);
+        permission: meka_base::permission::Permission,
+    ) -> Option<meka_base::turn::TurnRecord> {
+        let guard = meka_base::sync::lock(&self.feed);
         let record = guard
             .as_ref()
             .and_then(|feed| feed.turn.as_ref())
-            .map(|turn| crate::turn::TurnRecord {
+            .map(|turn| meka_base::turn::TurnRecord {
                 id: turn.turn_id,
                 source: turn.source.source(),
                 started_at: turn.started_at.clone(),
@@ -644,7 +644,7 @@ impl HttpFrontend {
                 error: None,
                 reason: None,
                 profile: None,
-                usage: crate::turn::TurnUsage::default(),
+                usage: meka_base::turn::TurnUsage::default(),
             });
         drop(guard);
         record
@@ -653,7 +653,7 @@ impl HttpFrontend {
     /// Count a reader in as one that answers approval prompts, for as long as the guard lives.
     /// `None` when no feed is installed.
     pub(crate) fn attend(&self) -> Option<Attendance> {
-        let guard = crate::sync::lock(&self.feed);
+        let guard = meka_base::sync::lock(&self.feed);
         guard.as_ref().map(Self::attendance_of)
     }
 
@@ -661,7 +661,7 @@ impl HttpFrontend {
         feed.attending
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // A reader back inside the window is a reconnect, not a new departure to wait on.
-        *crate::sync::lock(&feed.unattended_since) = None;
+        *meka_base::sync::lock(&feed.unattended_since) = None;
         Attendance {
             attending: Arc::clone(&feed.attending),
             unattended_since: Arc::clone(&feed.unattended_since),
@@ -675,7 +675,7 @@ impl HttpFrontend {
         event_type: SseEventType,
         data: serde_json::Value,
     ) -> SseEvent {
-        let mut guard = crate::sync::lock(&self.feed);
+        let mut guard = meka_base::sync::lock(&self.feed);
         let Some(feed) = guard.as_mut() else {
             return SseEvent {
                 id: Some(self.ids.next()),
@@ -695,7 +695,7 @@ impl HttpFrontend {
     /// Publish an event the host assembled itself, one no [`FrontendEvent`] describes: an inbox
     /// item withdrawn or given up on.
     pub(crate) fn push_sse(&self, event_type: SseEventType, data: serde_json::Value) {
-        let mut guard = crate::sync::lock(&self.feed);
+        let mut guard = meka_base::sync::lock(&self.feed);
         if let Some(feed) = guard.as_mut() {
             feed.publish(event_type, data);
         }
@@ -703,7 +703,7 @@ impl HttpFrontend {
 
     /// How many feed readers keep the session loaded right now; see [`Self::attach_stream`].
     pub(crate) fn readers_keeping_loaded(&self) -> usize {
-        let guard = crate::sync::lock(&self.feed);
+        let guard = meka_base::sync::lock(&self.feed);
         guard.as_ref().map_or(0, |feed| {
             feed.keeping_loaded
                 .load(std::sync::atomic::Ordering::SeqCst)
@@ -712,7 +712,7 @@ impl HttpFrontend {
 
     /// How many consumers are reading the feed right now.
     pub(crate) fn subscriber_count(&self) -> usize {
-        let guard = crate::sync::lock(&self.feed);
+        let guard = meka_base::sync::lock(&self.feed);
         guard
             .as_ref()
             .map_or(0, |feed| feed.sender.receiver_count())
@@ -722,7 +722,7 @@ impl HttpFrontend {
     /// a stream opened on the turn stands before it has received anything, and `None` when that
     /// event was the feed's first, as for a reader that has been handed nothing.
     pub(crate) fn position_before_turn_started(&self) -> Option<u64> {
-        crate::sync::lock(&self.feed).as_ref().and_then(|feed| {
+        meka_base::sync::lock(&self.feed).as_ref().and_then(|feed| {
             let started = feed.turn.as_ref()?.started_id?;
             (started > feed.ids.origin()).then(|| started - 1)
         })
@@ -731,7 +731,7 @@ impl HttpFrontend {
     /// Close the turn's view of the feed. The feed itself stays open: the next turn, whoever
     /// starts it, publishes on the same channel and a subscriber keeps its position.
     pub(crate) fn end_turn(&self) {
-        let mut guard = crate::sync::lock(&self.feed);
+        let mut guard = meka_base::sync::lock(&self.feed);
         if let Some(feed) = guard.as_mut() {
             feed.turn = None;
         }
@@ -746,7 +746,7 @@ impl HttpFrontend {
     /// Returning `None` on a mismatch lets the caller say what is true: the turn ended and its
     /// outcome is no longer held here.
     pub(crate) fn recorded_terminal(&self, turn_id: uuid::Uuid) -> Option<SseEvent> {
-        let guard = crate::sync::lock(&self.feed);
+        let guard = meka_base::sync::lock(&self.feed);
         guard
             .as_ref()
             .and_then(|feed| feed.terminal.as_ref())
@@ -770,7 +770,7 @@ impl HttpFrontend {
         attend: bool,
         keeps_loaded: bool,
     ) -> Option<StreamAttachment> {
-        let mut guard = crate::sync::lock(&self.feed);
+        let mut guard = meka_base::sync::lock(&self.feed);
         let feed = guard.as_mut()?;
         // Someone is listening again, so the grace clock restarts. Cleared here and not only in
         // `client_disconnected`, which the agent loop reaches at provider-round boundaries: a
@@ -783,7 +783,7 @@ impl HttpFrontend {
         // Taking `pending` while holding `feed` is safe in this order only: `request_permission`
         // releases `pending` before it acquires `feed` (see `park_permission` / `emit_pause`),
         // and `resolve_permission` never touches `feed` at all, so there is no inversion.
-        let still_pending = crate::sync::lock(&self.pending);
+        let still_pending = meka_base::sync::lock(&self.pending);
         Self::withhold_answered_prompts(&mut replay.backlog, &still_pending);
         drop(still_pending);
         let turn_id = feed.turn.as_ref().map(|turn| turn.turn_id);
@@ -833,10 +833,10 @@ impl HttpFrontend {
     /// delivered, with a fresh subscription taken under the same lock; `None` when no feed is
     /// installed. The reader keeps its attendance and its turn: only the subscription is renewed.
     pub(crate) fn catch_up(&self, last_delivered: Option<u64>) -> Option<CaughtUp> {
-        let guard = crate::sync::lock(&self.feed);
+        let guard = meka_base::sync::lock(&self.feed);
         let feed = guard.as_ref()?;
         let mut replay = feed.ring.replay(last_delivered, &feed.ids);
-        let still_pending = crate::sync::lock(&self.pending);
+        let still_pending = meka_base::sync::lock(&self.pending);
         Self::withhold_answered_prompts(&mut replay.backlog, &still_pending);
         drop(still_pending);
         let caught_up = CaughtUp {
@@ -900,10 +900,10 @@ impl HttpFrontend {
         // does: the agent only reports a finished turn when it succeeded, which is exactly when
         // there is nothing to clean up.
         if matches!(event, FrontendEvent::TurnStarted { .. }) {
-            crate::sync::lock(&self.live_output).clear();
+            meka_base::sync::lock(&self.live_output).clear();
         }
         if let FrontendEvent::TurnOpened { permission } = event
-            && let Some(turn) = crate::sync::lock(&self.feed)
+            && let Some(turn) = meka_base::sync::lock(&self.feed)
                 .as_mut()
                 .and_then(|feed| feed.turn.as_mut())
         {
@@ -916,7 +916,7 @@ impl HttpFrontend {
         // emitters can't reorder monotonic ids. `broadcast::Sender::send` is synchronous, so
         // there's no await-under-lock hazard.
         {
-            let mut guard = crate::sync::lock(&self.feed);
+            let mut guard = meka_base::sync::lock(&self.feed);
             if let Some(feed) = guard.as_mut()
                 && self.event_passes_capability_filter(&event)
             {
@@ -927,7 +927,7 @@ impl HttpFrontend {
         }
 
         if self.records {
-            crate::sync::lock(&self.facts).fold(event);
+            meka_base::sync::lock(&self.facts).fold(event);
         }
     }
 
@@ -954,7 +954,7 @@ impl HttpFrontend {
             // arrives with the task's outcome instead.
             FrontendEvent::ToolCallStarted { id, name, .. } => {
                 if crate::host::streams_output(name) {
-                    crate::sync::lock(&self.live_output).insert(
+                    meka_base::sync::lock(&self.live_output).insert(
                         id.clone(),
                         crate::host::LiveOutput::new(crate::host::LiveOutputMode::Terminal),
                     );
@@ -966,13 +966,13 @@ impl HttpFrontend {
             FrontendEvent::ToolCallOutputDelta { id, chunk } => {
                 // Absent means the call has completed or never opened a view: dropped rather than
                 // filed under whatever turn is running now.
-                let due = crate::sync::lock(&self.live_output)
+                let due = meka_base::sync::lock(&self.live_output)
                     .get_mut(id)
                     .and_then(|entry| entry.push(chunk, std::time::Instant::now()));
                 due.and_then(|text| delta(id, text)).into_iter().collect()
             }
             FrontendEvent::ToolCallCompleted { id, .. } => {
-                let pending = crate::sync::lock(&self.live_output)
+                let pending = meka_base::sync::lock(&self.live_output)
                     .remove(id)
                     .and_then(|mut entry| entry.take_pending());
                 pending
@@ -1002,7 +1002,7 @@ impl Frontend for HttpFrontend {
             _ => &[],
         };
         if !claimed.is_empty() {
-            let announcer = crate::sync::lock(&self.wiring)
+            let announcer = meka_base::sync::lock(&self.wiring)
                 .as_ref()
                 .and_then(|wiring| Some((wiring.webhooks.clone()?, wiring.background.clone()?)));
             if let Some((webhooks, background)) = announcer {
@@ -1024,12 +1024,12 @@ impl Frontend for HttpFrontend {
         tool_call_id: Option<String>,
         live: bool,
     ) -> Arc<dyn Frontend> {
-        let forward = crate::frontend::PermissionForwardingFrontend::new(
+        let forward = meka_base::frontend::PermissionForwardingFrontend::new(
             this,
             tool_call_id.clone().filter(|_| live),
             Some(child),
         );
-        let wiring = crate::sync::lock(&self.wiring).clone();
+        let wiring = meka_base::sync::lock(&self.wiring).clone();
         let Some((wiring, children)) = wiring.and_then(|wiring| {
             let children = wiring.children.clone()?;
             Some((wiring, children))
@@ -1046,8 +1046,8 @@ impl Frontend for HttpFrontend {
             children: Some(Arc::clone(&children)),
             ..wiring
         });
-        crate::sync::lock(&children).insert(child, Arc::clone(&feed));
-        let parent_id = crate::sync::lock(&self.feed)
+        meka_base::sync::lock(&children).insert(child, Arc::clone(&feed));
+        let parent_id = meka_base::sync::lock(&self.feed)
             .as_ref()
             .map(|feed| feed.session_id);
         Arc::new(SubagentFeed {
@@ -1089,14 +1089,14 @@ impl Frontend for HttpFrontend {
         let (sender, receiver) = oneshot::channel::<PermissionResolution>();
         let parked_at = self.now();
         {
-            let mut guard = crate::sync::lock(&self.pending);
+            let mut guard = meka_base::sync::lock(&self.pending);
             guard.insert(request_id.clone(), Pending::Permission(sender));
         }
 
         // Hold the feed lock across `ids.next()` + `sender.send()` to preserve monotonic id
         // ordering, mirroring `emit()`.
         {
-            let mut guard = crate::sync::lock(&self.feed);
+            let mut guard = meka_base::sync::lock(&self.feed);
             if let Some(feed) = guard.as_mut() {
                 let payload = serde_json::to_value(ApprovalRequestedEvent {
                     request_id: request_id.clone(),
@@ -1169,7 +1169,7 @@ impl Frontend for HttpFrontend {
         };
         // Remove the entry if it's still there (timeout, cancellation, or disconnect paths).
         {
-            let mut guard = crate::sync::lock(&self.pending);
+            let mut guard = meka_base::sync::lock(&self.pending);
             guard.remove(&request_id);
         }
         let resolved = serde_json::json!({ "request_id": request_id, "outcome": closed_as });
@@ -1217,7 +1217,7 @@ impl Frontend for HttpFrontend {
         let request_id = format!("req_{}", uuid::Uuid::new_v4());
         let (sender, receiver) = oneshot::channel::<ElicitationResponse>();
         let parked_at = self.now();
-        crate::sync::lock(&self.pending).insert(request_id.clone(), Pending::Elicitation {
+        meka_base::sync::lock(&self.pending).insert(request_id.clone(), Pending::Elicitation {
             sender,
             form: matches!(prompt.kind, ElicitationKind::Form { .. }),
         });
@@ -1338,7 +1338,7 @@ impl Frontend for HttpFrontend {
     /// default `false` stands for it. A held blocking request counts as a listener through the
     /// receiver its handler holds for as long as it waits.
     fn client_disconnected(&self) -> bool {
-        let mut guard = crate::sync::lock(&self.feed);
+        let mut guard = meka_base::sync::lock(&self.feed);
         let Some(feed) = guard.as_mut() else {
             return false;
         };
@@ -1404,7 +1404,7 @@ impl FeedWiring {
 pub(crate) struct SubagentFeed {
     child: uuid::Uuid,
     feed: Arc<HttpFrontend>,
-    forward: crate::frontend::PermissionForwardingFrontend,
+    forward: meka_base::frontend::PermissionForwardingFrontend,
     children: ChildFeeds,
     parent_id: Option<uuid::Uuid>,
     tool_call_id: Option<String>,
@@ -1417,9 +1417,9 @@ pub(crate) struct SubagentFeed {
 pub(crate) fn subagent_terminal(
     turn_id: uuid::Uuid,
     session_id: uuid::Uuid,
-    ending: &crate::turn::TurnEnding,
+    ending: &meka_base::turn::TurnEnding,
 ) -> (SseEventType, serde_json::Value) {
-    use crate::turn::TurnStatus;
+    use meka_base::turn::TurnStatus;
     let mut data = serde_json::Map::from_iter([
         ("turn_id".into(), serde_json::json!(turn_id.to_string())),
         (
@@ -1437,7 +1437,7 @@ pub(crate) fn subagent_terminal(
                 serde_json::Value::from(
                     ending
                         .stop_reason
-                        .map(crate::conversation::StopReason::name),
+                        .map(meka_base::conversation::StopReason::name),
                 ),
             );
             data.insert(
@@ -1462,7 +1462,9 @@ pub(crate) fn subagent_terminal(
         }
         TurnStatus::Canceled => {
             // A worker stops when its parent's turn stops, whoever stopped that; the row says so.
-            let reason = ending.reason.unwrap_or(crate::turn::CancelReason::Parent);
+            let reason = ending
+                .reason
+                .unwrap_or(meka_base::turn::CancelReason::Parent);
             data.insert("reason".into(), serde_json::Value::from(reason.name()));
             (SseEventType::TurnCanceled, serde_json::Value::Object(data))
         }
@@ -1521,7 +1523,7 @@ impl Frontend for SubagentFeed {
         path: &std::path::Path,
         line: Option<u32>,
         limit: Option<u32>,
-    ) -> crate::frontend::Delegation<String> {
+    ) -> meka_base::frontend::Delegation<String> {
         self.forward.delegate_fs_read(path, line, limit).await
     }
 
@@ -1529,7 +1531,7 @@ impl Frontend for SubagentFeed {
         &self,
         path: &std::path::Path,
         content: &str,
-    ) -> crate::frontend::Delegation<()> {
+    ) -> meka_base::frontend::Delegation<()> {
         self.forward.delegate_fs_write(path, content).await
     }
 
@@ -1550,7 +1552,7 @@ impl SubagentFeed {
     /// Take the feed out of the registry and close it. Safe to repeat: the terminal does it, and
     /// the drop does it again for a run that ended without one.
     fn unregister(&self) {
-        crate::sync::lock(&self.children).remove(&self.child);
+        meka_base::sync::lock(&self.children).remove(&self.child);
         self.feed.close_feed();
     }
 }

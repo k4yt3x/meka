@@ -18,6 +18,11 @@ use axum::{
     http::StatusCode,
 };
 use chrono::Utc;
+use meka_base::{
+    permission::Permission,
+    schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
+    task::TaskStatus,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -28,9 +33,6 @@ use crate::{
         scope,
         state::ServerState,
     },
-    permission::Permission,
-    schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
-    task::TaskStatus,
     view::{BackgroundTaskView, ScheduleView},
 };
 
@@ -119,8 +121,8 @@ pub(crate) struct CreateGate {
     /// `{"at": "<json pointer>", "is": "not_empty" | "empty" | "changed"}`.
     ///
     /// Untyped here because one parser answers for this field on every door
-    /// ([`crate::schedule::GatePredicate::parse_request`]); a second, derived shape would drift
-    /// from the tool schema and give different errors for the same mistake.
+    /// ([`meka_base::schedule::GatePredicate::parse_request`]); a second, derived shape would
+    /// drift from the tool schema and give different errors for the same mistake.
     #[serde(default)]
     pub(crate) when: Option<serde_json::Value>,
 }
@@ -272,7 +274,7 @@ pub(crate) async fn create(
 
             // Authority is re-checked at fire time as well; this is the early, specific refusal so
             // a client learns at `POST` rather than from a schedule that silently never fires.
-            if let Err(refusal) = crate::schedule::gate_probe_is_authorized(
+            if let Err(refusal) = meka_base::schedule::gate_probe_is_authorized(
                 &probe,
                 permission,
                 state.shared.gate_tools.as_deref(),
@@ -288,12 +290,12 @@ pub(crate) async fn create(
                 // is a wild goose chase. Those are `InvalidBody`, alongside the malformed-`check`
                 // refusals the parser above already returns that way.
                 let (kind, status) = match refusal {
-                    crate::schedule::GateRefusal::ShellNeedsUnrestricted
-                    | crate::schedule::GateRefusal::SessionBelowTool => {
+                    meka_base::schedule::GateRefusal::ShellNeedsUnrestricted
+                    | meka_base::schedule::GateRefusal::SessionBelowTool => {
                         (ErrorKind::SessionPermission, StatusCode::FORBIDDEN)
                     }
-                    crate::schedule::GateRefusal::ToolUnavailable
-                    | crate::schedule::GateRefusal::ToolNotReadOnly(_) => {
+                    meka_base::schedule::GateRefusal::ToolUnavailable
+                    | meka_base::schedule::GateRefusal::ToolNotReadOnly(_) => {
                         (ErrorKind::InvalidBody, StatusCode::UNPROCESSABLE_ENTITY)
                     }
                 };
@@ -302,12 +304,13 @@ pub(crate) async fn create(
                 // gaining a taxonomy entry for a sub-second window, but the message says so: a
                 // client that retries once is right, and one that concludes the tool does not
                 // exist is wrong.
-                let transient = matches!(refusal, crate::schedule::GateRefusal::ToolUnavailable)
-                    && state
-                        .shared
-                        .gate_tools
-                        .as_ref()
-                        .is_some_and(|tools| tools.is_still_connecting(&probe.summary()));
+                let transient =
+                    matches!(refusal, meka_base::schedule::GateRefusal::ToolUnavailable)
+                        && state
+                            .shared
+                            .gate_tools
+                            .as_ref()
+                            .is_some_and(|tools| tools.is_still_connecting(&probe.summary()));
                 let explained = refusal.explain(&probe, permission);
                 let detail = if transient {
                     format!(
@@ -434,14 +437,14 @@ async fn render_batch(
                 level
             }
         };
-        let withheld = match crate::schedule::schedule_withheld(
+        let withheld = match meka_base::schedule::schedule_withheld(
             state.shared.store.scheduler_memory(),
             &schedule,
             level,
             tools,
         ) {
-            crate::schedule::Withheld::Yes(reason) => Some(reason),
-            crate::schedule::Withheld::No | crate::schedule::Withheld::Undetermined => None,
+            meka_base::schedule::Withheld::Yes(reason) => Some(reason),
+            meka_base::schedule::Withheld::No | meka_base::schedule::Withheld::Undetermined => None,
         };
         out.push(ScheduleView::new(
             &schedule,

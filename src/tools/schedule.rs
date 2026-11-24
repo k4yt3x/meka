@@ -1,13 +1,13 @@
-//! The `schedule_*` tools: the agent arranging its own future turns ([`crate::schedule`]).
+//! The `schedule_*` tools: the agent arranging its own future turns ([`meka_base::schedule`]).
 //!
 //! Creating and listing gate at [`Permission::Read`], matching `memory_*` and `scratchpad_*`: a
 //! scheduled prompt writes to a store Meka owns, and the turn it eventually produces is permission
 //! -checked when it runs, so scheduling one grants nothing the session did not already have.
 //!
 //! The `gate` field is the exception, and is checked inside [`ScheduleCreateTool::execute`]
-//! against [`crate::schedule::gate_probe_is_authorized`]. A gate runs unattended, on a timer, until
-//! someone cancels it, which a tool call inside a turn is not. The bar depends on what the gate
-//! runs: a shell command needs
+//! against [`meka_base::schedule::gate_probe_is_authorized`]. A gate runs unattended, on a timer,
+//! until someone cancels it, which a tool call inside a turn is not. The bar depends on what the
+//! gate runs: a shell command needs
 //! `unrestricted` because it is unsandboxed, while a read-only tool call needs only what that tool
 //! needs. [`Tool::required_permission`] is per-tool and cannot vary by argument, so the check has
 //! to live in the body either way.
@@ -19,20 +19,19 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use meka_base::{
+    config::ResolvedScheduleConfig,
+    error::{MekaError, Result},
+    permission::Permission,
+    schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
+};
 use uuid::Uuid;
 
 use super::{
     Tool, ToolOutput,
     util::{optional_object, optional_str, require_str, resolve_session_id},
 };
-use crate::{
-    config::ResolvedScheduleConfig,
-    error::{MekaError, Result},
-    permission::Permission,
-    provider::ToolDefinition,
-    schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
-    store::Store,
-};
+use crate::{provider::ToolDefinition, store::Store};
 
 /// Shared by all three tools.
 pub(super) struct ScheduleContext {
@@ -60,7 +59,7 @@ fn describe_fire_time(at: chrono::DateTime<Utc>) -> String {
     };
     format!(
         "{} ({})",
-        crate::text::format_timestamp(at, crate::text::Precision::WeekdayMinutes),
+        meka_base::text::format_timestamp(at, meka_base::text::Precision::WeekdayMinutes),
         relative
     )
 }
@@ -68,7 +67,7 @@ fn describe_fire_time(at: chrono::DateTime<Utc>) -> String {
 pub(super) struct ScheduleCreateTool {
     /// The dispatcher a tool gate resolves against, for the `[Scheduled]` reporting; `None` where
     /// the host has none.
-    pub(crate) gate_tools: Option<Arc<dyn crate::schedule::GateTools>>,
+    pub(crate) gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
     pub(crate) store: Store,
     pub(crate) site: crate::session::ToolSite,
     pub(crate) config: ResolvedScheduleConfig,
@@ -249,7 +248,7 @@ impl ScheduleCreateTool {
         // depends on the probe: a shell command needs `unrestricted`, a read-only tool call needs
         // only what that tool needs.
         let permission = self.site.permission.get();
-        if let Err(refusal) = crate::schedule::gate_probe_is_authorized(
+        if let Err(refusal) = meka_base::schedule::gate_probe_is_authorized(
             &probe,
             permission,
             self.gate_tools.as_deref(),
@@ -295,7 +294,7 @@ fn parse_timing(
 /// What `timezone` says, naming the machine's zone so the model knows what a pattern without one
 /// is read in.
 fn timezone_description() -> String {
-    match crate::schedule::machine_zone_name() {
+    match meka_base::schedule::machine_zone_name() {
         Some(name) => {
             format!("IANA time zone a `cron` pattern is read in. Default: the machine's, {name}.")
         }
@@ -306,7 +305,7 @@ fn timezone_description() -> String {
 pub(super) struct ScheduleListTool {
     /// Carried only to resolve a gate's tool when reporting whether the gate can still fire;
     /// `None` where the host has no dispatcher.
-    pub(crate) gate_tools: Option<Arc<dyn crate::schedule::GateTools>>,
+    pub(crate) gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
     pub(crate) context: ScheduleContext,
 }
 
@@ -361,7 +360,7 @@ impl Tool for ScheduleListTool {
             if let Some(fired) = schedule.last_fired_at {
                 rendered.push_str(&format!(
                     "  last fired: {}\n",
-                    crate::text::format_timestamp(fired, crate::text::Precision::Minutes)
+                    meka_base::text::format_timestamp(fired, meka_base::text::Precision::Minutes)
                 ));
             }
             if let Some(gate) = &schedule.gate {
@@ -377,7 +376,7 @@ impl Tool for ScheduleListTool {
             // fire, and `last fired` is absent for a brand-new schedule too. Outside the `gate`
             // branch because an ungated schedule on a session at `none` is held as well. Reported
             // to the model because it can act on it: `schedule_cancel` needs only `read`.
-            if let Some(reason) = crate::schedule::schedule_withheld_reason(
+            if let Some(reason) = meka_base::schedule::schedule_withheld_reason(
                 self.context.store.scheduler_memory(),
                 schedule,
                 self.context.site.permission.get(),
@@ -445,7 +444,7 @@ impl Tool for ScheduleCancelTool {
                 for item_id in canceled.withdrawn {
                     context
                         .frontend
-                        .emit(crate::frontend::FrontendEvent::InboxWithdrawn { item_id })
+                        .emit(meka_base::frontend::FrontendEvent::InboxWithdrawn { item_id })
                         .await;
                 }
                 Ok(ToolOutput::text(
@@ -472,7 +471,7 @@ pub(super) fn build(
     store: Store,
     site: crate::session::ToolSite,
     config: ResolvedScheduleConfig,
-    gate_tools: Option<Arc<dyn crate::schedule::GateTools>>,
+    gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
 ) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ScheduleCreateTool {

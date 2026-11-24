@@ -2,8 +2,9 @@
 
 pub(crate) mod frontend;
 
+use meka_base::conversation::StopReason;
+
 use super::{terminal::*, *};
-use crate::conversation::StopReason;
 
 /// The frontend a `--format json` run drives: nothing reaches stdout during the turn, and what the
 /// turn produced is read back afterwards to assemble the one object the run prints.
@@ -12,24 +13,24 @@ use crate::conversation::StopReason;
 /// channel has no receiver: there is nobody to ask. The refusal is recorded as the same notice that
 /// path prints, so the report's `notices` says why a call the model made did not run.
 struct JsonFrontend {
-    events: std::sync::Mutex<Vec<crate::frontend::FrontendEvent>>,
+    events: std::sync::Mutex<Vec<meka_base::frontend::FrontendEvent>>,
 }
 
 #[async_trait::async_trait]
-impl crate::frontend::Frontend for JsonFrontend {
-    async fn emit(&self, event: crate::frontend::FrontendEvent) {
-        crate::sync::lock(&self.events).push(event);
+impl meka_base::frontend::Frontend for JsonFrontend {
+    async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
+        meka_base::sync::lock(&self.events).push(event);
     }
 
     async fn request_permission(
         &self,
-        request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        self.emit(crate::frontend::FrontendEvent::Notice(
-            crate::frontend::Notice::approval_refused_without_asking(&request.tool_name),
+        request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        self.emit(meka_base::frontend::FrontendEvent::Notice(
+            meka_base::frontend::Notice::approval_refused_without_asking(&request.tool_name),
         ))
         .await;
-        crate::frontend::PermissionOutcome::Deny
+        meka_base::frontend::PermissionOutcome::Deny
     }
 }
 
@@ -40,7 +41,7 @@ struct ToolCallReport {
     input: serde_json::Value,
     /// What the model sent as the arguments when it was not a JSON object; `input` is `{}` then.
     #[serde(skip_serializing_if = "Option::is_none")]
-    unparsed: Option<crate::conversation::UnparsedArguments>,
+    unparsed: Option<meka_base::conversation::UnparsedArguments>,
     is_error: bool,
 }
 
@@ -60,10 +61,10 @@ struct TurnReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     refusal_text: Option<String>,
     tool_calls: Vec<ToolCallReport>,
-    usage: crate::stats::TokenUsage,
+    usage: meka_base::stats::TokenUsage,
     /// Provider advisories raised during the turn, in order; the same shape the HTTP API's turn
     /// response carries them in.
-    notices: Vec<crate::frontend::NoticeView>,
+    notices: Vec<meka_base::frontend::NoticeView>,
     /// The compactions the turn ran, in order, in the shape the `context.compacted` event has:
     /// what set each going, which strategy wrote its summary and what it replaced.
     compactions: Vec<crate::view::CompactionView>,
@@ -72,12 +73,12 @@ struct TurnReport {
 /// Fold the recorded events into the report. Usage is summed over the `TokenUsage` events the turn
 /// emitted, one per turn today; the sum keeps the report right should that become one per round.
 fn assemble_report(
-    events: Vec<crate::frontend::FrontendEvent>,
+    events: Vec<meka_base::frontend::FrontendEvent>,
     outcome: Option<crate::agent::TurnOutcome>,
     session_id: Option<uuid::Uuid>,
     profile: String,
 ) -> TurnReport {
-    use crate::frontend::FrontendEvent;
+    use meka_base::frontend::FrontendEvent;
     let mut text = String::new();
     // Set by a tool call or a nudge, so the next round's text starts a paragraph rather than
     // running on from the sentence the model wrote before the tool call or the reply the nudge
@@ -85,8 +86,8 @@ fn assemble_report(
     let mut round_boundary = false;
     let mut tool_calls: Vec<ToolCallReport> = Vec::new();
     let mut started: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut usage = crate::stats::TokenUsage::default();
-    let mut notices: Vec<crate::frontend::NoticeView> = Vec::new();
+    let mut usage = meka_base::stats::TokenUsage::default();
+    let mut notices: Vec<meka_base::frontend::NoticeView> = Vec::new();
     let mut compactions: Vec<crate::view::CompactionView> = Vec::new();
     for event in events {
         match event {
@@ -184,7 +185,7 @@ fn print_answer(answer: &str) -> anyhow::Result<()> {
 /// control but a newline and a tab taken out, as the screen draws it; a pipe gets the bytes.
 fn answer_for_stdout(answer: &str, terminal: bool) -> std::borrow::Cow<'_, str> {
     if terminal {
-        std::borrow::Cow::Owned(crate::text::sanitize_stream_text(answer))
+        std::borrow::Cow::Owned(meka_base::text::sanitize_stream_text(answer))
     } else {
         std::borrow::Cow::Borrowed(answer)
     }
@@ -193,7 +194,7 @@ fn answer_for_stdout(answer: &str, terminal: bool) -> std::borrow::Cow<'_, str> 
 pub(crate) async fn run_oneshot(
     config: ResolvedConfig,
     store: Store,
-    opening: crate::conversation::ContentBlock,
+    opening: meka_base::conversation::ContentBlock,
     mcp_manager: Option<Arc<crate::mcp::McpClientManager>>,
 ) -> anyhow::Result<()> {
     let config = Arc::new(config);
@@ -205,7 +206,7 @@ pub(crate) async fn run_oneshot(
     // end and nothing before it, so `meka -p … --format json | jq` sees only the object.
     let json_frontend = matches!(
         config.request.output_format,
-        crate::config::OutputFormat::Json
+        meka_base::config::OutputFormat::Json
     )
     .then(|| {
         Arc::new(JsonFrontend {
@@ -213,16 +214,16 @@ pub(crate) async fn run_oneshot(
         })
     });
     let plain_frontend = Arc::new(frontend::PlainFrontend::new());
-    let oneshot_frontend: Arc<dyn crate::frontend::Frontend> = match &json_frontend {
-        Some(frontend) => Arc::clone(frontend) as Arc<dyn crate::frontend::Frontend>,
-        None => Arc::clone(&plain_frontend) as Arc<dyn crate::frontend::Frontend>,
+    let oneshot_frontend: Arc<dyn meka_base::frontend::Frontend> = match &json_frontend {
+        Some(frontend) => Arc::clone(frontend) as Arc<dyn meka_base::frontend::Frontend>,
+        None => Arc::clone(&plain_frontend) as Arc<dyn meka_base::frontend::Frontend>,
     };
-    let launch_cwd = crate::workspace::launch_directory()?;
+    let launch_cwd = meka_base::workspace::launch_directory()?;
     // Resolved before the agent is built, not after: which session this is decides which provider
     // profile the agent runs on, which level it runs at and which directory it opens in, and the
     // agent carries all three.
     // A pick needs the screen; a scripted run has to say which session it means.
-    if config.request.session_resume == Some(crate::config::SessionResume::Pick) {
+    if config.request.session_resume == Some(meka_base::config::SessionResume::Pick) {
         anyhow::bail!("`--oneshot` cannot pick a session; name one with `-r <SESSION>`");
     }
     let ResumedSession {
@@ -254,7 +255,7 @@ pub(crate) async fn run_oneshot(
     let providers = Arc::clone(&shared.providers);
     // A resumed session reopens where it was, not where this shell is. See
     // `resume_working_directory`.
-    let cwd = crate::workspace::SharedCwd::new(resume_working_directory(
+    let cwd = meka_base::workspace::SharedCwd::new(resume_working_directory(
         recorded_cwd,
         &launch_cwd,
         session_id,
@@ -262,15 +263,15 @@ pub(crate) async fn run_oneshot(
 
     let shared_permission = SharedPermission::new(start_permission, config.enabled_permissions)
         .with_approvals(start_approvals);
-    if start_permission == crate::permission::Permission::Read {
-        crate::sandbox::warn_if_sandbox_issues(
-            &crate::sandbox::SandboxState::new(
+    if start_permission == meka_base::permission::Permission::Read {
+        meka_base::sandbox::warn_if_sandbox_issues(
+            &meka_base::sandbox::SandboxState::new(
                 config.sandbox,
                 config.confine_reads,
                 config.network,
                 &shared.sandbox,
             ),
-            crate::sandbox::WarnContext::InitialReadLevel,
+            meka_base::sandbox::WarnContext::InitialReadLevel,
         );
     }
     // Approvals have nowhere to ask from here: `oneshot_frontend` is built on a channel whose
@@ -280,7 +281,7 @@ pub(crate) async fn run_oneshot(
     //
     // Against the switch the run actually starts with, which a resumed session brings with it,
     // rather than against the configured default.
-    if start_approvals && start_permission != crate::permission::Permission::Unrestricted {
+    if start_approvals && start_permission != meka_base::permission::Permission::Unrestricted {
         tracing::warn!(
             "approvals are on but a one-shot run cannot prompt, so every call above the level is \
              refused; run at the `--permission` it needs"
@@ -295,10 +296,10 @@ pub(crate) async fn run_oneshot(
         permission: shared_permission,
         frontend: oneshot_frontend,
         cwd,
-        roots: crate::workspace::SharedRoots::new(
+        roots: meka_base::workspace::SharedRoots::new(
             config.request.additional_workspace_directories.clone(),
         ),
-        read_only_roots: crate::workspace::SharedRoots::new(
+        read_only_roots: meka_base::workspace::SharedRoots::new(
             config.request.additional_readable_directories.clone(),
         ),
         // `--oneshot` prints one answer and exits; nothing reads a live gauge.
@@ -322,11 +323,11 @@ pub(crate) async fn run_oneshot(
             move || tasks.clone()
         },
         // The note is said in the screen's voice; here it is a log line, and reads as one.
-        |note: &str| tracing::warn!("{line}", line = crate::text::as_log_line(note)),
+        |note: &str| tracing::warn!("{line}", line = meka_base::text::as_log_line(note)),
         || {
             // Exits from inside the listener's task, so it never reaches the funnel in `main`
             // and has to release the grants itself.
-            crate::sandbox::release_process_grants();
+            meka_base::sandbox::release_process_grants();
             std::process::exit(130);
         },
         {
@@ -339,11 +340,11 @@ pub(crate) async fn run_oneshot(
                     tokio::time::sleep(SIGNALED_EXIT_BOUND).await;
                     tracing::warn!(
                         "the run did not leave within {bound} of the signal; exiting",
-                        bound = crate::text::format_duration_words(SIGNALED_EXIT_BOUND)
+                        bound = meka_base::text::format_duration_words(SIGNALED_EXIT_BOUND)
                     );
                     // Exits from inside a task, so it never reaches the funnel in `main` and has
                     // to release the grants itself.
-                    crate::sandbox::release_process_grants();
+                    meka_base::sandbox::release_process_grants();
                     std::process::exit(130);
                 });
             }
@@ -391,13 +392,13 @@ pub(crate) async fn run_oneshot(
         Ok(outcome) => (None, Some(outcome)),
         // Kept as the run's error, so the process leaves with 130 the way every host does on a
         // Ctrl+C, rather than with 0 over a partial answer. The report below still goes out for it.
-        Err(error @ crate::error::MekaError::Interrupted) => {
+        Err(error @ meka_base::error::MekaError::Interrupted) => {
             tracing::warn!("interrupted");
             (Some(error), None)
         }
         Err(error) => (Some(error), None),
     };
-    let interrupted = matches!(turn_error, Some(crate::error::MekaError::Interrupted));
+    let interrupted = matches!(turn_error, Some(meka_base::error::MekaError::Interrupted));
     // The answer goes out for a turn that ended, whichever way, an interrupt included: what the
     // model had written by then is still its answer, and the exit code says the rest. A failed
     // turn is reported on stderr and by the exit code alone, because an answer beside it would
@@ -441,7 +442,7 @@ pub(crate) async fn run_oneshot(
     if let Some(frontend) = &json_frontend
         && (turn_error.is_none() || interrupted)
     {
-        let events = std::mem::take(&mut *crate::sync::lock(&frontend.events));
+        let events = std::mem::take(&mut *meka_base::sync::lock(&frontend.events));
         let report = assemble_report(events, outcome, session_id, agent.profile());
         match crate::render::write_stdout_line(&serde_json::to_string(&report)?) {
             Ok(()) => {}
@@ -497,7 +498,7 @@ pub(crate) async fn run_oneshot(
         if !outcomes.is_empty() {
             // Printed rather than delivered as a turn: the agent's answer has already been given
             // and the process is on its way out, so this is for the human reading the output.
-            crate::streams::write_stderr(crate::background::render_outcomes(&outcomes));
+            meka_base::streams::write_stderr(crate::background::render_outcomes(&outcomes));
         }
     }
 
@@ -515,7 +516,7 @@ pub(crate) async fn run_oneshot(
         // A warning, not a signpost: the tasks were stopped short and their results are not coming.
         tracing::warn!(
             "stopping {tasks}",
-            tasks = crate::text::counted(stopped as u64, "background task", "background tasks")
+            tasks = meka_base::text::counted(stopped as u64, "background task", "background tasks")
         );
         // Waited for, not just signaled, for the reason the screen gives: the process leaves
         // through `exit` right after this, which polls no task again, so a cancel alone would
@@ -548,7 +549,7 @@ pub(crate) async fn run_oneshot(
     // A press that ended the wait for background tasks, or a signal after the turn ended, during
     // that wait or the way out, still told the run to leave, and the status says so.
     if wait_interrupted || signaled.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err(crate::error::MekaError::Interrupted.into());
+        return Err(meka_base::error::MekaError::Interrupted.into());
     }
 
     Ok(())

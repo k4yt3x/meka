@@ -47,18 +47,18 @@ fn stats_indent_the_recent_days_under_a_bare_heading() {
 /// the one account; several with no default are refused by name, as is a name not configured.
 #[test]
 fn a_view_asks_the_named_account_else_the_default_profiles_else_the_only_one() {
-    let account = |backend: &str| crate::config::AccountConfig {
+    let account = |backend: &str| meka_base::config::AccountConfig {
         backend: backend.to_string(),
         ..Default::default()
     };
-    let accounts: std::collections::BTreeMap<String, crate::config::AccountConfig> = [
+    let accounts: std::collections::BTreeMap<String, meka_base::config::AccountConfig> = [
         ("claude".to_string(), account("claude-subscription")),
         ("work".to_string(), account("anthropic-messages")),
     ]
     .into_iter()
     .collect();
-    let profiles: std::collections::BTreeMap<String, crate::config::ProfileConfig> =
-        [("daily".to_string(), crate::config::ProfileConfig {
+    let profiles: std::collections::BTreeMap<String, meka_base::config::ProfileConfig> =
+        [("daily".to_string(), meka_base::config::ProfileConfig {
             account: "claude".to_string(),
             ..Default::default()
         })]
@@ -87,7 +87,7 @@ fn a_view_asks_the_named_account_else_the_default_profiles_else_the_only_one() {
     let unknown = account_to_ask(Some("nope".to_string()), None, &accounts, &profiles)
         .expect_err("not configured");
     assert!(unknown.to_string().contains("'nope'"), "{unknown}");
-    let only: std::collections::BTreeMap<String, crate::config::AccountConfig> =
+    let only: std::collections::BTreeMap<String, meka_base::config::AccountConfig> =
         [("work".to_string(), account("anthropic-messages"))]
             .into_iter()
             .collect();
@@ -135,7 +135,7 @@ async fn add_refuses_a_setting_the_backend_never_reads_ahead_of_the_prompts() {
     std::fs::write(dir.path().join("config.toml"), "").expect("write config");
     let store = crate::store::Store::for_test().await.token_store();
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let thinking = run_add(
         AddArgs {
             name: "home",
@@ -189,7 +189,7 @@ async fn add_refuses_a_piped_key_for_a_browser_backend() {
     std::fs::write(dir.path().join("config.toml"), "").expect("write config");
     let store = crate::store::Store::for_test().await.token_store();
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = run_add(
         AddArgs {
             name: "sub",
@@ -223,7 +223,7 @@ async fn add_refuses_a_chatgpt_base_url_of_neither_shape() {
     std::fs::write(dir.path().join("config.toml"), "").expect("write config");
     let store = crate::store::Store::for_test().await.token_store();
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = run_add(
         AddArgs {
             name: "sub",
@@ -261,7 +261,7 @@ async fn login_refuses_a_piped_key_for_a_browser_backend() {
     .expect("write config");
     let store = crate::store::Store::for_test().await.token_store();
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = run_login("sub", true, &store, &directories).await;
 
     let error = match result {
@@ -285,12 +285,12 @@ async fn an_introspection_command_reports_an_unreadable_config_rather_than_a_mis
         format: crate::cli::OutputFormat::Plain,
     };
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = run_introspection(
         &store,
         &action,
         &cli,
-        &crate::config::Environment::default(),
+        &meka_base::config::Environment::default(),
         &directories,
     )
     .await;

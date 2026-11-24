@@ -7,12 +7,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::response::sse::Event;
+use meka_base::frontend::{FrontendEvent, NoticeView, ProgressUpdate};
 use serde::Serialize;
 
-use crate::{
-    frontend::{FrontendEvent, NoticeView, ProgressUpdate},
-    host::http::http_frontend::SessionCapabilities,
-};
+use crate::host::http::http_frontend::SessionCapabilities;
 
 /// One SSE event emitted on the wire. Monotonic `id` per session, which is what makes
 /// `Last-Event-ID` resumption work: a re-attaching client names the last id it saw and the replay
@@ -392,7 +390,7 @@ pub(crate) fn translate(
                 ),
             ]);
             // Omitted, not `null`, for a call that changed nothing, like every optional field.
-            if let Some(crate::frontend::ToolOutputMetadata::Diff {
+            if let Some(meka_base::frontend::ToolOutputMetadata::Diff {
                 path,
                 old_text,
                 new_text,

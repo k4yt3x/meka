@@ -15,11 +15,10 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use meka_base::error::{INTERNAL_SENTENCE, MekaError, bounded_upstream_body};
 use serde::Serialize;
 use serde_json::Value;
 use utoipa::ToSchema;
-
-use crate::error::{INTERNAL_SENTENCE, MekaError, bounded_upstream_body};
 
 /// RFC 9457 Problem Details body. The five core members (`type`, `title`, `status`, `detail`,
 /// `instance`) are first-class; Meka-specific extension members ride in `extensions` and get
@@ -136,7 +135,7 @@ impl ProblemDetail {
 /// stall. An hour is far past any real rate-limit window and far short of that.
 const RELAYED_RETRY_AFTER_CAP: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
-pub(crate) use crate::error::ErrorKind;
+pub(crate) use meka_base::error::ErrorKind;
 
 /// A refusal whose remedy is a command, worded with this API's route where its display names
 /// the shell's: the one place every route words them, so a refusal reads the same whichever route
@@ -148,10 +147,10 @@ fn api_sentence(error: &MekaError) -> Option<String> {
             obstacle,
         } => {
             let remedy = match obstacle {
-                crate::error::McpCredentialObstacle::BearerOverridesLogin => {
+                meka_base::error::McpCredentialObstacle::BearerOverridesLogin => {
                     format!("`POST /v1/mcp/{server_name}/logout`")
                 }
-                crate::error::McpCredentialObstacle::LeftFromRemovedServer => {
+                meka_base::error::McpCredentialObstacle::LeftFromRemovedServer => {
                     format!("`DELETE /v1/mcp/{server_name}`")
                 }
             };
@@ -167,7 +166,7 @@ fn api_sentence(error: &MekaError) -> Option<String> {
         ),
         MekaError::ImportNamesUnknownProfile { name, known } => format!(
             "{}; the archive names it, so add it with `POST /v1/profiles` first",
-            crate::text::unknown_name("profile", name, known)
+            meka_base::text::unknown_name("profile", name, known)
         ),
         MekaError::ImportNamesNoProfile => "this archive names no profile and no default profile \
                                             is set; make one the default with `PATCH \
@@ -175,7 +174,7 @@ fn api_sentence(error: &MekaError) -> Option<String> {
             .to_string(),
         MekaError::ImportNamesUnknownProject { name, known } => format!(
             "{}; the archive names it, so add it with `POST /v1/projects` first",
-            crate::text::unknown_name("project", name, known)
+            meka_base::text::unknown_name("project", name, known)
         ),
         MekaError::McpLoginRequired { server_name } => format!(
             "MCP server '{server_name}' has no OAuth credentials for its URL; log in with \
@@ -187,8 +186,8 @@ fn api_sentence(error: &MekaError) -> Option<String> {
             stored_for,
         } => {
             let key = match secret {
-                crate::error::McpSecretKind::Bearer => "auth_token",
-                crate::error::McpSecretKind::ClientSecret => "client_secret",
+                meka_base::error::McpSecretKind::Bearer => "auth_token",
+                meka_base::error::McpSecretKind::ClientSecret => "client_secret",
             };
             secret.sentence(
                 server_name,
@@ -229,7 +228,7 @@ fn api_sentence(error: &MekaError) -> Option<String> {
         // managing the installation over HTTP cannot run, where it can `POST /v1/accounts`,
         // `POST /v1/profiles` and set `"default": true` on a `PATCH`.
         MekaError::ProfileUnselected(refusal) => {
-            use crate::error::{ProfileRefusal, ProfileRequest};
+            use meka_base::error::{ProfileRefusal, ProfileRequest};
             match refusal {
                 ProfileRefusal::NoProfiles => "no profile configured; add an account with `POST \
                                                /v1/accounts`, then a profile with `POST \
@@ -246,7 +245,7 @@ fn api_sentence(error: &MekaError) -> Option<String> {
                     configured,
                 } => format!(
                     "{}; {}",
-                    crate::text::unknown_name("profile", requested, configured),
+                    meka_base::text::unknown_name("profile", requested, configured),
                     match (source, configured.is_empty()) {
                         (_, true) => "add one with `POST /v1/profiles`",
                         (ProfileRequest::Flag, false) => {
@@ -262,7 +261,7 @@ fn api_sentence(error: &MekaError) -> Option<String> {
             }
         }
         MekaError::ProfilePinnedBySubagents { profile, under } => {
-            crate::error::profile_pinned_sentence(profile, under, "`DELETE /v1/sessions/{id}`")
+            meka_base::error::profile_pinned_sentence(profile, under, "`DELETE /v1/sessions/{id}`")
         }
         _ => return None,
     })

@@ -1,3 +1,5 @@
+use meka_base::error::RecordedFailure;
+
 use super::*;
 
 #[test]
@@ -494,5 +496,39 @@ fn the_refusal_variants_map_to_their_documented_types() {
             "{error}"
         );
         assert_eq!(problem.detail.as_deref(), Some(error.to_string().as_str()));
+    }
+}
+
+/// A spent login is recorded as its refusal, without the upstream's words, and reads from the
+/// one value as the shell's sentence or as the API's; another failure is recorded as its
+/// sentence. Both come back from JSON as they went.
+#[cfg(feature = "serve")]
+#[test]
+fn a_spent_login_is_recorded_as_its_refusal_for_each_surface_to_word() {
+    let api_wording = crate::host::http::errors::api_wording;
+    let spent = MekaError::AccountLoginSpent {
+        account: "sub".to_string(),
+        message: "refresh token expired for acct-0f3c".to_string(),
+    };
+    let recorded = RecordedFailure::of(&spent);
+    let stored = serde_json::to_string(&recorded).expect("serializes");
+    assert_eq!(
+        stored,
+        r#"{"refusal":"account_login_spent","account":"sub"}"#
+    );
+    let shell = recorded.sentence(MekaError::sentence);
+    assert_eq!(shell, spent.sentence());
+    assert!(shell.contains("meka account login sub"), "{shell}");
+    let api = recorded.sentence(api_wording);
+    assert_eq!(api, api_wording(&spent));
+    assert!(api.contains("POST /v1/accounts/sub/login"), "{api}");
+    let provider = MekaError::Provider("rejected for acct-0f3c".to_string());
+    let failed = RecordedFailure::of(&provider);
+    assert_eq!(failed, RecordedFailure::Sentence(provider.sentence()));
+    for failure in [recorded, failed] {
+        let encoded = serde_json::to_string(&failure).expect("serializes");
+        assert!(!encoded.contains("acct-0f3c"), "{encoded}");
+        let read: RecordedFailure = serde_json::from_str(&encoded).expect("reads");
+        assert_eq!(read, failure);
     }
 }

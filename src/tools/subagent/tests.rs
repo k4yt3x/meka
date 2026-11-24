@@ -22,7 +22,7 @@ use crate::{
 
 #[test]
 fn compose_subagent_task_combinations() {
-    use crate::conversation::{ContentBlock, InvocationKind};
+    use meka_base::conversation::{ContentBlock, InvocationKind};
     let invocation = |directive: &str, text: &str| ContentBlock::Invocation {
         kind: InvocationKind::Skill,
         name: "news".to_string(),
@@ -86,7 +86,7 @@ fn a_followup_resolves_a_stored_grant_without_widening_it() {
         working_directory: None,
         additional_workspace_directories: Vec::new(),
         additional_readable_directories: Vec::new(),
-        network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
         profile: None,
     };
 
@@ -164,7 +164,7 @@ fn a_grandchild_cannot_escape_an_intermediate_parent() {
             working_directory: None,
             additional_workspace_directories: Vec::new(),
             additional_readable_directories: Vec::new(),
-            network: crate::config::Network::Host,
+            network: meka_base::config::Network::Host,
             profile: None,
         }
     }
@@ -336,13 +336,13 @@ async fn store_for_test() -> Store {
 
 #[tokio::test]
 async fn subagent_registry_has_an_independent_checklist() {
-    use crate::{
+    use meka_base::{
         config::BuiltinToolFilter,
         sandbox::{BackendProbe, SandboxCapability},
     };
 
-    let parent_list = crate::checklist::SharedChecklist::default();
-    let sub_list = crate::checklist::SharedChecklist::default();
+    let parent_list = meka_base::checklist::SharedChecklist::default();
+    let sub_list = meka_base::checklist::SharedChecklist::default();
 
     let sub_registry = ToolRegistry::build_for_subagent(
         &crate::session::SessionMaterials {
@@ -351,19 +351,19 @@ async fn subagent_registry_has_an_independent_checklist() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: SandboxCapability::Unavailable,
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
                 backend_probe: BackendProbe::Missing {
                     reason: "test fixture".to_string(),
                 },
                 builtin_filter: BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             memories: crate::store::memory::MemoryStore::detached(),
             ..crate::session::SessionMaterials::for_test(store_for_test().await)
         },
@@ -372,10 +372,13 @@ async fn subagent_registry_has_an_independent_checklist() {
             project: Default::default(),
             checklist: sub_list.clone(),
             ..crate::session::SessionCells::for_test(
-                SharedPermission::new(Permission::Read, crate::permission::EnabledPermissions::ALL),
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                Arc::new(crate::frontend::SilentFrontend),
+                SharedPermission::new(
+                    Permission::Read,
+                    meka_base::permission::EnabledPermissions::ALL,
+                ),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         crate::tools::registry::RegistryScope {
@@ -410,7 +413,7 @@ async fn subagent_registry_has_an_independent_checklist() {
 /// find and load the deferred tools its parent's servers gave it.
 #[tokio::test]
 async fn a_worker_registry_carries_tool_search() {
-    use crate::{
+    use meka_base::{
         config::BuiltinToolFilter,
         sandbox::{BackendProbe, SandboxCapability},
     };
@@ -422,27 +425,30 @@ async fn a_worker_registry_carries_tool_search() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: SandboxCapability::Unavailable,
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
                 backend_probe: BackendProbe::Missing {
                     reason: "test fixture".to_string(),
                 },
                 builtin_filter: BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             memories: crate::store::memory::MemoryStore::detached(),
             ..crate::session::SessionMaterials::for_test(store_for_test().await)
         },
         &crate::session::SessionCells::for_test(
-            SharedPermission::new(Permission::Read, crate::permission::EnabledPermissions::ALL),
-            crate::workspace::cwd_for_test(),
-            crate::workspace::roots_for_test(),
-            Arc::new(crate::frontend::SilentFrontend),
+            SharedPermission::new(
+                Permission::Read,
+                meka_base::permission::EnabledPermissions::ALL,
+            ),
+            meka_base::workspace::cwd_for_test(),
+            meka_base::workspace::roots_for_test(),
+            Arc::new(meka_base::frontend::SilentFrontend),
         ),
         crate::tools::registry::RegistryScope {
             tool_scope: ToolScope::default(),
@@ -485,7 +491,7 @@ fn spec_for_test(permission: Permission) -> SubagentSpec {
         working_directory: None,
         additional_workspace_directories: Vec::new(),
         additional_readable_directories: Vec::new(),
-        network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
         profile: None,
     }
 }
@@ -517,13 +523,13 @@ async fn a_worker_gauges_against_the_window_its_parent_runs_on_now() {
         &spec_for_test(Permission::Read),
         crate::runtime::children::WorkerPlacement {
             workspace: WorkerWorkspace {
-                cwd: crate::workspace::cwd_for_test(),
-                roots: crate::workspace::roots_for_test(),
-                read_only_roots: crate::workspace::SharedRoots::default(),
-                read_boundary: crate::workspace::ReadBoundary::unconfined(
-                    &crate::paths::Directories::new(None, None),
+                cwd: meka_base::workspace::cwd_for_test(),
+                roots: meka_base::workspace::roots_for_test(),
+                read_only_roots: meka_base::workspace::SharedRoots::default(),
+                read_boundary: meka_base::workspace::ReadBoundary::unconfined(
+                    &meka_base::paths::Directories::new(None, None),
                 ),
-                network: crate::config::Network::Host,
+                network: meka_base::config::Network::Host,
             },
             binding: params.cells.profile.current(),
         },
@@ -744,11 +750,11 @@ fn params_for_test(
 ) -> ToolBuilderParams {
     let mut cells = crate::session::SessionCells::new(
         SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
-        crate::workspace::cwd_for_test(),
-        crate::workspace::roots_for_test(),
+        meka_base::workspace::cwd_for_test(),
+        meka_base::workspace::roots_for_test(),
         binding_for_test(),
-        Arc::new(crate::frontend::SilentFrontend),
-        &crate::paths::Directories::new(None, None),
+        Arc::new(meka_base::frontend::SilentFrontend),
+        &meka_base::paths::Directories::new(None, None),
     );
     cells.session_id = parent_session;
     ToolBuilderParams {
@@ -800,12 +806,12 @@ async fn the_listings_say_which_task_runs_which_worker() {
     let task_id = "7f3a1c22-0000-4000-8000-000000000000";
     store
         .background_store()
-        .start_background_task(&crate::task::BackgroundTask {
+        .start_background_task(&meka_base::task::BackgroundTask {
             id: task_id.to_string(),
             session_id: parent_sid,
             tool: "agent_spawn".to_string(),
             label: "count the files".to_string(),
-            status: crate::task::TaskStatus::Running,
+            status: meka_base::task::TaskStatus::Running,
             outcome: None,
             scratchpad_entry: None,
             started_at: chrono::Utc::now(),
@@ -870,7 +876,7 @@ async fn the_listings_say_which_task_runs_which_worker() {
         .await
         .expect("list")
         .text_content();
-    let short = worker.to_string()[..crate::text::ID_PREFIX].to_string();
+    let short = worker.to_string()[..meka_base::text::ID_PREFIX].to_string();
     assert!(
         listed.lines().any(|line| {
             let cells: Vec<&str> = line.split_whitespace().collect();
@@ -916,18 +922,18 @@ async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
         text_round("carried on"),
     ]));
     let provider: Arc<dyn Provider> = Arc::clone(&mock) as Arc<dyn Provider>;
-    let recorder = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let recorder = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let mut params = params_for_test(
         store.clone(),
         crate::session::SharedSessionId::new(Some(parent_sid)),
     );
-    params.cells.frontend = Arc::clone(&recorder) as Arc<dyn crate::frontend::Frontend>;
+    params.cells.frontend = Arc::clone(&recorder) as Arc<dyn meka_base::frontend::Frontend>;
     let running_subagents = params.materials.core.running_subagents.clone();
     let detached = || crate::tools::ToolContext {
         session_id: Some(parent_sid),
         tool_call_id: Some("call-1".to_string()),
         prompt_id: None,
-        frontend: Arc::clone(&recorder) as Arc<dyn crate::frontend::Frontend>,
+        frontend: Arc::clone(&recorder) as Arc<dyn meka_base::frontend::Frontend>,
         cancellation: CancellationToken::new(),
         task_id: Some("7f3a1c22-0000-4000-8000-000000000000".to_string()),
     };
@@ -980,7 +986,7 @@ async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
             .flat_map(|message| &message.content)
             .any(|block| matches!(
                 block,
-                crate::conversation::ContentBlock::Inbox { text, .. }
+                meka_base::conversation::ContentBlock::Inbox { text, .. }
                     if text.contains("only the top level")
             )),
         "the worker's turn took the steer in"
@@ -989,7 +995,7 @@ async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
     assert!(
         !recorder.events().iter().any(|event| matches!(
             event,
-            crate::frontend::FrontendEvent::SubAgentActivity { .. }
+            meka_base::frontend::FrontendEvent::SubAgentActivity { .. }
         )),
         "the call it would roll into had returned: {:?}",
         recorder.events()
@@ -1051,9 +1057,9 @@ async fn a_worker_is_nudged_on_its_own_list_and_its_parent_sees_none_of_it() {
     rounds.extend((0..4).map(|_| text_round("pong")));
     let provider: Arc<dyn Provider> =
         Arc::new(crate::provider::mock::MockProvider::from_rounds(rounds));
-    let recorder = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let recorder = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let mut params = params_for_test(store.clone(), parent_session);
-    params.cells.frontend = Arc::clone(&recorder) as Arc<dyn crate::frontend::Frontend>;
+    params.cells.frontend = Arc::clone(&recorder) as Arc<dyn meka_base::frontend::Frontend>;
     let spawn = spawn_tool_for(params, provider);
 
     let agent_id = spawned(&spawn, serde_json::json!({ "prompt": "reply pong" })).await;
@@ -1072,15 +1078,15 @@ async fn a_worker_is_nudged_on_its_own_list_and_its_parent_sees_none_of_it() {
         .events()
         .iter()
         .filter_map(|event| match event {
-            crate::frontend::FrontendEvent::Notice(notice)
+            meka_base::frontend::FrontendEvent::Notice(notice)
                 if notice.text.starts_with("Checklist:") =>
             {
                 Some(notice.text.clone())
             }
-            crate::frontend::FrontendEvent::ChecklistUpdated { .. } => {
+            meka_base::frontend::FrontendEvent::ChecklistUpdated { .. } => {
                 Some("a checklist update".to_string())
             }
-            crate::frontend::FrontendEvent::Nudged { .. } => Some("a nudge".to_string()),
+            meka_base::frontend::FrontendEvent::Nudged { .. } => Some("a nudge".to_string()),
             _ => None,
         })
         .collect();
@@ -1116,7 +1122,7 @@ fn a_worker_s_report_names_it_however_its_turn_ended() {
         id,
         "Permission: read",
         ChildEnding {
-            outcome: Ok(crate::conversation::StopReason::MaxTokens),
+            outcome: Ok(meka_base::conversation::StopReason::MaxTokens),
             last_text: Some("half a report".to_string()),
         },
         false,
@@ -1247,8 +1253,8 @@ async fn spawn_followup_and_delete_round_trip() {
         .iter()
         .flat_map(|message| message.content.iter())
         .filter_map(|block| match block {
-            crate::conversation::ContentBlock::Text { text, .. }
-            | crate::conversation::ContentBlock::TurnContext { text } => Some(text.as_str()),
+            meka_base::conversation::ContentBlock::Text { text, .. }
+            | meka_base::conversation::ContentBlock::TurnContext { text } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -1339,7 +1345,7 @@ async fn a_followup_is_refused_while_something_else_holds_the_worker() {
         working_directory: None,
         additional_workspace_directories: Vec::new(),
         additional_readable_directories: Vec::new(),
-        network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
         profile: None,
     };
     let (worker, held) = store
@@ -1405,7 +1411,7 @@ async fn a_refused_followup_leaves_the_workers_profile_alone() {
         working_directory: None,
         additional_workspace_directories: Vec::new(),
         additional_readable_directories: Vec::new(),
-        network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
         profile: None,
     };
     // On a profile the parent is not on, so a write that should not happen is visible.
@@ -1505,7 +1511,7 @@ async fn followup_drops_a_worker_when_the_session_is_restricted() {
         working_directory: None,
         additional_workspace_directories: Vec::new(),
         additional_readable_directories: Vec::new(),
-        network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
         profile: None,
     };
     let child = store
@@ -1598,7 +1604,7 @@ async fn followup_applies_denials_config_gained_since_the_spawn() {
         working_directory: None,
         additional_workspace_directories: Vec::new(),
         additional_readable_directories: Vec::new(),
-        network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
         profile: None,
     };
     let child = store
@@ -1665,7 +1671,7 @@ fn a_followup_narrows_a_recorded_grant_by_config_on_every_axis() {
         working_directory: None,
         additional_workspace_directories: Vec::new(),
         additional_readable_directories: Vec::new(),
-        network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
         profile: None,
     };
     let config = ToolScope::new(vec!["mekabridge".to_string()], vec![
@@ -2629,7 +2635,7 @@ async fn delete_is_refused_while_a_followup_holds_the_worker() {
 /// message to it, reads as one turn.
 #[tokio::test]
 async fn agent_list_turns_counts_turn_rows_not_messages() {
-    use crate::conversation::{ContentBlock, Event, Message, Role, ToolResultContent};
+    use meka_base::conversation::{ContentBlock, Event, Message, Role, ToolResultContent};
 
     let store = store_for_test().await;
     let parent_sid = store
@@ -2685,8 +2691,8 @@ async fn agent_list_turns_counts_turn_rows_not_messages() {
         .open_turn(
             child,
             turn,
-            crate::turn::TurnSource::Parent,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Parent,
+            meka_base::permission::Permission::Read,
             &chrono::Utc::now().to_rfc3339(),
         )
         .await
@@ -2771,7 +2777,7 @@ async fn a_failed_skill_load_leaves_no_orphan_session() {
     )
     .expect("write skill");
 
-    let skills = crate::skills::SkillCache::for_root(Some(root.clone()));
+    let skills = meka_base::skills::SkillCache::for_root(Some(root.clone()));
     assert_eq!(
         skills.current().await.skills.len(),
         1,
@@ -2874,7 +2880,7 @@ async fn spawning_a_broken_skill_names_the_file_rather_than_offering_alternative
         store.clone(),
         crate::session::SharedSessionId::new(Some(parent_sid)),
     );
-    params.materials.skills = crate::skills::SkillCache::for_root(Some(root));
+    params.materials.skills = meka_base::skills::SkillCache::for_root(Some(root));
 
     let spawn = AgentSpawnTool {
         parent_permission: SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
@@ -2916,18 +2922,20 @@ async fn spawning_a_broken_skill_names_the_file_rather_than_offering_alternative
 /// A session may only drive its own workers. This also covers a forked parent, whose copied
 /// conversation names children that are still linked to the original session.
 /// The text blocks of the last user message of a request, in order.
-fn last_user_text_blocks(request: &[crate::conversation::Message]) -> Vec<String> {
+fn last_user_text_blocks(request: &[meka_base::conversation::Message]) -> Vec<String> {
     request
         .iter()
         .rev()
-        .find(|message| message.role == crate::conversation::Role::User)
+        .find(|message| message.role == meka_base::conversation::Role::User)
         .map(|message| {
             message
                 .content
                 .iter()
                 .filter_map(|block| match block {
-                    crate::conversation::ContentBlock::Text { text, .. }
-                    | crate::conversation::ContentBlock::Inbox { text, .. } => Some(text.clone()),
+                    meka_base::conversation::ContentBlock::Text { text, .. }
+                    | meka_base::conversation::ContentBlock::Inbox { text, .. } => {
+                        Some(text.clone())
+                    }
                     _ => None,
                 })
                 .collect()
@@ -3131,7 +3139,7 @@ async fn a_steer_written_while_a_worker_runs_lands_after_its_next_round() {
     assert!(
         matches!(
             boundary.content.first(),
-            Some(crate::conversation::ContentBlock::ToolResult { .. })
+            Some(meka_base::conversation::ContentBlock::ToolResult { .. })
         ),
         "the results lead the message: {boundary:?}"
     );
@@ -3239,7 +3247,7 @@ async fn an_interrupt_from_the_parent_cuts_the_answer_a_worker_is_writing() {
     assert_eq!(requests.len(), 2, "the cut request and the one after it");
     let tail = &requests[1].messages;
     let partial = &tail[tail.len() - 2];
-    assert_eq!(partial.role, crate::conversation::Role::Assistant);
+    assert_eq!(partial.role, meka_base::conversation::Role::Assistant);
     assert_eq!(partial.text_content(), "half of the report");
     let blocks = last_user_text_blocks(tail);
     assert_eq!(
@@ -3468,7 +3476,7 @@ async fn a_steer_and_a_delete_by_id_prefix_act_on_the_sub_agent_named() {
         .await
         .expect("child")
         .0;
-    let short = child.to_string()[..crate::text::ID_PREFIX].to_string();
+    let short = child.to_string()[..meka_base::text::ID_PREFIX].to_string();
     let params = || {
         params_for_test(
             store.clone(),
@@ -4419,13 +4427,13 @@ async fn a_root_switch_during_a_workers_turn_reaches_the_child_it_spawns() {
         &spec,
         crate::runtime::children::WorkerPlacement {
             workspace: WorkerWorkspace {
-                cwd: crate::workspace::cwd_for_test(),
-                roots: crate::workspace::roots_for_test(),
-                read_only_roots: crate::workspace::SharedRoots::default(),
-                read_boundary: crate::workspace::ReadBoundary::unconfined(
-                    &crate::paths::Directories::new(None, None),
+                cwd: meka_base::workspace::cwd_for_test(),
+                roots: meka_base::workspace::roots_for_test(),
+                read_only_roots: meka_base::workspace::SharedRoots::default(),
+                read_boundary: meka_base::workspace::ReadBoundary::unconfined(
+                    &meka_base::paths::Directories::new(None, None),
                 ),
-                network: crate::config::Network::Host,
+                network: meka_base::config::Network::Host,
             },
             binding: params.cells.profile.current(),
         },
@@ -4442,7 +4450,7 @@ async fn a_root_switch_during_a_workers_turn_reaches_the_child_it_spawns() {
         .cells
         .profile
         .store(&binding_named(Arc::clone(&provider), "other").current());
-    let mut messages = crate::conversation::Conversation::new();
+    let mut messages = meka_base::conversation::Conversation::new();
     worker
         .run_turn(
             &mut messages,
@@ -4503,7 +4511,7 @@ fn read_file_round(id: &str, path: &std::path::Path) -> Vec<crate::provider::moc
 /// The parent's params with its reads confined to its own roots, which every worker it
 /// spawns inherits.
 fn confine_reads(params: &mut ToolBuilderParams) {
-    params.cells.read_boundary = crate::workspace::ReadBoundary {
+    params.cells.read_boundary = meka_base::workspace::ReadBoundary {
         confined: true,
         base: Vec::new(),
         directories: params.cells.read_boundary.directories.clone(),
@@ -4539,7 +4547,7 @@ struct Workspaces {
 
 fn workspaces() -> Workspaces {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     let sub = work.join("sub");
     let extra = work.join("extra");
@@ -4663,13 +4671,13 @@ async fn a_shaped_worker_writes_under_its_workspace_and_nowhere_else() {
         .first()
         .expect("the worker's first request")
         .iter()
-        .map(crate::conversation::Message::wire_text)
+        .map(meka_base::conversation::Message::wire_text)
         .collect::<Vec<_>>()
         .join("\n");
     // The worker names the canonical spelling the acceptor produced, which on Windows differs
     // from the temp directory as created (8.3 short names, verbatim prefixes).
     let canonical = |path: &std::path::Path| {
-        crate::workspace::accept_cwd(path)
+        meka_base::workspace::accept_cwd(path)
             .expect("the test directory exists")
             .display()
             .to_string()
@@ -5229,7 +5237,7 @@ async fn a_workers_requests_carry_the_prompt_id_of_the_call_that_spawned_it() {
         session_id: None,
         tool_call_id: None,
         prompt_id: Some(prompt_id),
-        frontend: Arc::new(crate::frontend::SilentFrontend),
+        frontend: Arc::new(meka_base::frontend::SilentFrontend),
         cancellation: CancellationToken::new(),
         task_id: None,
     };
@@ -5435,7 +5443,7 @@ async fn a_followup_records_the_level_the_worker_ran_at_on_its_row() {
         store.clone(),
         crate::session::SharedSessionId::new(Some(parent_sid)),
         Permission::Unrestricted,
-        crate::workspace::cwd_for_test().get(),
+        meka_base::workspace::cwd_for_test().get(),
     );
     let spawn = spawn_tool_for(params.clone(), mock(vec![text_round("spawned")]));
     let output = spawn
@@ -5514,7 +5522,7 @@ async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
     params.parent_options.auto_compact = true;
     params.parent_options.compact_checkpoint = true;
     params.materials.memories =
-        store.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+        store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     params
         .materials
         .memories
@@ -5524,20 +5532,20 @@ async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
             priority: Some(0),
             tags: None,
             body: Some("Keep the fixture unchanged.".into()),
-            load: Some(crate::memory::Load::Inline),
+            load: Some(meka_base::memory::Load::Inline),
             ..crate::store::memory::WriteRequest::default()
         })
         .await
         .expect("memory");
     let manager = crate::mcp::McpClientManager::prepare(
         &[
-            crate::config::McpServerConfig::for_test("visible"),
-            crate::config::McpServerConfig::for_test("hidden"),
+            meka_base::config::McpServerConfig::for_test("visible"),
+            meka_base::config::McpServerConfig::for_test("hidden"),
         ],
         None,
         None,
         crate::mcp::McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("manager");
@@ -5608,7 +5616,7 @@ async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
         let context = request
             .messages
             .iter()
-            .map(crate::conversation::Message::wire_text)
+            .map(meka_base::conversation::Message::wire_text)
             .collect::<Vec<_>>()
             .join("\n");
         assert!(context.contains("[Execution context]"), "{context}");
@@ -5779,18 +5787,18 @@ async fn a_scope_confines_a_workers_reads_when_the_process_does_not() {
         dirs.work.clone(),
     );
     // The real base, resolved with the switch off, so the platform's paths come along.
-    params.cells.read_boundary = crate::workspace::ReadBoundary::new(
+    params.cells.read_boundary = meka_base::workspace::ReadBoundary::new(
         false,
         &[],
         &[],
-        &crate::paths::Directories::new(None, None),
+        &meka_base::paths::Directories::new(None, None),
     );
     assert!(!params.cells.read_boundary.confined);
     let granted = dirs.extra.join("granted.txt");
     let beside = dirs.work.join("beside.txt");
     std::fs::write(&granted, "GRANTED-WORDS").expect("write");
     std::fs::write(&beside, "BESIDE-WORDS").expect("write");
-    let platform = crate::workspace::SYSTEM_READ_PATHS
+    let platform = meka_base::workspace::SYSTEM_READ_PATHS
         .iter()
         .map(std::path::Path::new)
         .find_map(|path| {
@@ -6313,9 +6321,9 @@ async fn a_worker_at_network_none_loses_web_fetch_and_the_result_says_so() {
             .expect("spec"),
     )
     .expect("decode");
-    assert_eq!(spec.network, crate::config::Network::None);
+    assert_eq!(spec.network, meka_base::config::Network::None);
 
-    params.cells.network = crate::config::Network::None;
+    params.cells.network = meka_base::config::Network::None;
     let provider = mock(vec![text_round("done")]);
     let spawn = spawn_tool_for(params, Arc::clone(&provider) as Arc<dyn Provider>);
     let output = spawn
@@ -6383,7 +6391,7 @@ async fn a_worker_cannot_widen_the_network_and_none_needs_a_sandboxed_level() {
         .await
         .expect("`none` holds at a sandboxed level");
 
-    params.cells.network = crate::config::Network::None;
+    params.cells.network = meka_base::config::Network::None;
     let refusal = refused(
         params.clone(),
         serde_json::json!({ "prompt": "look", "network": "host", "permission": "workspace" }),
@@ -6435,7 +6443,7 @@ async fn a_followup_narrows_the_network_to_the_parents_setting_now() {
     assert!(!output.text_content().contains("Network:"));
     let agent_id = agent_id_in(&output.text_content());
 
-    params.cells.network = crate::config::Network::None;
+    params.cells.network = meka_base::config::Network::None;
     let provider = mock(vec![text_round("again")]);
     let followup = followup_tool_for(params, Arc::clone(&provider) as Arc<dyn Provider>);
     let output = followup
@@ -6460,7 +6468,7 @@ async fn a_followup_narrows_the_network_to_the_parents_setting_now() {
 /// beside `unrestricted` is refused since nothing sandboxes the shell there.
 #[test]
 fn a_worker_s_network_is_admitted_at_or_below_its_parent_s() {
-    use crate::config::Network;
+    use meka_base::config::Network;
     let resolve = |requested: Option<&str>, parent, level| {
         resolve_subagent_network(requested, parent, level).map_err(|error| error.to_string())
     };

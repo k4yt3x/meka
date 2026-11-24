@@ -40,7 +40,7 @@ fn not_found(noun: &str, name: &str) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::NotFound,
         StatusCode::NOT_FOUND,
-        crate::text::no_entry_named(noun, name),
+        meka_base::text::no_entry_named(noun, name),
     )
 }
 
@@ -96,7 +96,7 @@ pub(crate) async fn get_skill(
     // `load_skill_source`, not `load_skill_body`: the latter is what the *agent* is handed, with a
     // base-directory header prepended. Returning that here would make `GET` and `PUT` disagree, and
     // an editing client's read-modify-write would bake the header into the file, once per cycle.
-    let body = crate::skills::load_skill_source(skill)
+    let body = meka_base::skills::load_skill_source(skill)
         .await
         .map_err(|error| ProblemDetail::internal_sanitized("failed to read skill body", error))?;
     Ok(Json(SkillDetail::new(skill, Some(body))))
@@ -159,12 +159,12 @@ pub(crate) async fn put_skill(
 
     if body
         .priority
-        .is_some_and(|priority| priority > crate::entry::MAX_PRIORITY)
+        .is_some_and(|priority| priority > meka_base::entry::MAX_PRIORITY)
     {
         return Err(store_error(format!(
             "priority must be between {} and {}",
-            crate::entry::MIN_PRIORITY,
-            crate::entry::MAX_PRIORITY
+            meka_base::entry::MIN_PRIORITY,
+            meka_base::entry::MAX_PRIORITY
         )));
     }
     let installed = state.shared.skills.current().await;
@@ -179,7 +179,7 @@ pub(crate) async fn put_skill(
     // Shared with the CLI and the tools rather than spelled out here, which is also what makes it
     // cover a shadowed file that does not parse: a check against the loaded skills alone lets a
     // broken one through.
-    if let Some(refusal) = crate::skills::refuse_foreign_write(&installed, &name, &root) {
+    if let Some(refusal) = meka_base::skills::refuse_foreign_write(&installed, &name, &root) {
         // Logged here rather than composed into the body: the caller holds a token, not the
         // machine, and the path is out of the operator's `config.toml`. See `ForeignSkill`.
         tracing::warn!(
@@ -199,9 +199,9 @@ pub(crate) async fn put_skill(
     // reads and decides which entries the index cap drops. Defaults only on creation.
     let priority = match body.priority {
         Some(priority) => priority,
-        None => existing.map_or(crate::entry::DEFAULT_PRIORITY, |skill| skill.priority),
+        None => existing.map_or(meka_base::entry::DEFAULT_PRIORITY, |skill| skill.priority),
     };
-    let description = crate::entry::normalize_description(&body.description);
+    let description = meka_base::entry::normalize_description(&body.description);
     // On the blocking pool, like every other caller of this function. It takes a cross-process
     // `flock` and then `fsync`s, so on a runtime worker it parks one that cannot poll anything
     // else meanwhile, and the `flock` has no bound: a `meka skill add --edit` with an editor open
@@ -214,7 +214,7 @@ pub(crate) async fn put_skill(
         let author = body.author.clone();
         let skill_body = body.body.clone();
         tokio::task::spawn_blocking(move || {
-            crate::skills::write_skill(
+            meka_base::skills::write_skill(
                 &root,
                 &name,
                 &description,
@@ -276,12 +276,12 @@ pub(crate) async fn delete_skill(
     // Validated before the probe, the way `delete_memory` does. Probing first answered "does this
     // directory exist" for any string a caller sent, including one the name rules would have
     // refused, which is a filesystem oracle reachable with only `skills:w`.
-    crate::skills::validate_addressable_name(&name).map_err(store_error)?;
+    meka_base::skills::validate_addressable_name(&name).map_err(store_error)?;
     // The same refusal `PUT` gives, rather than the 404 the path check below would produce: `GET
     // /v1/skills` lists this skill, so telling a caller it does not exist is a story the listing
     // contradicts.
     let installed = state.shared.skills.current().await;
-    if let Some(refusal) = crate::skills::refuse_foreign_delete(&installed, &name, &root) {
+    if let Some(refusal) = meka_base::skills::refuse_foreign_delete(&installed, &name, &root) {
         tracing::warn!(
             "refusing to delete skill '{name}' through HTTP: it lives at {path}",
             path = refusal.source_dir.display()
@@ -302,7 +302,7 @@ pub(crate) async fn delete_skill(
     {
         let root = root.clone();
         let owned = name.clone();
-        tokio::task::spawn_blocking(move || crate::skills::delete_skill(&root, &owned))
+        tokio::task::spawn_blocking(move || meka_base::skills::delete_skill(&root, &owned))
             .await
             .map_err(|error| {
                 ProblemDetail::internal_sanitized("failed to delete the skill", error)
@@ -330,7 +330,7 @@ pub(crate) struct MemoryListResponse {
 }
 
 /// Turn a store error into a 500 that says which call failed without leaking the query.
-fn memory_failure(error: crate::error::MekaError) -> ProblemDetail {
+fn memory_failure(error: meka_base::error::MekaError) -> ProblemDetail {
     ProblemDetail::internal_sanitized("memory store unavailable", error)
 }
 
@@ -371,9 +371,9 @@ pub(crate) struct MemoryLookupQuery {
 
 /// A store refusal a client can act on is a 422 carrying the store's sentence: a name in several
 /// projects with none named, an inline body past the budget, a name a tier already holds.
-fn memory_refusal(error: crate::error::MekaError) -> ProblemDetail {
+fn memory_refusal(error: meka_base::error::MekaError) -> ProblemDetail {
     match error {
-        crate::error::MekaError::InvalidRequest(refusal) => store_error(refusal),
+        meka_base::error::MekaError::InvalidRequest(refusal) => store_error(refusal),
         error => memory_failure(error),
     }
 }
@@ -403,7 +403,7 @@ pub(crate) async fn list_memories(
         referencing: query.referencing.filter(|target| !target.trim().is_empty()),
         unverified_for: match query.unverified.filter(|window| !window.trim().is_empty()) {
             Some(window) => Some(
-                crate::memory::parse_unverified_window(&window)
+                meka_base::memory::parse_unverified_window(&window)
                     .map_err(|message| store_error(format!("unverified: {message}")))?,
             ),
             None => None,
@@ -518,7 +518,7 @@ pub(crate) struct WriteMemoryRequest {
     /// defaults to `index` on creation.
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) load: Option<crate::memory::Load>,
+    pub(crate) load: Option<meka_base::memory::Load>,
     /// What the memory depends on: memory names, paths, URLs or ids, one line each, at most 20.
     /// Omit to keep; send `[]` to clear.
     #[serde(default)]
@@ -566,38 +566,40 @@ pub(crate) async fn put_memory(
 ) -> Result<Json<MemoryDetail>, ProblemDetail> {
     let body: WriteMemoryRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("memory", error))?;
-    crate::memory::validate_memory_name(&name).map_err(store_error)?;
-    if !crate::memory::description_says_something(&body.description) {
+    meka_base::memory::validate_memory_name(&name).map_err(store_error)?;
+    if !meka_base::memory::description_says_something(&body.description) {
         return Err(store_error("description cannot be empty".to_string()));
     }
     if body
         .priority
-        .is_some_and(|priority| priority > crate::entry::MAX_PRIORITY)
+        .is_some_and(|priority| priority > meka_base::entry::MAX_PRIORITY)
     {
         return Err(store_error(format!(
             "priority must be between {} and {}",
-            crate::entry::MIN_PRIORITY,
-            crate::entry::MAX_PRIORITY
+            meka_base::entry::MIN_PRIORITY,
+            meka_base::entry::MAX_PRIORITY
         )));
     }
     let tags = match &body.tags {
-        Some(tags) => Some(crate::memory::normalize_tags(tags).map_err(store_error)?),
+        Some(tags) => Some(meka_base::memory::normalize_tags(tags).map_err(store_error)?),
         None => None,
     };
     let references = match &body.references {
         Some(references) => {
-            Some(crate::memory::normalize_references(references).map_err(store_error)?)
+            Some(meka_base::memory::normalize_references(references).map_err(store_error)?)
         }
         None => None,
     };
     let source = match &body.source {
-        Some(source) => Some(crate::memory::normalize_source(source).map_err(store_error)?),
+        Some(source) => Some(meka_base::memory::normalize_source(source).map_err(store_error)?),
         None => None,
     };
     let expires_at = match body.expires.as_deref() {
         None => None,
         Some(raw) if raw.trim().is_empty() => Some(None),
-        Some(raw) => Some(Some(crate::memory::parse_expiry(raw).map_err(store_error)?)),
+        Some(raw) => Some(Some(
+            meka_base::memory::parse_expiry(raw).map_err(store_error)?,
+        )),
     };
     // A project the store does not have is refused before the write, as every door that files a
     // row under a project refuses it.
@@ -627,7 +629,7 @@ pub(crate) async fn put_memory(
             name: name.clone(),
             view: crate::store::memory::MemoryView::All,
             project: body.project.clone(),
-            description: Some(crate::entry::normalize_description(&body.description)),
+            description: Some(meka_base::entry::normalize_description(&body.description)),
             tags,
             body: body.body.clone(),
             priority: body.priority,
@@ -641,7 +643,7 @@ pub(crate) async fn put_memory(
         .map_err(|error| match error {
             // The store's own refusal, which names the budget and what to shorten: the client's
             // to act on, not a fault to hide behind the generic sentence.
-            crate::error::MekaError::InvalidRequest(refusal) => store_error(refusal),
+            meka_base::error::MekaError::InvalidRequest(refusal) => store_error(refusal),
             error => memory_failure(error),
         })?;
     tracing::info!("wrote memory '{name}' via HTTP");
@@ -670,7 +672,7 @@ pub(crate) async fn delete_memory(
     AxumPath(name): AxumPath<String>,
     Query(query): Query<MemoryLookupQuery>,
 ) -> Result<StatusCode, ProblemDetail> {
-    crate::memory::validate_memory_lookup(&name).map_err(store_error)?;
+    meka_base::memory::validate_memory_lookup(&name).map_err(store_error)?;
     // 404 from the statement's own answer, not from a pre-check. As separate statements a name
     // can stop existing between them, and this endpoint then answers 422 `invalid-body` for
     // something already gone, which a client switching on `type` reads as "fix your request".
@@ -780,9 +782,9 @@ pub(crate) struct InstructionsResponse {
 /// read only when nothing above it in the resolution is set, and the directory form beside it
 /// takes precedence over it.
 fn instructions_target(
-    config: &crate::config::ResolvedConfig,
+    config: &meka_base::config::ResolvedConfig,
 ) -> std::result::Result<std::path::PathBuf, String> {
-    use crate::config::StandingInstructions;
+    use meka_base::config::StandingInstructions;
     let above = match &config.standing_instructions {
         StandingInstructions::Flag(_) => Some("`--instructions`"),
         StandingInstructions::Inline(_) => Some("`MEKA_INSTRUCTIONS`"),
@@ -795,14 +797,14 @@ fn instructions_target(
             "the standing instructions come from {source}, which `instructions.md` does not change"
         ));
     }
-    if crate::instructions::discover_directory(&config.directories).is_some() {
+    if meka_base::instructions::discover_directory(&config.directories).is_some() {
         return Err(
             "the standing instructions come from the `instructions/` directory, which takes \
              precedence over `instructions.md`"
                 .to_string(),
         );
     }
-    crate::instructions::instructions_file(&config.directories)
+    meka_base::instructions::instructions_file(&config.directories)
         .ok_or_else(|| "failed to determine the config directory".to_string())
 }
 
@@ -810,7 +812,7 @@ fn instructions_target(
 /// from and where a write lands are host paths, which only a caller that may read the
 /// installation is shown.
 fn instructions_response(state: &ServerState, shows_paths: bool) -> InstructionsResponse {
-    let found = crate::sync::read(&state.shared.instructions).clone();
+    let found = meka_base::sync::read(&state.shared.instructions).clone();
     let path = instructions_target(&state.shared.config).ok();
     InstructionsResponse {
         source: found
@@ -913,7 +915,7 @@ pub(crate) async fn put_instructions(
                     }
                 }
             } else {
-                crate::fs::write_file_atomic(&path, &body.content).map_err(|error| {
+                meka_base::fs::write_file_atomic(&path, &body.content).map_err(|error| {
                     ProblemDetail::internal_sanitized(
                         "failed to write the instructions file",
                         error,
@@ -993,9 +995,9 @@ pub(crate) struct ProjectNameRequest {
 /// resource that is not there, said in the words every door refuses an unknown project with;
 /// every other refusal is the store's own sentence about what was sent, and a database fault is
 /// the sanitized 500.
-fn project_refusal(error: crate::error::MekaError, relay: bool) -> ProblemDetail {
+fn project_refusal(error: meka_base::error::MekaError, relay: bool) -> ProblemDetail {
     match error {
-        unknown @ crate::error::MekaError::UnknownProject { .. } => ProblemDetail::new(
+        unknown @ meka_base::error::MekaError::UnknownProject { .. } => ProblemDetail::new(
             ErrorKind::NotFound,
             StatusCode::NOT_FOUND,
             unknown.sentence(),

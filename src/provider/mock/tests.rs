@@ -85,7 +85,7 @@ async fn mock_provider_fail_event_returns_error() {
         .await;
     let error = result.expect_err("Fail must propagate as Err");
     assert!(
-        matches!(&error, crate::error::MekaError::Provider(message) if message == "boom"),
+        matches!(&error, meka_base::error::MekaError::Provider(message) if message == "boom"),
         "unexpected error: {error:?}"
     );
     // The error rides the channel first, then the channel closes. `Agent` depends on that
@@ -116,7 +116,7 @@ async fn mock_provider_fail_retryable_event_returns_typed_error() {
         )
         .await;
     match result.expect_err("FailRetryable must propagate as Err") {
-        crate::error::MekaError::RetryableProvider {
+        meka_base::error::MekaError::RetryableProvider {
             message,
             retry_after,
             ..

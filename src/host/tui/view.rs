@@ -8,6 +8,11 @@ use std::{
     time::Duration,
 };
 
+use meka_base::{
+    config::PromptPadding,
+    frontend::FrontendEvent,
+    text::{display_width, wrap_to_width},
+};
 use ratatui::{
     Frame,
     buffer::{Buffer, Cell, CellDiffOption},
@@ -22,11 +27,8 @@ use super::{
     model::{Entry, Item, RanUnder, ToolState, Transcript},
 };
 use crate::{
-    config::PromptPadding,
-    frontend::FrontendEvent,
     render::tui::{self as draw, ACT_GLYPH, ERROR_GLYPH, TEXT_EDGE, WARNING_GLYPH, gray},
     store::inbox::InboxClass,
-    text::{display_width, wrap_to_width},
 };
 
 /// Rows left between two items.
@@ -250,7 +252,7 @@ fn prompt_rows(
         // The user's own words, sanitized as an answer is: the joiners that build an
         // emoji or a conjunct stay, where the one-row sanitizer for a server's strings
         // would drop them.
-        let source = crate::text::expand_tabs(&crate::text::sanitize_stream_text(source));
+        let source = meka_base::text::expand_tabs(&meka_base::text::sanitize_stream_text(source));
         for row in wrap_to_width(&source, inner, usize::MAX) {
             lines.push((block_row(row, block), draw::RowCopy::Text));
         }
@@ -693,10 +695,10 @@ pub(crate) fn entry_lines(
         Item::Notice { level, text } => {
             let text = &draw::screen_voice(text);
             match level {
-                crate::frontend::NoticeLevel::Info => {
+                meka_base::frontend::NoticeLevel::Info => {
                     draw::glyph_text_rows(ACT_GLYPH, gray(), text, gray(), width)
                 }
-                crate::frontend::NoticeLevel::Warn => {
+                meka_base::frontend::NoticeLevel::Warn => {
                     let yellow = Style::default().fg(Color::Yellow);
                     draw::glyph_text_rows(WARNING_GLYPH, yellow, text, yellow, width)
                 }
@@ -1895,8 +1897,8 @@ pub(crate) fn context_gauge_text(tokens: u64, window: u64) -> Option<String> {
     let percent = ((tokens as f64 / window as f64) * 100.0).round() as u64;
     Some(format!(
         "{} / {} ({}%)",
-        crate::text::format_token_count(tokens),
-        crate::text::format_token_count(window),
+        meka_base::text::format_token_count(tokens),
+        meka_base::text::format_token_count(window),
         percent
     ))
 }
@@ -1904,8 +1906,8 @@ pub(crate) fn context_gauge_text(tokens: u64, window: u64) -> Option<String> {
 /// The facts the status row can show, and which of them it shows, in order.
 pub(crate) struct StatusFacts<'a> {
     /// `[display].status_row`.
-    pub(crate) shown: &'a [crate::config::StatusFact],
-    pub(crate) permission: crate::permission::Permission,
+    pub(crate) shown: &'a [meka_base::config::StatusFact],
+    pub(crate) permission: meka_base::permission::Permission,
     pub(crate) path: Option<String>,
     /// The project the session is on, while it is on one.
     pub(crate) project: Option<String>,
@@ -1961,7 +1963,7 @@ const LEAST_CUT_COLUMNS: usize = 4;
 /// its start, whose tail tells it apart) when enough is left to read, and dropped with its dot
 /// otherwise.
 pub(crate) fn status_line(facts: &StatusFacts<'_>, width: usize) -> Line<'static> {
-    use crate::config::StatusFact;
+    use meka_base::config::StatusFact;
     /// The dot each fact after the level stands behind.
     const DOT: &str = " · ";
     let level = if facts.shell_mode {

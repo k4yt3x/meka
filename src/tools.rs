@@ -28,19 +28,17 @@ use std::{
 };
 
 use async_trait::async_trait;
+#[cfg(test)]
+use meka_base::conversation::ContentBlock;
+#[cfg(test)]
+use meka_base::conversation::Message;
+use meka_base::{conversation::ToolResultContent, error::Result, permission::Permission};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 pub(crate) use web::build_web_client;
 
-#[cfg(test)]
-use crate::conversation::ContentBlock;
-#[cfg(test)]
-use crate::conversation::Message;
-use crate::{
-    conversation::ToolResultContent, error::Result, permission::Permission,
-    provider::ToolDefinition,
-};
+use crate::provider::ToolDefinition;
 
 mod gate;
 mod registry;
@@ -212,7 +210,7 @@ pub(crate) fn admit_arguments(
     tool: &dyn Tool,
     definition: &ToolDefinition,
     input: &serde_json::Value,
-    unparsed: Option<&crate::conversation::UnparsedArguments>,
+    unparsed: Option<&meka_base::conversation::UnparsedArguments>,
 ) -> std::result::Result<(serde_json::Value, bool), ToolOutput> {
     let (name, schema) = (&definition.name, &definition.parameters);
     if let Some(unparsed) = unparsed {
@@ -294,9 +292,9 @@ fn background_property() -> serde_json::Value {
 /// What [`offer_background`] adds to a schema's cost, for the gauge; the same for every tool, so
 /// measured once.
 static BACKGROUND_PROPERTY_TOKENS: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
-    crate::tokens::estimate_text(BACKGROUND_PARAMETER).saturating_add(crate::tokens::estimate_text(
-        &background_property().to_string(),
-    ))
+    meka_base::tokens::estimate_text(BACKGROUND_PARAMETER).saturating_add(
+        meka_base::tokens::estimate_text(&background_property().to_string()),
+    )
 });
 
 /// The note added to a `tool_result` when the call and the tool's advertised schema disagree, or
@@ -619,8 +617,8 @@ pub(crate) enum ReadStamp {
         mtime: Option<std::time::SystemTime>,
         len: u64,
     },
-    /// Served by the frontend's hosted filesystem (see [`crate::frontend::Frontend`]), which is the
-    /// editor's document and not the bytes on disk.
+    /// Served by the frontend's hosted filesystem (see [`meka_base::frontend::Frontend`]), which is
+    /// the editor's document and not the bytes on disk.
     ///
     /// Fingerprints what was served, because that is the only thing the disk cannot answer for. An
     /// editor serves its buffer for any file it owns, saved or not, so a disk comparison here is
@@ -706,7 +704,7 @@ pub(crate) struct ToolOutput {
     /// Tool-specific structured side-channel for frontends that know how to render it (e.g. ACP's
     /// `diff` content block). Tools that don't produce extra structure leave this as `None`; the
     /// regular `content` text remains the source of truth for the model.
-    pub(crate) frontend_metadata: Option<crate::frontend::ToolOutputMetadata>,
+    pub(crate) frontend_metadata: Option<meka_base::frontend::ToolOutputMetadata>,
     /// The machine-readable half of the result, for callers that compute on it rather than read
     /// it.
     ///
@@ -747,7 +745,7 @@ impl ToolOutput {
     /// What the model reads when a tool fails. One spelling for the dispatcher, which converts an
     /// `Err` from `execute`, and for a tool stating the same refusal through
     /// [`Tool::refusal_at_level`] before it runs.
-    pub(crate) fn from_error(error: &crate::error::MekaError) -> Self {
+    pub(crate) fn from_error(error: &meka_base::error::MekaError) -> Self {
         Self::text(format!("Tool error: {error}"), true)
     }
 
@@ -755,7 +753,10 @@ impl ToolOutput {
     /// successful `file_edit`. Chains after any other builder so the call site reads as
     /// `ToolOutput::text(...).with_metadata(diff)`.
     #[must_use]
-    pub(crate) fn with_metadata(mut self, metadata: crate::frontend::ToolOutputMetadata) -> Self {
+    pub(crate) fn with_metadata(
+        mut self,
+        metadata: meka_base::frontend::ToolOutputMetadata,
+    ) -> Self {
         self.frontend_metadata = Some(metadata);
         self
     }
@@ -791,7 +792,7 @@ pub(crate) struct ToolContext {
     /// work to the same prompt.
     pub(crate) prompt_id: Option<uuid::Uuid>,
     /// Where this call's prompts, progress and live output go.
-    pub(crate) frontend: Arc<dyn crate::frontend::Frontend>,
+    pub(crate) frontend: Arc<dyn meka_base::frontend::Frontend>,
     /// Canceled when this call, or the turn carrying it, is stopped.
     pub(crate) cancellation: CancellationToken,
     /// The background task this call runs as, when it was detached with `background: true`, so
@@ -818,7 +819,7 @@ impl ToolContext {
             session_id: None,
             tool_call_id: None,
             prompt_id: None,
-            frontend: Arc::new(crate::frontend::SilentFrontend),
+            frontend: Arc::new(meka_base::frontend::SilentFrontend),
             cancellation,
             task_id: None,
         }
@@ -1023,11 +1024,11 @@ fn flatten_tool_text(output: &ToolOutput) -> String {
         .iter()
         .filter(|block| !matches!(block, ToolResultContent::HarnessNote { .. }))
         .filter_map(|block| match block.wire_part() {
-            crate::conversation::ResultPart::Text(text) => Some(text),
-            crate::conversation::ResultPart::ToolReference(tool_name) => {
+            meka_base::conversation::ResultPart::Text(text) => Some(text),
+            meka_base::conversation::ResultPart::ToolReference(tool_name) => {
                 Some(std::borrow::Cow::Borrowed(tool_name))
             }
-            crate::conversation::ResultPart::Image(_) => None,
+            meka_base::conversation::ResultPart::Image(_) => None,
         })
         .collect::<Vec<_>>()
         .concat()
@@ -1159,7 +1160,7 @@ fn builtin_primary_param(name: &str, input: &serde_json::Value) -> Option<String
 
     // `checklist_edit` is about a transition, so the id and the status it moves to are shown
     // together; an edit that only rewords or re-reasons shows the id alone.
-    if name == crate::checklist::EDIT_TOOL_NAME {
+    if name == meka_base::checklist::EDIT_TOOL_NAME {
         let id = input.get("id").and_then(coerce_display_value)?;
         return Some(
             match input.get("status").and_then(|status| status.as_str()) {
@@ -1241,7 +1242,7 @@ fn builtin_primary_key(name: &str) -> Option<&'static str> {
 fn coerce_display_value(value: &serde_json::Value) -> Option<String> {
     match value {
         serde_json::Value::String(s) => {
-            if crate::text::is_blank(s) {
+            if meka_base::text::is_blank(s) {
                 None
             } else {
                 Some(s.clone())
@@ -1253,7 +1254,9 @@ fn coerce_display_value(value: &serde_json::Value) -> Option<String> {
             let parts: Vec<String> = arr
                 .iter()
                 .filter_map(|v| match v {
-                    serde_json::Value::String(s) if !crate::text::is_blank(s) => Some(s.clone()),
+                    serde_json::Value::String(s) if !meka_base::text::is_blank(s) => {
+                        Some(s.clone())
+                    }
                     serde_json::Value::Number(n) => Some(n.to_string()),
                     serde_json::Value::Bool(b) => Some(b.to_string()),
                     _ => None,

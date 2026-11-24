@@ -54,7 +54,7 @@ async fn a_rename_moves_every_row_on_the_project_and_the_counts_follow() {
         )
         .await
         .expect("a sub-agent of it");
-    let memories = store.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+    let memories = store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     memories
         .write(crate::store::memory::WriteRequest {
             name: "note".to_string(),
@@ -134,7 +134,7 @@ async fn a_removal_refuses_while_rows_name_the_project() {
         .create_session_in_project_for_test(None, "profile", "webdev")
         .await
         .expect("a session on webdev");
-    let memories = store.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+    let memories = store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     memories
         .write(crate::store::memory::WriteRequest {
             name: "note".to_string(),

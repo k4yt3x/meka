@@ -26,7 +26,7 @@ pub(crate) const DEFAULT_GC_SCAN_INTERVAL: std::time::Duration =
 pub(crate) struct ResidentSession {
     pub(crate) id: uuid::Uuid,
     pub(crate) agent: Arc<Agent>,
-    pub(crate) conversation: Arc<tokio::sync::Mutex<crate::conversation::Conversation>>,
+    pub(crate) conversation: Arc<tokio::sync::Mutex<meka_base::conversation::Conversation>>,
     pub(crate) cancel: CancelCell,
     pub(crate) last_activity: Arc<std::sync::RwLock<tokio::time::Instant>>,
     /// Turns admitted and not yet finished, counted by the host's turn guards.
@@ -55,13 +55,13 @@ pub(crate) enum ForkHandoff {
     /// releases the original only once the new one is owned.
     Switched {
         id: uuid::Uuid,
-        lock: crate::fs::FileLock,
+        lock: meka_base::fs::FileLock,
     },
     /// The copy exists but its lock could not be taken, so the caller stays where it is. The id is
     /// carried so the user can still be told where the copy went.
     LockFailed {
         id: uuid::Uuid,
-        error: crate::error::MekaError,
+        error: meka_base::error::MekaError,
     },
     /// The session being forked no longer exists.
     SourceGone,
@@ -137,7 +137,7 @@ pub(crate) async fn claim_undelivered_outcomes(
     agent: &crate::agent::Agent,
     store: &Store,
     session_id: uuid::Uuid,
-) -> Vec<crate::task::BackgroundTask> {
+) -> Vec<meka_base::task::BackgroundTask> {
     if !scheduler::a_turn_can_carry_them(agent).await {
         return Vec::new();
     }
@@ -179,7 +179,7 @@ pub(crate) struct CancelCell {
     epoch: Arc<std::sync::atomic::AtomicU64>,
     /// Why the last cancel was asked, for a turn admitted before it and published after, which
     /// the epoch stops before it runs.
-    asked: Arc<std::sync::RwLock<Option<crate::turn::CancelReason>>>,
+    asked: Arc<std::sync::RwLock<Option<meka_base::turn::CancelReason>>>,
     /// Woken when a turn ends, whoever ran it. The one place every turn on a session passes
     /// through on its way out, which is what lets a host wait for "the session went idle" without
     /// polling and without each door remembering to say so.
@@ -212,11 +212,11 @@ impl ResidentSession {
     pub(crate) fn new(
         id: uuid::Uuid,
         agent: Agent,
-        conversation: crate::conversation::Conversation,
+        conversation: meka_base::conversation::Conversation,
         cancel: CancelCell,
-        session_lock: crate::fs::FileLock,
+        session_lock: meka_base::fs::FileLock,
     ) -> Self {
-        *crate::sync::lock(&agent.cells().session_lock) = Some(session_lock);
+        *meka_base::sync::lock(&agent.cells().session_lock) = Some(session_lock);
         Self {
             id,
             agent: Arc::new(agent),
@@ -233,7 +233,7 @@ impl ResidentSession {
     pub(crate) fn from_parts(
         id: uuid::Uuid,
         agent: Arc<Agent>,
-        conversation: Arc<tokio::sync::Mutex<crate::conversation::Conversation>>,
+        conversation: Arc<tokio::sync::Mutex<meka_base::conversation::Conversation>>,
         cancel: CancelCell,
     ) -> Self {
         Self {
@@ -282,7 +282,7 @@ impl ResidentSession {
     /// Record activity, so the idle sweep leaves the session alone for another `timeout`.
     pub(crate) fn touch(&self) {
         let now = tokio::time::Instant::now();
-        *crate::sync::write(&self.last_activity) = now;
+        *meka_base::sync::write(&self.last_activity) = now;
     }
 
     /// Whether nothing has happened for `timeout` and nothing is happening: no turn admitted or
@@ -294,7 +294,7 @@ impl ResidentSession {
         timeout: std::time::Duration,
         background_running: usize,
     ) -> bool {
-        let last = *crate::sync::read(&self.last_activity);
+        let last = *meka_base::sync::read(&self.last_activity);
         idle_on(
             timeout,
             self.in_flight.load(std::sync::atomic::Ordering::Acquire),
@@ -416,7 +416,7 @@ where
         for entry in sessions.values() {
             entry
                 .cancel
-                .cancel(crate::turn::CancelReason::ServerShutdown);
+                .cancel(meka_base::turn::CancelReason::ServerShutdown);
         }
     }
 
@@ -514,7 +514,7 @@ impl CancelCell {
     }
 
     fn store(&self, token: Option<(uuid::Uuid, crate::agent::TurnCancellation)>) {
-        *crate::sync::write(&self.token) = token;
+        *meka_base::sync::write(&self.token) = token;
     }
 
     /// Sample the epoch for a turn being admitted, before its token exists.
@@ -554,7 +554,7 @@ impl CancelCell {
                 "a cancel arrived while this turn was being admitted; honoring it before the turn runs"
             );
             let reason =
-                crate::sync::read(&self.asked).unwrap_or(crate::turn::CancelReason::Client);
+                meka_base::sync::read(&self.asked).unwrap_or(meka_base::turn::CancelReason::Client);
             cancellation.cancel(reason);
         }
         Published { cell: self.clone() }
@@ -562,8 +562,8 @@ impl CancelCell {
 
     /// Cancel the live turn for `reason`, and record the cancel for a turn being admitted.
     /// Returns whether a turn was live to cancel.
-    pub(crate) fn cancel(&self, reason: crate::turn::CancelReason) -> bool {
-        *crate::sync::write(&self.asked) = Some(reason);
+    pub(crate) fn cancel(&self, reason: meka_base::turn::CancelReason) -> bool {
+        *meka_base::sync::write(&self.asked) = Some(reason);
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match self.live() {
             Some(cancellation) => {
@@ -579,12 +579,12 @@ impl CancelCell {
     pub(crate) fn cancel_turn(
         &self,
         turn_id: uuid::Uuid,
-        reason: crate::turn::CancelReason,
+        reason: meka_base::turn::CancelReason,
     ) -> CancelOutcome {
-        let live = crate::sync::read(&self.token).clone();
+        let live = meka_base::sync::read(&self.token).clone();
         match live {
             Some((id, cancellation)) if id == turn_id => {
-                *crate::sync::write(&self.asked) = Some(reason);
+                *meka_base::sync::write(&self.asked) = Some(reason);
                 self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 cancellation.cancel(reason);
                 CancelOutcome::Canceled
@@ -597,14 +597,16 @@ impl CancelCell {
     /// The live turn's stop signal, or `None` between turns. A poisoned lock still answers: a
     /// panicking turn has to stay cancelable.
     pub(crate) fn live(&self) -> Option<crate::agent::TurnCancellation> {
-        crate::sync::read(&self.token)
+        meka_base::sync::read(&self.token)
             .as_ref()
             .map(|(_, cancellation)| cancellation.clone())
     }
 
     /// The live turn's id, or `None` between turns.
     pub(crate) fn live_turn_id(&self) -> Option<uuid::Uuid> {
-        crate::sync::read(&self.token).as_ref().map(|(id, _)| *id)
+        meka_base::sync::read(&self.token)
+            .as_ref()
+            .map(|(id, _)| *id)
     }
 }
 

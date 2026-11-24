@@ -213,7 +213,7 @@ async fn an_edit_does_not_strip_what_the_editor_left_alone() {
 /// Points `$EDITOR` at `path` for the life of the value, and puts both editor variables back
 /// however the test ends.
 ///
-/// `$VISUAL` is cleared as well as set, because `crate::entry::editor_command` prefers it: a
+/// `$VISUAL` is cleared as well as set, because `meka_base::entry::editor_command` prefers it: a
 /// developer with `VISUAL=nvim` exported ran these tests against their own editor, which failed
 /// the assertions or blocked on an interactive process. And the restore is in `Drop` rather
 /// than at the end of the test body, because `tokio::sync::Mutex` does not poison, so an
@@ -277,7 +277,7 @@ impl Drop for EditorEnv {
 async fn an_edit_that_cannot_save_keeps_what_the_user_typed() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let _guard = crate::entry::EDITOR_ENV_LOCK.lock().await;
+    let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
     let store = store_with(&[("race", 5, "d", "ORIGINAL")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let editor = temp.path().join("editor.sh");
@@ -355,7 +355,7 @@ async fn an_edit_that_cannot_save_keeps_what_the_user_typed() {
 async fn an_edit_past_the_inline_budget_is_refused_and_keeps_what_the_user_typed() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let _guard = crate::entry::EDITOR_ENV_LOCK.lock().await;
+    let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
     let store = MemoryStore::for_test()
         .await
         .expect("store")
@@ -419,7 +419,7 @@ async fn an_edit_past_the_inline_budget_is_refused_and_keeps_what_the_user_typed
 async fn a_saved_edit_removes_its_scratch_directory() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let _guard = crate::entry::EDITOR_ENV_LOCK.lock().await;
+    let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
     let store = store_with(&[("note", 5, "d", "ORIGINAL")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let editor = temp.path().join("editor.sh");
@@ -475,7 +475,7 @@ fn scratch_directory_count() -> usize {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_editor_that_changed_nothing_leaves_no_copy_behind() {
-    let _guard = crate::entry::EDITOR_ENV_LOCK.lock().await;
+    let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
     let store = store_with(&[("private", 5, "d", "a private note")]).await;
     let before = scratch_directory_count();
     // Exits non-zero without touching the file, as `:cq` or a refused editor does.
@@ -506,7 +506,7 @@ async fn an_editor_that_changed_nothing_leaves_no_copy_behind() {
 async fn an_editor_that_renamed_the_file_keeps_what_it_left() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let _guard = crate::entry::EDITOR_ENV_LOCK.lock().await;
+    let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
     let store = store_with(&[("note", 5, "d", "the stored body")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let editor = temp.path().join("saveas.sh");
@@ -551,7 +551,7 @@ async fn an_editor_that_renamed_the_file_keeps_what_it_left() {
 async fn an_editor_that_saved_elsewhere_without_touching_the_body_keeps_it() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let _guard = crate::entry::EDITOR_ENV_LOCK.lock().await;
+    let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
     let store = store_with(&[("note", 5, "d", "the stored body")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let editor = temp.path().join("saveas.sh");
@@ -842,7 +842,7 @@ async fn export_writes_one_parseable_file_per_memory() {
 
     let alpha = std::fs::read_to_string(directory.join("alpha.md")).expect("alpha");
     let (frontmatter, body) =
-        crate::entry::split_frontmatter(&alpha).expect("must have frontmatter");
+        meka_base::entry::split_frontmatter(&alpha).expect("must have frontmatter");
     let parsed: yaml_serde::Value = yaml_serde::from_str(frontmatter).expect("parses");
     assert_eq!(parsed["description"].as_str(), Some("first note"));
     assert_eq!(parsed["priority"].as_i64(), Some(2));
@@ -866,7 +866,8 @@ async fn export_writes_one_parseable_file_per_memory() {
 async fn an_export_imports_back_as_it_was() {
     let source_database = crate::store::Store::for_test().await;
     source_database.add_project("ops").await.expect("project");
-    let source = source_database.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+    let source =
+        source_database.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     for (name, project, body) in [("tone", "", "Be brief."), ("deploy", "ops", "Run it.")] {
         source
             .write(WriteRequest {
@@ -896,7 +897,8 @@ async fn an_export_imports_back_as_it_was() {
 
     let target_database = crate::store::Store::for_test().await;
     target_database.add_project("ops").await.expect("project");
-    let target = target_database.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+    let target =
+        target_database.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     run_import(&target, &directory, false)
         .await
         .expect("import");

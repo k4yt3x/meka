@@ -11,11 +11,11 @@
 
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
+use meka_base::error::{MAX_REPLY_BYTES, MekaError, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{STREAM_IDLE_TIMEOUT, StreamEvent};
-use crate::error::{MAX_REPLY_BYTES, MekaError, Result};
 
 /// What a protocol says after one frame.
 pub(crate) enum Step {
@@ -105,7 +105,7 @@ async fn drive_within<P: Protocol>(
     let response = super::succeeded(
         response,
         what,
-        crate::error::ProviderRequest::Completion,
+        meka_base::error::ProviderRequest::Completion,
         cancellation,
     )
     .await?;
@@ -114,11 +114,11 @@ async fn drive_within<P: Protocol>(
     let last_byte = std::sync::Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
     let body = response.bytes_stream().inspect({
         let last_byte = std::sync::Arc::clone(&last_byte);
-        move |_| *crate::sync::lock(&last_byte) = tokio::time::Instant::now()
+        move |_| *meka_base::sync::lock(&last_byte) = tokio::time::Instant::now()
     });
     let mut event_stream = bounded_events(body, max_event_bytes).eventsource();
     loop {
-        let quiet_until = *crate::sync::lock(&last_byte) + STREAM_IDLE_TIMEOUT;
+        let quiet_until = *meka_base::sync::lock(&last_byte) + STREAM_IDLE_TIMEOUT;
         tokio::select! {
             _ = cancellation.cancelled() => {
                 return Err(MekaError::Interrupted);
@@ -131,7 +131,7 @@ async fn drive_within<P: Protocol>(
                     // Bytes that came in under an event still being assembled, or a comment,
                     // moved the clock: the wait goes on from them. `next` is cancel-safe, so the
                     // event in progress is not lost.
-                    if *crate::sync::lock(&last_byte) + STREAM_IDLE_TIMEOUT > tokio::time::Instant::now() {
+                    if *meka_base::sync::lock(&last_byte) + STREAM_IDLE_TIMEOUT > tokio::time::Instant::now() {
                         continue;
                     }
                     let message = format!(
@@ -151,7 +151,7 @@ async fn drive_within<P: Protocol>(
                     )) => {
                         let message = format!(
                             "refused a {what} SSE event larger than {}",
-                            crate::text::format_size(max_event_bytes)
+                            meka_base::text::format_size(max_event_bytes)
                         );
                         if event_sender
                             .send(StreamEvent::Error(message.clone()))

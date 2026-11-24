@@ -3,9 +3,10 @@
 
 use std::io::{self, Write};
 
+use meka_base::config;
+
 use crate::{
     cli::AccountAction,
-    config,
     installation::account::{
         CredentialKind, EndpointSettings, LoginTerms, NewAccount, OAuthSettings, account_views,
         add_account, browser_login, commit_login, credential_kind, orphaned_accounts,
@@ -24,7 +25,7 @@ pub(crate) async fn run(
     store: &crate::store::Store,
     cli_args: &crate::cli::Cli,
     environment: &config::Environment,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let token_store = &store.token_store();
     match action {
@@ -92,7 +93,7 @@ struct AddArgs<'a> {
 async fn run_add(
     args: AddArgs<'_>,
     token_store: &TokenStore,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let AddArgs {
         name,
@@ -115,7 +116,7 @@ async fn run_add(
         // a backend that logs in through the browser, so a script piping a key would hang on a
         // flow it cannot see while the key it piped went unread.
         if !matches!(credential_kind(backend), CredentialKind::ApiKey) {
-            return Err(crate::error::MekaError::AccountCredentialKind {
+            return Err(meka_base::error::MekaError::AccountCredentialKind {
                 account: name.to_string(),
                 backend: backend.name().to_string(),
                 key_given: true,
@@ -214,7 +215,7 @@ async fn run_login(
     name: &str,
     api_key_stdin: bool,
     token_store: &TokenStore,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let config_file = config::load_config_file_or_err(directories)?;
     let account = crate::installation::account::require_account(&config_file, name)?;
@@ -227,7 +228,7 @@ async fn run_login(
     // script piping a key to one would hang on an OAuth flow it cannot see. The account names its
     // backend, so this is answerable before anything opens.
     if api_key_stdin && !matches!(credential_kind(backend), CredentialKind::ApiKey) {
-        return Err(crate::error::MekaError::AccountCredentialKind {
+        return Err(meka_base::error::MekaError::AccountCredentialKind {
             account: name.to_string(),
             backend: backend.name().to_string(),
             key_given: true,
@@ -259,7 +260,7 @@ async fn run_login(
 async fn run_list(
     token_store: &TokenStore,
     format: crate::cli::OutputFormat,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let config_file = config::load_config_file_or_err(directories)?;
     // Computed before the early return below: "every account is gone but the secrets are still
@@ -273,7 +274,7 @@ async fn run_list(
         return Ok(());
     }
     if views.is_empty() {
-        crate::streams::write_stderr_line("No accounts.");
+        meka_base::streams::write_stderr_line("No accounts.");
         report_account_problems(&orphans, &config_file)?;
         return Ok(());
     }
@@ -288,18 +289,18 @@ async fn run_list(
             ]
         })
         .collect();
-    crate::render::write_stdout(crate::text::format_table(&ACCOUNT_COLUMNS, &rows))?;
+    crate::render::write_stdout(meka_base::text::format_table(&ACCOUNT_COLUMNS, &rows))?;
     report_account_problems(&orphans, &config_file)?;
     Ok(())
 }
 
 /// The listing's columns: the name every `meka account` command takes, the backend, the endpoint
 /// for information, and whether a credential is stored.
-const ACCOUNT_COLUMNS: [crate::text::Column; 4] = [
-    crate::text::Column::content("Name"),
-    crate::text::Column::content("Backend"),
-    crate::text::Column::remainder("Base URL"),
-    crate::text::Column::content("Authenticated"),
+const ACCOUNT_COLUMNS: [meka_base::text::Column; 4] = [
+    meka_base::text::Column::content("Name"),
+    meka_base::text::Column::content("Backend"),
+    meka_base::text::Column::remainder("Base URL"),
+    meka_base::text::Column::content("Authenticated"),
 ];
 
 /// What this listing reveals about the store and the file beyond the table, said on stderr under
@@ -338,10 +339,10 @@ pub(super) fn report_unknown_backends(config_file: &config::ConfigFile) {
     for (name, error) in unknown_backends(config_file) {
         // Both halves are text from the file: the name is a key the user chose, and the refusal
         // quotes the value as written.
-        let name = crate::text::sanitize_for_display(&name);
-        let error = crate::text::sanitize_for_display(&error);
-        crate::streams::write_stderr_line("");
-        crate::streams::write_stderr_line(format!("Account '{name}': {error}"));
+        let name = meka_base::text::sanitize_for_display(&name);
+        let error = meka_base::text::sanitize_for_display(&error);
+        meka_base::streams::write_stderr_line("");
+        meka_base::streams::write_stderr_line(format!("Account '{name}': {error}"));
         crate::render::render_hint(&format!(
             "Set `backend` under `[accounts.{name}]` to one of those."
         ));
@@ -355,8 +356,8 @@ fn report_orphaned_accounts(orphans: &[String]) -> anyhow::Result<()> {
     if orphans.is_empty() {
         return Ok(());
     }
-    crate::streams::write_stderr_line("");
-    crate::streams::write_stderr_line(format!(
+    meka_base::streams::write_stderr_line("");
+    meka_base::streams::write_stderr_line(format!(
         "Stored credentials with no account: {}",
         orphans.join(", ")
     ));
@@ -443,7 +444,7 @@ fn prompt_secret(prompt: &str) -> io::Result<String> {
                 // The Enter the user pressed was not echoed either, so the cursor is still on the
                 // prompt line.
                 drop(_echo);
-                crate::streams::write_stderr_line("");
+                meka_base::streams::write_stderr_line("");
                 return result;
             }
         }
@@ -528,7 +529,7 @@ impl Drop for EchoGuard {
 }
 
 pub(super) fn prompt_line(prompt: &str) -> io::Result<String> {
-    crate::streams::write_stderr(prompt);
+    meka_base::streams::write_stderr(prompt);
     // The prompt went to stderr, so that is what has to be flushed; flushing stdout left the
     // prompt sitting in stderr's buffer and the user staring at a blank line.
     io::stderr().flush()?;
@@ -580,9 +581,9 @@ fn backend_menu() -> [(config::Backend, &'static str); 5] {
 
 fn prompt_backend() -> anyhow::Result<config::Backend> {
     let options = backend_menu();
-    crate::streams::write_stderr_line("Select a backend:");
+    meka_base::streams::write_stderr_line("Select a backend:");
     for (index, (id, label)) in options.iter().enumerate() {
-        crate::streams::write_stderr_line(format!("  {}. {} ({})", index + 1, id, label));
+        meka_base::streams::write_stderr_line(format!("  {}. {} ({})", index + 1, id, label));
     }
     loop {
         let input = prompt_line("> ")?;
@@ -591,7 +592,7 @@ fn prompt_backend() -> anyhow::Result<config::Backend> {
         {
             return Ok(*backend);
         }
-        crate::streams::write_stderr_line(format!(
+        meka_base::streams::write_stderr_line(format!(
             "Enter a number between 1 and {}.",
             options.len()
         ));
@@ -666,7 +667,7 @@ async fn run_introspection(
     action: &crate::cli::AccountAction,
     cli_args: &crate::cli::Cli,
     environment: &config::Environment,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let (view, named, format) = match action {
         crate::cli::AccountAction::Usage { name, format } => (View::Usage, name.clone(), *format),
@@ -718,10 +719,10 @@ async fn run_introspection(
                 }
             },
             None => {
-                crate::streams::write_stderr_line(format!(
+                meka_base::streams::write_stderr_line(format!(
                     "Account usage is not available for account '{account}'."
                 ));
-                return Err(crate::error::AlreadyReported.into());
+                return Err(meka_base::error::AlreadyReported.into());
             }
         },
         View::Whoami => {
@@ -764,7 +765,7 @@ async fn run_introspection(
             // first would hand back the code for "stdout went away", and a reader that hung up
             // turns that into success, which says the credential is fine when it is not.
             if !out.auth.valid {
-                return Err(crate::error::AlreadyReported.into());
+                return Err(meka_base::error::AlreadyReported.into());
             }
             written?;
         }
@@ -782,10 +783,10 @@ async fn run_introspection(
                 }
             }
             None => {
-                crate::streams::write_stderr_line(format!(
+                meka_base::streams::write_stderr_line(format!(
                     "Account stats are not available for account '{account}'."
                 ));
-                return Err(crate::error::AlreadyReported.into());
+                return Err(meka_base::error::AlreadyReported.into());
             }
         },
     }
@@ -798,12 +799,16 @@ async fn run_introspection(
 fn account_to_ask(
     named: Option<String>,
     default_profile: Option<&str>,
-    accounts: &std::collections::BTreeMap<String, crate::config::AccountConfig>,
-    profiles: &std::collections::BTreeMap<String, crate::config::ProfileConfig>,
+    accounts: &std::collections::BTreeMap<String, meka_base::config::AccountConfig>,
+    profiles: &std::collections::BTreeMap<String, meka_base::config::ProfileConfig>,
 ) -> anyhow::Result<String> {
     if let Some(name) = named {
         if !accounts.contains_key(&name) {
-            anyhow::bail!(crate::text::unknown_name("account", &name, accounts.keys()));
+            anyhow::bail!(meka_base::text::unknown_name(
+                "account",
+                &name,
+                accounts.keys()
+            ));
         }
         return Ok(name);
     }
@@ -835,7 +840,7 @@ struct StatsOutput<'a> {
 fn format_stats_plain(out: &StatsOutput<'_>) -> String {
     let stats = out.stats;
     let tokens = |value: Option<i64>| {
-        value.map(|value| crate::text::format_token_count(value.max(0) as u64))
+        value.map(|value| meka_base::text::format_token_count(value.max(0) as u64))
     };
     let days = |value: Option<i64>| value.map(|value| format!("{value} days"));
     let mut fields = vec![("account", out.account.to_string())];
@@ -859,13 +864,13 @@ fn format_stats_plain(out: &StatsOutput<'_>) -> String {
     if !stats.daily.is_empty() {
         fields.push(("recent", String::new()));
     }
-    let mut text = crate::text::format_fields(&fields);
+    let mut text = meka_base::text::format_fields(&fields);
     // Indented, because a date on its own would read as one more field.
     for day in stats.daily.iter().rev().take(7) {
         text.push_str(&format!(
             "  {}  {}\n",
             day.date,
-            crate::text::format_token_count(day.tokens.max(0) as u64)
+            meka_base::text::format_token_count(day.tokens.max(0) as u64)
         ));
     }
     text
@@ -877,7 +882,7 @@ fn format_whoami_plain(out: &WhoamiOutput<'_>) -> String {
     let auth = match (out.auth.valid, out.auth.expires_in_seconds) {
         (true, Some(secs)) => format!(
             "valid ({})",
-            crate::text::format_duration_short(secs.max(0))
+            meka_base::text::format_duration_short(secs.max(0))
         ),
         (true, None) => "valid".to_string(),
         (false, _) => "expired; run `meka account login`".to_string(),
@@ -902,7 +907,7 @@ fn format_whoami_plain(out: &WhoamiOutput<'_>) -> String {
             }
         }
     }
-    crate::text::format_fields(&fields)
+    meka_base::text::format_fields(&fields)
 }
 
 #[cfg(test)]

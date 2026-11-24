@@ -15,8 +15,9 @@
 use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{ContentBlock, ContentChunk, SessionUpdate, TextContent};
+use meka_base::frontend::Frontend;
 
-use crate::{frontend::Frontend, scheduler::SchedulerScope};
+use crate::scheduler::SchedulerScope;
 
 /// Start the scheduler for a running ACP process. Returns the handle so the caller can abort it on
 /// shutdown, matching how `meka serve` treats its own.
@@ -32,14 +33,15 @@ pub(super) fn spawn(state: Arc<super::ServerState>) -> tokio::task::JoinHandle<(
     // string form (every insertion site derives the key from `session_uuid.to_string()`), so
     // finding the session needs no lock on any session's runtime.
     let sessions = state.sessions.clone();
-    let scope = SchedulerScope::Schedules(Arc::new(move |schedule: &crate::schedule::Schedule| {
-        // `try_read` rather than `read`: the map is briefly write-locked on every `session/new` and
-        // `session/close`, and blocking the sweep behind session setup would be worse than skipping
-        // a tick. The schedule stays due either way.
-        sessions
-            .try_read()
-            .is_ok_and(|open| open.contains_key(&schedule.session_id.to_string()))
-    }));
+    let scope =
+        SchedulerScope::Schedules(Arc::new(move |schedule: &meka_base::schedule::Schedule| {
+            // `try_read` rather than `read`: the map is briefly write-locked on every `session/new`
+            // and `session/close`, and blocking the sweep behind session setup would be worse than
+            // skipping a tick. The schedule stays due either way.
+            sessions
+                .try_read()
+                .is_ok_and(|open| open.contains_key(&schedule.session_id.to_string()))
+        }));
 
     tracing::info!(
         "scheduler enabled for ACP: poll_interval={poll_interval:?}, open sessions only",
@@ -136,7 +138,7 @@ impl crate::scheduler::ResidentPermissions for AcpHooks {
     async fn live_permission_of(
         &self,
         session_id: uuid::Uuid,
-    ) -> Option<crate::permission::Permission> {
+    ) -> Option<meka_base::permission::Permission> {
         self.state
             .sessions
             .read()
@@ -180,15 +182,15 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
     async fn inbox_deferred(
         &self,
         entry: &Self::Entry,
-        items: &[crate::inbox::InboxItem],
+        items: &[meka_base::inbox::InboxItem],
         not_before: chrono::DateTime<chrono::Utc>,
-        _error: &crate::error::MekaError,
+        _error: &meka_base::error::MekaError,
     ) {
         let notice = crate::host::scheduler::deferral_notice(items, not_before);
         entry
             .frontend
-            .emit(crate::frontend::FrontendEvent::Notice(
-                crate::frontend::Notice::info(notice),
+            .emit(meka_base::frontend::FrontendEvent::Notice(
+                meka_base::frontend::Notice::info(notice),
             ))
             .await;
     }
@@ -196,15 +198,15 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
     async fn inbox_given_up(
         &self,
         entry: &Self::Entry,
-        item: &crate::inbox::InboxItem,
+        item: &meka_base::inbox::InboxItem,
         reason: &str,
-        _error: Option<&crate::error::MekaError>,
+        _error: Option<&meka_base::error::MekaError>,
     ) {
         let notice = crate::host::scheduler::give_up_notice(item, reason);
         entry
             .frontend
-            .emit(crate::frontend::FrontendEvent::Notice(
-                crate::frontend::Notice::warn(notice),
+            .emit(meka_base::frontend::FrontendEvent::Notice(
+                meka_base::frontend::Notice::warn(notice),
             ))
             .await;
     }
@@ -217,7 +219,7 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
         &self,
         entry: &Self::Entry,
         origin: &crate::host::scheduler::TurnStarter,
-        outcome: &Result<(), crate::error::MekaError>,
+        outcome: &Result<(), meka_base::error::MekaError>,
     ) {
         use crate::host::scheduler::TurnStarter;
         let what = match origin {
@@ -225,7 +227,7 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
                 [schedule_id] => format!(
                     "Schedule '{}'",
                     schedule_id
-                        .get(..crate::text::ID_PREFIX)
+                        .get(..meka_base::text::ID_PREFIX)
                         .unwrap_or(schedule_id)
                 ),
                 _ => "The scheduled turn".to_string(),
@@ -235,19 +237,19 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
         };
         let notice = match outcome {
             Ok(()) => return,
-            Err(crate::error::MekaError::Interrupted) => {
-                crate::frontend::Notice::info(format!("{what} was interrupted."))
+            Err(meka_base::error::MekaError::Interrupted) => {
+                meka_base::frontend::Notice::info(format!("{what} was interrupted."))
             }
             // The words the request door would have given the editor: a provider's body or a
             // store path travels only as `acp_error_for` allows, on this wire as on that one.
-            Err(error) => crate::frontend::Notice::warn(format!(
+            Err(error) => meka_base::frontend::Notice::warn(format!(
                 "{what} failed: {}",
                 super::acp_error_text(error, self.state.shared.relay_provider_errors())
             )),
         };
         entry
             .frontend
-            .emit(crate::frontend::FrontendEvent::Notice(notice))
+            .emit(meka_base::frontend::FrontendEvent::Notice(notice))
             .await;
     }
 

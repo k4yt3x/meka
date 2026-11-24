@@ -1,3 +1,5 @@
+use chrono::Utc;
+
 use super::*;
 
 /// A row this build cannot decode is still a schedule somebody can cancel: resolved over the
@@ -135,12 +137,12 @@ async fn a_schedule_whose_ids_do_not_parse_can_still_be_canceled() {
 async fn schedule_fixture(
     store: &Store,
     session_id: Uuid,
-    timing: crate::schedule::Timing,
-    gate: Option<crate::schedule::Gate>,
-) -> crate::schedule::Schedule {
+    timing: meka_base::schedule::Timing,
+    gate: Option<meka_base::schedule::Gate>,
+) -> meka_base::schedule::Schedule {
     let created_at = chrono::Utc::now();
     let next_fire_at = timing.next_after(created_at).expect("has a next fire");
-    let schedule = crate::schedule::Schedule {
+    let schedule = meka_base::schedule::Schedule {
         attempts: 0,
         id: Uuid::new_v4().to_string(),
         session_id,
@@ -170,11 +172,11 @@ async fn the_schedule_cap_is_enforced_where_the_row_is_written() {
         .expect("create session");
     let schedule = |prompt: &str| {
         let now = chrono::Utc::now();
-        crate::schedule::Schedule {
+        meka_base::schedule::Schedule {
             attempts: 0,
             id: Uuid::new_v4().to_string(),
             session_id,
-            timing: crate::schedule::Timing::parse_every("1h").expect("parses"),
+            timing: meka_base::schedule::Timing::parse_every("1h").expect("parses"),
             prompt: prompt.to_string(),
             gate: None,
             created_at: now,
@@ -225,14 +227,14 @@ async fn schedule_round_trips_through_the_database() {
     let written = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("30m").expect("parses"),
-        Some(crate::schedule::Gate {
-            probe: crate::schedule::GateProbe::Shell {
+        meka_base::schedule::Timing::parse_every("30m").expect("parses"),
+        Some(meka_base::schedule::Gate {
+            probe: meka_base::schedule::GateProbe::Shell {
                 command: "gh pr checks 123".to_string(),
             },
-            predicate: crate::schedule::GatePredicate::Changed,
+            predicate: meka_base::schedule::GatePredicate::Changed,
             last_output: None,
-            permission: crate::permission::Permission::Unrestricted,
+            permission: meka_base::permission::Permission::Unrestricted,
         }),
     )
     .await;
@@ -248,10 +250,10 @@ async fn schedule_round_trips_through_the_database() {
     assert_eq!(read.prompt, "check the deploy");
     assert_eq!(read.timing.spec(), written.timing.spec());
     let gate = read.gate.as_ref().expect("gate survived the round trip");
-    assert_eq!(gate.probe, crate::schedule::GateProbe::Shell {
+    assert_eq!(gate.probe, meka_base::schedule::GateProbe::Shell {
         command: "gh pr checks 123".to_string(),
     });
-    assert_eq!(gate.predicate, crate::schedule::GatePredicate::Changed);
+    assert_eq!(gate.predicate, meka_base::schedule::GatePredicate::Changed);
 }
 
 /// Schedules are keyed to the conversation that asked for them, so deleting the session must
@@ -266,7 +268,7 @@ async fn deleting_a_session_cascades_to_its_schedules() {
     schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("30m").expect("parses"),
+        meka_base::schedule::Timing::parse_every("30m").expect("parses"),
         None,
     )
     .await;
@@ -298,7 +300,7 @@ async fn list_all_includes_schedules_beyond_any_due_horizon() {
     schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::At(far_future),
+        meka_base::schedule::Timing::At(far_future),
         None,
     )
     .await;
@@ -333,7 +335,7 @@ async fn list_due_selects_only_schedules_whose_time_has_come() {
     schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         None,
     )
     .await;
@@ -367,7 +369,7 @@ async fn stamping_a_fire_persists_the_anchor_for_the_next_process() {
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         None,
     )
     .await;
@@ -431,7 +433,7 @@ async fn giving_back_releases_the_gate_a_stopped_sweep_was_running_and_no_other_
         .create_session(None, "test-profile".to_string())
         .await
         .expect("create session");
-    let every_hour = || crate::schedule::Timing::parse_every("1h").expect("parses");
+    let every_hour = || meka_base::schedule::Timing::parse_every("1h").expect("parses");
     let cut_short = schedule_fixture(&store, session_id, every_hour(), None).await;
     let left_to_run_out = schedule_fixture(&store, session_id, every_hour(), None).await;
     let theirs = schedule_fixture(&store, session_id, every_hour(), None).await;
@@ -500,10 +502,10 @@ async fn giving_back_releases_the_gate_a_stopped_sweep_was_running_and_no_other_
 
 /// The fire a sweep queues for `schedule`'s occurrence, fired at `fired_at`.
 fn fire_of(
-    schedule: &crate::schedule::Schedule,
+    schedule: &meka_base::schedule::Schedule,
     fired_at: chrono::DateTime<chrono::Utc>,
-) -> crate::inbox::Fire {
-    crate::inbox::Fire {
+) -> meka_base::inbox::Fire {
+    meka_base::inbox::Fire {
         schedule_id: schedule.id.clone(),
         gate_output: None,
         occurrences: 1,
@@ -516,9 +518,9 @@ fn fire_of(
 /// schedule on an hour, as a sweep that fired it does.
 async fn fire(
     store: &Store,
-    schedule: &crate::schedule::Schedule,
+    schedule: &meka_base::schedule::Schedule,
     owner: &str,
-    fire: crate::inbox::Fire,
+    fire: meka_base::inbox::Fire,
 ) -> ClaimClosed<crate::store::inbox::QueuedFire> {
     let now = chrono::Utc::now();
     assert!(
@@ -561,14 +563,14 @@ async fn a_fire_is_queued_with_its_facts_as_its_occurrence_is_spent() {
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
-        Some(crate::schedule::Gate {
-            probe: crate::schedule::GateProbe::Shell {
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
+        Some(meka_base::schedule::Gate {
+            probe: meka_base::schedule::GateProbe::Shell {
                 command: "gh pr checks 123".to_string(),
             },
-            predicate: crate::schedule::GatePredicate::Changed,
+            predicate: meka_base::schedule::GatePredicate::Changed,
             last_output: None,
-            permission: crate::permission::Permission::Unrestricted,
+            permission: meka_base::permission::Permission::Unrestricted,
         }),
     )
     .await;
@@ -587,7 +589,7 @@ async fn a_fire_is_queued_with_its_facts_as_its_occurrence_is_spent() {
         .await
         .expect("get")
         .expect("the fire is in the inbox");
-    assert_eq!(item.origin, crate::inbox::InboxOrigin::Fire(facts));
+    assert_eq!(item.origin, meka_base::inbox::InboxOrigin::Fire(facts));
     assert_eq!(
         (item.session_id, item.class, item.body.as_str()),
         (
@@ -596,7 +598,7 @@ async fn a_fire_is_queued_with_its_facts_as_its_occurrence_is_spent() {
             "check the deploy"
         )
     );
-    assert_eq!(item.state(), crate::inbox::InboxState::Pending);
+    assert_eq!(item.state(), meka_base::inbox::InboxState::Pending);
 
     let after = store
         .schedule_store()
@@ -635,7 +637,7 @@ async fn a_fire_the_inbox_refuses_spends_no_occurrence() {
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         None,
     )
     .await;
@@ -703,7 +705,7 @@ async fn a_second_occurrence_joins_the_waiting_fire_under_a_new_id() {
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         None,
     )
     .await;
@@ -767,7 +769,7 @@ async fn a_second_occurrence_joins_the_waiting_fire_under_a_new_id() {
         .expect("the joined fire");
     assert_eq!(
         after.origin,
-        crate::inbox::InboxOrigin::Fire(crate::inbox::Fire {
+        meka_base::inbox::InboxOrigin::Fire(meka_base::inbox::Fire {
             schedule_id: schedule.id.clone(),
             gate_output: Some("two".to_string()),
             occurrences: 3,
@@ -814,7 +816,7 @@ async fn a_fire_already_in_the_conversation_is_not_joined() {
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         None,
     )
     .await;
@@ -831,7 +833,7 @@ async fn a_fire_already_in_the_conversation_is_not_joined() {
     store
         .save_event_marking_inbox(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user_turn(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
                 "",
                 "the fire",
                 Vec::new(),
@@ -868,8 +870,8 @@ async fn a_fire_already_in_the_conversation_is_not_joined() {
         .await
         .expect("get")
         .expect("the fire the turn read");
-    assert_eq!(earlier.state(), crate::inbox::InboxState::Appended);
-    let crate::inbox::InboxOrigin::Fire(facts) = earlier.origin else {
+    assert_eq!(earlier.state(), meka_base::inbox::InboxState::Appended);
+    let meka_base::inbox::InboxOrigin::Fire(facts) = earlier.origin else {
         panic!("a fire");
     };
     assert_eq!(
@@ -907,7 +909,7 @@ async fn append_fire(store: &Store, session_id: Uuid, item_id: Uuid) {
     store
         .save_event_marking_inbox(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user_turn(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
                 "",
                 "the fire",
                 Vec::new(),
@@ -932,7 +934,7 @@ async fn canceling_a_schedule_withdraws_its_waiting_fire_and_leaves_one_already_
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         None,
     )
     .await;
@@ -975,7 +977,7 @@ async fn canceling_a_schedule_withdraws_its_waiting_fire_and_leaves_one_already_
         assert_eq!(
             (item.state(), item.failure.as_deref()),
             (
-                crate::inbox::InboxState::Withdrawn,
+                meka_base::inbox::InboxState::Withdrawn,
                 Some("its schedule was canceled")
             )
         );
@@ -988,7 +990,7 @@ async fn canceling_a_schedule_withdraws_its_waiting_fire_and_leaves_one_already_
             .expect("get")
             .expect("the fire the model read")
             .state(),
-        crate::inbox::InboxState::Delivered,
+        meka_base::inbox::InboxState::Delivered,
         "a fire the model read stays"
     );
 }
@@ -1007,7 +1009,7 @@ async fn a_canceled_schedule_s_fire_in_an_accepted_request_is_delivered_all_the_
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         None,
     )
     .await;
@@ -1036,13 +1038,13 @@ async fn a_canceled_schedule_s_fire_in_an_accepted_request_is_delivered_all_the_
     let read = inbox.get(accepted).await.expect("get").expect("the fire");
     assert_eq!(
         (read.state(), read.withdrawn_at.is_some()),
-        (crate::inbox::InboxState::Delivered, true),
+        (meka_base::inbox::InboxState::Delivered, true),
         "the model read it, and it is still one no reset offers again"
     );
     let gone = inbox.get(taken_back).await.expect("get").expect("the fire");
     assert_eq!(
         (gone.state(), gone.appended_at, gone.delivered_at),
-        (crate::inbox::InboxState::Withdrawn, None, None),
+        (meka_base::inbox::InboxState::Withdrawn, None, None),
         "its text is in no request"
     );
     assert!(
@@ -1067,7 +1069,7 @@ async fn a_rewind_takes_a_withdrawn_fire_out_of_the_conversation_with_its_messag
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("1h").expect("parses"),
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         None,
     )
     .await;
@@ -1080,7 +1082,7 @@ async fn a_rewind_takes_a_withdrawn_fire_out_of_the_conversation_with_its_messag
         .expect("cancel")
         .expect("the schedule was there");
     store
-        .save_rewind(session_id, &crate::conversation::Event::Repair {
+        .save_rewind(session_id, &meka_base::conversation::Event::Repair {
             replaced_count: 1,
             messages: Vec::new(),
         })
@@ -1091,7 +1093,7 @@ async fn a_rewind_takes_a_withdrawn_fire_out_of_the_conversation_with_its_messag
     let gone = inbox.get(rewound).await.expect("get").expect("the fire");
     assert_eq!(
         (gone.state(), gone.appended_at),
-        (crate::inbox::InboxState::Withdrawn, None)
+        (meka_base::inbox::InboxState::Withdrawn, None)
     );
     assert!(
         inbox
@@ -1123,7 +1125,7 @@ async fn a_one_shot_retired_by_its_fire_leaves_the_fire_to_be_delivered() {
     let due_at = chrono::Utc::now() - chrono::Duration::minutes(1);
     let queued = store
         .schedule_store()
-        .queue_fire_for_test(session_id, "stretch", crate::inbox::Fire {
+        .queue_fire_for_test(session_id, "stretch", meka_base::inbox::Fire {
             schedule_id: Uuid::new_v4().to_string(),
             gate_output: None,
             occurrences: 1,
@@ -1149,7 +1151,7 @@ async fn a_one_shot_retired_by_its_fire_leaves_the_fire_to_be_delivered() {
             .expect("get")
             .expect("its fire")
             .state(),
-        crate::inbox::InboxState::Pending
+        meka_base::inbox::InboxState::Pending
     );
 }
 
@@ -1163,7 +1165,7 @@ async fn cancel_resolves_an_id_prefix_and_reports_ambiguity() {
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("30m").expect("parses"),
+        meka_base::schedule::Timing::parse_every("30m").expect("parses"),
         None,
     )
     .await;
@@ -1206,14 +1208,14 @@ async fn a_row_with_a_half_written_gate_is_skipped_not_downgraded() {
     let schedule = schedule_fixture(
         &store,
         session_id,
-        crate::schedule::Timing::parse_every("30m").expect("parses"),
-        Some(crate::schedule::Gate {
-            probe: crate::schedule::GateProbe::Shell {
+        meka_base::schedule::Timing::parse_every("30m").expect("parses"),
+        Some(meka_base::schedule::Gate {
+            probe: meka_base::schedule::GateProbe::Shell {
                 command: "true".to_string(),
             },
-            predicate: crate::schedule::GatePredicate::Succeeded,
+            predicate: meka_base::schedule::GatePredicate::Succeeded,
             last_output: None,
-            permission: crate::permission::Permission::Unrestricted,
+            permission: meka_base::permission::Permission::Unrestricted,
         }),
     )
     .await;
@@ -1251,5 +1253,58 @@ async fn a_row_with_a_half_written_gate_is_skipped_not_downgraded() {
             .expect("list schedules")
             .is_empty(),
         "the corrupt row is skipped rather than read as ungated"
+    );
+}
+
+/// An unreadable `gate_permission` decodes to the level that authorizes nothing.
+///
+/// This is the arm a row holding a value this build does not resolve hits. It fails closed
+/// (`Permission::None` authorizes no gate), and a fallback to `Unrestricted` would let every
+/// upgraded database silently regain unattended arbitrary shell. The fixtures all plant valid
+/// values, so the one value that matters on upgrade needs its own test.
+#[test]
+fn an_unreadable_gate_permission_authorizes_nothing() {
+    let row = |permission: Option<&str>| ScheduleRow {
+        attempts: 0,
+        id: "7f3a1b2c-0000-0000-0000-000000000000".to_string(),
+        session_id: uuid::Uuid::nil().to_string(),
+        kind: "every".to_string(),
+        spec: "1h".to_string(),
+        prompt: "do the thing".to_string(),
+        gate_kind: Some("shell".to_string()),
+        gate_spec_json: Some(r#"{"shell":{"command":"true"},"when":"succeeded"}"#.to_string()),
+        gate_last_output: None,
+        gate_permission: permission.map(str::to_string),
+        created_at: Utc::now().to_rfc3339(),
+        last_fired_at: None,
+        next_fire_at: Utc::now().to_rfc3339(),
+        timezone: None,
+    };
+
+    // A value no build of Meka resolves.
+    let unreadable = row(Some("elevated"))
+        .decode()
+        .expect("the row still decodes");
+    let gate = unreadable
+        .gate
+        .expect("the gate survives; only its level is unreadable");
+    assert_eq!(gate.permission, meka_base::permission::Permission::None);
+    assert!(
+        !gate.permission.allows_unattended_shell(),
+        "an unreadable level must authorize no gate, or an upgrade re-arms every one of them"
+    );
+
+    // Absent is the same answer, for the same reason.
+    let absent = row(None).decode().expect("decodes");
+    assert_eq!(
+        absent.gate.expect("gate").permission,
+        meka_base::permission::Permission::None
+    );
+
+    // The control: a level Meka still reads survives intact.
+    let current = row(Some("unrestricted")).decode().expect("decodes");
+    assert_eq!(
+        current.gate.expect("gate").permission,
+        meka_base::permission::Permission::Unrestricted
     );
 }

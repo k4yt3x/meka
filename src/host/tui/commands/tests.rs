@@ -31,7 +31,7 @@ fn only_a_line_a_command_name_could_follow_opens_a_command() {
 /// takes none, and a line that names no command is unknown, as it is without an image.
 #[test]
 fn an_invocation_line_takes_the_images_attached_to_it() {
-    let image = crate::image::ImageSource::Blob {
+    let image = meka_base::image::ImageSource::Blob {
         hash: "0".repeat(64),
         media_type: "image/png".into(),
         size: 3,

@@ -7,11 +7,12 @@
 //! the row and every session and memory on it in one transaction, and a removal refuses while any
 //! still names it.
 
+use meka_base::error::{MekaError, Result};
+
 use super::{
     Store,
     sessions::{spawned_session_sql, whole_session_sql},
 };
-use crate::error::{MekaError, Result};
 
 /// A project as the store holds it, with what is on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +131,7 @@ impl Store {
     /// Add a project and answer its row. Refuses a name the entry rule refuses, one that exists,
     /// and one that differs from an existing name only by case.
     pub(crate) async fn add_project(&self, name: &str) -> Result<ProjectRecord> {
-        crate::entry::validate_entry_name(name, "project").map_err(MekaError::Usage)?;
+        meka_base::entry::validate_entry_name(name, "project").map_err(MekaError::Usage)?;
         let name = name.to_string();
         let created_at = self.clock.now().to_rfc3339();
         self.connection
@@ -193,7 +194,7 @@ impl Store {
         name: &str,
         new_name: &str,
     ) -> Result<RenamedProject> {
-        crate::entry::validate_entry_name(new_name, "project").map_err(MekaError::Usage)?;
+        meka_base::entry::validate_entry_name(new_name, "project").map_err(MekaError::Usage)?;
         let name = name.to_string();
         let new_name = new_name.to_string();
         self.connection
@@ -268,8 +269,8 @@ impl Store {
                 if memories + sessions > 0 {
                     return Ok(Decided::Refused(MekaError::Usage(format!(
                         "project '{name}' has {} and {}; move or remove them first",
-                        crate::text::counted(memories.max(0) as u64, "memory", "memories"),
-                        crate::text::counted(sessions.max(0) as u64, "session", "sessions"),
+                        meka_base::text::counted(memories.max(0) as u64, "memory", "memories"),
+                        meka_base::text::counted(sessions.max(0) as u64, "session", "sessions"),
                     ))));
                 }
                 // A sub-agent's row records the project it last ran under, which its root may

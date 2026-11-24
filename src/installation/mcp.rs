@@ -3,12 +3,15 @@
 
 use std::sync::Arc;
 
-use super::Patch;
-use crate::{
+use meka_base::{
     config::{McpAuthConfig, McpServerConfig, McpTransport},
     error::{MekaError, Result},
-    mcp::{McpClientContext, McpClientManager},
     paths::Directories,
+};
+
+use super::Patch;
+use crate::{
+    mcp::{McpClientContext, McpClientManager},
     store::TokenStore,
     view::{McpServerDetail, McpServerView},
 };
@@ -32,7 +35,7 @@ pub(crate) fn require_server<'a>(
         .iter()
         .find(|server| server.name == name)
         .ok_or_else(|| {
-            usage_err(crate::text::unknown_name(
+            usage_err(meka_base::text::unknown_name(
                 "MCP server",
                 name,
                 servers.iter().map(|server| server.name.as_str()),
@@ -59,7 +62,7 @@ fn resolved_endpoint(config: &McpServerConfig) -> std::result::Result<String, St
     let Some(url) = config.url.as_deref() else {
         return Ok(String::new());
     };
-    let expansion = crate::config::expand_env_vars(url, |name| std::env::var(name).ok());
+    let expansion = meka_base::config::expand_env_vars(url, |name| std::env::var(name).ok());
     if expansion.missing.is_empty() && expansion.malformed.is_empty() {
         return Ok(crate::mcp::auth::canonical_endpoint(&expansion.text));
     }
@@ -89,7 +92,7 @@ pub(crate) fn endpoints_of(
 /// was minted against.
 pub(crate) async fn server_detail(
     config: &McpServerConfig,
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     token_store: &TokenStore,
 ) -> Result<McpServerDetail> {
     let name = config.name.as_str();
@@ -168,7 +171,7 @@ pub(crate) async fn server_detail(
 /// not theirs to refuse.
 fn reparsed_edit(before: &str, document: &toml_edit::DocumentMut) -> Result<String> {
     let after = document.to_string();
-    if toml::from_str::<crate::config::ConfigFile>(before).is_err() {
+    if toml::from_str::<meka_base::config::ConfigFile>(before).is_err() {
         return Ok(after);
     }
     super::account::reparse_after_edit(before, &after)
@@ -185,8 +188,8 @@ pub(crate) const PROBE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duratio
 /// bounds the connect, the browser wait of a login included.
 pub(crate) async fn connect_alone(
     config: &McpServerConfig,
-    overlay: &crate::config::McpOverlay,
-    mcp_default: Option<crate::permission::Permission>,
+    overlay: &meka_base::config::McpOverlay,
+    mcp_default: Option<meka_base::permission::Permission>,
     token_store: &TokenStore,
     context: Arc<McpClientContext>,
     connect_timeout: std::time::Duration,
@@ -201,7 +204,7 @@ pub(crate) async fn connect_alone(
         mcp_default,
         Some(token_store.clone()),
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
         directories,
     )
     .await?;
@@ -251,7 +254,7 @@ pub(crate) async fn logout_server(
     // A credential no entry claims is this door's to clear too, so the name is unknown only when
     // neither side has it.
     if require_server(servers, name).is_err() && !token_store.has_mcp_credentials(name).await? {
-        return Err(usage_err(crate::text::unknown_name(
+        return Err(usage_err(meka_base::text::unknown_name(
             "MCP server",
             name,
             servers.iter().map(|server| server.name.as_str()),
@@ -358,9 +361,9 @@ fn refuse_a_misplaced_secret(
 /// not complete.
 async fn login_flow(
     config: &McpServerConfig,
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     token_store: &TokenStore,
-    prompt: Arc<dyn crate::oauth::LoginPrompt>,
+    prompt: Arc<dyn meka_base::oauth::LoginPrompt>,
     directories: &Directories,
 ) -> Result<Option<String>> {
     let context = McpClientContext::new();
@@ -424,10 +427,10 @@ pub(crate) struct McpGrant {
 /// never touched under its running connection: a login that does not complete leaves it as it was.
 pub(crate) async fn obtain_login(
     servers: &[McpServerConfig],
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     token_store: &TokenStore,
     name: &str,
-    prompt: Arc<dyn crate::oauth::LoginPrompt>,
+    prompt: Arc<dyn meka_base::oauth::LoginPrompt>,
     directories: &Directories,
 ) -> Result<McpGrant> {
     let entry = require_server(servers, name)?.clone();
@@ -461,7 +464,7 @@ pub(crate) async fn obtain_login(
 
     // A confidential client's stored `client_secret` is an *input* to the flow, so it is the one
     // credential the staging store is given.
-    let staging = crate::store::Store::in_memory(crate::clock::Clock::system())
+    let staging = crate::store::Store::in_memory(meka_base::clock::Clock::system())
         .await?
         .token_store();
     if let Some(secret) = token_store
@@ -508,7 +511,7 @@ async fn refuse_a_login_over_a_bearer(token_store: &TokenStore, name: &str) -> R
     {
         return Err(MekaError::McpCredentialInTheWay {
             server_name: name.to_string(),
-            obstacle: crate::error::McpCredentialObstacle::BearerOverridesLogin,
+            obstacle: meka_base::error::McpCredentialObstacle::BearerOverridesLogin,
         });
     }
     Ok(())
@@ -520,7 +523,7 @@ async fn refuse_a_login_over_a_bearer(token_store: &TokenStore, name: &str) -> R
 /// endpoint or an `auth` the entry no longer states, and when a bearer has been stored for the
 /// server meanwhile.
 pub(crate) async fn commit_login(
-    config_file: &crate::config::ConfigFile,
+    config_file: &meka_base::config::ConfigFile,
     grant: McpGrant,
     token_store: &TokenStore,
     directories: &Directories,
@@ -583,10 +586,10 @@ async fn commit_login_against(
 /// business, as it is not the add's.
 pub(crate) async fn login_server(
     servers: &[McpServerConfig],
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     token_store: &TokenStore,
     name: &str,
-    prompt: Arc<dyn crate::oauth::LoginPrompt>,
+    prompt: Arc<dyn meka_base::oauth::LoginPrompt>,
     directories: &Directories,
 ) -> Result<()> {
     let grant = obtain_login(servers, overlay, token_store, name, prompt, directories).await?;
@@ -638,7 +641,7 @@ fn persist_auth_block_for(name: &str, directories: &Directories) -> Result<()> {
     };
 
     if mutated {
-        crate::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
+        meka_base::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
             .map_err(|error| MekaError::io(format!("failed to write config: {error}")))?;
     }
     Ok(())
@@ -788,13 +791,13 @@ pub(crate) async fn add_server(
     if leftover_credential {
         return Err(MekaError::McpCredentialInTheWay {
             server_name: name.to_string(),
-            obstacle: crate::error::McpCredentialObstacle::LeftFromRemovedServer,
+            obstacle: meka_base::error::McpCredentialObstacle::LeftFromRemovedServer,
         });
     }
 
     servers_array.push(server_config_to_table(config));
 
-    crate::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
+    meka_base::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
         .map_err(|error| MekaError::io(format!("failed to write config: {error}")))?;
     tracing::info!("added '{name}' to {path}", path = path.display());
 
@@ -831,13 +834,13 @@ pub(crate) struct ServerChanges {
     pub(crate) headers: Patch<std::collections::HashMap<String, Option<String>>>,
     pub(crate) headers_helper: Patch<String>,
     pub(crate) auth: Patch<McpAuthConfig>,
-    pub(crate) permission: Patch<crate::permission::Permission>,
+    pub(crate) permission: Patch<meka_base::permission::Permission>,
     pub(crate) allowed_tools: Patch<Vec<String>>,
     pub(crate) disabled_tools: Patch<Vec<String>>,
     pub(crate) eager_load_tools: Patch<Vec<String>>,
-    pub(crate) deferral: Patch<crate::config::Deferral>,
+    pub(crate) deferral: Patch<meka_base::config::Deferral>,
     pub(crate) tool_permissions:
-        Patch<std::collections::HashMap<String, Option<crate::permission::Permission>>>,
+        Patch<std::collections::HashMap<String, Option<meka_base::permission::Permission>>>,
     pub(crate) trust_read_only_hint: Patch<bool>,
     pub(crate) disabled: Patch<bool>,
     pub(crate) required: Patch<bool>,
@@ -875,7 +878,13 @@ pub(crate) async fn edit_server(
         // The entry alone is read as typed, off the raw document: this door is one a shell
         // repairs a file with, so a key Meka does not know elsewhere in it is not its business.
         let known = server_names(&document);
-        let unknown = || usage_err(crate::text::unknown_name("MCP server", name, known.iter()));
+        let unknown = || {
+            usage_err(meka_base::text::unknown_name(
+                "MCP server",
+                name,
+                known.iter(),
+            ))
+        };
         let entry_table = document
             .get("mcp")
             .and_then(|mcp| mcp.get("servers"))
@@ -1063,7 +1072,7 @@ pub(crate) async fn edit_server(
                 }
             }
         }
-        crate::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
+        meka_base::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
             .map_err(|error| MekaError::io(format!("failed to write config: {error}")))?;
         (config, original, original_table, path, touched, endpoint)
     };
@@ -1195,7 +1204,7 @@ fn restore_entry(name: &str, table: toml_edit::Table, directories: &Directories)
         })
         .ok_or_else(|| config_err(format!("server '{name}' is no longer in config.toml")))?;
     *entry = table;
-    crate::fs::write_file_atomic(&path, &document.to_string())
+    meka_base::fs::write_file_atomic(&path, &document.to_string())
         .map_err(|error| MekaError::io(format!("failed to write config: {error}")))
 }
 
@@ -1522,7 +1531,7 @@ async fn purge_server(
     };
     let configured = known.iter().any(|server| server == name);
     if !configured && !token_store.has_mcp_credentials(name).await? {
-        return Err(usage_err(crate::text::unknown_name(
+        return Err(usage_err(meka_base::text::unknown_name(
             "MCP server",
             name,
             known,
@@ -1549,7 +1558,7 @@ async fn purge_server(
                 servers.len() != original_len
             });
         if removed {
-            crate::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
+            meka_base::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
                 .map_err(|error| MekaError::io(format!("failed to write config: {error}")))?;
         }
         path

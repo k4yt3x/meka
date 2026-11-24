@@ -6,7 +6,7 @@ use super::*;
 /// the unavailability a fallback profile stands in for, since no other profile can sign in.
 #[test]
 fn a_credential_rejected_after_its_refresh_is_a_login_to_redo() {
-    let rejection = crate::error::provider_http_error(
+    let rejection = meka_base::error::provider_http_error(
         reqwest::StatusCode::UNAUTHORIZED,
         r#"{"error":{"type":"authentication_error","account_uuid":"acct-0f3c"}}"#,
         None,
@@ -15,7 +15,7 @@ fn a_credential_rejected_after_its_refresh_is_a_login_to_redo() {
     );
     let error = with_login_remedy(rejection, "work");
 
-    assert_eq!(error.kind(), crate::error::ErrorKind::InvalidBody);
+    assert_eq!(error.kind(), meka_base::error::ErrorKind::InvalidBody);
     assert!(!error.is_profile_unavailable());
     assert_eq!(
         error.sentence(),
@@ -61,7 +61,7 @@ async fn a_stop_ends_the_wait_for_a_response_at_once() {
         std::time::Duration::from_secs(5),
         send_with_one_refresh(
             &NoRefresh,
-            crate::error::ProviderRequest::Completion,
+            meka_base::error::ProviderRequest::Completion,
             |error| MekaError::Provider(error.to_string()),
             || async { Ok(client.get(format!("http://{address}/v1/messages"))) },
             &cancellation,
@@ -95,7 +95,7 @@ async fn the_refresher_is_told_the_bearer_the_refused_request_carried() {
     #[async_trait::async_trait]
     impl RefreshesCredential for Recording {
         async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
-            crate::sync::lock(&self.seen).push(sent_authorization.map(str::to_string));
+            meka_base::sync::lock(&self.seen).push(sent_authorization.map(str::to_string));
             true
         }
     }
@@ -140,7 +140,7 @@ async fn the_refresher_is_told_the_bearer_the_refused_request_carried() {
     let attempts = std::sync::atomic::AtomicUsize::new(0);
     let response = send_with_one_refresh(
         &recording,
-        crate::error::ProviderRequest::Completion,
+        meka_base::error::ProviderRequest::Completion,
         |error| MekaError::Provider(error.to_string()),
         || async {
             let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -155,7 +155,7 @@ async fn the_refresher_is_told_the_bearer_the_refused_request_carried() {
     .expect("the retry succeeds");
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(
-        crate::sync::lock(&recording.seen).clone(),
+        meka_base::sync::lock(&recording.seen).clone(),
         vec![Some("Bearer token-0".to_string())],
         "the refresher is told the bearer the rejected request carried"
     );
@@ -212,7 +212,7 @@ async fn a_stop_ends_the_wait_for_a_rejections_body_at_once() {
         std::time::Duration::from_secs(5),
         send_with_one_refresh(
             &NoRefresh,
-            crate::error::ProviderRequest::Completion,
+            meka_base::error::ProviderRequest::Completion,
             |error| MekaError::Provider(error.to_string()),
             || async { Ok(client.get(format!("http://{address}/v1/messages"))) },
             &cancellation,

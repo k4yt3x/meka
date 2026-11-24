@@ -20,6 +20,11 @@ use std::{
 };
 
 pub(crate) use handler::{CallContext, McpTool};
+use meka_base::{
+    config::{McpServerConfig, McpTransport},
+    error::{MekaError, Result},
+    permission::Permission,
+};
 use policy::*;
 pub(crate) use policy::{
     AdvertisedTool, PermissionSource, resolve_tool_permission, tool_exposure, tool_is_allowed,
@@ -36,12 +41,7 @@ use rmcp::{
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    config::{McpServerConfig, McpTransport},
-    error::{MekaError, Result},
-    permission::Permission,
-    store::TokenStore,
-};
+use crate::store::TokenStore;
 
 /// Cap MCP-provided text (tool descriptions, resource/prompt descriptions) to this many characters
 /// so a chatty server can't blow up the system prompt. Mirrors Claude Code's
@@ -51,7 +51,7 @@ pub(crate) const MAX_MCP_DESCRIPTION_CHARS: usize = 2048;
 /// Cap on base64 payload size for an MCP image tool-result block. A server returning a giant image
 /// would otherwise be cloned verbatim, forwarded to the provider, billed against the user's API
 /// quota, and risk OOM. Mirrors the 10 MiB body cap on `web_fetch`.
-pub(crate) const MAX_MCP_IMAGE_BYTES: usize = 10 * crate::text::MIB;
+pub(crate) const MAX_MCP_IMAGE_BYTES: usize = 10 * meka_base::text::MIB;
 
 /// Tools one MCP server may advertise before the list is cut.
 ///
@@ -144,7 +144,7 @@ impl Connects {
         if Arc::strong_count(&service) == 1 {
             return;
         }
-        match crate::sync::lock(&self.retired).as_mut() {
+        match meka_base::sync::lock(&self.retired).as_mut() {
             Some(retired) => {
                 retired.retain(|(_, held)| held.strong_count() > 0);
                 retired.push((server_name.to_string(), Arc::downgrade(&service)));
@@ -156,7 +156,7 @@ impl Connects {
     /// The retired connections a request still holds, for the shutdown to close; a connection
     /// retired after this is ended by [`Self::retire`].
     fn still_held(&self) -> Vec<(String, Arc<McpRunningService>)> {
-        crate::sync::lock(&self.retired)
+        meka_base::sync::lock(&self.retired)
             .take()
             .unwrap_or_default()
             .into_iter()
@@ -215,7 +215,7 @@ async fn close_service(server_name: &str, mut service: McpRunningService) {
 /// edit or compare it.
 fn settle_entry(
     original_config: &McpServerConfig,
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
 ) -> (McpServerConfig, crate::mcp::expand::Unresolved) {
     let mut config = original_config.clone();
     let unresolved = crate::mcp::expand::expand_server_config(&mut config);
@@ -229,7 +229,7 @@ struct EntryBasis<'a> {
     token_store: Option<&'a TokenStore>,
     client_context: &'a Arc<McpClientContext>,
     tool_call_timeout: std::time::Duration,
-    directories: &'a crate::paths::Directories,
+    directories: &'a meka_base::paths::Directories,
     connects: &'a Arc<Connects>,
 }
 
@@ -239,7 +239,7 @@ struct EntryBasis<'a> {
 /// startup holds one to.
 fn build_entry(
     original_config: &McpServerConfig,
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     credential_generation: u64,
     basis: &EntryBasis<'_>,
 ) -> Result<Arc<ServerEntry>> {
@@ -331,7 +331,7 @@ pub(crate) struct McpClientManager {
     /// `--eager-load-tool` values, read for the meta-tools too, which belong to no server. Set by
     /// [`Self::prepare_with_overlay`]; a manager a test makes without one reads the built-in
     /// defaults.
-    overlay: OnceLock<crate::config::McpOverlay>,
+    overlay: OnceLock<meka_base::config::McpOverlay>,
     /// Flipped to `true` by the background connector once every enabled entry has reached a
     /// terminal state (Connected or Failed). The turn gate watches this via
     /// [`Self::await_settled`] / [`Self::all_ready`].
@@ -361,7 +361,7 @@ pub(crate) struct McpClientManager {
     /// What every entry is built with, kept for one added while the process runs.
     token_store: Option<TokenStore>,
     tool_call_timeout: std::time::Duration,
-    directories: crate::paths::Directories,
+    directories: meka_base::paths::Directories,
 }
 
 /// What one server's latest `tools/list` produced: the tools, and which of them ship deferred.
@@ -388,9 +388,11 @@ impl ServerTools {
         let mut deferred = Vec::new();
         for tool in tools {
             match tool_exposure(&tool.server_config(), tool.raw_name()) {
-                crate::config::Deferral::Hidden => continue,
-                crate::config::Deferral::Deferred => deferred.push(tool.namespaced_name.clone()),
-                crate::config::Deferral::Eager => {}
+                meka_base::config::Deferral::Hidden => continue,
+                meka_base::config::Deferral::Deferred => {
+                    deferred.push(tool.namespaced_name.clone())
+                }
+                meka_base::config::Deferral::Eager => {}
             }
             kept.push(Arc::new(tool));
         }
@@ -445,7 +447,7 @@ pub(crate) enum CredentialNeed {
     Login,
     /// The stored `secret` was given for another endpoint.
     SecretForItsUrl {
-        secret: crate::error::McpSecretKind,
+        secret: meka_base::error::McpSecretKind,
         stored_for: Option<String>,
     },
 }
@@ -532,7 +534,7 @@ impl ServerState {
 #[derive(Clone)]
 pub(crate) struct NotConnected {
     pub(crate) name: String,
-    /// Whether this server gates the turn. See [`crate::config::McpServerConfig::required`].
+    /// Whether this server gates the turn. See [`meka_base::config::McpServerConfig::required`].
     pub(crate) required: bool,
     pub(crate) state: ServerState,
 }
@@ -612,14 +614,14 @@ fn redact_mcp_error(error: MekaError) -> MekaError {
             message,
         } => MekaError::McpConnection {
             server_name,
-            message: crate::text::redact_urls(&message),
+            message: meka_base::text::redact_urls(&message),
         },
         MekaError::McpAuth {
             server_name,
             message,
         } => MekaError::McpAuth {
             server_name,
-            message: crate::text::redact_urls(&message),
+            message: meka_base::text::redact_urls(&message),
         },
         other => other,
     }
@@ -670,7 +672,7 @@ pub(crate) struct ServerEntry {
     pub(crate) tool_call_timeout: std::time::Duration,
     /// The installation a relative `headers_helper` is found in, carried here for the reason
     /// [`Self::tool_call_timeout`] is.
-    pub(crate) directories: crate::paths::Directories,
+    pub(crate) directories: meka_base::paths::Directories,
     /// Why this server's configuration may not be sent at all, when it may not: its `headers` or
     /// `env` name a variable the environment did not supply, so the request would carry the
     /// literal `${NAME}`. Read by every door that connects, because marking the entry `Failed`
@@ -747,7 +749,7 @@ impl ServerEntry {
     /// The entry as it runs: every `${VAR}` expanded and what it leaves unsaid settled under the
     /// `[mcp]` defaults.
     pub(crate) fn config(&self) -> Arc<McpServerConfig> {
-        Arc::clone(&crate::sync::read(&self.configs).settled)
+        Arc::clone(&meka_base::sync::read(&self.configs).settled)
     }
 
     /// The entry as it was handed in, from `config.toml` or a door's body, every `${VAR}` a
@@ -756,7 +758,7 @@ impl ServerEntry {
     /// may be the secret it keeps out of the file, and a default settled there is not the file's
     /// word.
     pub(crate) fn configured(&self) -> Arc<McpServerConfig> {
-        Arc::clone(&crate::sync::read(&self.configs).configured)
+        Arc::clone(&meka_base::sync::read(&self.configs).configured)
     }
 
     /// Whether this entry is one a connector connects: enabled, and not refused for a secret the
@@ -777,7 +779,7 @@ impl ServerEntry {
     /// Returns the server's `InitializeResult.instructions` (sanitized + truncated to
     /// [`MAX_MCP_DESCRIPTION_CHARS`]) if the current connection advertised one.
     pub(crate) fn instructions(&self) -> Option<String> {
-        crate::sync::read(&self.instructions).clone()
+        meka_base::sync::read(&self.instructions).clone()
     }
 
     /// Record what a handshake's `InitializeResult` said, replacing whatever the previous one said.
@@ -785,12 +787,16 @@ impl ServerEntry {
     /// Takes the raw string rather than the service, so the sanitizing and the truncating live in
     /// one place and can be exercised without a peer.
     pub(crate) fn record_instructions(&self, raw: Option<String>) {
-        let captured =
-            raw.map(|raw| truncate(&crate::text::sanitize_text(&raw), MAX_MCP_DESCRIPTION_CHARS));
+        let captured = raw.map(|raw| {
+            truncate(
+                &meka_base::text::sanitize_text(&raw),
+                MAX_MCP_DESCRIPTION_CHARS,
+            )
+        });
         // Unconditional, including the `None` a reconnect to a server that has stopped advertising
         // instructions produces. Anything else would leave the previous connection's text standing
         // as if the new one had repeated it.
-        *crate::sync::write(&self.instructions) = captured;
+        *meka_base::sync::write(&self.instructions) = captured;
     }
 
     /// Snapshot of the current lifecycle state. `Connected` carries an `Arc<McpRunningService>`
@@ -996,7 +1002,7 @@ impl ServerEntry {
         // whatever connection it was for: one that opened and is rejected all the same is not
         // renewed again on the next. A stop by the person asking puts the last stamp back.
         let previous = {
-            let mut tried = crate::sync::lock(&self.renewal_tried_at);
+            let mut tried = meka_base::sync::lock(&self.renewal_tried_at);
             if tried.is_some_and(|at| at.elapsed() < RENEWAL_INTERVAL) {
                 return Ok(false);
             }
@@ -1013,7 +1019,7 @@ impl ServerEntry {
         {
             Ok(()) => Ok(true),
             Err(MekaError::Interrupted) => {
-                *crate::sync::lock(&self.renewal_tried_at) = previous;
+                *meka_base::sync::lock(&self.renewal_tried_at) = previous;
                 Err(MekaError::Interrupted)
             }
             Err(error) => {
@@ -1346,7 +1352,7 @@ pub(crate) struct McpRuntimeConfig {
 }
 
 impl McpRuntimeConfig {
-    pub(crate) fn from_config(config: &crate::config::ResolvedConfig) -> Self {
+    pub(crate) fn from_config(config: &meka_base::config::ResolvedConfig) -> Self {
         Self {
             connect_timeout: config.mcp_connect_timeout,
             stdio_concurrency: config.mcp_stdio_concurrency,
@@ -1371,12 +1377,12 @@ impl McpClientManager {
     ) -> Result<Arc<Self>> {
         Self::prepare_with_overlay(
             configs,
-            crate::config::McpOverlay::default(),
+            meka_base::config::McpOverlay::default(),
             mcp_default_permission,
             token_store,
             client_context,
             tool_call_timeout,
-            &crate::paths::Directories::new(None, None),
+            &meka_base::paths::Directories::new(None, None),
         )
         .await
     }
@@ -1388,12 +1394,12 @@ impl McpClientManager {
     /// any registry having to exist before config validation.
     pub(crate) async fn prepare_with_overlay(
         configs: &[McpServerConfig],
-        overlay: crate::config::McpOverlay,
+        overlay: meka_base::config::McpOverlay,
         mcp_default_permission: Option<Permission>,
         token_store: Option<TokenStore>,
         client_context: Arc<McpClientContext>,
         tool_call_timeout: std::time::Duration,
-        directories: &crate::paths::Directories,
+        directories: &meka_base::paths::Directories,
     ) -> Result<Arc<Self>> {
         let mut servers = HashMap::new();
         let mut pending: Vec<Arc<ServerEntry>> = Vec::new();
@@ -1561,12 +1567,12 @@ impl McpClientManager {
 
     /// What every entry is settled under, or the built-in defaults on a manager made without a
     /// resolved config.
-    pub(crate) fn overlay(&self) -> &crate::config::McpOverlay {
+    pub(crate) fn overlay(&self) -> &meka_base::config::McpOverlay {
         self.overlay.get_or_init(Default::default)
     }
 
     /// What becomes of the meta-tools: `[mcp].deferral`, or its default when nothing recorded it.
-    pub(crate) fn deferral(&self) -> crate::config::Deferral {
+    pub(crate) fn deferral(&self) -> meka_base::config::Deferral {
         self.overlay().deferral
     }
 
@@ -1597,7 +1603,7 @@ impl McpClientManager {
         for (_, entry) in self.entries() {
             self.wire_entry(&entry, runtime.connect_timeout);
         }
-        let Some(pending) = crate::sync::lock(&self.pending_entries).take() else {
+        let Some(pending) = meka_base::sync::lock(&self.pending_entries).take() else {
             return;
         };
         let manager = Arc::clone(self);
@@ -1679,7 +1685,7 @@ impl McpClientManager {
 
     /// `name`'s entry, cloned out from under the lock.
     fn entry(&self, name: &str) -> Option<Arc<ServerEntry>> {
-        crate::sync::read(&self.servers).get(name).cloned()
+        meka_base::sync::read(&self.servers).get(name).cloned()
     }
 
     /// Whether `entry` is the one this manager holds under its name. A removed server's entry
@@ -1699,7 +1705,7 @@ impl McpClientManager {
     /// Every entry, by name in name order, cloned out from under the lock so a caller can await
     /// on each.
     fn entries(&self) -> Vec<(String, Arc<ServerEntry>)> {
-        let mut entries: Vec<(String, Arc<ServerEntry>)> = crate::sync::read(&self.servers)
+        let mut entries: Vec<(String, Arc<ServerEntry>)> = meka_base::sync::read(&self.servers)
             .iter()
             .map(|(name, entry)| (name.clone(), Arc::clone(entry)))
             .collect();
@@ -1761,7 +1767,7 @@ impl McpClientManager {
             directories: &self.directories,
             connects: &self.connects,
         })?;
-        let mut servers = crate::sync::write(&self.servers);
+        let mut servers = meka_base::sync::write(&self.servers);
         if servers.contains_key(&config.name) {
             return Err(MekaError::McpConnection {
                 server_name: config.name.clone(),
@@ -1810,7 +1816,7 @@ impl McpClientManager {
     /// session's registry drops its tools. An unknown name is refused naming the configured ones.
     pub(crate) async fn remove_server(&self, name: &str) -> Result<()> {
         let entry = {
-            let mut servers = crate::sync::write(&self.servers);
+            let mut servers = meka_base::sync::write(&self.servers);
             let Some(entry) = servers.remove(name) else {
                 drop(servers);
                 return Err(MekaError::McpConnection {
@@ -1886,7 +1892,7 @@ impl McpClientManager {
             });
         };
         let (settled, _) = settle_entry(config, self.overlay());
-        *crate::sync::write(&entry.configs) = EntryConfigs {
+        *meka_base::sync::write(&entry.configs) = EntryConfigs {
             settled: Arc::new(settled),
             configured: Arc::new(config.clone()),
         };
@@ -1934,7 +1940,7 @@ impl McpClientManager {
 
     /// The refusal for a server name that matches nothing, naming the servers that exist.
     fn unknown_server(&self, server_name: &str) -> String {
-        crate::text::unknown_name("MCP server", server_name, self.server_names())
+        meka_base::text::unknown_name("MCP server", server_name, self.server_names())
     }
 
     /// Find a registered MCP tool by the name the model uses (`mcp__server__tool`).
@@ -2158,7 +2164,7 @@ impl McpClientManager {
                 .map(|d| d.as_ref().to_string())
                 .unwrap_or_default();
             let description = truncate(
-                &crate::text::sanitize_text(&raw_description),
+                &meka_base::text::sanitize_text(&raw_description),
                 MAX_MCP_DESCRIPTION_CHARS,
             );
             let (resolved_permission, permission_source) = resolve_tool_permission_with_source(
@@ -2324,8 +2330,8 @@ pub(crate) struct McpClientContext {
     pub(crate) progress: progress::ProgressRegistry,
     /// What servers have reported changed, for `mcp_resource_updates_list`.
     pub(crate) resource_updates: resource_updates::ResourceUpdates,
-    /// Who completes an interactive login, when anyone can. See [`crate::oauth::LoginPrompt`].
-    login_prompt: OnceLock<Arc<dyn crate::oauth::LoginPrompt>>,
+    /// Who completes an interactive login, when anyone can. See [`meka_base::oauth::LoginPrompt`].
+    login_prompt: OnceLock<Arc<dyn meka_base::oauth::LoginPrompt>>,
 }
 
 impl McpClientContext {
@@ -2335,13 +2341,13 @@ impl McpClientContext {
 
     /// Install the one prompt that can complete an interactive login. Only `meka mcp login` has
     /// one; a second install is a programming error and is ignored with a warning.
-    pub(crate) fn set_login_prompt(&self, prompt: Arc<dyn crate::oauth::LoginPrompt>) {
+    pub(crate) fn set_login_prompt(&self, prompt: Arc<dyn meka_base::oauth::LoginPrompt>) {
         if self.login_prompt.set(prompt).is_err() {
             tracing::warn!("MCP client context: login prompt already set");
         }
     }
 
-    pub(crate) fn login_prompt(&self) -> Option<Arc<dyn crate::oauth::LoginPrompt>> {
+    pub(crate) fn login_prompt(&self) -> Option<Arc<dyn meka_base::oauth::LoginPrompt>> {
         self.login_prompt.get().cloned()
     }
 

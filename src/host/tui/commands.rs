@@ -11,10 +11,10 @@
 
 use std::sync::Arc;
 
+use meka_base::{conversation, skills, streams::capture};
+
 use super::frontend::Ui;
-use crate::{
-    agent, cli, conversation, mcp, provider, render, skills, store::Store, streams::capture,
-};
+use crate::{agent, cli, mcp, provider, render, store::Store};
 
 /// What answering a command needs from the host loop.
 pub(crate) struct HostCommandContext<'a> {
@@ -26,7 +26,7 @@ pub(crate) struct HostCommandContext<'a> {
     /// Sampled when the command arrived, for the turn or the compaction it opens: what it fetches
     /// first can wait, and a cancel meanwhile is that turn's.
     pub(crate) admission: crate::host::Admission,
-    pub(crate) config: &'a crate::config::ResolvedConfig,
+    pub(crate) config: &'a meka_base::config::ResolvedConfig,
     pub(crate) ui: &'a Ui,
     pub(crate) mcp_manager: &'a Option<Arc<mcp::McpClientManager>>,
     pub(crate) messages: &'a mut conversation::Conversation,
@@ -103,10 +103,10 @@ async fn open_resumed_session(
     let cells = agent.cells();
     let spec = crate::host::SessionSpec {
         session_id: Some(id),
-        permission: crate::permission::SharedPermission::new(level, config.enabled_permissions)
+        permission: meka_base::permission::SharedPermission::new(level, config.enabled_permissions)
             .with_approvals(recorded.approvals),
         frontend: Arc::clone(&cells.frontend),
-        cwd: crate::workspace::SharedCwd::new(crate::host::resume_working_directory(
+        cwd: meka_base::workspace::SharedCwd::new(crate::host::resume_working_directory(
             recorded.cwd,
             launch_cwd,
             Some(id),
@@ -133,7 +133,7 @@ async fn open_resumed_session(
     // measurement, so the gauge is not blank until the first turn measures.
     if !matches!(store.load_context_tokens(id).await, Ok(Some(_))) {
         let estimate =
-            crate::tokens::estimate_messages(opened.conversation.lock().await.as_slice());
+            meka_base::tokens::estimate_messages(opened.conversation.lock().await.as_slice());
         opened
             .cells()
             .context_tokens
@@ -185,7 +185,7 @@ pub(crate) async fn answer(
                     {
                         Ok(()) => ui.note(format!(
                             "Title set to: {}",
-                            crate::text::sanitize_to_line(&shown, usize::MAX)
+                            meka_base::text::sanitize_to_line(&shown, usize::MAX)
                         )),
                         Err(error) => ui.reply(format!("Cannot set the title: {error}")),
                     }
@@ -194,7 +194,7 @@ pub(crate) async fn answer(
             },
             (Some(id), None) => match store.session_info(*id).await {
                 Ok(Some(info)) if !info.title.is_empty() => {
-                    ui.show(crate::text::sanitize_to_line(&info.title, usize::MAX));
+                    ui.show(meka_base::text::sanitize_to_line(&info.title, usize::MAX));
                 }
                 Ok(_) => ui.reply("No title yet"),
                 Err(error) => ui.reply(format!("Cannot read the title: {error}")),
@@ -202,7 +202,7 @@ pub(crate) async fn answer(
         },
         SlashCommand::Compact(instructions) => {
             let request = crate::session::CompactRequest {
-                trigger: crate::conversation::CompactionTrigger::Manual,
+                trigger: meka_base::conversation::CompactionTrigger::Manual,
                 instructions: instructions
                     .as_deref()
                     .map(str::trim)
@@ -323,7 +323,7 @@ pub(crate) async fn answer(
                     ));
                 }
                 Ok(crate::host::ForkHandoff::SourceGone) => {
-                    ui.reply(crate::error::MekaError::SessionNotFound(id).to_string());
+                    ui.reply(meka_base::error::MekaError::SessionNotFound(id).to_string());
                 }
                 Err(error) => ui.reply(format!("Failed to fork session: {error}")),
             },
@@ -350,7 +350,7 @@ pub(crate) async fn answer(
                             }
                             crate::mcp::ServerState::Failed { error, .. } => format!(
                                 "failed: {}",
-                                crate::text::sanitize_to_line(&error, usize::MAX)
+                                meka_base::text::sanitize_to_line(&error, usize::MAX)
                             ),
                             state @ crate::mcp::ServerState::Connected { .. } => {
                                 match entry.protocol_version().await {
@@ -442,9 +442,9 @@ pub(crate) async fn answer(
                         .await
                     })
                     .await
-                    .map_err(crate::error::MekaError::from)?;
+                    .map_err(meka_base::error::MekaError::from)?;
                 revocation.send().await;
-                Ok::<_, crate::error::MekaError>(served)
+                Ok::<_, meka_base::error::MekaError>(served)
             })
             .await;
             if !printed.trim().is_empty() {
@@ -475,7 +475,7 @@ pub(crate) async fn answer(
                 break 'prompt;
             };
             let Some(entry) = manager.server_entry(&server) else {
-                ui.reply(crate::text::unknown_name(
+                ui.reply(meka_base::text::unknown_name(
                     "MCP server",
                     &server,
                     manager.server_names(),
@@ -539,8 +539,8 @@ pub(crate) async fn answer(
                     if user_input.is_empty() {
                         ui.reply(format!("'{server}:{prompt_name}' rendered an empty prompt"));
                     } else {
-                        let invocation = crate::conversation::ContentBlock::Invocation {
-                            kind: crate::conversation::InvocationKind::McpPrompt,
+                        let invocation = meka_base::conversation::ContentBlock::Invocation {
+                            kind: meka_base::conversation::InvocationKind::McpPrompt,
                             name: format!("{server}:{prompt_name}"),
                             directive: args.join(" "),
                             text: user_input,
@@ -639,7 +639,7 @@ pub(crate) async fn answer(
                 let message = match installed.skip_reason(&name) {
                     // A file that is there and unreadable is not a missing skill.
                     Some(_) => installed.unavailable(&name),
-                    None => crate::text::unknown_name(
+                    None => meka_base::text::unknown_name(
                         "skill",
                         &name,
                         installed.skills.iter().map(|skill| skill.name.as_str()),
@@ -739,12 +739,12 @@ impl ScreenLogin {
 }
 
 #[async_trait::async_trait]
-impl crate::oauth::LoginPrompt for ScreenLogin {
+impl meka_base::oauth::LoginPrompt for ScreenLogin {
     fn authorize_at(&self, url: &str) {
-        *crate::sync::lock(&self.url) = Some(url.to_string());
+        *meka_base::sync::lock(&self.url) = Some(url.to_string());
     }
 
-    fn awaiting(&self, completion: crate::oauth::Completion) {
+    fn awaiting(&self, completion: meka_base::oauth::Completion) {
         self.seconds.store(
             completion.listener_seconds.unwrap_or(0),
             std::sync::atomic::Ordering::Relaxed,
@@ -756,13 +756,13 @@ impl crate::oauth::LoginPrompt for ScreenLogin {
     }
 
     async fn read_pasted_line(&self) -> std::result::Result<Option<String>, String> {
-        let url = crate::sync::lock(&self.url).clone().unwrap_or_default();
+        let url = meka_base::sync::lock(&self.url).clone().unwrap_or_default();
         let seconds = self.seconds.load(std::sync::atomic::Ordering::Relaxed);
         let (responder, receiver) = tokio::sync::oneshot::channel();
         self.ui.send(super::frontend::UiEvent::Elicitation {
-            prompt: crate::frontend::ElicitationPrompt {
+            prompt: meka_base::frontend::ElicitationPrompt {
                 server_name: self.server.clone(),
-                kind: crate::frontend::ElicitationKind::Form {
+                kind: meka_base::frontend::ElicitationKind::Form {
                     schema: serde_json::json!({
                         "properties": {
                             "callback_url": {
@@ -784,14 +784,14 @@ impl crate::oauth::LoginPrompt for ScreenLogin {
             responder,
         });
         match receiver.await {
-            Ok(crate::frontend::ElicitationResponse::Accept { content }) => Ok(content
+            Ok(meka_base::frontend::ElicitationResponse::Accept { content }) => Ok(content
                 .as_ref()
                 .and_then(|content| content.get("callback_url"))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string)),
             Ok(
-                crate::frontend::ElicitationResponse::Decline
-                | crate::frontend::ElicitationResponse::Cancel,
+                meka_base::frontend::ElicitationResponse::Decline
+                | meka_base::frontend::ElicitationResponse::Cancel,
             ) => Err("the login was declined".to_string()),
             // The screen is gone; the listener alone may still be answered.
             Err(_) => Ok(None),
@@ -846,7 +846,7 @@ pub(crate) enum SlashCommand {
         server: String,
         prompt: String,
         args: Vec<String>,
-        images: Vec<crate::image::ImageSource>,
+        images: Vec<meka_base::image::ImageSource>,
     },
     McpList,
     McpReconnect {
@@ -891,7 +891,7 @@ pub(crate) enum SlashCommand {
     SkillInvoke {
         name: String,
         extra: String,
-        images: Vec<crate::image::ImageSource>,
+        images: Vec<meka_base::image::ImageSource>,
     },
     Status,
     Usage,
@@ -1099,7 +1099,7 @@ pub(crate) enum WithImages {
 }
 
 /// [`WithImages`] for `line` and `images`.
-pub(crate) fn with_images(line: &str, images: Vec<crate::image::ImageSource>) -> WithImages {
+pub(crate) fn with_images(line: &str, images: Vec<meka_base::image::ImageSource>) -> WithImages {
     match parse_slash_command(line) {
         Some(SlashCommand::SkillInvoke { name, extra, .. }) => {
             WithImages::Invocation(SlashCommand::SkillInvoke {
@@ -1173,7 +1173,7 @@ pub(crate) fn opens_command(line: &str) -> bool {
         return false;
     };
     let name = rest.split(char::is_whitespace).next().unwrap_or_default();
-    name.is_empty() || name == "?" || crate::skills::looks_like_skill_invocation(name)
+    name.is_empty() || name == "?" || meka_base::skills::looks_like_skill_invocation(name)
 }
 
 /// The line for a slash command Meka does not know. It names the command and only the command:
@@ -1223,13 +1223,15 @@ fn help_command_rows() -> String {
     }
     let width = rows
         .iter()
-        .map(|(left, _)| crate::text::display_width(left))
+        .map(|(left, _)| meka_base::text::display_width(left))
         .max()
         .unwrap_or(0);
     let mut out = String::from("Commands:\n");
     for (left, help) in &rows {
         out.push_str("  ");
-        out.push_str(&crate::text::format_columns_row(&[left, help], &[width]));
+        out.push_str(&meka_base::text::format_columns_row(&[left, help], &[
+            width,
+        ]));
     }
     out
 }
@@ -1259,9 +1261,9 @@ pub(crate) fn help_text() -> String {
 /// What the screen says about `error`: a server with no stored OAuth credential names the
 /// screen's own login, every other error as it reads anywhere, a secret stored for another
 /// endpoint included, since the screen has no command that takes a secret.
-fn screen_sentence(error: &crate::error::MekaError) -> String {
+fn screen_sentence(error: &meka_base::error::MekaError) -> String {
     match error {
-        crate::error::MekaError::McpLoginRequired { server_name } => format!(
+        meka_base::error::MekaError::McpLoginRequired { server_name } => format!(
             "MCP server '{server_name}' has no OAuth credentials for its URL; log in with `/mcp login \
              {server_name}`"
         ),
@@ -1272,9 +1274,9 @@ fn screen_sentence(error: &crate::error::MekaError) -> String {
 /// The MCP servers as this host serves them: the running manager's entries, which serving the
 /// file after a login or a logout brings to the file's, else the entries it started on.
 fn served_servers(
-    config: &crate::config::ResolvedConfig,
+    config: &meka_base::config::ResolvedConfig,
     manager: Option<&mcp::McpClientManager>,
-) -> Vec<crate::config::McpServerConfig> {
+) -> Vec<meka_base::config::McpServerConfig> {
     match manager {
         Some(manager) => manager.server_configs(),
         None => config.mcp_servers.clone(),
@@ -1286,11 +1288,11 @@ fn served_servers(
 /// the credential and on the `auth` block the login wrote.
 async fn log_in_and_serve(
     shared: &crate::host::SharedDeps,
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     token_store: &crate::store::TokenStore,
     server: &str,
-    prompt: Arc<dyn crate::oauth::LoginPrompt>,
-) -> crate::error::Result<()> {
+    prompt: Arc<dyn meka_base::oauth::LoginPrompt>,
+) -> meka_base::error::Result<()> {
     // Refused as the commit would refuse it, before the person spends a browser login on it.
     let servers = shared
         .installation_as_written()

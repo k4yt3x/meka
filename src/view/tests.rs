@@ -110,13 +110,13 @@ fn a_schedule_view_withholds_the_gate_command_unless_told_to_reveal_it() {
     let schedule = Schedule {
         id: "schedule-1".to_string(),
         session_id: Uuid::nil(),
-        timing: crate::schedule::Timing::parse_every("1h").expect("a timing"),
+        timing: meka_base::schedule::Timing::parse_every("1h").expect("a timing"),
         prompt: "watch".to_string(),
-        gate: Some(crate::schedule::Gate {
-            probe: crate::schedule::GateProbe::Shell {
+        gate: Some(meka_base::schedule::Gate {
+            probe: meka_base::schedule::GateProbe::Shell {
                 command: "curl -s https://example.test".to_string(),
             },
-            predicate: crate::schedule::GatePredicate::Changed,
+            predicate: meka_base::schedule::GatePredicate::Changed,
             last_output: None,
             permission: Permission::Unrestricted,
         }),

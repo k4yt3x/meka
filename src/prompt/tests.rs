@@ -1,27 +1,28 @@
+use meka_base::{memory::Memory, skills::Skill};
+
 use super::*;
-use crate::{memory::Memory, skills::Skill};
 
 /// An index holding exactly these skills, with nothing unloadable.
-fn skill_index(skills: &[Skill]) -> crate::skills::SkillIndex {
-    crate::skills::SkillIndex {
+fn skill_index(skills: &[Skill]) -> meka_base::skills::SkillIndex {
+    meka_base::skills::SkillIndex {
         skills: skills.to_vec(),
         skipped: Vec::new(),
     }
 }
 
 /// The store with nothing in it at all, readable or otherwise.
-fn no_skills() -> crate::skills::SkillIndex {
-    crate::skills::SkillIndex::default()
+fn no_skills() -> meka_base::skills::SkillIndex {
+    meka_base::skills::SkillIndex::default()
 }
 
 /// An index holding exactly these skips and no loadable skills: a store that must still render
 /// a `[Skills]` section, or the model is told nothing is there.
-fn skills_skipping(skipped: &[(&str, &str)]) -> crate::skills::SkillIndex {
-    crate::skills::SkillIndex {
+fn skills_skipping(skipped: &[(&str, &str)]) -> meka_base::skills::SkillIndex {
+    meka_base::skills::SkillIndex {
         skills: Vec::new(),
         skipped: skipped
             .iter()
-            .map(|(name, reason)| crate::skills::SkippedSkill {
+            .map(|(name, reason)| meka_base::skills::SkippedSkill {
                 name: (*name).to_string(),
                 reason: (*reason).to_string(),
                 root: std::path::PathBuf::from("/skills"),
@@ -37,7 +38,7 @@ fn sample_memory(name: &str, priority: u8, description: &str, age_days: u64) -> 
         project: String::new(),
         description: description.to_string(),
         priority,
-        load: crate::memory::Load::Index,
+        load: meka_base::memory::Load::Index,
         references: Vec::new(),
         source: String::new(),
         verified_at: age,
@@ -53,7 +54,7 @@ fn sample_memory(name: &str, priority: u8, description: &str, age_days: u64) -> 
 /// An inline memory with its body, which is the tier the index renders in full.
 fn standing_memory(name: &str, description: &str, body: &str) -> Memory {
     let mut memory = sample_memory(name, 0, description, 1);
-    memory.load = crate::memory::Load::Inline;
+    memory.load = meka_base::memory::Load::Inline;
     memory.body = Some(body.to_string());
     memory
 }
@@ -205,7 +206,7 @@ fn a_conforming_inline_tier_renders_every_body_whole() {
         rendered.matches(&"y".repeat(2_000)).count(),
         12,
         "{}",
-        crate::text::clip_chars(&rendered, 400)
+        meka_base::text::clip_chars(&rendered, 400)
     );
     assert!(
         rendered.contains(&long_body),
@@ -214,12 +215,12 @@ fn a_conforming_inline_tier_renders_every_body_whole() {
     assert!(
         !rendered.contains("Inline memories total"),
         "{}",
-        crate::text::clip_chars(&rendered, 400)
+        meka_base::text::clip_chars(&rendered, 400)
     );
     assert!(
         !rendered.contains('\u{2026}'),
         "no body is marked as cut: {}",
-        crate::text::clip_chars(&rendered, 400)
+        meka_base::text::clip_chars(&rendered, 400)
     );
 }
 
@@ -706,9 +707,9 @@ fn sample_skill(name: &str) -> Skill {
         allowed_tools: None,
         metadata: None,
         extra: yaml_serde::Mapping::new(),
-        conformance: crate::skills::Conformance::default(),
+        conformance: meka_base::skills::Conformance::default(),
         root: std::path::PathBuf::from("/skills"),
-        priority: crate::entry::DEFAULT_PRIORITY,
+        priority: meka_base::entry::DEFAULT_PRIORITY,
         body_path: std::path::PathBuf::from("/tmp").join(name).join("SKILL.md"),
     }
 }
@@ -717,7 +718,7 @@ fn sample_skill(name: &str) -> Skill {
 ///
 /// Making `skill_read` report the reason only helps a model that asks for that exact name, and
 /// a skill missing from the index gives it no reason to ask, so unless the section says so, the
-/// case [`crate::skills::SkippedSkill`] exists for (somebody drops in a procedure, the
+/// case [`meka_base::skills::SkippedSkill`] exists for (somebody drops in a procedure, the
 /// frontmatter has a typo, and they believe it is in force) stays true end to end.
 ///
 /// Skips alone must render the section too: a store whose every file fails otherwise produces
@@ -851,7 +852,7 @@ fn skill_index_preserves_priority_order_through_the_snapshot() {
     // Hardcoded in the order discovery produces rather than re-sorted here. The claim under
     // test is that the snapshot preserves the order it is handed, so re-running the production
     // comparator inside the test would only prove that comparator equals itself.
-    // `discover_skills_in`'s own sort is tested in `crate::skills`.
+    // `discover_skills_in`'s own sort is tested in `meka_base::skills`.
     let skills = vec![important, ordinary];
 
     let snapshot = WorldSnapshot::new(
@@ -1006,11 +1007,11 @@ fn world_state_for(
     )
 }
 
-fn sample_schedule(prompt: &str) -> crate::schedule::Schedule {
+fn sample_schedule(prompt: &str) -> meka_base::schedule::Schedule {
     let now = chrono::Utc::now();
-    let timing = crate::schedule::Timing::parse_every("1h").expect("parses");
+    let timing = meka_base::schedule::Timing::parse_every("1h").expect("parses");
     let next_fire_at = timing.next_after(now).expect("has a next fire");
-    crate::schedule::Schedule {
+    meka_base::schedule::Schedule {
         attempts: 0,
         id: "7f3a1b2c-0000-0000-0000-000000000000".to_string(),
         session_id: uuid::Uuid::nil(),
@@ -1025,15 +1026,15 @@ fn sample_schedule(prompt: &str) -> crate::schedule::Schedule {
 
 /// A shell-gated schedule, which needs `unrestricted` and so can be withheld by lowering the
 /// level alone, with no tool resolver in play.
-fn shell_gated_schedule(prompt: &str) -> crate::schedule::Schedule {
+fn shell_gated_schedule(prompt: &str) -> meka_base::schedule::Schedule {
     let mut schedule = sample_schedule(prompt);
-    schedule.gate = Some(crate::schedule::Gate {
-        probe: crate::schedule::GateProbe::Shell {
+    schedule.gate = Some(meka_base::schedule::Gate {
+        probe: meka_base::schedule::GateProbe::Shell {
             command: "gh pr checks".to_string(),
         },
-        predicate: crate::schedule::GatePredicate::Changed,
+        predicate: meka_base::schedule::GatePredicate::Changed,
         last_output: None,
-        permission: crate::permission::Permission::Unrestricted,
+        permission: meka_base::permission::Permission::Unrestricted,
     });
     schedule
 }
@@ -1055,9 +1056,9 @@ fn scheduled_section_marks_a_schedule_whose_gate_cannot_fire() {
             chrono::Utc::now(),
         )
         .with_gate_authority(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &schedules,
-            crate::permission::Permission::Read,
+            meka_base::permission::Permission::Read,
             None,
         ),
         None,
@@ -1085,9 +1086,9 @@ fn scheduled_section_marks_an_ungated_schedule_on_a_session_at_none() {
             chrono::Utc::now(),
         )
         .with_gate_authority(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &schedules,
-            crate::permission::Permission::None,
+            meka_base::permission::Permission::None,
             None,
         ),
         None,
@@ -1111,9 +1112,9 @@ fn scheduled_section_leaves_a_healthy_gate_unmarked() {
             chrono::Utc::now(),
         )
         .with_gate_authority(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &schedules,
-            crate::permission::Permission::Unrestricted,
+            meka_base::permission::Permission::Unrestricted,
             None,
         ),
         None,
@@ -1280,14 +1281,14 @@ fn a_schedule_going_held_is_announced_as_a_gate_change_not_a_new_schedule() {
             chrono::Utc::now(),
         )
         .with_gate_authority(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &schedules,
             level,
             None,
         )
     };
-    let healthy = build(crate::permission::Permission::Unrestricted);
-    let held = build(crate::permission::Permission::Read);
+    let healthy = build(meka_base::permission::Permission::Unrestricted);
+    let held = build(meka_base::permission::Permission::Read);
     assert_ne!(
         healthy, held,
         "lowering the level withdraws the gate, and the model is entitled to hear about it"
@@ -1529,7 +1530,7 @@ fn world_state_truncates_deferred_tool_descriptions() {
     // description.
     let line_len = entry_line.chars().count();
     assert!(
-        line_len <= crate::text::TOOL_SUMMARY_MAX_CHARS + 60,
+        line_len <= meka_base::text::TOOL_SUMMARY_MAX_CHARS + 60,
         "deferred entry line too long: {line_len} chars"
     );
     assert!(entry_line.ends_with('…'));
@@ -1917,9 +1918,9 @@ fn system_prompt_ignores_everything_that_changes_mid_session() {
         allowed_tools: None,
         metadata: None,
         extra: yaml_serde::Mapping::new(),
-        conformance: crate::skills::Conformance::default(),
+        conformance: meka_base::skills::Conformance::default(),
         root: std::path::PathBuf::from("/skills"),
-        priority: crate::entry::DEFAULT_PRIORITY,
+        priority: meka_base::entry::DEFAULT_PRIORITY,
         body_path: std::path::PathBuf::from("/tmp/SKILL.md"),
     }];
     let instructions = vec![("fs".to_string(), "Read before write.".to_string())];
@@ -2026,9 +2027,9 @@ fn world_state_is_silent_when_nothing_changed() {
         allowed_tools: None,
         metadata: None,
         extra: yaml_serde::Mapping::new(),
-        conformance: crate::skills::Conformance::default(),
+        conformance: meka_base::skills::Conformance::default(),
         root: std::path::PathBuf::from("/skills"),
-        priority: crate::entry::DEFAULT_PRIORITY,
+        priority: meka_base::entry::DEFAULT_PRIORITY,
         body_path: std::path::PathBuf::from("/tmp/SKILL.md"),
     }];
     let instructions = [("fs".to_string(), "Read before write.".to_string())];
@@ -2135,7 +2136,7 @@ fn a_diff_that_cuts_a_memory_names_it_rather_than_pointing_at_the_index() {
         diff.matches(&body).count(),
         8,
         "every standing body is restated whole: {}",
-        crate::text::clip_chars(&diff, 600)
+        meka_base::text::clip_chars(&diff, 600)
     );
     let unnamed: Vec<&Memory> = written
         .iter()
@@ -2189,13 +2190,13 @@ fn a_thousand_demoted_inline_memories_are_counted_not_listed_entry_by_entry() {
         rendered.matches("  Be terse.").count(),
         8,
         "{}",
-        crate::text::clip_chars(&rendered, 600)
+        meka_base::text::clip_chars(&rendered, 600)
     );
     let listed = rendered.matches("**rule-").count();
     assert!(
         (8..=8 + MEMORY_INDEX_MAX_ENTRIES).contains(&listed),
         "{listed} listed:\n{}",
-        crate::text::clip_chars(&rendered, 600)
+        meka_base::text::clip_chars(&rendered, 600)
     );
     // The count carries the index footer's tail: what the unnamed ones are about, and the
     // tool that reaches them.
@@ -2221,12 +2222,12 @@ fn a_thousand_demoted_inline_memories_are_counted_not_listed_entry_by_entry() {
     assert!(
         diff.contains("Every inline memory fits the budget again."),
         "{}",
-        crate::text::clip_chars(&diff, 400)
+        meka_base::text::clip_chars(&diff, 400)
     );
     assert!(
         diff.contains("Inline memories shown in full again: rule-0008 (p0:"),
         "{}",
-        crate::text::clip_chars(&diff, 400)
+        meka_base::text::clip_chars(&diff, 400)
     );
     assert!(
         diff.contains("not restated here; `memory_read` them") && diff.contains(" more"),
@@ -2373,7 +2374,7 @@ fn what_the_store_admits_the_band_shows_whole() {
             description: Some(format!("About {name}")),
             body: Some(body.to_string()),
             priority: Some(priority),
-            load: Some(crate::memory::Load::Inline),
+            load: Some(meka_base::memory::Load::Inline),
             ..Default::default()
         };
         // Two-byte characters, so a count of characters would get the wrong answer.
@@ -2451,7 +2452,7 @@ fn a_bulk_memory_change_is_counted_rather_than_listed_entry_by_entry() {
         assert!(
             diff.contains("more"),
             "a list that stops without saying so reads as the whole list: {}",
-            crate::text::clip_chars(&diff, 400)
+            meka_base::text::clip_chars(&diff, 400)
         );
         assert!(
             diff.len() < 16 * 1024,
@@ -2516,9 +2517,9 @@ fn world_state_diff_never_advances_silently() {
         allowed_tools: None,
         metadata: None,
         extra: yaml_serde::Mapping::new(),
-        conformance: crate::skills::Conformance::default(),
+        conformance: meka_base::skills::Conformance::default(),
         root: std::path::PathBuf::from("/skills"),
-        priority: crate::entry::DEFAULT_PRIORITY,
+        priority: meka_base::entry::DEFAULT_PRIORITY,
         body_path: std::path::PathBuf::from("/tmp/SKILL.md"),
     };
 
@@ -2732,7 +2733,7 @@ fn world_state_diff_never_advances_silently() {
         ),
         ("memory tool, the same memory search-only", {
             let mut memory = sample_memory("note", 3, "a fact", 1);
-            memory.load = crate::memory::Load::Search;
+            memory.load = meka_base::memory::Load::Search;
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
                 &no_skills(),
@@ -2794,12 +2795,12 @@ fn world_state_diff_never_advances_silently() {
 #[test]
 fn the_band_and_the_index_follow_load() {
     let mut inlined = sample_memory("inlined", 5, "a rule", 1);
-    inlined.load = crate::memory::Load::Inline;
+    inlined.load = meka_base::memory::Load::Inline;
     inlined.body = Some("Be terse.".to_string());
     let mut listed = sample_memory("listed-rule", 0, "a listed rule", 1);
     listed.body = Some("not rendered".to_string());
     let mut hidden = sample_memory("hidden", 2, "a reference note", 1);
-    hidden.load = crate::memory::Load::Search;
+    hidden.load = meka_base::memory::Load::Search;
     let rendered = world_state_for_memories(&[listed, inlined, hidden]);
     let section = memory_section_of(&rendered);
     assert!(section.contains("  Be terse."), "{section}");
@@ -2869,7 +2870,7 @@ fn the_diff_announces_an_expiry_passing_and_a_move_to_search_only() {
 
     // The expiry itself does not move; the clock does, which is what `expired` settles
     // at snapshot time. Flipped by hand rather than by waiting an hour.
-    note.load = crate::memory::Load::Search;
+    note.load = meka_base::memory::Load::Search;
     let mut after = snapshot(&[rule, note]);
     let rule = after
         .memories
@@ -3080,13 +3081,13 @@ fn task_catalog() -> Vec<ToolCatalogEntry> {
     )]
 }
 
-fn running_task(short: &str, label: &str) -> crate::task::BackgroundTask {
-    crate::task::BackgroundTask {
+fn running_task(short: &str, label: &str) -> meka_base::task::BackgroundTask {
+    meka_base::task::BackgroundTask {
         id: format!("{short}-0000-0000-0000-000000000000"),
         session_id: uuid::Uuid::nil(),
         tool: "shell_execute".to_string(),
         label: label.to_string(),
-        status: crate::task::TaskStatus::Running,
+        status: meka_base::task::TaskStatus::Running,
         outcome: None,
         scratchpad_entry: None,
         started_at: chrono::Utc::now(),
@@ -3119,10 +3120,10 @@ fn background_section_lists_running_tasks() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: None,
         turn_retention: None,
@@ -3144,10 +3145,10 @@ fn background_section_is_absent_with_nothing_running() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: None,
         turn_retention: None,
@@ -3162,7 +3163,7 @@ fn background_section_is_absent_with_nothing_running() {
 #[test]
 fn background_section_carries_no_outcomes() {
     let mut finished = running_task("7f3a1c22", "cargo test --all");
-    finished.status = crate::task::TaskStatus::Completed;
+    finished.status = meka_base::task::TaskStatus::Completed;
     finished.outcome = Some("42 passed".to_string());
     let context = build_turn_context(TurnContext {
         vision: true,
@@ -3172,10 +3173,10 @@ fn background_section_carries_no_outcomes() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: None,
         turn_retention: None,
@@ -3450,10 +3451,10 @@ fn the_prompt_states_the_turn_window_and_the_block_dates_the_record() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: None,
         turn_retention: Some(window),
@@ -3472,10 +3473,10 @@ fn the_prompt_states_the_turn_window_and_the_block_dates_the_record() {
             cwd: std::path::Path::new("."),
             roots: &[],
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
             shell_confines_reads: true,
-            directories: &crate::paths::Directories::new(None, None),
+            directories: &meka_base::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -3493,21 +3494,21 @@ fn the_prompt_states_the_turn_window_and_the_block_dates_the_record() {
 #[test]
 fn the_environment_block_names_the_additional_readable_directories() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let cwd = crate::workspace::canonical_for_test(temp.path());
+    let cwd = meka_base::workspace::canonical_for_test(temp.path());
     let reference = cwd.parent().expect("parent").join("reference");
     let roots: Vec<std::path::PathBuf> = vec![];
     let readable = vec![reference.clone()];
     for level in [Permission::Read, Permission::Workspace] {
         for shell_confines_reads in [true, false] {
             let context = build_environment_context(
-                &crate::workspace::ScopeLines {
+                &meka_base::workspace::ScopeLines {
                     permission: level,
                     cwd: &cwd,
                     roots: &roots,
                     readable: Some(&readable),
-                    network: crate::config::Network::Host,
-                    shell_network: crate::config::Network::Host,
-                    directories: &crate::paths::Directories::new(None, None),
+                    network: meka_base::config::Network::Host,
+                    shell_network: meka_base::config::Network::Host,
+                    directories: &meka_base::paths::Directories::new(None, None),
                 },
                 shell_confines_reads,
             );
@@ -3526,14 +3527,14 @@ fn the_environment_block_names_the_additional_readable_directories() {
         }
     }
     let open = build_environment_context(
-        &crate::workspace::ScopeLines {
+        &meka_base::workspace::ScopeLines {
             permission: Permission::Workspace,
             cwd: &cwd,
             roots: &roots,
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
-            directories: &crate::paths::Directories::new(None, None),
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            directories: &meka_base::paths::Directories::new(None, None),
         },
         false,
     );
@@ -3543,14 +3544,14 @@ fn the_environment_block_names_the_additional_readable_directories() {
         "nothing is confined, so nothing is said about the shell: {open}"
     );
     let none = build_environment_context(
-        &crate::workspace::ScopeLines {
+        &meka_base::workspace::ScopeLines {
             permission: Permission::Read,
             cwd: &cwd,
             roots: &roots,
             readable: Some(&[]),
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
-            directories: &crate::paths::Directories::new(None, None),
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            directories: &meka_base::paths::Directories::new(None, None),
         },
         true,
     );
@@ -3559,14 +3560,14 @@ fn the_environment_block_names_the_additional_readable_directories() {
         "{none}"
     );
     let unrestricted = build_environment_context(
-        &crate::workspace::ScopeLines {
+        &meka_base::workspace::ScopeLines {
             permission: Permission::Unrestricted,
             cwd: &cwd,
             roots: &roots,
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
-            directories: &crate::paths::Directories::new(None, None),
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            directories: &meka_base::paths::Directories::new(None, None),
         },
         true,
     );
@@ -3607,14 +3608,14 @@ fn the_permission_context_block_is_a_bounded_size_at_every_level() {
 #[test]
 fn environment_context_names_the_working_directory_and_the_date() {
     let context = build_environment_context(
-        &crate::workspace::ScopeLines {
+        &meka_base::workspace::ScopeLines {
             permission: Permission::Read,
             cwd: std::path::Path::new("."),
             roots: &[],
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
-            directories: &crate::paths::Directories::new(None, None),
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            directories: &meka_base::paths::Directories::new(None, None),
         },
         true,
     );
@@ -3626,14 +3627,14 @@ fn environment_context_names_the_working_directory_and_the_date() {
 #[test]
 fn environment_context_none_mode() {
     let context = build_environment_context(
-        &crate::workspace::ScopeLines {
+        &meka_base::workspace::ScopeLines {
             permission: Permission::None,
             cwd: std::path::Path::new("."),
             roots: &[],
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
-            directories: &crate::paths::Directories::new(None, None),
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            directories: &meka_base::paths::Directories::new(None, None),
         },
         true,
     );
@@ -3646,14 +3647,14 @@ fn environment_context_none_mode() {
 #[test]
 fn environment_context_omits_the_workspace_line_when_there_is_nothing_to_list() {
     let context = build_environment_context(
-        &crate::workspace::ScopeLines {
+        &meka_base::workspace::ScopeLines {
             permission: Permission::Read,
             cwd: std::path::Path::new("/work"),
             roots: &[],
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
-            directories: &crate::paths::Directories::new(None, None),
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            directories: &meka_base::paths::Directories::new(None, None),
         },
         true,
     );
@@ -3669,7 +3670,7 @@ fn environment_context_omits_the_workspace_line_when_there_is_nothing_to_list() 
 #[test]
 fn environment_context_names_the_additional_workspace_directories() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let cwd = base.join("main");
     let shared = base.join("shared");
     let docs = base.join("docs");
@@ -3678,14 +3679,14 @@ fn environment_context_names_the_additional_workspace_directories() {
     }
     let roots = vec![shared.clone(), docs.clone()];
     let context = build_environment_context(
-        &crate::workspace::ScopeLines {
+        &meka_base::workspace::ScopeLines {
             permission: Permission::Read,
             cwd: &cwd,
             roots: &roots,
             readable: None,
-            network: crate::config::Network::Host,
-            shell_network: crate::config::Network::Host,
-            directories: &crate::paths::Directories::new(None, None),
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            directories: &meka_base::paths::Directories::new(None, None),
         },
         true,
     );
@@ -3708,7 +3709,7 @@ fn environment_context_names_the_additional_workspace_directories() {
 #[test]
 fn the_environment_names_only_the_directories_that_will_hold() {
     let temp = tempfile::tempdir().expect("temp dir");
-    let cwd = crate::workspace::canonical_for_test(temp.path());
+    let cwd = meka_base::workspace::canonical_for_test(temp.path());
     let nested = cwd.join("nested");
     std::fs::create_dir(&nested).expect("nested");
     let missing = cwd.join("was-deleted");
@@ -3720,14 +3721,14 @@ fn the_environment_names_only_the_directories_that_will_hold() {
         Permission::Unrestricted,
     ] {
         let context = build_environment_context(
-            &crate::workspace::ScopeLines {
+            &meka_base::workspace::ScopeLines {
                 permission: level,
                 cwd: &cwd,
                 roots: &roots,
                 readable: None,
-                network: crate::config::Network::Host,
-                shell_network: crate::config::Network::Host,
-                directories: &crate::paths::Directories::new(None, None),
+                network: meka_base::config::Network::Host,
+                shell_network: meka_base::config::Network::Host,
+                directories: &meka_base::paths::Directories::new(None, None),
             },
             true,
         );
@@ -3754,10 +3755,10 @@ fn turn_context_always_has_permission_context() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: None,
         turn_retention: None,
@@ -3785,10 +3786,10 @@ fn resumed_notice_leads_the_turn_context() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: None,
         turn_retention: None,
@@ -3907,10 +3908,10 @@ fn turn_context_includes_the_budget() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: Some(ContextBudget {
             used: 42_000,
@@ -3935,10 +3936,10 @@ fn turn_context_has_environment_at_read() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: None,
         turn_retention: None,
@@ -3959,10 +3960,10 @@ fn turn_context_none_mode_omits_environment() {
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: None,
         turn_retention: None,
@@ -4044,11 +4045,11 @@ fn an_item_from_nobody_is_headed_by_its_arrival_alone() {
     let created_at = chrono::DateTime::parse_from_rfc3339("2026-09-23T07:37:00Z")
         .expect("timestamp")
         .with_timezone(&chrono::Utc);
-    let mut item = crate::inbox::InboxItem {
+    let mut item = meka_base::inbox::InboxItem {
         id: uuid::Uuid::nil(),
         session_id: uuid::Uuid::nil(),
         class: crate::store::inbox::InboxClass::Steer,
-        origin: crate::inbox::InboxOrigin::Sent { source: None },
+        origin: meka_base::inbox::InboxOrigin::Sent { source: None },
         body: "what's your workspace?".to_string(),
         created_at,
         attempts: 0,
@@ -4071,7 +4072,7 @@ fn an_item_from_nobody_is_headed_by_its_arrival_alone() {
         "{mid_turn}"
     );
 
-    item.origin = crate::inbox::InboxOrigin::Sent {
+    item.origin = meka_base::inbox::InboxOrigin::Sent {
         source: Some("k4yt3x".to_string()),
     };
     let named = render_inbox_item(&item, false);
@@ -4088,9 +4089,9 @@ fn an_item_from_nobody_is_headed_by_its_arrival_alone() {
 fn a_gates_output_is_quoted_line_by_line_under_its_label() {
     let fired_at = chrono::Utc::now();
     let rendered = render_fire(
-        &crate::inbox::Fire {
+        &meka_base::inbox::Fire {
             schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
-            gate_output: Some(format!("{}\n\u{1b}[2J", crate::text::FORGING_PAYLOAD)),
+            gate_output: Some(format!("{}\n\u{1b}[2J", meka_base::text::FORGING_PAYLOAD)),
             occurrences: 1,
             due_at: fired_at,
             fired_at,
@@ -4098,7 +4099,7 @@ fn a_gates_output_is_quoted_line_by_line_under_its_label() {
         "do the thing",
         false,
     );
-    crate::text::assert_payload_is_quoted(&rendered);
+    meka_base::text::assert_payload_is_quoted(&rendered);
     assert!(
         !rendered.contains('\u{1b}'),
         "a gate's output is sanitized as a report's is: {rendered:?}"

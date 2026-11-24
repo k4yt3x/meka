@@ -1,5 +1,6 @@
+use meka_base::turn::{TurnEnding, TurnStatus, TurnUsage};
+
 use super::*;
-use crate::turn::{TurnEnding, TurnStatus, TurnUsage};
 
 async fn plain_session(store: &Store, words: &str) -> Uuid {
     let id = store
@@ -9,7 +10,7 @@ async fn plain_session(store: &Store, words: &str) -> Uuid {
     store
         .save_event(
             id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user(words)),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(words)),
             None,
         )
         .await
@@ -31,9 +32,9 @@ async fn the_log_is_read_in_pages_from_either_end() {
         store
             .save_event(
                 id,
-                &crate::conversation::Event::Append(crate::conversation::Message::user(format!(
-                    "message {n}"
-                ))),
+                &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                    format!("message {n}"),
+                )),
                 None,
             )
             .await
@@ -43,7 +44,9 @@ async fn the_log_is_read_in_pages_from_either_end() {
         page.rows
             .iter()
             .map(|row| match &row.event {
-                crate::conversation::Event::Append(message) => message.text_content().to_string(),
+                meka_base::conversation::Event::Append(message) => {
+                    message.text_content().to_string()
+                }
                 other => format!("{other:?}"),
             })
             .collect()
@@ -109,7 +112,7 @@ async fn row(store: &Store, id: Uuid) -> SessionSummary {
 /// and Meka's sentence, never under the provider's text.
 #[tokio::test]
 async fn a_turn_is_a_row_its_messages_name() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
     assert_eq!(row(&store, id).await.last_turn, None);
@@ -120,8 +123,8 @@ async fn a_turn_is_a_row_its_messages_name() {
         .open_turn(
             id,
             first,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-06T10:00:00+00:00",
         )
         .await
@@ -132,7 +135,7 @@ async fn a_turn_is_a_row_its_messages_name() {
         .expect("save");
     let open = row(&store, id).await.last_turn.expect("a turn has begun");
     assert_eq!(open.id, first);
-    assert_eq!(open.source, crate::turn::TurnSource::Client);
+    assert_eq!(open.source, meka_base::turn::TurnSource::Client);
     assert_eq!(
         (open.ended_at, open.status),
         (None, None),
@@ -149,7 +152,7 @@ async fn a_turn_is_a_row_its_messages_name() {
         .turn_store()
         .close_turn(
             first,
-            &TurnEnding::succeeded(crate::conversation::StopReason::MaxTokens, usage),
+            &TurnEnding::succeeded(meka_base::conversation::StopReason::MaxTokens, usage),
         )
         .await
         .expect("close");
@@ -161,7 +164,7 @@ async fn a_turn_is_a_row_its_messages_name() {
     assert_eq!(ended.status, Some(TurnStatus::Succeeded));
     assert_eq!(
         ended.stop_reason,
-        Some(crate::conversation::StopReason::MaxTokens)
+        Some(meka_base::conversation::StopReason::MaxTokens)
     );
     assert_eq!(ended.usage, usage);
     assert!(ended.ended_at.is_some());
@@ -185,8 +188,8 @@ async fn a_turn_is_a_row_its_messages_name() {
         .open_turn(
             id,
             second,
-            crate::turn::TurnSource::Schedule,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Schedule,
+            meka_base::permission::Permission::Read,
             "2026-10-06T11:00:00+00:00",
         )
         .await
@@ -266,7 +269,7 @@ async fn a_turn_is_a_row_its_messages_name() {
 /// an archive carries the word.
 #[tokio::test]
 async fn a_canceled_turn_s_row_says_why() {
-    use crate::turn::CancelReason;
+    use meka_base::turn::CancelReason;
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
     let turn = Uuid::new_v4();
@@ -275,8 +278,8 @@ async fn a_canceled_turn_s_row_says_why() {
         .open_turn(
             id,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-17T10:00:00+00:00",
         )
         .await
@@ -324,8 +327,8 @@ async fn a_canceled_turn_s_row_says_why() {
 async fn a_fork_names_the_tools_its_source_called() {
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
-    let stats = crate::stats::SessionStatsSnapshot {
-        tools_used: vec![crate::stats::ToolUsed {
+    let stats = meka_base::stats::SessionStatsSnapshot {
+        tools_used: vec![meka_base::stats::ToolUsed {
             name: "mcp__kv__fetch".to_string(),
             mcp: true,
         }],
@@ -343,7 +346,7 @@ async fn a_fork_names_the_tools_its_source_called() {
 
 #[tokio::test]
 async fn a_fork_copies_the_turns_its_messages_name() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
     let turn = Uuid::new_v4();
@@ -352,8 +355,8 @@ async fn a_fork_copies_the_turns_its_messages_name() {
         .open_turn(
             id,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-06T10:00:00+00:00",
         )
         .await
@@ -395,7 +398,7 @@ async fn a_fork_copies_the_turns_its_messages_name() {
 /// A fork copies a turn's ending whole, the reason a canceled one stopped included.
 #[tokio::test]
 async fn a_fork_copies_why_a_turn_was_canceled() {
-    use crate::turn::CancelReason;
+    use meka_base::turn::CancelReason;
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
     let turn = Uuid::new_v4();
@@ -404,8 +407,8 @@ async fn a_fork_copies_why_a_turn_was_canceled() {
         .open_turn(
             id,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-17T10:00:00+00:00",
         )
         .await
@@ -437,7 +440,7 @@ async fn a_fork_copies_why_a_turn_was_canceled() {
 /// and an import. Opened at a level other than `read`, which a backfill falls back to.
 #[tokio::test]
 async fn a_turn_s_level_travels_through_a_fork_an_export_and_an_import() {
-    use crate::permission::Permission;
+    use meka_base::permission::Permission;
     let store = Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -448,13 +451,13 @@ async fn a_turn_s_level_travels_through_a_fork_an_export_and_an_import() {
         .open_turn(
             id,
             Uuid::new_v4(),
-            crate::turn::TurnSource::Client,
+            meka_base::turn::TurnSource::Client,
             Permission::Workspace,
             "2026-10-17T10:00:00+00:00",
         )
         .await
         .expect("open");
-    let levels = |turns: Vec<crate::turn::TurnRecord>| -> Vec<Permission> {
+    let levels = |turns: Vec<meka_base::turn::TurnRecord>| -> Vec<Permission> {
         turns.into_iter().map(|turn| turn.permission).collect()
     };
     let (forked, _lock) = store
@@ -506,7 +509,7 @@ async fn a_turn_s_level_travels_through_a_fork_an_export_and_an_import() {
 /// turn: its row, a fork, an archive's JSON and an import.
 #[tokio::test]
 async fn a_failed_turn_s_refusal_travels_through_its_row_a_fork_an_export_and_an_import() {
-    use crate::error::{RecordedFailure, RecordedRefusal};
+    use meka_base::error::{RecordedFailure, RecordedRefusal};
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
     let turn = Uuid::new_v4();
@@ -515,7 +518,7 @@ async fn a_failed_turn_s_refusal_travels_through_its_row_a_fork_an_export_and_an
         .open_turn(
             id,
             turn,
-            crate::turn::TurnSource::Client,
+            meka_base::turn::TurnSource::Client,
             Permission::Read,
             "2026-11-13T10:00:00+00:00",
         )
@@ -588,8 +591,8 @@ async fn a_turn_records_the_profile_that_served_it() {
         .open_turn(
             id,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-17T10:00:00+00:00",
         )
         .await
@@ -599,7 +602,7 @@ async fn a_turn_records_the_profile_that_served_it() {
         .close_turn(
             turn,
             &TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
+                meka_base::conversation::StopReason::EndTurn,
                 TurnUsage::default(),
             )
             .served_by(Some("backup".to_string())),
@@ -612,8 +615,8 @@ async fn a_turn_records_the_profile_that_served_it() {
         .open_turn(
             id,
             own,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-17T10:01:00+00:00",
         )
         .await
@@ -623,7 +626,7 @@ async fn a_turn_records_the_profile_that_served_it() {
         .close_turn(
             own,
             &TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
+                meka_base::conversation::StopReason::EndTurn,
                 TurnUsage::default(),
             ),
         )
@@ -1081,7 +1084,7 @@ async fn the_retention_sweep_spares_a_pinned_session_and_the_parents_of_one() {
 /// call where it was said, and a second resume finds nothing to drop.
 #[tokio::test]
 async fn a_resume_saves_the_drop_of_a_call_a_crash_left_unanswered() {
-    use crate::conversation::{ContentBlock, Event, Message, Role};
+    use meka_base::conversation::{ContentBlock, Event, Message, Role};
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
     let (crashed, next) = (Uuid::new_v4(), Uuid::new_v4());
@@ -1115,7 +1118,7 @@ async fn a_resume_saves_the_drop_of_a_call_a_crash_left_unanswered() {
         "seed", "run it", "again", "Done."
     ]);
 
-    let stored = crate::conversation::materialize_annotated(
+    let stored = meka_base::conversation::materialize_annotated(
         &store
             .load_view_events_with_stamps(id)
             .await
@@ -1154,7 +1157,7 @@ async fn a_resume_saves_the_drop_of_a_call_a_crash_left_unanswered() {
 /// and one whose best match it was points at its next best instead.
 #[tokio::test]
 async fn session_search_passes_over_what_a_rewind_took() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
     let store = Store::for_test().await;
     let gone = plain_session(&store, "nothing to see").await;
     let kept = plain_session(&store, "a zephyrine note").await;
@@ -1198,7 +1201,7 @@ async fn session_search_passes_over_what_a_rewind_took() {
 /// ranks by its next best, behind a session whose match it would have beaten.
 #[tokio::test]
 async fn a_session_ranks_by_the_best_match_its_history_shows() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
     let store = Store::for_test().await;
     let save = |id: Uuid, turn: Uuid, words: &'static str| {
         let store = store.clone();
@@ -1251,7 +1254,7 @@ async fn a_session_ranks_by_the_best_match_its_history_shows() {
 /// it.
 #[tokio::test]
 async fn the_stretches_follow_a_prompt_joined_after_they_were_read() {
-    use crate::conversation::{ContentBlock, Event, Message};
+    use meka_base::conversation::{ContentBlock, Event, Message};
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
     let turn = Uuid::new_v4();
@@ -1290,13 +1293,13 @@ async fn the_stretches_follow_a_prompt_joined_after_they_were_read() {
 /// leaves out, here a redaction, are no reason for another page.
 #[tokio::test]
 async fn a_full_page_with_only_unsaid_rows_past_it_says_nothing_more() {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
     store
         .save_event(
             id,
-            &Event::Append(crate::conversation::Message::assistant_text("One.")),
+            &Event::Append(meka_base::conversation::Message::assistant_text("One.")),
             None,
         )
         .await
@@ -1327,7 +1330,7 @@ async fn a_full_page_with_only_unsaid_rows_past_it_says_nothing_more() {
 /// was said before the compactions, beside what came after them, as two ranges of history.
 #[tokio::test]
 async fn a_turn_kept_twice_is_said_and_rewound_where_it_was_said() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
     let turns: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
@@ -1351,7 +1354,7 @@ async fn a_turn_kept_twice_is_said_and_rewound_where_it_was_said() {
         let boundary = Event::CompactBoundary {
             summary: Message::user("the summary"),
             replaced_count: conversation.len(),
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
         };
@@ -1455,7 +1458,7 @@ async fn a_turn_kept_twice_is_said_and_rewound_where_it_was_said() {
 /// than coming back short while more remains.
 #[tokio::test]
 async fn the_history_says_each_row_once_and_what_a_rewind_took() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
     let mut conversation =
@@ -1481,7 +1484,7 @@ async fn the_history_says_each_row_once_and_what_a_rewind_took() {
         let boundary = Event::CompactBoundary {
             summary: Message::user("the summary"),
             replaced_count: conversation.len(),
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
         };
@@ -1614,7 +1617,7 @@ async fn the_history_says_each_row_once_and_what_a_rewind_took() {
 )]
 #[tokio::test]
 async fn a_joined_prompt_is_said_once_and_a_withdrawn_one_stays() {
-    use crate::conversation::{ContentBlock, Event, Message};
+    use meka_base::conversation::{ContentBlock, Event, Message};
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
     let prompt = Message::user_turn("then", "old?", Vec::new());
@@ -1667,8 +1670,8 @@ async fn a_joined_prompt_is_said_once_and_a_withdrawn_one_stays() {
         .open_turn(
             refused,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-29T00:00:00+00:00",
         )
         .await
@@ -1708,7 +1711,7 @@ async fn a_joined_prompt_is_said_once_and_a_withdrawn_one_stays() {
 )]
 #[tokio::test]
 async fn a_rewound_stretch_is_read_back_by_row() {
-    use crate::conversation::{ContentBlock, Conversation, Event, Message};
+    use meka_base::conversation::{ContentBlock, Conversation, Event, Message};
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
     assert_eq!(store.rewound(id).await.expect("read"), Vec::new());
@@ -1720,8 +1723,8 @@ async fn a_rewound_stretch_is_read_back_by_row() {
             .open_turn(
                 id,
                 turn,
-                crate::turn::TurnSource::Client,
-                crate::permission::Permission::Read,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
                 "2026-10-29T00:00:00+00:00",
             )
             .await
@@ -1866,8 +1869,8 @@ async fn a_rewound_stretch_is_read_back_by_row() {
         .open_turn(
             refused,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-29T00:00:00+00:00",
         )
         .await
@@ -1888,7 +1891,7 @@ async fn a_rewound_stretch_is_read_back_by_row() {
 /// rewind took out of the history and one a fallback served.
 #[tokio::test]
 async fn the_last_context_reply_profile_skips_a_rewound_reply_and_a_fallback_s() {
-    use crate::conversation::{Conversation, Event, Message, ReplyRecord};
+    use meka_base::conversation::{Conversation, Event, Message, ReplyRecord};
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
     let turns = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
@@ -1898,8 +1901,8 @@ async fn the_last_context_reply_profile_skips_a_rewound_reply_and_a_fallback_s()
             .open_turn(
                 id,
                 turn,
-                crate::turn::TurnSource::Client,
-                crate::permission::Permission::Read,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
                 "2026-11-11T00:00:00+00:00",
             )
             .await
@@ -1946,8 +1949,8 @@ async fn the_last_context_reply_profile_skips_a_rewound_reply_and_a_fallback_s()
         .turn_store()
         .close_turn(
             turns[2],
-            &crate::turn::TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
+            &meka_base::turn::TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
                 Default::default(),
             )
             .served_by(Some("backup".to_string())),
@@ -1969,7 +1972,7 @@ async fn the_last_context_reply_profile_skips_a_rewound_reply_and_a_fallback_s()
 /// leaves none.
 #[tokio::test]
 async fn the_last_context_reply_profile_reads_only_what_the_latest_compaction_left() {
-    use crate::conversation::{Conversation, Event, Message, ReplyRecord};
+    use meka_base::conversation::{Conversation, Event, Message, ReplyRecord};
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
     let (prompt, answer) = (Message::user("again?"), Message::assistant_text("Again."));
@@ -1996,7 +1999,7 @@ async fn the_last_context_reply_profile_reads_only_what_the_latest_compaction_le
         let boundary = Event::CompactBoundary {
             summary: Message::user("the summary"),
             replaced_count: conversation.len(),
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
         };
@@ -2023,14 +2026,14 @@ async fn the_last_context_reply_profile_reads_only_what_the_latest_compaction_le
 async fn a_rewind_externalizes_images_like_a_save() {
     let store = Store::for_test().await;
     let id = plain_session(&store, "words").await;
-    let with_image = crate::conversation::Message::user_with_images("look", vec![
-        crate::image::ImageSource::Base64 {
+    let with_image = meka_base::conversation::Message::user_with_images("look", vec![
+        meka_base::image::ImageSource::Base64 {
             media_type: "image/png".to_string(),
             data: "QUJD".to_string(),
         },
     ]);
     store
-        .save_rewind(id, &crate::conversation::Event::Repair {
+        .save_rewind(id, &meka_base::conversation::Event::Repair {
             replaced_count: 0,
             messages: vec![with_image.clone()],
         })
@@ -2039,7 +2042,7 @@ async fn a_rewind_externalizes_images_like_a_save() {
     store
         .save_event_resetting_inbox(
             id,
-            &crate::conversation::Event::Repair {
+            &meka_base::conversation::Event::Repair {
                 replaced_count: 0,
                 messages: vec![with_image],
             },
@@ -2056,13 +2059,13 @@ async fn a_rewind_externalizes_images_like_a_save() {
     );
     let events = store.load_events(id).await.expect("load");
     let inline = events.iter().any(|event| {
-        let crate::conversation::Event::Repair { messages, .. } = event else {
+        let meka_base::conversation::Event::Repair { messages, .. } = event else {
             return false;
         };
         messages.iter().any(|message| {
             message.content.iter().any(|block| {
-                matches!(block, crate::conversation::ContentBlock::Image {
-                    source: crate::image::ImageSource::Base64 { .. }
+                matches!(block, meka_base::conversation::ContentBlock::Image {
+                    source: meka_base::image::ImageSource::Base64 { .. }
                 })
             })
         })
@@ -2122,7 +2125,9 @@ async fn a_corrupt_user_blocks_row_hides_nothing() {
     store
         .save_event(
             id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("the words")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "the words",
+            )),
             None,
         )
         .await
@@ -2250,7 +2255,7 @@ async fn a_fork_keeps_the_title_and_starts_unpinned_and_an_import_restores_both(
                 new_parent_id: None,
                 created_at: "2026-01-01T00:00:00Z".to_string(),
                 cwd: None,
-                permission: crate::permission::Permission::Read,
+                permission: meka_base::permission::Permission::Read,
                 approvals: false,
                 capabilities_json: None,
                 additional_roots: Vec::new(),
@@ -2380,7 +2385,7 @@ async fn a_child_session_records_the_profile_it_was_given_not_its_parents_row() 
 
 /// Populate a session with the full spread of state a fork has to carry.
 async fn seeded_session(store: &Store) -> Uuid {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
 
     let id = store
         .create_session(
@@ -2416,9 +2421,9 @@ async fn seeded_session(store: &Store) -> Uuid {
         .await
         .expect("roots");
     store
-        .save_session_stats(id, &crate::stats::SessionStatsSnapshot {
+        .save_session_stats(id, &meka_base::stats::SessionStatsSnapshot {
             turns: 3,
-            turn_position: Some(crate::stats::TurnPosition {
+            turn_position: Some(meka_base::stats::TurnPosition {
                 prompt_index: 2,
                 turn_index: 3,
             }),
@@ -2434,7 +2439,7 @@ async fn seeded_session(store: &Store) -> Uuid {
 /// by a fork and by an archive, so nothing a provider returned is lost on the way.
 #[tokio::test]
 async fn a_reply_keeps_its_own_fields_and_its_record_wherever_its_row_goes() {
-    use crate::conversation::{ContentBlock, Event, Message, Role};
+    use meka_base::conversation::{ContentBlock, Event, Message, Role};
     let store = Store::for_test().await;
     let source = store
         .create_session(None, "test-profile".to_string())
@@ -2449,9 +2454,9 @@ async fn a_reply_keeps_its_own_fields_and_its_record_wherever_its_row_goes() {
         }],
         provider_fields: fields(serde_json::json!({"reasoning_details": [{"index": 0}]})),
     };
-    let record = crate::conversation::ReplyRecord {
-        stop: Some(crate::conversation::Stop::of(
-            crate::conversation::StopReason::EndTurn,
+    let record = meka_base::conversation::ReplyRecord {
+        stop: Some(meka_base::conversation::Stop::of(
+            meka_base::conversation::StopReason::EndTurn,
         )),
         cut: None,
         model: None,
@@ -2587,7 +2592,7 @@ async fn fork_copies_the_conversation_and_leaves_the_source_alone() {
     assert_eq!(copy_stats.input_tokens, 4242);
     assert_eq!(
         copy_stats.turn_position,
-        Some(crate::stats::TurnPosition {
+        Some(meka_base::stats::TurnPosition {
             prompt_index: 2,
             turn_index: 3,
         }),
@@ -2833,7 +2838,7 @@ async fn deleting_the_source_leaves_the_fork_intact() {
 /// so deleting the source does not sweep the bytes, and the fork reads them under its own id.
 #[tokio::test]
 async fn a_fork_keeps_its_images_when_the_source_is_deleted() {
-    use crate::{
+    use meka_base::{
         conversation::{Event, Message},
         image::ImageSource,
     };
@@ -3308,7 +3313,7 @@ async fn import_writes_the_sessions_profile() {
                 new_parent_id: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 cwd: None,
-                permission: crate::permission::Permission::Read,
+                permission: meka_base::permission::Permission::Read,
                 approvals: false,
                 capabilities_json: None,
                 additional_roots: Vec::new(),
@@ -3317,7 +3322,7 @@ async fn import_writes_the_sessions_profile() {
                 project: String::new(),
                 title: None,
                 pinned_at: None,
-                stats: crate::stats::SessionStatsSnapshot::default(),
+                stats: meka_base::stats::SessionStatsSnapshot::default(),
                 turns: Vec::new(),
                 events: Vec::new(),
                 scratchpad_entries: Vec::new(),
@@ -3346,7 +3351,7 @@ async fn moving_a_session_atomically_rewrites_its_profile() {
 
     store
         .update_session(created, SessionPatch {
-            permission: Some(crate::permission::Permission::Workspace),
+            permission: Some(meka_base::permission::Permission::Workspace),
             approvals: Some(true),
             cwd: Some(PathBuf::from("/work/new")),
             profile: Some("beta".to_string()),
@@ -3366,7 +3371,7 @@ async fn moving_a_session_atomically_rewrites_its_profile() {
     assert_eq!(row.profile, "beta");
     assert_eq!(
         row.permission,
-        Some(crate::permission::Permission::Workspace)
+        Some(meka_base::permission::Permission::Workspace)
     );
     assert!(row.approvals);
     assert_eq!(row.cwd, Some(PathBuf::from("/work/new")));
@@ -3391,7 +3396,7 @@ async fn every_patched_column_bumps_updated_at_roots_included() {
             ..Default::default()
         },
         SessionPatch {
-            permission: Some(crate::permission::Permission::Unrestricted),
+            permission: Some(meka_base::permission::Permission::Unrestricted),
             ..Default::default()
         },
         SessionPatch {
@@ -3636,7 +3641,7 @@ fn decode_additional_roots_fails_soft() {
 /// `CompactBoundary`, matches the in-memory shape.
 #[tokio::test]
 async fn save_and_load_events_round_trip() {
-    use crate::conversation::{ContentBlock, Event, Message, Role, ToolResultContent};
+    use meka_base::conversation::{ContentBlock, Event, Message, Role, ToolResultContent};
 
     let store = Store::for_test().await;
     let sid = store
@@ -3679,7 +3684,7 @@ async fn save_and_load_events_round_trip() {
     let boundary_event = Event::CompactBoundary {
         summary: Message::user("[summary]"),
         replaced_count: 3,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: snapshot,
         checklist_snapshot: Default::default(),
     };
@@ -3758,7 +3763,7 @@ async fn save_and_load_events_round_trip() {
 /// under `user` (keeping `list_sessions`'s title intact).
 #[tokio::test]
 async fn user_input_image_round_trips_via_user_blocks_role() {
-    use crate::{
+    use meka_base::{
         conversation::{ContentBlock, Event, Message, Role},
         image::ImageSource,
     };
@@ -3835,7 +3840,7 @@ async fn user_input_image_round_trips_via_user_blocks_role() {
 /// live path through the decoder, not a fallback.
 #[tokio::test]
 async fn load_events_decodes_stored_append_rows() {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
 
     let store = Store::for_test().await;
     let sid = store
@@ -3850,7 +3855,9 @@ async fn load_events_decodes_stored_append_rows() {
     store
         .save_event(
             sid,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("first")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "first",
+            )),
             None,
         )
         .await
@@ -3875,7 +3882,7 @@ async fn load_events_decodes_stored_append_rows() {
 /// left behind.
 #[tokio::test]
 async fn a_resume_reads_from_the_last_boundary_and_sees_the_same_view() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
 
     let store = Store::for_test().await;
     let sid = store
@@ -3885,7 +3892,7 @@ async fn a_resume_reads_from_the_last_boundary_and_sees_the_same_view() {
     let boundary = |summary: &str, tools: &[&str]| Event::CompactBoundary {
         summary: Message::user(summary),
         replaced_count: 2,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: tools.iter().map(|tool| tool.to_string()).collect(),
         checklist_snapshot: Default::default(),
     };
@@ -3954,7 +3961,7 @@ async fn a_resume_reads_from_the_last_boundary_and_sees_the_same_view() {
 /// crash left with an unanswered `tool_use`.
 #[tokio::test]
 async fn a_loaded_conversation_inlines_the_views_images_and_drops_orphans() {
-    use crate::{
+    use meka_base::{
         conversation::{ContentBlock, Event, Message, Role},
         image::ImageSource,
     };
@@ -3974,7 +3981,7 @@ async fn a_loaded_conversation_inlines_the_views_images_and_drops_orphans() {
         Event::CompactBoundary {
             summary: Message::user("[summary]"),
             replaced_count: 4,
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
         },
@@ -4031,7 +4038,7 @@ async fn load_events_skips_unknown_role() {
     store
         .save_event(
             sid,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("real")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user("real")),
             None,
         )
         .await
@@ -4101,9 +4108,11 @@ async fn the_context_occupancy_persists_and_is_absent_until_recorded() {
     );
 
     // A rewind drops turns the number counted, so the row forgets it.
-    let mut conversation = crate::conversation::Conversation::new();
-    conversation.append(crate::conversation::Message::user("a question"));
-    conversation.append(crate::conversation::Message::assistant_text("an answer"));
+    let mut conversation = meka_base::conversation::Conversation::new();
+    conversation.append(meka_base::conversation::Message::user("a question"));
+    conversation.append(meka_base::conversation::Message::assistant_text(
+        "an answer",
+    ));
     let rewind = conversation.rewind(1).expect("one turn to drop");
     store
         .save_rewind(session_id, &rewind)
@@ -4131,9 +4140,9 @@ async fn session_stats_persist_round_trip() {
     assert_eq!(fresh.turns, 0);
     assert_eq!(fresh.input_tokens, 0);
 
-    let snapshot = crate::stats::SessionStatsSnapshot {
+    let snapshot = meka_base::stats::SessionStatsSnapshot {
         turns: 5,
-        turn_position: Some(crate::stats::TurnPosition {
+        turn_position: Some(meka_base::stats::TurnPosition {
             prompt_index: 4,
             turn_index: 5,
         }),
@@ -4145,11 +4154,11 @@ async fn session_stats_persist_round_trip() {
         redacted_images: 3,
         redacted_bytes: 4096,
         tools_used: vec![
-            crate::stats::ToolUsed {
+            meka_base::stats::ToolUsed {
                 name: "file_read".to_string(),
                 mcp: false,
             },
-            crate::stats::ToolUsed {
+            meka_base::stats::ToolUsed {
                 name: "mcp__kv__fetch".to_string(),
                 mcp: true,
             },
@@ -4183,7 +4192,7 @@ async fn session_stats_persist_round_trip() {
     assert_eq!(unknown.turns, 0);
     // A session that numbers nothing holds NULL in both columns and comes back that way.
     store
-        .save_session_stats(session_id, &crate::stats::SessionStatsSnapshot {
+        .save_session_stats(session_id, &meka_base::stats::SessionStatsSnapshot {
             turn_position: None,
             ..snapshot.clone()
         })
@@ -4216,14 +4225,14 @@ async fn an_unreadable_row_is_warned_about_once_across_readers() {
         .expect("page");
     assert!(page.rows.is_empty(), "the row is dropped: {page:#?}");
     assert_eq!(
-        crate::sync::lock(&store.warned_rows).len(),
+        meka_base::sync::lock(&store.warned_rows).len(),
         1,
         "the page read said it"
     );
     let events = store.load_events(session_id).await.expect("events");
     assert!(events.is_empty());
     assert_eq!(
-        crate::sync::lock(&store.warned_rows).len(),
+        meka_base::sync::lock(&store.warned_rows).len(),
         1,
         "hydration met the row the page read had said"
     );
@@ -4238,13 +4247,13 @@ async fn an_unreadable_row_is_warned_about_once_across_readers() {
         .expect("seed");
     store.load_events(other).await.expect("events");
     assert_eq!(
-        crate::sync::lock(&store.warned_rows).len(),
+        meka_base::sync::lock(&store.warned_rows).len(),
         2,
         "hydration said it"
     );
     store.log_page_before(other, None, 10).await.expect("page");
     assert_eq!(
-        crate::sync::lock(&store.warned_rows).len(),
+        meka_base::sync::lock(&store.warned_rows).len(),
         2,
         "the page read met the row hydration had said"
     );
@@ -4269,7 +4278,9 @@ async fn save_and_load_messages() {
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("hello")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "hello",
+            )),
             None,
         )
         .await
@@ -4808,7 +4819,7 @@ async fn an_import_claims_its_roots_before_their_rows_and_lets_go_after() {
         new_parent_id: parent,
         created_at: chrono::Utc::now().to_rfc3339(),
         cwd: None,
-        permission: crate::permission::Permission::Read,
+        permission: meka_base::permission::Permission::Read,
         approvals: false,
         capabilities_json: None,
         additional_roots: Vec::new(),
@@ -4817,7 +4828,7 @@ async fn an_import_claims_its_roots_before_their_rows_and_lets_go_after() {
         project: String::new(),
         title: None,
         pinned_at: None,
-        stats: crate::stats::SessionStatsSnapshot::default(),
+        stats: meka_base::stats::SessionStatsSnapshot::default(),
         turns: Vec::new(),
         events: Vec::new(),
         scratchpad_entries: Vec::new(),
@@ -4865,7 +4876,7 @@ async fn an_import_refused_while_encoding_leaves_no_claim_behind() {
                 new_parent_id: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 cwd: None,
-                permission: crate::permission::Permission::Read,
+                permission: meka_base::permission::Permission::Read,
                 approvals: false,
                 capabilities_json: None,
                 additional_roots: vec![PathBuf::from(std::ffi::OsStr::from_bytes(
@@ -4876,7 +4887,7 @@ async fn an_import_refused_while_encoding_leaves_no_claim_behind() {
                 project: String::new(),
                 title: None,
                 pinned_at: None,
-                stats: crate::stats::SessionStatsSnapshot::default(),
+                stats: meka_base::stats::SessionStatsSnapshot::default(),
                 turns: Vec::new(),
                 events: Vec::new(),
                 scratchpad_entries: Vec::new(),
@@ -4926,11 +4937,11 @@ async fn the_sweep_re_checks_its_own_condition_inside_the_delete() {
     store
         .schedule_store()
         .create_schedule(
-            &crate::schedule::Schedule {
+            &meka_base::schedule::Schedule {
                 attempts: 0,
                 id: "schedule-1".to_string(),
                 session_id: scheduled,
-                timing: crate::schedule::Timing::parse_every("1h").expect("parses"),
+                timing: meka_base::schedule::Timing::parse_every("1h").expect("parses"),
                 prompt: "check the thing".to_string(),
                 gate: None,
                 created_at: chrono::Utc::now(),
@@ -5037,7 +5048,7 @@ async fn multiple_sessions() {
     store
         .save_event(
             session1,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("msg1")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user("msg1")),
             None,
         )
         .await
@@ -5045,7 +5056,7 @@ async fn multiple_sessions() {
     store
         .save_event(
             session2,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("msg2")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user("msg2")),
             None,
         )
         .await
@@ -5076,7 +5087,9 @@ async fn an_expired_session_is_deleted() {
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("hello")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "hello",
+            )),
             None,
         )
         .await
@@ -5141,11 +5154,11 @@ async fn retention_spares_the_parent_of_a_child_that_has_a_schedule() {
         .expect("create child")
         .0;
 
-    let schedule = crate::schedule::Schedule {
+    let schedule = meka_base::schedule::Schedule {
         attempts: 0,
         id: uuid::Uuid::new_v4().to_string(),
         session_id: child,
-        timing: crate::schedule::Timing::parse_every("30m").expect("parses"),
+        timing: meka_base::schedule::Timing::parse_every("30m").expect("parses"),
         prompt: "check the build".to_string(),
         gate: None,
         created_at: chrono::Utc::now(),
@@ -5196,11 +5209,11 @@ async fn retention_spares_a_session_that_still_has_a_schedule() {
         .await
         .expect("create");
 
-    let schedule = crate::schedule::Schedule {
+    let schedule = meka_base::schedule::Schedule {
         attempts: 0,
         id: uuid::Uuid::new_v4().to_string(),
         session_id: watcher,
-        timing: crate::schedule::Timing::parse_every("30m").expect("parses"),
+        timing: meka_base::schedule::Timing::parse_every("30m").expect("parses"),
         prompt: "check the build".to_string(),
         gate: None,
         created_at: chrono::Utc::now(),
@@ -5273,7 +5286,7 @@ async fn delete_expired_sessions_keeps_recent() {
     store
         .save_event(
             old_session,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("old")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user("old")),
             None,
         )
         .await
@@ -5281,7 +5294,7 @@ async fn delete_expired_sessions_keeps_recent() {
     store
         .save_event(
             new_session,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("new")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user("new")),
             None,
         )
         .await
@@ -5323,7 +5336,9 @@ async fn delete_expired_sessions_survives_absurd_windows() {
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("hello")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "hello",
+            )),
             None,
         )
         .await
@@ -5350,7 +5365,9 @@ async fn clearing_a_session_removes_its_messages() {
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user("hello")),
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "hello",
+            )),
             None,
         )
         .await
@@ -5384,9 +5401,9 @@ async fn clearing_a_session_removes_its_messages() {
 /// Reconstructs what `agent::Agent::run_turn` appends for a fresh user turn: the context block
 /// and the user's raw prompt, as `Message::user_turn` shapes them.
 fn mock_run_turn_user_message(
-    permission: crate::permission::Permission,
+    permission: meka_base::permission::Permission,
     user_input: &str,
-) -> crate::conversation::Message {
+) -> meka_base::conversation::Message {
     let block = crate::prompt::build_turn_context(crate::prompt::TurnContext {
         vision: true,
         one_shot: false,
@@ -5395,10 +5412,10 @@ fn mock_run_turn_user_message(
         cwd: std::path::Path::new("."),
         roots: &[],
         readable: None,
-        network: crate::config::Network::Host,
-        shell_network: crate::config::Network::Host,
+        network: meka_base::config::Network::Host,
+        shell_network: meka_base::config::Network::Host,
         shell_confines_reads: true,
-        directories: &crate::paths::Directories::new(None, None),
+        directories: &meka_base::paths::Directories::new(None, None),
         world_state: "",
         budget: Some(crate::prompt::ContextBudget {
             used: 42_000,
@@ -5410,7 +5427,7 @@ fn mock_run_turn_user_message(
         background: &[],
         resumed: true,
     });
-    crate::conversation::Message::user_turn(block, user_input, Vec::new())
+    meka_base::conversation::Message::user_turn(block, user_input, Vec::new())
 }
 
 #[tokio::test]
@@ -5424,11 +5441,11 @@ async fn list_sessions_title_is_user_prompt_not_context_wrapper() {
         .expect("create_session");
 
     let user_prompt = "find all Rust files under src/";
-    let stored = mock_run_turn_user_message(crate::permission::Permission::Read, user_prompt);
+    let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, user_prompt);
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(stored),
+            &meka_base::conversation::Event::Append(stored),
             None,
         )
         .await
@@ -5469,10 +5486,13 @@ async fn list_sessions_title_covers_all_permission_levels() {
     // level whose block grew a new section.
     let store = Store::for_test().await;
     for (label, permission) in &[
-        ("none", crate::permission::Permission::None),
-        ("read", crate::permission::Permission::Read),
-        ("workspace", crate::permission::Permission::Workspace),
-        ("unrestricted", crate::permission::Permission::Unrestricted),
+        ("none", meka_base::permission::Permission::None),
+        ("read", meka_base::permission::Permission::Read),
+        ("workspace", meka_base::permission::Permission::Workspace),
+        (
+            "unrestricted",
+            meka_base::permission::Permission::Unrestricted,
+        ),
     ] {
         let session_id = store
             .create_session(None, "test-profile".to_string())
@@ -5483,7 +5503,7 @@ async fn list_sessions_title_covers_all_permission_levels() {
         store
             .save_event(
                 session_id,
-                &crate::conversation::Event::Append(stored),
+                &meka_base::conversation::Event::Append(stored),
                 None,
             )
             .await
@@ -5513,12 +5533,12 @@ async fn list_sessions_title_truncates_long_prompt_with_ellipsis() {
         .await
         .expect("create_session");
 
-    let long_prompt = "a".repeat(crate::conversation::TITLE_CHARS + 70);
-    let stored = mock_run_turn_user_message(crate::permission::Permission::Read, &long_prompt);
+    let long_prompt = "a".repeat(meka_base::conversation::TITLE_CHARS + 70);
+    let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, &long_prompt);
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(stored),
+            &meka_base::conversation::Event::Append(stored),
             None,
         )
         .await
@@ -5542,7 +5562,7 @@ async fn list_sessions_title_truncates_long_prompt_with_ellipsis() {
     );
     assert_eq!(
         summary.title.chars().count(),
-        crate::conversation::TITLE_CHARS
+        meka_base::conversation::TITLE_CHARS
     );
 }
 
@@ -5555,11 +5575,11 @@ async fn a_listing_sized_for_a_surface_keeps_the_title_to_its_room() {
         .create_session(None, "test-profile".to_string())
         .await
         .expect("create_session");
-    let cap = crate::conversation::TITLE_CHARS;
+    let cap = meka_base::conversation::TITLE_CHARS;
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
                 "a".repeat(cap + 150),
             )),
             None,
@@ -5592,11 +5612,11 @@ async fn list_sessions_title_is_first_user_turn_not_later() {
         .iter()
         .enumerate()
     {
-        let stored = mock_run_turn_user_message(crate::permission::Permission::Read, prompt);
+        let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, prompt);
         store
             .save_event(
                 session_id,
-                &crate::conversation::Event::Append(stored),
+                &meka_base::conversation::Event::Append(stored),
                 None,
             )
             .await
@@ -5627,13 +5647,13 @@ async fn list_sessions_title_collapses_a_multiline_prompt_to_one_line() {
         .expect("create_session");
 
     let stored = mock_run_turn_user_message(
-        crate::permission::Permission::Read,
+        meka_base::permission::Permission::Read,
         "line one of the title\nline two joins it\n\n  line three too",
     );
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(stored),
+            &meka_base::conversation::Event::Append(stored),
             None,
         )
         .await
@@ -5660,8 +5680,8 @@ async fn list_sessions_title_skips_a_first_turn_that_carried_no_words() {
         .create_session(None, "test-profile".to_string())
         .await
         .expect("create_session");
-    let image_only = crate::conversation::Message::user_turn("<context/>", "", vec![
-        crate::image::ImageSource::Base64 {
+    let image_only = meka_base::conversation::Message::user_turn("<context/>", "", vec![
+        meka_base::image::ImageSource::Base64 {
             media_type: "image/png".to_string(),
             data: "AAAA".to_string(),
         },
@@ -5669,17 +5689,21 @@ async fn list_sessions_title_skips_a_first_turn_that_carried_no_words() {
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(image_only),
+            &meka_base::conversation::Event::Append(image_only),
             None,
         )
         .await
         .expect("save the image-only turn");
     let words = mock_run_turn_user_message(
-        crate::permission::Permission::Read,
+        meka_base::permission::Permission::Read,
         "what is in this picture?",
     );
     store
-        .save_event(session_id, &crate::conversation::Event::Append(words), None)
+        .save_event(
+            session_id,
+            &meka_base::conversation::Event::Append(words),
+            None,
+        )
         .await
         .expect("save the worded turn");
 
@@ -5705,7 +5729,7 @@ async fn list_sessions_title_skips_a_first_turn_that_carried_no_words() {
 /// even when the store replays a redacted, compacted session.
 #[tokio::test]
 async fn list_sessions_title_skips_a_note_and_a_compaction_summary() {
-    use crate::conversation::{ContentBlock, Event, Message, Role};
+    use meka_base::conversation::{ContentBlock, Event, Message, Role};
     let store = Store::for_test().await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -5718,7 +5742,7 @@ async fn list_sessions_title_skips_a_note_and_a_compaction_summary() {
                 text: "<context/>".to_string(),
             },
             ContentBlock::HarnessNote {
-                note: crate::conversation::BUDGET_REDACTION_NOTE.to_string(),
+                note: meka_base::conversation::BUDGET_REDACTION_NOTE.to_string(),
             },
         ],
         provider_fields: None,
@@ -5741,12 +5765,12 @@ async fn list_sessions_title_skips_a_note_and_a_compaction_summary() {
                 provider_fields: None,
             },
             replaced_count: 2,
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
         },
         Event::Append(mock_run_turn_user_message(
-            crate::permission::Permission::Read,
+            meka_base::permission::Permission::Read,
             "what is in this picture?",
         )),
     ];
@@ -5778,7 +5802,7 @@ async fn list_sessions_title_skips_a_note_and_a_compaction_summary() {
 /// or spells a note's sentence, titles its session.
 #[tokio::test]
 async fn list_sessions_titles_a_prompt_that_looks_like_a_note() {
-    use crate::conversation::{BUDGET_REDACTION_NOTE, Event, harness_note_text};
+    use meka_base::conversation::{BUDGET_REDACTION_NOTE, Event, harness_note_text};
     let store = Store::for_test().await;
     for words in [
         harness_note_text("what does this label mean?"),
@@ -5792,7 +5816,7 @@ async fn list_sessions_titles_a_prompt_that_looks_like_a_note() {
             .save_event(
                 session_id,
                 &Event::Append(mock_run_turn_user_message(
-                    crate::permission::Permission::Read,
+                    meka_base::permission::Permission::Read,
                     &words,
                 )),
                 None,
@@ -5813,7 +5837,7 @@ async fn list_sessions_titles_a_prompt_that_looks_like_a_note() {
 /// left behind, and spares one another process holds, which may be writing it still.
 #[tokio::test]
 async fn an_unfinished_copy_is_listed_by_nothing_and_swept_once_unheld() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let whole = store
         .create_session(None, "test-profile".to_string())
@@ -5950,12 +5974,16 @@ async fn the_turn_sweep_passes_over_an_unfinished_copy() {
 /// unfinished, before it is whole.
 #[tokio::test]
 async fn a_fork_commits_as_it_goes() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("meka.db");
-    let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("open");
+    let store = Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
     let source = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -6027,7 +6055,7 @@ async fn a_fork_commits_as_it_goes() {
 /// and a fork and an archive carry the mark.
 #[tokio::test]
 async fn a_compaction_s_copies_are_the_model_s_alone() {
-    use crate::conversation::{CompactionRecord, Event, Message};
+    use meka_base::conversation::{CompactionRecord, Event, Message};
     let store = Store::for_test().await;
     let session = store
         .create_session(None, "test-profile".to_string())
@@ -6177,7 +6205,7 @@ async fn a_compaction_s_copies_are_the_model_s_alone() {
 /// fork and an archive carry that, under the turn ids each gives its turns.
 #[tokio::test]
 async fn a_copy_says_where_it_was_said_through_a_fork_and_an_archive() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
     let said = Uuid::new_v4();
@@ -6186,8 +6214,8 @@ async fn a_copy_says_where_it_was_said_through_a_fork_and_an_archive() {
         .open_turn(
             id,
             said,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-06T10:00:00+00:00",
         )
         .await
@@ -6202,7 +6230,7 @@ async fn a_copy_says_where_it_was_said_through_a_fork_and_an_archive() {
     let boundary = Event::CompactBoundary {
         summary: Message::user("summary"),
         replaced_count: 3,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
@@ -6304,7 +6332,7 @@ async fn a_copy_says_where_it_was_said_through_a_fork_and_an_archive() {
 /// says the turn that said it, so history shows it once.
 #[tokio::test]
 async fn a_kept_message_the_view_rewrote_stands_for_the_row_it_was_said_in() {
-    use crate::conversation::{ContentBlock, Event, Message, Role};
+    use meka_base::conversation::{ContentBlock, Event, Message, Role};
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
     let (said, compacting) = (Uuid::new_v4(), Uuid::new_v4());
@@ -6314,8 +6342,8 @@ async fn a_kept_message_the_view_rewrote_stands_for_the_row_it_was_said_in() {
             .open_turn(
                 id,
                 turn,
-                crate::turn::TurnSource::Client,
-                crate::permission::Permission::Read,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
                 "2026-10-06T10:00:00+00:00",
             )
             .await
@@ -6367,7 +6395,7 @@ async fn a_kept_message_the_view_rewrote_stands_for_the_row_it_was_said_in() {
     let boundary = Event::CompactBoundary {
         summary: Message::user("summary"),
         replaced_count: 3,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
@@ -6432,7 +6460,7 @@ async fn a_kept_message_the_view_rewrote_stands_for_the_row_it_was_said_in() {
         "{after:?}"
     );
     let view = store.load_view_events(id).await.expect("view");
-    let view = crate::conversation::Conversation::from_events(view);
+    let view = meka_base::conversation::Conversation::from_events(view);
     let tail: Vec<&Message> = view.as_slice().iter().skip(1).collect();
     assert_eq!(
         tail,
@@ -6491,7 +6519,7 @@ async fn a_kept_message_the_view_rewrote_stands_for_the_row_it_was_said_in() {
 /// words twice, as they were said, and every other kept turn once.
 #[tokio::test]
 async fn a_kept_message_matching_an_older_row_leaves_the_others_on_their_rows() {
-    use crate::conversation::{CompactionRecord, Event, Message};
+    use meka_base::conversation::{CompactionRecord, Event, Message};
     let store = Store::for_test().await;
     let session = store
         .create_session(None, "test-profile".to_string())
@@ -6547,7 +6575,7 @@ async fn a_kept_message_matching_an_older_row_leaves_the_others_on_their_rows() 
 /// as it, is a row of its own: history says it, where otherwise nothing would.
 #[tokio::test]
 async fn a_kept_message_no_row_holds_is_said_in_history() {
-    use crate::conversation::{CompactionRecord, Event, Message};
+    use meka_base::conversation::{CompactionRecord, Event, Message};
     let store = Store::for_test().await;
     let session = store
         .create_session(None, "test-profile".to_string())
@@ -6590,7 +6618,7 @@ async fn a_kept_message_no_row_holds_is_said_in_history() {
 /// conversation reads its title from; the body the invocation expanded to names nothing.
 #[tokio::test]
 async fn list_sessions_title_reads_a_bare_invocation() {
-    use crate::conversation::{ContentBlock, Event, InvocationKind, Message, Role};
+    use meka_base::conversation::{ContentBlock, Event, InvocationKind, Message, Role};
     let store = Store::for_test().await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -6644,7 +6672,7 @@ async fn an_archive_referencing_a_blob_nobody_holds_is_refused_before_any_write(
         new_parent_id: None,
         created_at: "2026-08-31T00:00:00Z".to_string(),
         cwd: None,
-        permission: crate::permission::Permission::Read,
+        permission: meka_base::permission::Permission::Read,
         approvals: false,
         capabilities_json: None,
         additional_roots: Vec::new(),
@@ -6657,9 +6685,9 @@ async fn an_archive_referencing_a_blob_nobody_holds_is_refused_before_any_write(
         turns: Vec::new(),
         events: vec![ImportedEvent {
             at: "2026-08-31T00:00:00Z".to_string(),
-            event: crate::conversation::Event::Append(
-                crate::conversation::Message::user_with_images("look", vec![
-                    crate::image::ImageSource::Blob {
+            event: meka_base::conversation::Event::Append(
+                meka_base::conversation::Message::user_with_images("look", vec![
+                    meka_base::image::ImageSource::Blob {
                         hash: hash.clone(),
                         media_type: "image/png".to_string(),
                         size: 3,
@@ -6710,9 +6738,9 @@ async fn list_sessions_title_independent_per_session() {
         .expect("create_session");
 
     for (sid, prompt) in [(a, "alpha"), (b, "beta"), (c, "gamma")] {
-        let stored = mock_run_turn_user_message(crate::permission::Permission::Read, prompt);
+        let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, prompt);
         store
-            .save_event(sid, &crate::conversation::Event::Append(stored), None)
+            .save_event(sid, &meka_base::conversation::Event::Append(stored), None)
             .await
             .expect("save_message");
     }
@@ -6767,7 +6795,7 @@ async fn list_sessions_title_compacted_session() {
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
                 summary_message,
             )),
             None,
@@ -6801,7 +6829,7 @@ async fn list_sessions_title_unwrapped_user_message() {
     store
         .save_event(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
                 "prompt without any wrapper",
             )),
             None,
@@ -6838,7 +6866,7 @@ async fn session_metadata_round_trips() {
         .expect("plain row");
     assert_eq!(
         plain_info.permission,
-        Some(crate::permission::Permission::Read)
+        Some(meka_base::permission::Permission::Read)
     );
     assert_eq!(plain_info.capabilities_json, None);
 
@@ -6862,7 +6890,7 @@ async fn session_metadata_round_trips() {
         .expect("meta row");
     assert_eq!(
         meta_info.permission,
-        Some(crate::permission::Permission::Read)
+        Some(meka_base::permission::Permission::Read)
     );
     assert_eq!(
         meta_info.capabilities_json.as_deref(),
@@ -6879,7 +6907,7 @@ async fn session_metadata_round_trips() {
     // `update_session` flips the persisted value.
     store
         .update_session(with_meta.id, SessionPatch {
-            permission: Some(crate::permission::Permission::Workspace),
+            permission: Some(meka_base::permission::Permission::Workspace),
             ..Default::default()
         })
         .await
@@ -6891,7 +6919,7 @@ async fn session_metadata_round_trips() {
         .expect("post-flip row");
     assert_eq!(
         after_flip.permission,
-        Some(crate::permission::Permission::Workspace)
+        Some(meka_base::permission::Permission::Workspace)
     );
 }
 
@@ -7130,7 +7158,7 @@ async fn delete_session_cascades_to_children() {
     store
         .save_event(
             child,
-            &crate::conversation::Event::Append(crate::conversation::Message::user(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
                 "hello from sub-agent",
             )),
             None,
@@ -7199,15 +7227,15 @@ async fn closed_turn(
     words: &str,
     ended_at: String,
 ) -> (Uuid, Vec<i64>) {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let turn = Uuid::new_v4();
     store
         .turn_store()
         .open_turn(
             session,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             &ended_at,
         )
         .await
@@ -7233,9 +7261,9 @@ async fn closed_turn(
         .turn_store()
         .close_turn(
             turn,
-            &crate::turn::TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
-                crate::turn::TurnUsage::default(),
+            &meka_base::turn::TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                meka_base::turn::TurnUsage::default(),
             ),
         )
         .await
@@ -7252,14 +7280,14 @@ async fn closed_turn(
 
 /// A boundary row written between turns; its id.
 async fn boundary(store: &Store, session: Uuid) -> i64 {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     store
         .save_event(
             session,
             &Event::CompactBoundary {
                 summary: Message::user("summary"),
                 replaced_count: 2,
-                record: crate::conversation::CompactionRecord::for_test(),
+                record: meka_base::conversation::CompactionRecord::for_test(),
                 loaded_tools_snapshot: Default::default(),
                 checklist_snapshot: Default::default(),
             },
@@ -7343,7 +7371,7 @@ async fn an_expired_turn_before_the_latest_boundary_goes_whole() {
 /// search index takes its words. An expired turn the compaction summarized goes as before.
 #[tokio::test]
 async fn a_kept_turn_s_copy_stands_in_history_once_its_rows_are_swept() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let session = bare_session(&store).await;
     let (_, summarized) = closed_turn(&store, session, "summarized", days_ago(100)).await;
@@ -7351,7 +7379,7 @@ async fn a_kept_turn_s_copy_stands_in_history_once_its_rows_are_swept() {
     let compaction = Event::CompactBoundary {
         summary: Message::user("summary"),
         replaced_count: 4,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
@@ -7463,7 +7491,7 @@ async fn the_latest_boundary_and_the_view_after_it_stay_whatever_their_age() {
 /// record stays with them.
 #[tokio::test]
 async fn a_turn_split_by_a_compaction_inside_it_keeps_its_rows_after_the_boundary() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let session = bare_session(&store).await;
     let (turn, early_rows) = closed_turn(&store, session, "early", days_ago(100)).await;
@@ -7502,7 +7530,7 @@ async fn a_turn_split_by_a_compaction_inside_it_keeps_its_rows_after_the_boundar
 /// gone) is dated by its own stamp; a turn that no process closed is dated by its start.
 #[tokio::test]
 async fn rows_no_turn_names_and_turns_nobody_closed_go_by_the_stamp_they_have() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let session = bare_session(&store).await;
     let mut ids = Vec::new();
@@ -7545,8 +7573,8 @@ async fn rows_no_turn_names_and_turns_nobody_closed_go_by_the_stamp_they_have() 
         .open_turn(
             session,
             crashed,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             &days_ago(100),
         )
         .await
@@ -7604,7 +7632,7 @@ async fn a_scoped_sweep_leaves_other_sessions_alone() {
 /// its rows. Pinned so the slack stays deliberate.
 #[tokio::test]
 async fn a_sweep_reads_nothing_while_the_oldest_row_is_inside_the_window() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let session = bare_session(&store).await;
     let (turn, turn_rows) = closed_turn(&store, session, "fresh", days_ago(1)).await;
@@ -7655,11 +7683,12 @@ async fn a_sweep_reads_nothing_while_the_oldest_row_is_inside_the_window() {
 /// that is when a turn consumed its words; one still pending is a turn's to deliver.
 #[tokio::test]
 async fn what_a_deleted_turn_consumed_goes_with_it_and_what_waits_stays() {
-    use crate::{
+    use meka_base::{
         conversation::{Event, Message},
-        store::inbox::{InboxClass, NewInboxItem},
         task::{BackgroundTask, TaskStatus},
     };
+
+    use crate::store::inbox::{InboxClass, NewInboxItem};
     let store = Store::for_test().await;
     let session = bare_session(&store).await;
     let inbox = store.inbox_store();
@@ -7772,7 +7801,7 @@ async fn what_a_deleted_turn_consumed_goes_with_it_and_what_waits_stays() {
 /// carried leaves the blob table.
 #[tokio::test]
 async fn the_search_index_and_the_blobs_forget_a_deleted_turn() {
-    use crate::{
+    use meka_base::{
         conversation::{Event, Message},
         image::ImageSource,
     };
@@ -7784,8 +7813,8 @@ async fn the_search_index_and_the_blobs_forget_a_deleted_turn() {
         .open_turn(
             session,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             &days_ago(100),
         )
         .await
@@ -7862,7 +7891,7 @@ async fn the_search_index_and_the_blobs_forget_a_deleted_turn() {
 /// below the view, which the sweep can take as they are.
 #[tokio::test]
 async fn the_view_holds_an_expired_turn_only_when_one_lies_at_or_after_the_boundary() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = Store::for_test().await;
     let cutoff = thirty_days_ago();
     let holds = |session| {
@@ -7901,8 +7930,8 @@ async fn the_view_holds_an_expired_turn_only_when_one_lies_at_or_after_the_bound
         .open_turn(
             compacted,
             open,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             &chrono::Utc::now().to_rfc3339(),
         )
         .await
@@ -7923,8 +7952,8 @@ async fn the_view_holds_an_expired_turn_only_when_one_lies_at_or_after_the_bound
         .open_turn(
             crashed_in_view,
             crashed,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             &days_ago(100),
         )
         .await

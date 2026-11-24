@@ -3,16 +3,16 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use meka_base::{
+    error::{MekaError, Result},
+    permission::Permission,
+};
 
 use super::{
     Tool, ToolOutput,
     util::{WalkBudget, WalkStop, optional_str, redirects_to_scratchpad, require_str},
 };
-use crate::{
-    error::{MekaError, Result},
-    permission::Permission,
-    provider::ToolDefinition,
-};
+use crate::provider::ToolDefinition;
 
 /// Default inline result cap when the agent isn't redirecting to the scratchpad and didn't pass an
 /// explicit `limit`. Single source of truth for the description and the runtime default.
@@ -120,8 +120,11 @@ impl Tool for FindFilesTool {
         // `path`, sweep every workspace root: in a multi-root ACP workspace, searching only `cwd`
         // silently misses whole folders the user can see in their editor.
         let base_paths = match optional_str(&input, "path", "file_find")? {
-            Some(raw) => vec![crate::workspace::resolve_against_cwd(&self.site.cwd, raw)],
-            None => crate::workspace::glob_roots(&self.site.cwd, &self.site.roots),
+            Some(raw) => vec![meka_base::workspace::resolve_against_cwd(
+                &self.site.cwd,
+                raw,
+            )],
+            None => meka_base::workspace::glob_roots(&self.site.cwd, &self.site.roots),
         };
         let fence = self.site.read_scope().fence(&self.site.cwd);
         let mut full_patterns: Vec<String> = Vec::with_capacity(base_paths.len());
@@ -214,7 +217,7 @@ async fn answer_by_the_deadline(
         outcome = walk => outcome,
         _ = cancellation.cancelled() => Err(MekaError::Interrupted),
         _ = tokio::time::sleep_until(budget.deadline()) => {
-            Ok(crate::sync::lock(found).outcome(true, budget))
+            Ok(meka_base::sync::lock(found).outcome(true, budget))
         }
     }
 }
@@ -232,7 +235,7 @@ fn run_walk(
     full_patterns: &[String],
     cap: usize,
     budget: &WalkBudget,
-    fence: &crate::workspace::ReadFence,
+    fence: &meka_base::workspace::ReadFence,
     found: &Mutex<Found>,
 ) -> Result<FindOutcome> {
     // Roots are kept even when one nests inside another (see `glob_roots`), so a pattern that
@@ -284,21 +287,21 @@ fn run_walk(
                     if full_patterns.len() > 1 && !seen.insert(rendered.clone()) {
                         continue;
                     }
-                    let mut found = crate::sync::lock(found);
+                    let mut found = meka_base::sync::lock(found);
                     found.total += 1;
                     if found.matches.len() < cap {
                         found.matches.push(rendered);
                     }
                 }
                 Err(error) => {
-                    crate::sync::lock(found).unreadable += 1;
+                    meka_base::sync::lock(found).unreadable += 1;
                     tracing::debug!("glob error: {error}");
                 }
             }
         }
     }
 
-    Ok(crate::sync::lock(found).outcome(timed_out, budget))
+    Ok(meka_base::sync::lock(found).outcome(timed_out, budget))
 }
 
 /// Render the walk for the model. A truncated, timed-out, or error-riddled walk has to say so even

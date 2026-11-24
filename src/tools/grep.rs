@@ -10,16 +10,16 @@ use std::io::Read;
 
 use async_trait::async_trait;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
+use meka_base::{
+    error::{MekaError, Result},
+    permission::Permission,
+};
 
 use super::{
     Tool, ToolOutput,
     util::{WalkBudget, WalkStop, optional_str, redirects_to_scratchpad, require_str},
 };
-use crate::{
-    error::{MekaError, Result},
-    permission::Permission,
-    provider::ToolDefinition,
-};
+use crate::provider::ToolDefinition;
 
 /// Inline match cap when the agent isn't redirecting to the scratchpad, and the ceiling an explicit
 /// `limit` is clamped to. Single source of truth for the description and the runtime cap.
@@ -99,8 +99,11 @@ impl Tool for SearchContentsTool {
         // non-UTF-8 byte with U+FFFD and report the user's own cwd as missing.
         let search_paths: Vec<std::path::PathBuf> =
             match optional_str(&input, "path", "file_search")? {
-                Some(raw) => vec![crate::workspace::resolve_against_cwd(&self.site.cwd, raw)],
-                None => crate::workspace::search_roots(&self.site.cwd, &self.site.roots),
+                Some(raw) => vec![meka_base::workspace::resolve_against_cwd(
+                    &self.site.cwd,
+                    raw,
+                )],
+                None => meka_base::workspace::search_roots(&self.site.cwd, &self.site.roots),
             };
         let file_glob = optional_str(&input, "glob", "file_search")?.map(str::to_string);
         // Cap precedence, as `file_find` has it: an explicit `limit` wins, clamped to the inline
@@ -153,15 +156,15 @@ fn search_with_grep(
     max_results: usize,
     budget: &WalkBudget,
     // Meka's own directories at this permission, which a named root may not be inside and the
-    // walk steps around; see `crate::workspace::ReadFence::refusal`.
-    fence: &crate::workspace::ReadFence,
+    // walk steps around; see `meka_base::workspace::ReadFence::refusal`.
+    fence: &meka_base::workspace::ReadFence,
 ) -> Result<String> {
     use grep_regex::RegexMatcherBuilder;
 
     // Cap the compiled-regex automaton and DFA cache sizes so an LLM-supplied pattern like
     // `a{10_000_000}` can't exhaust host memory during compile.
-    const PATTERN_SIZE_BYTES: usize = crate::text::MIB;
-    const DFA_SIZE_BYTES: usize = crate::text::MIB;
+    const PATTERN_SIZE_BYTES: usize = meka_base::text::MIB;
+    const DFA_SIZE_BYTES: usize = meka_base::text::MIB;
 
     let matcher = RegexMatcherBuilder::new()
         .size_limit(PATTERN_SIZE_BYTES)
@@ -328,7 +331,7 @@ fn search_with_grep(
     if oversized > 0 {
         notes.push(format!(
             "{oversized} file(s) have a line longer than {} and were skipped",
-            crate::text::format_size(SEARCH_HEAP_BYTES)
+            meka_base::text::format_size(SEARCH_HEAP_BYTES)
         ));
     }
 
@@ -500,8 +503,8 @@ struct SearchScope<'a> {
     max_results: usize,
     budget: &'a WalkBudget,
     /// Meka's own directories at this permission, which the walk steps around; see
-    /// [`crate::workspace::ReadFence::refusal`].
-    fence: &'a crate::workspace::ReadFence,
+    /// [`meka_base::workspace::ReadFence::refusal`].
+    fence: &'a meka_base::workspace::ReadFence,
 }
 
 /// Walk `directory`, searching every file that passes the scope's glob. Returns whether the walk

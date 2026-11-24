@@ -1,8 +1,9 @@
-use super::*;
-use crate::{
+use meka_base::{
     permission::Permission,
     schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
 };
+
+use super::*;
 
 /// `/schedule show` answers inside the conversation, like everything else on that surface.
 ///
@@ -16,7 +17,7 @@ async fn the_repl_resolves_a_schedule_only_inside_its_own_session() {
     let manager = crate::store::Store::open(
         std::path::Path::new(":memory:"),
         &crate::store::migrations::Context::adopting(None),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("open");
@@ -140,7 +141,7 @@ fn no_cell_can_carry_an_escape_or_forge_a_row() {
         "gh pr checks\u{1b}[31m\nsecond line",
         GatePredicate::At {
             pointer: forged.to_string(),
-            is: crate::schedule::PointerTest::NotEmpty,
+            is: meka_base::schedule::PointerTest::NotEmpty,
         },
     )));
     // A prompt is prose, and an agent that composed one from a page it fetched is the ordinary
@@ -149,14 +150,14 @@ fn no_cell_can_carry_an_escape_or_forge_a_row() {
         "watch the thing\u{1b}[31m\nffffffff  every 1m  now  -  -  -  harmless".to_string();
     let schedules = [(schedule, None)];
     let rows = rows_for(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &schedules,
         Layout::Unscoped,
         None,
         &Resolvable::of(&schedules),
     );
 
-    let table = crate::text::format_table(&COLUMNS, &rows);
+    let table = meka_base::text::format_table(&COLUMNS, &rows);
     assert_eq!(table.lines().count(), 2, "one schedule, one row: {table}");
     for line in table.lines() {
         assert!(
@@ -164,7 +165,7 @@ fn no_cell_can_carry_an_escape_or_forge_a_row() {
             "a line reaches a terminal verbatim, so an escape may not survive: {line:?}"
         );
         assert!(
-            crate::text::display_width(line) <= crate::text::TABLE_WIDTH,
+            meka_base::text::display_width(line) <= meka_base::text::TABLE_WIDTH,
             "and the row is bounded, or one long spec or a paragraph of prompt wraps it into \
                  unreadability: {line:?}"
         );
@@ -184,7 +185,7 @@ async fn a_level_the_enabled_set_excludes_is_not_treated_as_the_session_level() 
     let manager = crate::store::Store::open(
         std::path::Path::new(":memory:"),
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("open in-memory database");
@@ -203,17 +204,19 @@ async fn a_level_the_enabled_set_excludes_is_not_treated_as_the_session_level() 
     let mut schedule = schedule_with(None);
     schedule.session_id = session;
 
-    let permissive = crate::config::ResolvedScheduleConfig::default();
+    let permissive = meka_base::config::ResolvedScheduleConfig::default();
     assert_eq!(
         with_levels(&manager, &permissive, vec![schedule.clone()]).await[0].1,
         Some(Permission::Unrestricted),
         "with the default enabled set the recorded level is the answer"
     );
 
-    let narrowed = crate::config::ResolvedScheduleConfig {
-        enabled_permissions: crate::permission::EnabledPermissions::from_levels([Permission::Read])
-            .expect("a single level is a non-empty set"),
-        ..crate::config::ResolvedScheduleConfig::default()
+    let narrowed = meka_base::config::ResolvedScheduleConfig {
+        enabled_permissions: meka_base::permission::EnabledPermissions::from_levels([
+            Permission::Read,
+        ])
+        .expect("a single level is a non-empty set"),
+        ..meka_base::config::ResolvedScheduleConfig::default()
     };
     assert_eq!(
         with_levels(&manager, &narrowed, vec![schedule]).await[0].1,
@@ -231,10 +234,10 @@ async fn a_level_the_enabled_set_excludes_is_not_treated_as_the_session_level() 
 #[test]
 fn a_parked_schedule_is_reported_withheld_even_with_no_session_level() {
     let mut schedule = schedule_with(None);
-    schedule.attempts = crate::schedule::MAX_CLAIM_ATTEMPTS;
+    schedule.attempts = meka_base::schedule::MAX_CLAIM_ATTEMPTS;
     assert!(
         withheld_summary(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &schedule,
             None,
             None
@@ -253,7 +256,7 @@ fn a_parked_schedule_is_reported_withheld_even_with_no_session_level() {
 #[test]
 fn an_unestablished_level_is_not_reported_as_healthy() {
     let unknown = withheld_summary(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &schedule_with(Some(shell_gate("gh pr checks", GatePredicate::Changed))),
         None,
         None,
@@ -272,7 +275,7 @@ fn an_unestablished_level_is_not_reported_as_healthy() {
 #[test]
 fn the_verdict_distinguishes_cannot_fire_from_cannot_tell() {
     let held = withheld_summary(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &schedule_with(Some(shell_gate("gh pr checks", GatePredicate::Changed))),
         Some(Permission::Read),
         None,
@@ -283,7 +286,7 @@ fn the_verdict_distinguishes_cannot_fire_from_cannot_tell() {
     );
 
     let undetermined = withheld_summary(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &schedule_with(Some(Gate {
             probe: GateProbe::Tool {
                 name: "mcp__bridge__unseen".to_string(),
@@ -302,7 +305,7 @@ fn the_verdict_distinguishes_cannot_fire_from_cannot_tell() {
     );
 
     let healthy = withheld_summary(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &schedule_with(Some(shell_gate("gh pr checks", GatePredicate::Changed))),
         Some(Permission::Unrestricted),
         None,
@@ -322,7 +325,7 @@ fn the_held_cell_separates_a_verdict_from_an_unanswerable_question() {
     let held_cell = |gate: Option<Gate>, level: Option<Permission>| {
         let schedules = [(schedule_with(gate), level)];
         rows_for(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &schedules,
             Layout::SessionScoped,
             None,
@@ -383,10 +386,10 @@ fn the_table_holds_its_budget_against_the_widest_row_it_can_draw() {
             (Layout::SessionScoped, &SESSION_SCOPED_COLUMNS),
         ] {
             let schedules = [(schedule.clone(), Some(Permission::Read))];
-            let table = crate::text::format_table(
+            let table = meka_base::text::format_table(
                 columns,
                 &rows_for(
-                    &crate::schedule::SchedulerMemory::default(),
+                    &meka_base::schedule::SchedulerMemory::default(),
                     &schedules,
                     layout,
                     None,
@@ -394,11 +397,11 @@ fn the_table_holds_its_budget_against_the_widest_row_it_can_draw() {
                 ),
             );
             for row in table.lines() {
-                let width = crate::text::display_width(row);
+                let width = meka_base::text::display_width(row);
                 assert!(
-                    width <= crate::text::TABLE_WIDTH,
+                    width <= meka_base::text::TABLE_WIDTH,
                     "{layout:?} row is {width} columns against a budget of {}: {row}",
-                    crate::text::TABLE_WIDTH
+                    meka_base::text::TABLE_WIDTH
                 );
             }
         }
@@ -413,7 +416,7 @@ fn the_table_holds_its_budget_against_the_widest_row_it_can_draw() {
 #[test]
 fn the_gate_column_names_the_kind() {
     let shell = &rows_for(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &[(
             schedule_with(Some(shell_gate("web_fetch", GatePredicate::Changed))),
             None,
@@ -426,7 +429,7 @@ fn the_gate_column_names_the_kind() {
         )]),
     )[0][4];
     let tool = &rows_for(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &[(
             schedule_with(Some(Gate {
                 probe: GateProbe::Tool {
@@ -463,7 +466,7 @@ fn the_gate_column_names_the_kind() {
     );
     assert_eq!(
         rows_for(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &[(schedule_with(None), None)],
             Layout::Unscoped,
             None,
@@ -483,14 +486,14 @@ fn the_gate_column_names_the_kind() {
 fn the_session_column_appears_only_where_it_can_differ() {
     let schedule = schedule_with(None);
     let unscoped = &rows_for(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &[(schedule.clone(), None)],
         Layout::Unscoped,
         None,
         &Resolvable::of(&[(schedule.clone(), None)]),
     )[0];
     let scoped = &rows_for(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &[(schedule.clone(), None)],
         Layout::SessionScoped,
         None,
@@ -522,8 +525,8 @@ fn an_id_widens_only_far_enough_to_stay_unique() {
         "1fb28dc6-0000-0000-0000-000000000000",
     ];
     assert_eq!(
-        crate::text::unique_prefix_len(distinct.iter().copied()),
-        crate::text::ID_PREFIX,
+        meka_base::text::unique_prefix_len(distinct.iter().copied()),
+        meka_base::text::ID_PREFIX,
         "ids that differ in the first segment need no more than the first segment"
     );
 
@@ -531,9 +534,9 @@ fn an_id_widens_only_far_enough_to_stay_unique() {
         "4d71eeca-9f21-4c3a-b8e7-1a2b3c4d5e6f",
         "4d71eeca-0000-0000-0000-000000000000",
     ];
-    let width = crate::text::unique_prefix_len(colliding.iter().copied());
+    let width = meka_base::text::unique_prefix_len(colliding.iter().copied());
     assert!(
-        width > crate::text::ID_PREFIX,
+        width > meka_base::text::ID_PREFIX,
         "a shared first segment has to widen"
     );
     assert_ne!(
@@ -549,8 +552,10 @@ fn an_id_widens_only_far_enough_to_stay_unique() {
     );
 
     assert_eq!(
-        crate::text::unique_prefix_len(["4d71eeca-9f21-4c3a-b8e7-1a2b3c4d5e6f"].iter().copied()),
-        crate::text::ID_PREFIX,
+        meka_base::text::unique_prefix_len(
+            ["4d71eeca-9f21-4c3a-b8e7-1a2b3c4d5e6f"].iter().copied()
+        ),
+        meka_base::text::ID_PREFIX,
         "one row collides with nothing"
     );
 }
@@ -571,7 +576,7 @@ fn one_session_with_several_schedules_does_not_widen_the_session_column() {
         schedule
     };
     let rows = rows_for(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &[
             (schedule("7f3a1b2c-0000-0000-0000-000000000000"), None),
             (schedule("9e5d4c3b-0000-0000-0000-000000000000"), None),
@@ -586,14 +591,17 @@ fn one_session_with_several_schedules_does_not_widen_the_session_column() {
 
     assert_eq!(
         rows[0][1].chars().count(),
-        crate::text::ID_PREFIX,
+        meka_base::text::ID_PREFIX,
         "two schedules in one session are not two sessions: {:?}",
         rows[0][1]
     );
-    for row in crate::text::format_table(&COLUMNS, &rows).lines().skip(1) {
+    for row in meka_base::text::format_table(&COLUMNS, &rows)
+        .lines()
+        .skip(1)
+    {
         assert_eq!(
-            crate::text::display_width(row),
-            crate::text::TABLE_WIDTH,
+            meka_base::text::display_width(row),
+            meka_base::text::TABLE_WIDTH,
             "and the prompt keeps its full width, having paid for nothing: {row}"
         );
     }
@@ -612,21 +620,21 @@ fn a_widened_id_is_paid_for_out_of_the_prompt() {
 
     let schedules = [(first, None), (second, None)];
     let rows = rows_for(
-        &crate::schedule::SchedulerMemory::default(),
+        &meka_base::schedule::SchedulerMemory::default(),
         &schedules,
         Layout::SessionScoped,
         None,
         &Resolvable::of(&schedules),
     );
     let widened = rows[0][0].chars().count();
-    assert!(widened > crate::text::ID_PREFIX);
-    for row in crate::text::format_table(&SESSION_SCOPED_COLUMNS, &rows)
+    assert!(widened > meka_base::text::ID_PREFIX);
+    for row in meka_base::text::format_table(&SESSION_SCOPED_COLUMNS, &rows)
         .lines()
         .skip(1)
     {
         assert_eq!(
-            crate::text::display_width(row),
-            crate::text::TABLE_WIDTH,
+            meka_base::text::display_width(row),
+            meka_base::text::TABLE_WIDTH,
             "the prompt gives back exactly what the id took: {row}"
         );
     }
@@ -643,7 +651,7 @@ fn an_overdue_occurrence_reads_as_due() {
     schedule.next_fire_at = chrono::Utc::now() - chrono::Duration::hours(3);
     assert_eq!(
         rows_for(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &[(schedule, None)],
             Layout::Unscoped,
             None,
@@ -656,7 +664,7 @@ fn an_overdue_occurrence_reads_as_due() {
     soon.next_fire_at = chrono::Utc::now() + chrono::Duration::minutes(90);
     assert_eq!(
         rows_for(
-            &crate::schedule::SchedulerMemory::default(),
+            &meka_base::schedule::SchedulerMemory::default(),
             &[(soon, None)],
             Layout::Unscoped,
             None,

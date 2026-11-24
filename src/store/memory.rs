@@ -44,14 +44,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use rusqlite::OptionalExtension;
-
-use super::connection::Connection;
-use crate::{
+use meka_base::{
     entry::{DEFAULT_PRIORITY, MAX_PRIORITY},
     error::{MekaError, Result},
     memory::Memory,
 };
+use rusqlite::OptionalExtension;
+
+use super::connection::Connection;
 
 /// Column indices in `memories_fts`, in declaration order. Named because `snippet()` and `bm25()`
 /// take positional column arguments and a bare `3` at a call site is unreadable and unsearchable.
@@ -658,7 +658,7 @@ impl Terms {
             .0
             .iter()
             .cloned()
-            .partition(|term| term.chars().any(crate::text::is_unspaced_script));
+            .partition(|term| term.chars().any(meka_base::text::is_unspaced_script));
         (Terms(indexable), unspaced)
     }
 }
@@ -831,7 +831,7 @@ impl MemoryFilter {
                 " AND {table}verified_at < ?{}",
                 first + parameters.len()
             ));
-            parameters.push(crate::memory::render_stamp(
+            parameters.push(meka_base::memory::render_stamp(
                 now.checked_sub(window).unwrap_or(SystemTime::UNIX_EPOCH),
             ));
         }
@@ -840,7 +840,7 @@ impl MemoryFilter {
                 " AND {table}expires_at IS NOT NULL AND {table}expires_at <= ?{}",
                 first + parameters.len()
             ));
-            parameters.push(crate::memory::render_stamp(now));
+            parameters.push(meka_base::memory::render_stamp(now));
         }
         (clause, parameters)
     }
@@ -974,7 +974,7 @@ pub(crate) struct WriteRequest {
     pub(crate) tags: Option<Vec<String>>,
     pub(crate) body: Option<String>,
     pub(crate) priority: Option<u8>,
-    pub(crate) load: Option<crate::memory::Load>,
+    pub(crate) load: Option<meka_base::memory::Load>,
     pub(crate) references: Option<Vec<String>>,
     pub(crate) source: Option<String>,
     /// Outer `None` keeps the stored expiry; `Some(None)` clears it.
@@ -1014,7 +1014,7 @@ pub(crate) enum BodyWrite {
 ///
 /// Sanitization belongs at the render boundary instead, and the rule is that a path which
 /// *displays* text sanitizes while a path which *round-trips* it does not. See
-/// [`crate::memory::render_for_model`].
+/// [`meka_base::memory::render_for_model`].
 fn row_to_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     let tags: String = row.get(2)?;
     let load: String = row.get(8)?;
@@ -1038,7 +1038,9 @@ fn row_to_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         references: keepable_references(&references),
         source: row.get(10)?,
         verified_at: stamp_or_epoch(&row.get::<_, String>(11)?),
-        expires_at: expires_at.as_deref().and_then(crate::memory::parse_stamp),
+        expires_at: expires_at
+            .as_deref()
+            .and_then(meka_base::memory::parse_stamp),
     })
 }
 
@@ -1054,7 +1056,7 @@ const MEMORY_COLUMNS: &str = "name, description, tags, priority, created_at, upd
 /// strings every write door stores.
 ///
 /// All-or-nothing per element, by the write door's own rule, for the reason [`keepable_tag`]
-/// gives: a reference that fails [`crate::memory::validate_reference`] is dropped whole rather
+/// gives: a reference that fails [`meka_base::memory::validate_reference`] is dropped whole rather
 /// than trimmed into a different, plausible pointer.
 fn keepable_references(stored: &str) -> Vec<String> {
     let Ok(serde_json::Value::Array(values)) = serde_json::from_str::<serde_json::Value>(stored)
@@ -1065,7 +1067,7 @@ fn keepable_references(stored: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|value| match value {
             serde_json::Value::String(reference)
-                if crate::memory::validate_reference(&reference).is_ok() =>
+                if meka_base::memory::validate_reference(&reference).is_ok() =>
             {
                 Some(reference)
             }
@@ -1101,15 +1103,15 @@ fn references_column(references: &[String]) -> String {
 /// Nothing in the histogram or the diff marks a tag as altered, so the corruption is invisible at
 /// every surface that displays it.
 ///
-/// The predicate is [`crate::memory::validate_tag`] itself rather than a second character list, so
-/// what a read keeps is exactly what a write would have accepted, one rule in one place. That
+/// The predicate is [`meka_base::memory::validate_tag`] itself rather than a second character list,
+/// so what a read keeps is exactly what a write would have accepted, one rule in one place. That
 /// also settles the uppercase case the same way the write door does: `validate_tag` *refuses*
 /// `Infra` rather than lowercasing it, so a read that folded case would be inventing a third
 /// policy. The tag drops, and the caller filters the empty string out, which keeps a nameless entry
 /// out of the tag histogram (`most common tags  (3)`) and a stray separator out of the diff's
 /// `[deploy, ]`.
 fn keepable_tag(stored: &str) -> String {
-    if crate::memory::validate_tag(stored).is_ok() {
+    if meka_base::memory::validate_tag(stored).is_ok() {
         stored.to_string()
     } else {
         String::new()
@@ -1128,12 +1130,12 @@ fn clamp_read_count(stored: i64) -> u32 {
 
 /// Parse a stored RFC 3339 stamp, falling back to the epoch.
 ///
-/// Every stamp this reads was written by [`crate::memory::render_stamp`], so the fallback is
+/// Every stamp this reads was written by [`meka_base::memory::render_stamp`], so the fallback is
 /// unreachable through Meka's own doors. It exists because the alternative is failing a whole
 /// query over one malformed cell in a database somebody edited by hand, and an epoch date renders
 /// as an obviously wrong age rather than as a plausible one.
 fn stamp_or_epoch(raw: &str) -> SystemTime {
-    crate::memory::parse_stamp(raw).unwrap_or(SystemTime::UNIX_EPOCH)
+    meka_base::memory::parse_stamp(raw).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// Handle on the memory tables, sharing the one database `Store` owns.
@@ -1164,7 +1166,7 @@ pub(crate) struct MemoryStore {
     /// [`Self::lock_duplicate_check`].
     duplicate_check: tokio::sync::Mutex<()>,
     /// What stamps a write and decides which memories have expired.
-    clock: crate::clock::Clock,
+    clock: meka_base::clock::Clock,
 }
 
 /// What a guarded write statement decided, inside its transaction.
@@ -1187,7 +1189,7 @@ fn inline_bytes_in_force(
     now: &str,
     project: &str,
 ) -> rusqlite::Result<usize> {
-    let inline = crate::memory::Load::Inline.name();
+    let inline = meka_base::memory::Load::Inline.name();
     let total: i64 = if project.is_empty() {
         connection.query_row(
             "SELECT (SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM memories
@@ -1226,7 +1228,7 @@ fn largest_inline_project(
              GROUP BY project
              ORDER BY SUM(LENGTH(CAST(body AS BLOB))) DESC, project ASC
              LIMIT 1",
-            rusqlite::params![crate::memory::Load::Inline.name(), now],
+            rusqlite::params![meka_base::memory::Load::Inline.name(), now],
             |row| row.get(0),
         )
         .optional()
@@ -1266,9 +1268,9 @@ fn inline_budget_refusal(
          LIMIT ?3"
     ))?;
     let mut bound: Vec<rusqlite::types::Value> = vec![
-        crate::memory::Load::Inline.name().to_string().into(),
+        meka_base::memory::Load::Inline.name().to_string().into(),
         now.to_string().into(),
-        i64::try_from(crate::memory::INLINE_REFUSAL_NAMES)
+        i64::try_from(meka_base::memory::INLINE_REFUSAL_NAMES)
             .unwrap_or(i64::MAX)
             .into(),
         measured.clone().unwrap_or_default().into(),
@@ -1286,7 +1288,7 @@ fn inline_budget_refusal(
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Some(crate::memory::render_inline_budget_refusal(
+    Ok(Some(meka_base::memory::render_inline_budget_refusal(
         after,
         max_bytes,
         &largest,
@@ -1304,7 +1306,7 @@ impl MemoryStore {
         connection: Arc<Connection>,
         enabled: bool,
         inline_max_bytes: usize,
-        clock: crate::clock::Clock,
+        clock: meka_base::clock::Clock,
     ) -> Arc<Self> {
         Arc::new(Self {
             connection: Some(connection),
@@ -1326,11 +1328,11 @@ impl MemoryStore {
         Arc::new(Self {
             connection: None,
             enabled: true,
-            inline_max_bytes: crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
+            inline_max_bytes: meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
             duplicate_check: tokio::sync::Mutex::new(()),
             // Nothing is written and every read answers empty, so no reading of it decides
             // anything.
-            clock: crate::clock::Clock::system(),
+            clock: meka_base::clock::Clock::system(),
         })
     }
 
@@ -1341,11 +1343,11 @@ impl MemoryStore {
         Arc::new(Self {
             connection: None,
             enabled: false,
-            inline_max_bytes: crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
+            inline_max_bytes: meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
             duplicate_check: tokio::sync::Mutex::new(()),
             // Nothing is written and every read answers empty, so no reading of it decides
             // anything.
-            clock: crate::clock::Clock::system(),
+            clock: meka_base::clock::Clock::system(),
         })
     }
 
@@ -1427,9 +1429,9 @@ impl MemoryStore {
         Ok(Arc::new(Self {
             connection: Some(Arc::new(connection)),
             enabled: true,
-            inline_max_bytes: crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
+            inline_max_bytes: meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
             duplicate_check: tokio::sync::Mutex::new(()),
-            clock: crate::clock::Clock::system(),
+            clock: meka_base::clock::Clock::system(),
         }))
     }
 
@@ -1471,7 +1473,7 @@ impl MemoryStore {
     /// Every memory within the view, ordered as the `[Memory]` index renders them: priority
     /// ascending, then most recently created, then by name so the result is total and stable.
     ///
-    /// Bodies are loaded only for the inline band ([`crate::memory::Load::Inline`]), which is
+    /// Bodies are loaded only for the inline band ([`meka_base::memory::Load::Inline`]), which is
     /// the only tier that renders one in full. Carrying every body would put the whole
     /// store in resident memory for the sake of a handful of entries, and the rest are reachable
     /// through [`Self::get`] and [`Self::search`].
@@ -1479,7 +1481,7 @@ impl MemoryStore {
         let Some(connection) = self.connection.as_deref() else {
             return Ok(Vec::new());
         };
-        let inline = crate::memory::Load::Inline.name().to_string();
+        let inline = meka_base::memory::Load::Inline.name().to_string();
         let (clause, view_parameters) = view.clause("", 2);
         connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -1613,7 +1615,7 @@ impl MemoryStore {
                         expires: row
                             .get::<_, Option<String>>(7)?
                             .as_deref()
-                            .and_then(crate::memory::parse_stamp),
+                            .and_then(meka_base::memory::parse_stamp),
                         score: 0.0,
                         found_by: 1,
                     })
@@ -1755,7 +1757,7 @@ impl MemoryStore {
     ///
     /// Three of this subsystem's defects were omit-to-keep bugs. None of them is expressible here.
     pub(crate) async fn write(&self, request: WriteRequest) -> Result<Memory> {
-        let now = crate::memory::render_stamp(self.now());
+        let now = meka_base::memory::render_stamp(self.now());
         let name = request.name.clone();
         let inline_max_bytes = self.inline_max_bytes;
         let written = self
@@ -1851,13 +1853,13 @@ impl MemoryStore {
                         now,
                         i64::from(DEFAULT_PRIORITY),
                         request.load.map(|load| load.name()),
-                        crate::memory::Load::default().name(),
+                        meka_base::memory::Load::default().name(),
                         request.references.as_deref().map(references_column),
                         request.source,
                         request
                             .expires_at
                             .flatten()
-                            .map(crate::memory::render_stamp),
+                            .map(meka_base::memory::render_stamp),
                         request.expires_at.is_some(),
                         request.verified,
                         tier.project,
@@ -1912,10 +1914,10 @@ impl MemoryStore {
     /// now, since the row is written now.
     pub(crate) async fn import(
         &self,
-        entries: Vec<crate::memory::ImportedMemory>,
+        entries: Vec<meka_base::memory::ImportedMemory>,
         force: bool,
     ) -> Result<usize> {
-        let now = crate::memory::render_stamp(self.now());
+        let now = meka_base::memory::render_stamp(self.now());
         let inline_max_bytes = self.inline_max_bytes;
         let written = self
             .writable()?
@@ -1928,7 +1930,7 @@ impl MemoryStore {
                     if !entry.project.is_empty() && !projects.contains(&entry.project) {
                         return Ok(Guarded::Refused(format!(
                             "{}; add it with `meka project add {}` first",
-                            crate::text::unknown_name("project", &entry.project, &projects),
+                            meka_base::text::unknown_name("project", &entry.project, &projects),
                             entry.project
                         )));
                     }
@@ -1971,14 +1973,14 @@ impl MemoryStore {
                             entry.tags.join(" "),
                             entry.body,
                             i64::from(entry.priority),
-                            crate::memory::render_stamp(entry.created_at),
+                            meka_base::memory::render_stamp(entry.created_at),
                             now,
                             i64::from(entry.read_count),
                             entry.load.name(),
                             references_column(&entry.references),
                             entry.source,
-                            crate::memory::render_stamp(entry.verified_at),
-                            entry.expires_at.map(crate::memory::render_stamp),
+                            meka_base::memory::render_stamp(entry.verified_at),
+                            entry.expires_at.map(meka_base::memory::render_stamp),
                         ],
                     )?;
                 }
@@ -1991,8 +1993,8 @@ impl MemoryStore {
                         "the import would leave the inline memories at {} against the {} inline \
                          budget (`[memory] inline_max_bytes`); raise the budget or set `load: \
                          index` on some of the export's inline memories",
-                        crate::text::format_size(inline_bytes_after),
-                        crate::text::format_size(inline_max_bytes)
+                        meka_base::text::format_size(inline_bytes_after),
+                        meka_base::text::format_size(inline_max_bytes)
                     )));
                 }
                 transaction.commit()?;
@@ -2038,7 +2040,7 @@ impl MemoryStore {
     ) -> Result<BodyWrite> {
         let name = name.to_string();
         let expected = expected.to_string();
-        let now = crate::memory::render_stamp(self.now());
+        let now = meka_base::memory::render_stamp(self.now());
         let inline_max_bytes = self.inline_max_bytes;
         let view = view.clone();
         let outcome = self
@@ -2054,7 +2056,7 @@ impl MemoryStore {
                     [] => return Ok(Guarded::Committed(BodyWrite::Gone)),
                     [one] => one.clone(),
                     several => {
-                        return Ok(Guarded::Refused(crate::text::ambiguous_project_name(
+                        return Ok(Guarded::Refused(meka_base::text::ambiguous_project_name(
                             "memory", &name, several,
                         )));
                     }
@@ -2114,7 +2116,7 @@ impl MemoryStore {
                     [] => return Ok(Guarded::Committed(None)),
                     [one] => one.clone(),
                     several => {
-                        return Ok(Guarded::Refused(crate::text::ambiguous_project_name(
+                        return Ok(Guarded::Refused(meka_base::text::ambiguous_project_name(
                             "memory", &name, several,
                         )));
                     }
@@ -2205,7 +2207,7 @@ impl MemoryStore {
                         expires: row
                             .get::<_, Option<String>>(7)?
                             .as_deref()
-                            .and_then(crate::memory::parse_stamp),
+                            .and_then(meka_base::memory::parse_stamp),
                         excerpt: row.get(8)?,
                         score: row.get::<_, f64>(9)?,
                         found_by: 1,
@@ -2345,7 +2347,7 @@ impl MemoryStore {
                         expires: row
                             .get::<_, Option<String>>(7)?
                             .as_deref()
-                            .and_then(crate::memory::parse_stamp),
+                            .and_then(meka_base::memory::parse_stamp),
                         // No bm25 here: every row matched literally, so there is no relevance to
                         // grade and the importance weights decide the order on their own. Written
                         // in bm25's own sign convention (negative, more-negative-is-better), so
@@ -2503,7 +2505,7 @@ fn the_one_memory(name: &str, mut found: Vec<Memory>) -> Result<Option<Memory>> 
     if found.len() > 1 {
         let projects: Vec<String> = found.iter().map(|memory| memory.project.clone()).collect();
         return Err(MekaError::InvalidRequest(
-            crate::text::ambiguous_project_name("memory", name, &projects),
+            meka_base::text::ambiguous_project_name("memory", name, &projects),
         ));
     }
     Ok(found.pop())
@@ -2567,7 +2569,7 @@ fn resolve_write_tier(
             [] => (view.project().to_string(), false),
             several => {
                 let several: Vec<String> = several.iter().map(|holder| (*holder).clone()).collect();
-                return Err(crate::text::ambiguous_project_name(
+                return Err(meka_base::text::ambiguous_project_name(
                     "memory", name, &several,
                 ));
             }
@@ -2616,7 +2618,7 @@ fn resolve_write_tier(
 /// the tier already has it, which only `force` overwrites, or the other kind of tier has it, which
 /// nothing may, since a global name and a project name never coincide.
 fn import_refusal(
-    entry: &crate::memory::ImportedMemory,
+    entry: &meka_base::memory::ImportedMemory,
     holders: &[String],
     force: bool,
 ) -> Option<String> {

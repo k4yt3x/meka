@@ -1,11 +1,11 @@
+use meka_base::{conversation::ToolResultContent, inbox::InboxState};
+
 use super::*;
 use crate::{
     agent::tests::{
         REJECTION, agent_for_test, agent_that_compacts_for_test, agent_with_registry_for_test,
         alternating_turns, build_test_agent, image_source, send_file_registry,
     },
-    conversation::ToolResultContent,
-    inbox::InboxState,
     provider::mock::text_round,
     store::inbox::{InboxClass, NewInboxItem},
 };
@@ -29,8 +29,8 @@ impl crate::tools::Tool for EnqueueWhileRunning {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -54,8 +54,8 @@ impl crate::tools::Tool for EnqueueWhileRunning {
 
 /// A schedule's fire, due at `due_at` and fired half an hour later, standing for three
 /// occurrences and with what its gate printed.
-fn late_fire(due_at: chrono::DateTime<chrono::Utc>) -> crate::inbox::Fire {
-    crate::inbox::Fire {
+fn late_fire(due_at: chrono::DateTime<chrono::Utc>) -> meka_base::inbox::Fire {
+    meka_base::inbox::Fire {
         schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
         gate_output: Some("state: failed".to_string()),
         occurrences: 3,
@@ -65,8 +65,8 @@ fn late_fire(due_at: chrono::DateTime<chrono::Utc>) -> crate::inbox::Fire {
 }
 
 /// A pending item of `origin` with `body`, as a read of the inbox hands one over.
-fn pending_item(origin: crate::inbox::InboxOrigin, body: &str) -> crate::inbox::InboxItem {
-    crate::inbox::InboxItem {
+fn pending_item(origin: meka_base::inbox::InboxOrigin, body: &str) -> meka_base::inbox::InboxItem {
+    meka_base::inbox::InboxItem {
         id: Uuid::new_v4(),
         session_id: Uuid::new_v4(),
         class: InboxClass::Steer,
@@ -101,8 +101,8 @@ impl crate::tools::Tool for FireWhileRunning {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -233,7 +233,7 @@ async fn a_steer_lands_after_the_rounds_tool_results_and_is_delivered_on_the_nex
     let persisted = stored
         .iter()
         .filter_map(|event| match event {
-            crate::conversation::Event::Append(message) => Some(message),
+            meka_base::conversation::Event::Append(message) => Some(message),
             _ => None,
         })
         .find(|message| {
@@ -270,7 +270,7 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
         .register(Arc::clone(&tool) as Arc<dyn crate::tools::Tool>)
         .expect("register the test tool");
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = frontend.clone();
     let mut messages = Conversation::new();
     agent
@@ -332,7 +332,7 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
     let persisted = stored
         .iter()
         .filter_map(|event| match event {
-            crate::conversation::Event::Append(message) => Some(message),
+            meka_base::conversation::Event::Append(message) => Some(message),
             _ => None,
         })
         .find(|message| {
@@ -362,9 +362,9 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
                 event,
                 FrontendEvent::InboxAppended { blocks, late }
                     if matches!(blocks.as_slice(), [ContentBlock::Scheduled { .. }])
-                        && late.as_slice() == [crate::frontend::LateFire {
+                        && late.as_slice() == [meka_base::frontend::LateFire {
                             block: 0,
-                            lateness: crate::frontend::FireLateness {
+                            lateness: meka_base::frontend::FireLateness {
                                 late_by: chrono::Duration::minutes(30),
                                 coalesced: 2,
                             },
@@ -428,14 +428,17 @@ async fn a_turn_opened_on_a_fire_reads_it_in_its_opening_as_the_schedule_s() {
         ),
         "{opening:?}"
     );
-    assert_eq!(request.turn_origin, Some(crate::turn::TurnSource::Schedule));
+    assert_eq!(
+        request.turn_origin,
+        Some(meka_base::turn::TurnSource::Schedule)
+    );
     let turns = store
         .turn_store()
         .load_turns(session_id)
         .await
         .expect("turns");
     assert_eq!(turns.iter().map(|turn| turn.source).collect::<Vec<_>>(), [
-        crate::turn::TurnSource::Schedule
+        meka_base::turn::TurnSource::Schedule
     ]);
     assert_eq!(
         inbox.get(fire_id).await.expect("get").expect("row").state(),
@@ -489,19 +492,19 @@ async fn a_turn_opened_on_a_fire_and_a_message_is_a_peer_s() {
         .expect("pending");
     let fires: Vec<_> = waiting
         .iter()
-        .filter(|item| matches!(item.origin, crate::inbox::InboxOrigin::Fire(_)))
+        .filter(|item| matches!(item.origin, meka_base::inbox::InboxOrigin::Fire(_)))
         .cloned()
         .collect();
     assert_eq!(fires.len(), 1);
     assert_eq!(
         crate::agent::TurnInput::inbox(fires).expect("items").origin,
-        crate::turn::TurnSource::Schedule
+        meka_base::turn::TurnSource::Schedule
     );
     assert_eq!(
         crate::agent::TurnInput::inbox(waiting)
             .expect("items")
             .origin,
-        crate::turn::TurnSource::Inbox
+        meka_base::turn::TurnSource::Inbox
     );
 }
 
@@ -526,7 +529,7 @@ async fn a_driver_s_turn_opens_on_the_items_it_was_handed_and_no_later_arrival()
         .expect("pending");
     let second = store
         .schedule_store()
-        .queue_fire_for_test(session_id, "Second.", crate::inbox::Fire {
+        .queue_fire_for_test(session_id, "Second.", meka_base::inbox::Fire {
             schedule_id: "2b3c4d5e-0000-4000-8000-000000000000".to_string(),
             ..late_fire(chrono::Utc::now())
         })
@@ -588,7 +591,7 @@ async fn a_driver_s_turn_opens_on_the_items_it_was_handed_and_no_later_arrival()
         .await
         .expect("turns");
     assert_eq!(turns.iter().map(|turn| turn.source).collect::<Vec<_>>(), [
-        crate::turn::TurnSource::Schedule
+        meka_base::turn::TurnSource::Schedule
     ]);
     let state = |id| {
         let inbox = inbox.clone();
@@ -787,7 +790,7 @@ async fn an_opening_emptied_behind_a_compaction_is_recorded_as_a_stopped_turn() 
     assert_eq!(
         (last.status, last.reason, last.error.is_some()),
         (
-            Some(crate::turn::TurnStatus::Canceled),
+            Some(meka_base::turn::TurnStatus::Canceled),
             Some(CancelReason::Client),
             false
         ),
@@ -981,7 +984,7 @@ async fn an_inbox_turn_that_fails_before_anything_is_appended_resets_its_items()
     assert!(
         matches!(
             events.last(),
-            Some(crate::conversation::Event::Repair {
+            Some(meka_base::conversation::Event::Repair {
                 replaced_count: 1,
                 messages,
             }) if messages.is_empty()
@@ -1021,7 +1024,7 @@ async fn agent_with_session(
     Arc<MockProvider>,
     Store,
     uuid::Uuid,
-    Arc<crate::frontend::testing::RecordingFrontend>,
+    Arc<meka_base::frontend::testing::RecordingFrontend>,
 ) {
     agent_with_session_over(MockProvider::from_rounds(rounds)).await
 }
@@ -1034,11 +1037,11 @@ async fn agent_with_session_over(
     Arc<MockProvider>,
     Store,
     uuid::Uuid,
-    Arc<crate::frontend::testing::RecordingFrontend>,
+    Arc<meka_base::frontend::testing::RecordingFrontend>,
 ) {
     let provider = Arc::new(provider);
     let (mut agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = frontend.clone();
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -1133,7 +1136,7 @@ async fn a_turn_stopped_for_absence_records_abandoned() {
     assert_eq!(cancellation.reason(), Some(CancelReason::Abandoned));
     let turns = store.turn_store().load_turns(session).await.expect("turns");
     assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].status, Some(crate::turn::TurnStatus::Canceled));
+    assert_eq!(turns[0].status, Some(meka_base::turn::TurnStatus::Canceled));
     assert_eq!(turns[0].reason, Some(CancelReason::Abandoned));
 }
 
@@ -1146,7 +1149,7 @@ async fn a_turn_s_row_begins_on_the_store_s_clock() {
         .expect("a fixed instant")
         .with_timezone(&chrono::Utc);
     let store =
-        Store::with_clock_for_test(crate::clock::Clock::following_tokio_for_test(start)).await;
+        Store::with_clock_for_test(meka_base::clock::Clock::following_tokio_for_test(start)).await;
     let agent = build_test_agent(
         Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
             text_round("reply"),
@@ -1228,8 +1231,8 @@ async fn a_turns_requests_report_the_origin_its_door_stated() {
         .map(|request| request.turn_origin)
         .collect();
     assert_eq!(origins, vec![
-        Some(crate::turn::TurnSource::Schedule),
-        Some(crate::turn::TurnSource::Client),
+        Some(meka_base::turn::TurnSource::Schedule),
+        Some(meka_base::turn::TurnSource::Client),
     ]);
     // The position goes with it: the schedule's turn is the first and no person opened it, the
     // typed one is the second and the first a person opened.
@@ -1239,11 +1242,11 @@ async fn a_turns_requests_report_the_origin_its_door_stated() {
         .map(|request| request.turn_position)
         .collect();
     assert_eq!(positions, vec![
-        Some(crate::stats::TurnPosition {
+        Some(meka_base::stats::TurnPosition {
             prompt_index: 0,
             turn_index: 1
         }),
-        Some(crate::stats::TurnPosition {
+        Some(meka_base::stats::TurnPosition {
             prompt_index: 1,
             turn_index: 2
         }),
@@ -1275,7 +1278,7 @@ async fn a_turn_canceled_before_its_first_request_still_took_its_number() {
         )
         .await
         .expect("the next turn runs");
-    let second = Some(crate::stats::TurnPosition {
+    let second = Some(meka_base::stats::TurnPosition {
         prompt_index: 2,
         turn_index: 2,
     });
@@ -1326,7 +1329,7 @@ async fn a_turns_position_is_on_every_request_and_on_the_row() {
         .iter()
         .map(|request| request.turn_position)
         .collect();
-    let first = Some(crate::stats::TurnPosition {
+    let first = Some(meka_base::stats::TurnPosition {
         prompt_index: 1,
         turn_index: 1,
     });
@@ -1407,7 +1410,7 @@ async fn a_call_names_its_tool_once_it_reaches_it() {
         )
         .await
         .expect("the turn runs");
-    let read = crate::stats::ToolUsed {
+    let read = meka_base::stats::ToolUsed {
         name: "memory_read".to_string(),
         mcp: false,
     };
@@ -1468,7 +1471,7 @@ async fn a_conversation_read_at_a_turn_names_the_tools_it_called() {
         .await
         .expect("the turn runs");
     let named = provider.streams().pop().expect("a request").tools_used;
-    assert_eq!(named, vec![crate::stats::ToolUsed {
+    assert_eq!(named, vec![meka_base::stats::ToolUsed {
         name: "memory_read".to_string(),
         mcp: false,
     }]);
@@ -1513,14 +1516,14 @@ async fn a_tool_the_wire_does_not_carry_is_never_called() {
 async fn recorded_replies(
     store: &Store,
     session_id: uuid::Uuid,
-) -> Vec<(Message, Option<crate::conversation::ReplyRecord>)> {
+) -> Vec<(Message, Option<meka_base::conversation::ReplyRecord>)> {
     store
         .load_events_with_timestamps(session_id)
         .await
         .expect("load")
         .into_iter()
         .filter_map(|(stamp, event)| match event {
-            crate::conversation::Event::Append(message) if message.role == Role::Assistant => {
+            meka_base::conversation::Event::Append(message) if message.role == Role::Assistant => {
                 Some((message, stamp.reply))
             }
             _ => None,
@@ -2001,7 +2004,7 @@ async fn an_answer_streams_while_the_reasoning_before_it_is_still_open() {
     else {
         panic!("{reply:?}");
     };
-    assert_eq!(crate::conversation::reasoning_text(parts), "pondering");
+    assert_eq!(meka_base::conversation::reasoning_text(parts), "pondering");
     assert_eq!(text, "The answer.");
 }
 
@@ -2027,7 +2030,7 @@ async fn a_part_that_opens_inside_a_thought_is_drawn_after_the_thought_ends() {
         },
         MockEvent::Place { place: 0 },
         MockEvent::ThinkingComplete {
-            opaque: Some(crate::conversation::OpaqueReasoning::Signed {
+            opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
                 signature: "S".to_string(),
             }),
         },
@@ -2113,13 +2116,13 @@ async fn a_stopped_reply_is_recorded_whole_and_its_context_holds_no_unrun_call()
         "{reply:?}"
     );
     let record = record.as_ref().expect("a record");
-    assert_eq!(record.cut, Some(crate::conversation::ReplyCut::Stopped));
+    assert_eq!(record.cut, Some(meka_base::conversation::ReplyCut::Stopped));
     assert_eq!(record.stop, None);
     // Reasoning cut short carries nothing a provider takes back, so the context keeps none of
     // a reply that held no words.
     let view = Conversation::from_events(store.load_view_events(session_id).await.expect("view"));
     let last = view.last().expect("the prompt stands in the context");
-    assert_eq!(last.role, crate::conversation::Role::User, "{last:?}");
+    assert_eq!(last.role, meka_base::conversation::Role::User, "{last:?}");
     assert_eq!(
         messages.as_slice().last(),
         Some(last),
@@ -2309,12 +2312,12 @@ async fn a_failed_reply_is_recorded_whole_and_its_context_holds_no_unrun_call() 
     );
     assert_eq!(
         record.as_ref().and_then(|record| record.cut),
-        Some(crate::conversation::ReplyCut::Failed)
+        Some(meka_base::conversation::ReplyCut::Failed)
     );
     let view = Conversation::from_events(store.load_view_events(session_id).await.expect("view"));
     assert_eq!(
         view.last().map(|last| last.role),
-        Some(crate::conversation::Role::User),
+        Some(meka_base::conversation::Role::User),
         "the context keeps none of a reply that held no words: {:?}",
         view.last()
     );
@@ -2357,7 +2360,7 @@ async fn an_interrupted_reply_is_recorded_whole_and_the_next_request_holds_no_un
     );
     assert_eq!(
         record.as_ref().and_then(|record| record.cut),
-        Some(crate::conversation::ReplyCut::Interrupted)
+        Some(meka_base::conversation::ReplyCut::Interrupted)
     );
     let requests = provider.streams();
     assert_eq!(requests.len(), 2, "the cut request and the one after it");
@@ -2387,7 +2390,7 @@ fn a_stalled_answer(first: &str, rest: &str) -> Vec<MockEvent> {
     ]
 }
 
-fn notices(frontend: &crate::frontend::testing::RecordingFrontend) -> Vec<String> {
+fn notices(frontend: &meka_base::frontend::testing::RecordingFrontend) -> Vec<String> {
     frontend
         .events()
         .iter()
@@ -2499,15 +2502,15 @@ async fn a_rewrite_forgets_the_files_read_and_the_advisories_shown() {
         .tool_registry()
         .record_read_for_test(std::path::PathBuf::from("/tmp/read.txt"))
         .await;
-    crate::sync::lock(&agent.schema_advisories_sent).insert("file_edit".to_string());
+    meka_base::sync::lock(&agent.schema_advisories_sent).insert("file_edit".to_string());
     agent.cells().record_context_tokens(1_000);
 
     agent
-        .reset_conversation_markers(&crate::conversation::Conversation::new())
+        .reset_conversation_markers(&meka_base::conversation::Conversation::new())
         .await;
 
     assert_eq!(agent.tool_registry().tracked_reads_for_test().await, 0);
-    assert!(crate::sync::lock(&agent.schema_advisories_sent).is_empty());
+    assert!(meka_base::sync::lock(&agent.schema_advisories_sent).is_empty());
     assert_eq!(
         agent.cells().context_occupancy(),
         0,
@@ -2593,7 +2596,7 @@ async fn an_interrupt_cuts_a_streaming_answer_and_the_turn_goes_on_with_it() {
     assert!(
         stored
             .iter()
-            .all(|event| matches!(event, crate::conversation::Event::Append(_))),
+            .all(|event| matches!(event, meka_base::conversation::Event::Append(_))),
         "{stored:?}"
     );
     assert!(
@@ -2675,7 +2678,7 @@ async fn a_steer_that_arrives_during_the_nudged_reply_rides_the_nudge() {
         .await
         .expect("read")
         .expect("the item");
-    assert_eq!(item.state(), crate::inbox::InboxState::Delivered);
+    assert_eq!(item.state(), meka_base::inbox::InboxState::Delivered);
 }
 
 /// A steer that arrives while the model writes the reply that would end the turn is answered
@@ -2751,7 +2754,7 @@ async fn a_steer_that_arrives_during_the_final_reply_continues_the_turn() {
         .await
         .expect("read")
         .expect("the item");
-    assert_eq!(item.state(), crate::inbox::InboxState::Delivered);
+    assert_eq!(item.state(), meka_base::inbox::InboxState::Delivered);
 }
 
 /// An interrupt that lands during a nudge round rides the nudge, as a text block behind the
@@ -2909,13 +2912,13 @@ async fn an_interrupt_before_the_provider_answers_joins_the_prompt_it_cut() {
         matches!(
             stored.as_slice(),
             [
-                crate::conversation::Event::Append(_),
-                crate::conversation::Event::Repair {
+                meka_base::conversation::Event::Append(_),
+                meka_base::conversation::Event::Repair {
                     replaced_count: 1,
                     messages
                 },
-                crate::conversation::Event::Append(_),
-                crate::conversation::Event::Append(_),
+                meka_base::conversation::Event::Append(_),
+                meka_base::conversation::Event::Append(_),
             ] if messages.is_empty()
         ),
         "the prompt was taken back and put again with the message: {stored:?}"
@@ -2951,12 +2954,12 @@ async fn an_interrupt_that_cannot_save_its_prompt_puts_its_outcomes_back() {
     ])
     .await;
     agent.enable_background_for_test(2);
-    let task = crate::task::BackgroundTask {
+    let task = meka_base::task::BackgroundTask {
         id: uuid::Uuid::new_v4().to_string(),
         session_id,
         tool: "shell_execute".to_string(),
         label: "cargo test".to_string(),
-        status: crate::task::TaskStatus::Running,
+        status: meka_base::task::TaskStatus::Running,
         outcome: None,
         scratchpad_entry: None,
         started_at: chrono::Utc::now(),
@@ -2973,7 +2976,7 @@ async fn an_interrupt_that_cannot_save_its_prompt_puts_its_outcomes_back() {
     background
         .finish_background_task(
             &task.id,
-            crate::task::TaskStatus::Completed,
+            meka_base::task::TaskStatus::Completed,
             Some("42 passed".to_string()),
             None,
         )
@@ -3011,13 +3014,13 @@ async fn an_interrupt_that_cannot_save_its_prompt_puts_its_outcomes_back() {
 }
 
 /// A finished task's row, claimed for a turn to carry, as a host claims one.
-async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<crate::task::BackgroundTask> {
-    let task = crate::task::BackgroundTask {
+async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<meka_base::task::BackgroundTask> {
+    let task = meka_base::task::BackgroundTask {
         id: uuid::Uuid::new_v4().to_string(),
         session_id,
         tool: "shell_execute".to_string(),
         label: "cargo test".to_string(),
-        status: crate::task::TaskStatus::Running,
+        status: meka_base::task::TaskStatus::Running,
         outcome: None,
         scratchpad_entry: None,
         started_at: chrono::Utc::now(),
@@ -3034,7 +3037,7 @@ async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<crate::task::Ba
     background
         .finish_background_task(
             &task.id,
-            crate::task::TaskStatus::Completed,
+            meka_base::task::TaskStatus::Completed,
             Some("42 passed".to_string()),
             None,
         )
@@ -3219,7 +3222,7 @@ async fn an_interrupt_during_a_tool_round_waits_for_its_results() {
     assert!(
         stored
             .iter()
-            .all(|event| matches!(event, crate::conversation::Event::Append(_))),
+            .all(|event| matches!(event, meka_base::conversation::Event::Append(_))),
         "nothing was cut or taken back: {stored:?}"
     );
 }
@@ -3293,7 +3296,7 @@ async fn a_withdrawn_prompt_takes_the_interrupt_that_joined_it_back_too() {
     assert!(
         matches!(
             events.last(),
-            Some(crate::conversation::Event::Repair {
+            Some(meka_base::conversation::Event::Repair {
                 replaced_count: 1,
                 messages,
             }) if messages.is_empty()
@@ -3307,7 +3310,7 @@ async fn a_withdrawn_prompt_takes_the_interrupt_that_joined_it_back_too() {
 /// joined with it rides the kept prompt rather than being offered again.
 #[tokio::test]
 async fn a_prompt_an_interrupt_landed_an_outcome_on_is_kept_when_the_turn_fails() {
-    use crate::task::{BackgroundTask, TaskStatus};
+    use meka_base::task::{BackgroundTask, TaskStatus};
     let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
         vec![
             MockEvent::Sleep { ms: 5000 },
@@ -3419,7 +3422,7 @@ async fn a_prompt_an_interrupt_landed_an_outcome_on_is_kept_when_the_turn_fails(
     assert!(
         matches!(
             events.last(),
-            Some(crate::conversation::Event::Append(message))
+            Some(meka_base::conversation::Event::Append(message))
                 if text_blocks(message).iter().any(|text| text.contains("42 passed"))
         ),
         "the kept prompt is the log's end: {events:?}"
@@ -3655,7 +3658,7 @@ async fn a_mid_stream_failure_keeps_the_text_that_had_arrived() {
     assert!(
         stored.iter().any(|event| matches!(
             event,
-            crate::conversation::Event::Append(message) if message.text_content() == "the first half"
+            meka_base::conversation::Event::Append(message) if message.text_content() == "the first half"
         )),
         "and it is in the store, so a resume shows it: {stored:?}"
     );
@@ -3663,11 +3666,14 @@ async fn a_mid_stream_failure_keeps_the_text_that_had_arrived() {
 
 use std::sync::Arc;
 
+use meka_base::{
+    conversation::{Conversation, Message, Role},
+    error::MekaError,
+};
+
 use super::PromptRetention;
 use crate::{
     agent::tests::agent_at_for_test,
-    conversation::{Conversation, Message, Role},
-    error::MekaError,
     provider::{
         Provider,
         mock::{MockEvent, MockProvider},
@@ -3908,7 +3914,7 @@ async fn a_partial_answer_never_lands_on_disk_ahead_of_its_prompt() {
         .expect("load")
         .into_iter()
         .filter_map(|event| match event {
-            crate::conversation::Event::Append(message) => Some(message.text_content()),
+            meka_base::conversation::Event::Append(message) => Some(message.text_content()),
             _ => None,
         })
         .collect();
@@ -3964,7 +3970,7 @@ async fn a_compaction_inside_the_turn_counts_as_the_prompts_persist() {
     messages.append(Message::user(format!("earlier {body}")));
     messages.append(Message {
         role: Role::Assistant,
-        content: vec![crate::conversation::ContentBlock::Text {
+        content: vec![meka_base::conversation::ContentBlock::Text {
             text: format!("earlier answer {body}"),
             provider_fields: None,
         }],
@@ -3996,9 +4002,10 @@ async fn a_compaction_inside_the_turn_counts_as_the_prompts_persist() {
 
     let events = store.load_events(session_id).await.expect("load");
     assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, crate::conversation::Event::CompactBoundary { .. })),
+        events.iter().any(|event| matches!(
+            event,
+            meka_base::conversation::Event::CompactBoundary { .. }
+        )),
         "the proactive compaction ran: {events:?}"
     );
     let prompt_copies = events
@@ -4006,7 +4013,7 @@ async fn a_compaction_inside_the_turn_counts_as_the_prompts_persist() {
         .filter(|event| {
             matches!(
                 event,
-                crate::conversation::Event::Append(message)
+                meka_base::conversation::Event::Append(message)
                     if message.role == Role::User && message.text_content().contains("the prompt")
             )
         })
@@ -4070,7 +4077,7 @@ async fn run_a_whole_read(
     // gauge comes from.
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            skills: crate::skills::SkillCache::disabled(),
+            skills: meka_base::skills::SkillCache::disabled(),
             memories: crate::store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
@@ -4310,7 +4317,7 @@ async fn a_requested_compaction_inside_a_turn_quotes_the_request() {
         agent_that_compacts_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
     agent.tool_registry = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            skills: crate::skills::SkillCache::disabled(),
+            skills: meka_base::skills::SkillCache::disabled(),
             memories: crate::store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
@@ -4444,7 +4451,7 @@ async fn a_turn_without_words_quotes_no_request() {
         .run_turn(
             &mut messages,
             crate::agent::TurnInput::from_parts(String::new(), vec![
-                crate::image::ImageSource::Base64 {
+                meka_base::image::ImageSource::Base64 {
                     media_type: "image/png".to_string(),
                     data: "aGVsbG8=".to_string(),
                 },
@@ -4547,7 +4554,7 @@ async fn a_tool_round_whose_save_fails_still_answers_its_calls_in_memory() {
     assert!(
         !stored.iter().any(|event| matches!(
             event,
-            crate::conversation::Event::Append(message)
+            meka_base::conversation::Event::Append(message)
                 if message.content.iter().any(|block| matches!(block, ContentBlock::ToolUse { .. }))
         )),
         "disk is one round behind, never half a round: {stored:?}"
@@ -4660,7 +4667,7 @@ async fn a_withdrawal_that_cannot_be_saved_leaves_the_prompt_where_it_was() {
     ]]));
     let (mut agent, store) =
         agent_at_for_test(Arc::clone(&provider) as Arc<dyn Provider>, &path).await;
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = frontend.clone();
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -4761,7 +4768,7 @@ async fn a_refusal_of_what_a_reload_brought_back_is_degraded_again() {
         .await;
     hide.await.expect("hidden");
     hide_messages_table(&path, false);
-    let images_in = |sent: &[crate::conversation::Message]| {
+    let images_in = |sent: &[meka_base::conversation::Message]| {
         sent.iter()
             .flat_map(|message| &message.content)
             .filter(|block| matches!(block, ContentBlock::Image { .. }))
@@ -4889,7 +4896,7 @@ async fn a_degrade_after_a_reload_spares_what_was_accepted_before_it() {
         .expect("create session");
     agent.cells().session_id.set(session_id);
     let mut messages = Conversation::new();
-    let images_in = |sent: &[crate::conversation::Message]| {
+    let images_in = |sent: &[meka_base::conversation::Message]| {
         sent.iter()
             .flat_map(|message| &message.content)
             .filter(|block| matches!(block, ContentBlock::Image { .. }))
@@ -5068,10 +5075,9 @@ async fn a_checklist_nudge_whose_save_fails_leaves_memory_untouched() {
 /// with the round makes every later request redact the same image again.
 #[tokio::test]
 async fn an_interrupted_round_still_records_its_redaction() {
-    use crate::{
-        conversation::{Event, RedactedImage},
-        provider::mock::MockStopReason,
-    };
+    use meka_base::conversation::{Event, RedactedImage};
+
+    use crate::provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -5162,7 +5168,7 @@ async fn an_interrupted_round_still_records_its_redaction() {
     assert!(
         matches!(
             &sent[1][0].content[1],
-            ContentBlock::HarnessNote { note } if note == crate::conversation::BUDGET_REDACTION_NOTE
+            ContentBlock::HarnessNote { note } if note == meka_base::conversation::BUDGET_REDACTION_NOTE
         ),
         "the next request carries the placeholder, not the image: {:?}",
         sent[1][0].content
@@ -5245,7 +5251,7 @@ async fn a_fire_interrupted_before_it_began_withdraws_its_prompt() {
         )
         .await
         .expect_err("a canceled token stops the turn before the provider is reached");
-    assert!(matches!(error, crate::error::MekaError::Interrupted));
+    assert!(matches!(error, meka_base::error::MekaError::Interrupted));
     assert!(
         messages.is_empty(),
         "the item comes back, so the prompt must not linger: {:?}",
@@ -5263,11 +5269,11 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
     let store = Store::open(
         &temp.path().join("meka.db"),
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("open");
-    let memories = store.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+    let memories = store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     let registry = crate::tools::ToolRegistry::new();
     registry
         .register(Arc::new(MemoryReadFixture))
@@ -5350,11 +5356,11 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
 #[tokio::test]
 async fn a_withdrawal_is_announced_once_and_a_kept_prompt_not_at_all() {
     let (agent, frontend) = agent_recording_for_test(unreachable_provider(2)).await;
-    let announced = |frontend: &crate::frontend::testing::RecordingFrontend| {
+    let announced = |frontend: &meka_base::frontend::testing::RecordingFrontend| {
         frontend
             .events()
             .iter()
-            .filter(|event| matches!(event, crate::frontend::FrontendEvent::PromptWithdrawn))
+            .filter(|event| matches!(event, meka_base::frontend::FrontendEvent::PromptWithdrawn))
             .count()
     };
     let mut messages = Conversation::new();
@@ -5514,7 +5520,7 @@ async fn a_fire_that_got_as_far_as_a_tool_call_keeps_everything() {
     assert!(
         blocks.iter().any(|block| matches!(
             block,
-            crate::conversation::ContentBlock::ToolUse { id, .. } if id == "call_1"
+            meka_base::conversation::ContentBlock::ToolUse { id, .. } if id == "call_1"
         )),
         "the call the model made is still on record: {:?}",
         messages.as_slice()
@@ -5522,7 +5528,7 @@ async fn a_fire_that_got_as_far_as_a_tool_call_keeps_everything() {
     assert!(
         blocks.iter().any(|block| matches!(
             block,
-            crate::conversation::ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "call_1"
+            meka_base::conversation::ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "call_1"
         )),
         "and so is what it returned, so the pair is not orphaned: {:?}",
         messages.as_slice()
@@ -5532,8 +5538,8 @@ async fn a_fire_that_got_as_far_as_a_tool_call_keeps_everything() {
 /// [`agent_for_test`] with a frontend that records what the turn emitted.
 async fn agent_recording_for_test(
     provider: Arc<dyn Provider>,
-) -> (Agent, Arc<crate::frontend::testing::RecordingFrontend>) {
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+) -> (Agent, Arc<meka_base::frontend::testing::RecordingFrontend>) {
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let (mut agent, _store) =
         agent_with_registry_for_test(provider, crate::tools::ToolRegistry::new()).await;
     agent.cells.frontend = frontend.clone();
@@ -5803,11 +5809,12 @@ async fn a_single_message_conversation_is_never_auto_compacted() {
 /// takes it whole, and the context block the model then reads dates the record.
 #[tokio::test]
 async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
-    use crate::{
+    use meka_base::{
         conversation::Event,
-        provider::mock::{MockProvider, text_round},
         turn::{TurnEnding, TurnUsage},
     };
+
+    use crate::provider::mock::{MockProvider, text_round};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         text_round("the summary"),
@@ -5828,8 +5835,8 @@ async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
         .open_turn(
             session_id,
             old,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             &a_hundred_days_ago,
         )
         .await
@@ -5854,7 +5861,7 @@ async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
         .close_turn(
             old,
             &TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
+                meka_base::conversation::StopReason::EndTurn,
                 TurnUsage::default(),
             ),
         )
@@ -5925,11 +5932,11 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
     let store = Store::open(
         &temp.path().join("meka.db"),
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("open");
-    let memories = store.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+    let memories = store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     memories
         .write(crate::store::memory::WriteRequest {
             name: "deploy-policy".to_string(),
@@ -6032,8 +6039,8 @@ impl crate::tools::Tool for MemoryReadFixture {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -6203,13 +6210,13 @@ async fn agent_on_a_capped_profile(
 ) -> (Agent, Store) {
     let store = Store::for_test().await;
     let providers = Arc::new(crate::provider::ProviderRegistry::for_test_over(
-        [("work".to_string(), crate::config::AccountConfig {
+        [("work".to_string(), meka_base::config::AccountConfig {
             backend: "openai-responses".to_string(),
             ..Default::default()
         })]
         .into_iter()
         .collect(),
-        [("capped".to_string(), crate::config::ProfileConfig {
+        [("capped".to_string(), meka_base::config::ProfileConfig {
             account: "work".to_string(),
             model: Some("m".to_string()),
             context_window: Some(1_000_000),
@@ -6230,7 +6237,7 @@ async fn agent_on_a_capped_profile(
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
         resolved,
-        Arc::new(crate::frontend::SilentFrontend),
+        Arc::new(meka_base::frontend::SilentFrontend),
         crate::tools::ToolRegistry::new(),
     );
     agent.options.auto_compact = auto_compact;
@@ -6308,10 +6315,10 @@ async fn a_rejection_the_profile_s_output_cap_explains_fails_the_turn_without_co
     );
     assert!(provider.completions().is_empty(), "nothing was summarized");
     assert!(
-        !messages
-            .events()
-            .iter()
-            .any(|event| matches!(event, crate::conversation::Event::CompactBoundary { .. })),
+        !messages.events().iter().any(|event| matches!(
+            event,
+            meka_base::conversation::Event::CompactBoundary { .. }
+        )),
         "the conversation was not compacted"
     );
 }
@@ -6419,7 +6426,7 @@ async fn a_compaction_rejected_over_the_output_cap_names_the_cap() {
     let error = agent
         .compact_session(
             &mut messages,
-            crate::session::CompactRequest::new(crate::conversation::CompactionTrigger::Manual),
+            crate::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual),
             CancellationToken::new(),
         )
         .await
@@ -6657,10 +6664,9 @@ async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
 /// counts it once and the user reads it once.
 #[tokio::test]
 async fn a_retried_attempt_reporting_the_same_redaction_is_counted_and_shown_once() {
-    use crate::{
-        conversation::RedactedImage,
-        provider::mock::{MockEvent, MockProvider, MockStopReason},
-    };
+    use meka_base::conversation::RedactedImage;
+
+    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let redaction = || MockEvent::Redaction {
         images: 1,
@@ -6809,7 +6815,9 @@ async fn a_failed_turn_keeps_the_usage_its_rounds_reported() {
 /// as typed, in that order, so a reader of the row can take the words alone.
 #[tokio::test]
 async fn a_turn_stores_its_context_and_its_words_as_two_blocks() {
-    use crate::{conversation::Event, provider::mock::MockProvider};
+    use meka_base::conversation::Event;
+
+    use crate::provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![text_round("ok")]));
     let (agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
@@ -6900,10 +6908,9 @@ fn the_summarizer_truncates_a_tool_call_s_long_arguments() {
 /// the next request carries the placeholder rather than redacting the image all over again.
 #[tokio::test]
 async fn a_redaction_is_recorded_once_and_the_next_request_sends_the_placeholder() {
-    use crate::{
-        conversation::{Event, RedactedImage},
-        provider::mock::{MockEvent, MockProvider, MockStopReason},
-    };
+    use meka_base::conversation::{Event, RedactedImage};
+
+    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -6967,7 +6974,7 @@ async fn a_redaction_is_recorded_once_and_the_next_request_sends_the_placeholder
     let placeholder = |message: &Message| {
         matches!(
             &message.content[1],
-            ContentBlock::HarnessNote { note } if note == crate::conversation::BUDGET_REDACTION_NOTE
+            ContentBlock::HarnessNote { note } if note == meka_base::conversation::BUDGET_REDACTION_NOTE
         )
     };
     assert!(
@@ -7188,13 +7195,13 @@ async fn a_stop_during_an_emergency_summary_ends_the_call_and_the_turn() {
         "the turn ends as stopped: {outcome:?}"
     );
     let session_id = agent.session_id().expect("the turn's session");
-    let stopped: Vec<crate::conversation::FailedCompaction> = store
+    let stopped: Vec<meka_base::conversation::FailedCompaction> = store
         .load_events(session_id)
         .await
         .expect("events")
         .into_iter()
         .filter_map(|event| match event {
-            crate::conversation::Event::CompactionFailed(failure) => Some(failure),
+            meka_base::conversation::Event::CompactionFailed(failure) => Some(failure),
             _ => None,
         })
         .collect();
@@ -7335,14 +7342,13 @@ async fn run_turn_degrades_rejected_content_and_continues() {
 /// accepted. The degrade tiers, which reach only this turn's content, are not what answers it.
 #[tokio::test]
 async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_its_thinking() {
-    use crate::{
-        conversation::OpaqueReasoning,
-        provider::mock::{MockEvent, MockProvider, MockStopReason},
-    };
+    use meka_base::conversation::OpaqueReasoning;
+
+    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
     let provider = Arc::new(MockProvider::from_rounds(vec![
         thinking_round("the first reasoning", "the first answer"),
         vec![MockEvent::FailInvalidRequest {
-            message: crate::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
+            message: meka_base::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
         }],
         vec![
             MockEvent::Text {
@@ -7354,7 +7360,7 @@ async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_i
         ],
     ]));
     let (mut agent, store) = agent_for_test(provider.clone()).await;
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = frontend.clone();
     let mut messages = Conversation::new();
     for prompt in ["first", "second"] {
@@ -7394,7 +7400,7 @@ async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_i
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, crate::conversation::Event::Unsign))
+            .filter(|event| matches!(event, meka_base::conversation::Event::Unsign))
             .count(),
         1,
         "recorded by reference, once: {events:?}"
@@ -7415,7 +7421,7 @@ async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_i
             .any(|block| matches!(
                 block,
                 ContentBlock::Thinking { parts, opaque: None, .. }
-                    if crate::conversation::reasoning_text(parts) == "the first reasoning"
+                    if meka_base::conversation::reasoning_text(parts) == "the first reasoning"
             )),
         "the reasoning stays readable"
     );
@@ -7456,7 +7462,7 @@ async fn ask(
 
 /// Whether `frontend` was told how to go on after a switch from `previous`.
 fn told_to_switch_back(
-    frontend: &crate::frontend::testing::RecordingFrontend,
+    frontend: &meka_base::frontend::testing::RecordingFrontend,
     previous: &str,
 ) -> bool {
     notices(frontend).contains(&switch_rejected_notice(previous))
@@ -7526,7 +7532,7 @@ async fn a_switch_after_a_compaction_that_kept_no_turn_is_no_switch() {
     agent
         .compact_session(
             &mut messages,
-            crate::session::CompactRequest::new(crate::conversation::CompactionTrigger::Manual),
+            crate::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -7688,7 +7694,7 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
         rejected(),
         text_round("without the image"),
     ]));
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let renamed = crate::agent::tests::build_test_agent_on(
         crate::session::SessionMaterials {
             providers: Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -7740,7 +7746,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
     drop(agent);
 
     let provider = Arc::new(MockProvider::from_rounds(vec![rejected(), rejected()]));
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let resumed = crate::agent::tests::build_test_agent_on(
         crate::session::SessionMaterials::for_test(store.clone()),
         crate::provider::ResolvedProfile {
@@ -7780,7 +7786,7 @@ async fn a_rejection_the_removal_does_not_answer_puts_the_thinking_back() {
     use crate::provider::mock::{MockEvent, MockProvider};
     let rejection = || {
         vec![MockEvent::FailInvalidRequest {
-            message: crate::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
+            message: meka_base::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
         }]
     };
     let provider = Arc::new(MockProvider::from_rounds(vec![
@@ -7816,7 +7822,7 @@ async fn a_rejection_the_removal_does_not_answer_puts_the_thinking_back() {
     assert!(
         !events.iter().any(|event| matches!(
             event,
-            crate::conversation::Event::Repair { .. } | crate::conversation::Event::Unsign
+            meka_base::conversation::Event::Repair { .. } | meka_base::conversation::Event::Unsign
         )),
         "{events:?}"
     );
@@ -7833,7 +7839,7 @@ fn thinking_round(thinking: &str, answer: &str) -> Vec<crate::provider::mock::Mo
             text: thinking.to_string(),
         },
         MockEvent::ThinkingComplete {
-            opaque: Some(crate::conversation::OpaqueReasoning::Signed {
+            opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
                 signature: "sig".to_string(),
             }),
         },
@@ -7858,10 +7864,9 @@ fn carries_claude_thinking(messages: &[Message]) -> bool {
 /// keystroke.
 #[tokio::test]
 async fn a_stop_before_the_provider_answers_vindicates_nothing() {
-    use crate::{
-        conversation::Event,
-        provider::mock::{MockEvent, MockProvider, MockStopReason},
-    };
+    use meka_base::conversation::Event;
+
+    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailInvalidRequest {
             message: REJECTION.to_string(),
@@ -8590,7 +8595,7 @@ async fn run_turn_restores_content_when_the_repair_does_not_help() {
         !messages
             .events()
             .iter()
-            .any(|event| matches!(event, crate::conversation::Event::Repair { .. })),
+            .any(|event| matches!(event, meka_base::conversation::Event::Repair { .. })),
         "and must leave no repair behind in the log"
     );
 }
@@ -8793,7 +8798,7 @@ async fn a_silent_thinking_block_announces_that_it_ended() {
         // No `ThinkingDelta`: the block produces a signature and nothing readable, which is
         // every block under `redact-thinking` or display updates.
         MockEvent::ThinkingComplete {
-            opaque: Some(crate::conversation::OpaqueReasoning::Signed {
+            opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
                 signature: "sig".to_string(),
             }),
         },
@@ -8847,7 +8852,7 @@ async fn a_turn_records_the_opaque_reasoning_it_was_handed() {
             text: "weighing it up".to_string(),
         },
         MockEvent::ThinkingComplete {
-            opaque: Some(crate::conversation::OpaqueReasoning::Sealed {
+            opaque: Some(meka_base::conversation::OpaqueReasoning::Sealed {
                 encrypted_content: "OPAQUE".to_string(),
                 id: Some("rs_1".to_string()),
                 origin: Some("https://chatgpt.com".to_string()),
@@ -8876,9 +8881,10 @@ async fn a_turn_records_the_opaque_reasoning_it_was_handed() {
         .iter()
         .flat_map(|message| message.content.iter())
         .find_map(|block| match block {
-            ContentBlock::Thinking { parts, opaque, .. } => {
-                Some((crate::conversation::reasoning_text(parts), opaque.clone()))
-            }
+            ContentBlock::Thinking { parts, opaque, .. } => Some((
+                meka_base::conversation::reasoning_text(parts),
+                opaque.clone(),
+            )),
             _ => None,
         })
         .expect("the turn must record its thinking block");
@@ -8887,7 +8893,7 @@ async fn a_turn_records_the_opaque_reasoning_it_was_handed() {
         recorded,
         (
             "weighing it up".to_string(),
-            Some(crate::conversation::OpaqueReasoning::Sealed {
+            Some(meka_base::conversation::OpaqueReasoning::Sealed {
                 encrypted_content: "OPAQUE".to_string(),
                 id: Some("rs_1".to_string()),
                 origin: Some("https://chatgpt.com".to_string()),
@@ -8941,7 +8947,7 @@ async fn a_thinking_block_with_text_reports_only_the_block() {
             text: "weighing the options".to_string(),
         },
         MockEvent::ThinkingComplete {
-            opaque: Some(crate::conversation::OpaqueReasoning::Signed {
+            opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
                 signature: "sig".to_string(),
             }),
         },
@@ -9064,8 +9070,8 @@ impl crate::tools::Tool for SlowFixture {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -9088,8 +9094,8 @@ impl crate::tools::Tool for QuickFixture {
         SlowFixture.definition()
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -9129,7 +9135,7 @@ async fn background_agent_at(
     registry
         .register(Arc::new(crate::tools::DetachableForTest(tool)))
         .expect("register fixture");
-    let store = Store::open(path, &Default::default(), crate::clock::Clock::system())
+    let store = Store::open(path, &Default::default(), meka_base::clock::Clock::system())
         .await
         .expect("open");
     let mut agent = build_test_agent(provider, registry, &store);
@@ -9157,7 +9163,7 @@ fn fail_completed_writes(path: &std::path::Path, count: usize) {
 }
 
 /// Run one detached call to completion and return its row.
-async fn finished_background_task(agent: &Agent, store: &Store) -> crate::task::BackgroundTask {
+async fn finished_background_task(agent: &Agent, store: &Store) -> meka_base::task::BackgroundTask {
     let mut messages = Conversation::new();
     agent
         .run_turn(
@@ -9251,7 +9257,7 @@ async fn a_background_call_whose_tool_keeps_its_result_inline_is_not_redirected(
     let (agent, store) = background_agent(provider, Arc::new(QuickFixture)).await;
     let production = crate::tools::ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            skills: crate::skills::SkillCache::disabled(),
+            skills: meka_base::skills::SkillCache::disabled(),
             memories: crate::store::memory::MemoryStore::disabled(),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
@@ -9331,7 +9337,7 @@ async fn a_stopped_background_call_leaves_the_entry_it_named_alone() {
     // Recorded as stopped while its work goes on, as a cancel from another process leaves it.
     store
         .background_store()
-        .stop_background_tasks(running, crate::task::TaskStatus::Canceled)
+        .stop_background_tasks(running, meka_base::task::TaskStatus::Canceled)
         .await
         .expect("canceled");
     gate.notify_one();
@@ -9358,7 +9364,11 @@ async fn a_background_outcome_write_is_retried_once() {
     fail_completed_writes(&path, 1);
 
     let task = finished_background_task(&agent, &store).await;
-    assert_eq!(task.status, crate::task::TaskStatus::Completed, "{task:?}");
+    assert_eq!(
+        task.status,
+        meka_base::task::TaskStatus::Completed,
+        "{task:?}"
+    );
     assert_eq!(task.outcome.as_deref(), Some("42 passed"), "{task:?}");
 }
 
@@ -9379,7 +9389,7 @@ async fn a_background_task_whose_outcome_cannot_be_recorded_is_marked_failed() {
     fail_completed_writes(&path, usize::MAX);
 
     let task = finished_background_task(&agent, &store).await;
-    assert_eq!(task.status, crate::task::TaskStatus::Failed, "{task:?}");
+    assert_eq!(task.status, meka_base::task::TaskStatus::Failed, "{task:?}");
     let outcome = task.outcome.as_deref().unwrap_or_default();
     assert!(
         outcome.contains("could not be recorded") && outcome.contains("injected store failure"),
@@ -9396,8 +9406,8 @@ impl crate::tools::Tool for GatedFixture {
         SlowFixture.definition()
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -9431,8 +9441,8 @@ impl crate::tools::Tool for AwaitFinished {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -9567,7 +9577,7 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
         .expect("register the waiter");
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
     agent.enable_background_for_test(2);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = frontend.clone();
 
     let mut messages = Conversation::new();
@@ -9630,7 +9640,7 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
     let persisted = stored
         .iter()
         .filter_map(|event| match event {
-            crate::conversation::Event::Append(message) => Some(message),
+            meka_base::conversation::Event::Append(message) => Some(message),
             _ => None,
         })
         .filter(|message| {
@@ -9644,7 +9654,7 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            crate::frontend::FrontendEvent::BackgroundReported { tasks, text } => {
+            meka_base::frontend::FrontendEvent::BackgroundReported { tasks, text } => {
                 Some((tasks.len(), text))
             }
             _ => None,
@@ -9669,7 +9679,7 @@ fn a_fire_is_read_as_its_schedule_s_block() {
         .with_timezone(&chrono::Utc);
     let fire = |late_by: i64, occurrences: u32, gate_output: Option<&str>| {
         pending_item(
-            crate::inbox::InboxOrigin::Fire(crate::inbox::Fire {
+            meka_base::inbox::InboxOrigin::Fire(meka_base::inbox::Fire {
                 schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
                 gate_output: gate_output.map(str::to_string),
                 occurrences,
@@ -9679,7 +9689,7 @@ fn a_fire_is_read_as_its_schedule_s_block() {
             "Check the deploy and report.",
         )
     };
-    let fired = crate::text::format_timestamp(fired_at, crate::text::Precision::Minutes);
+    let fired = meka_base::text::format_timestamp(fired_at, meka_base::text::Precision::Minutes);
     assert_eq!(
         inbox_block(&fire(5, 1, None), false),
         ContentBlock::Scheduled {
@@ -9726,17 +9736,20 @@ async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
     let arrivals = Arrivals::new(
         vec![
             pending_item(
-                crate::inbox::InboxOrigin::Fire(late_fire(now)),
+                meka_base::inbox::InboxOrigin::Fire(late_fire(now)),
                 "Check the deploy and report.",
             ),
-            pending_item(crate::inbox::InboxOrigin::Sent { source: None }, "and this"),
+            pending_item(
+                meka_base::inbox::InboxOrigin::Sent { source: None },
+                "and this",
+            ),
         ],
-        vec![crate::task::BackgroundTask {
+        vec![meka_base::task::BackgroundTask {
             id: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
             session_id,
             tool: "shell_execute".to_string(),
             label: "make".to_string(),
-            status: crate::task::TaskStatus::Completed,
+            status: meka_base::task::TaskStatus::Completed,
             outcome: Some("ok\n".to_string()),
             scratchpad_entry: None,
             started_at: now,
@@ -9752,7 +9765,7 @@ async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
         provider_fields: None,
     };
     agent.announce_arrived(arrived, &arrivals).await;
-    let late: Vec<Vec<crate::frontend::LateFire>> = frontend
+    let late: Vec<Vec<meka_base::frontend::LateFire>> = frontend
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -9760,9 +9773,9 @@ async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
             _ => None,
         })
         .collect();
-    assert_eq!(late, [vec![crate::frontend::LateFire {
+    assert_eq!(late, [vec![meka_base::frontend::LateFire {
         block: 1,
-        lateness: crate::frontend::FireLateness {
+        lateness: meka_base::frontend::FireLateness {
             late_by: chrono::Duration::minutes(30),
             coalesced: 2,
         },
@@ -9776,11 +9789,11 @@ async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
     let session_id = Uuid::new_v4();
     let now = chrono::Utc::now();
     let arrivals = Arrivals::new(
-        vec![crate::inbox::InboxItem {
+        vec![meka_base::inbox::InboxItem {
             id: Uuid::new_v4(),
             session_id,
-            class: crate::conversation::InboxClass::Steer,
-            origin: crate::inbox::InboxOrigin::Sent { source: None },
+            class: meka_base::conversation::InboxClass::Steer,
+            origin: meka_base::inbox::InboxOrigin::Sent { source: None },
             body: "look here".to_string(),
             created_at: now,
             attempts: 0,
@@ -9791,12 +9804,12 @@ async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
             withdrawn_at: None,
             failure: None,
         }],
-        vec![crate::task::BackgroundTask {
+        vec![meka_base::task::BackgroundTask {
             id: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
             session_id,
             tool: "shell_execute".to_string(),
             label: "make".to_string(),
-            status: crate::task::TaskStatus::Completed,
+            status: meka_base::task::TaskStatus::Completed,
             outcome: Some("ok\n".to_string()),
             scratchpad_entry: None,
             started_at: now,
@@ -9815,9 +9828,9 @@ async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
             _ => "other",
         })
         .collect();
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     arrivals
-        .announce(&(frontend.clone() as Arc<dyn crate::frontend::Frontend>))
+        .announce(&(frontend.clone() as Arc<dyn meka_base::frontend::Frontend>))
         .await;
     let announced: Vec<&str> = frontend
         .events()
@@ -9898,7 +9911,7 @@ async fn a_background_call_returns_a_handle_and_ends_the_turn() {
     // Leave nothing behind for the next test's runtime to trip over.
     agent
         .background_tasks()
-        .cancel_all(crate::task::TaskStatus::Interrupted)
+        .cancel_all(meka_base::task::TaskStatus::Interrupted)
         .await;
 }
 
@@ -9927,7 +9940,7 @@ async fn a_signaled_task_records_the_stop_from_its_own_outcome() {
 
     agent
         .background_tasks()
-        .cancel_all(crate::task::TaskStatus::Interrupted)
+        .cancel_all(meka_base::task::TaskStatus::Interrupted)
         .await;
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -9940,7 +9953,7 @@ async fn a_signaled_task_records_the_stop_from_its_own_outcome() {
         .list_background_tasks(agent.session_id().expect("session"))
         .await
         .expect("tasks");
-    assert_eq!(tasks[0].status, crate::task::TaskStatus::Interrupted);
+    assert_eq!(tasks[0].status, meka_base::task::TaskStatus::Interrupted);
 }
 
 /// With `[background] enabled = false` the parameter is never offered, so a model asking for it
@@ -10039,7 +10052,7 @@ async fn a_finished_task_is_recorded_for_delivery_once() {
         .await
         .expect("list undelivered");
     assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].status, crate::task::TaskStatus::Completed);
+    assert_eq!(ready[0].status, meka_base::task::TaskStatus::Completed);
     assert_eq!(ready[0].outcome.as_deref(), Some("42 passed"));
 
     let rendered = crate::background::render_outcomes(&ready);
@@ -10079,8 +10092,8 @@ async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
             SlowFixture.definition()
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
@@ -10124,7 +10137,7 @@ async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
         .await
         .expect("list undelivered");
     assert_eq!(ready.len(), 1, "the panic must still produce a report");
-    assert_eq!(ready[0].status, crate::task::TaskStatus::Failed);
+    assert_eq!(ready[0].status, meka_base::task::TaskStatus::Failed);
 
     assert_eq!(
         agent.background_tasks().running_count(session_id).await,
@@ -10173,7 +10186,7 @@ async fn the_task_ceiling_refuses_with_something_actionable() {
 
     agent
         .background_tasks()
-        .cancel_all(crate::task::TaskStatus::Interrupted)
+        .cancel_all(meka_base::task::TaskStatus::Interrupted)
         .await;
 }
 
@@ -10191,8 +10204,8 @@ async fn the_background_flag_never_reaches_the_tool() {
             SlowFixture.definition()
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
@@ -10259,8 +10272,8 @@ async fn a_wrong_typed_background_flag_refuses_the_call() {
             SlowFixture.definition()
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
@@ -10365,7 +10378,7 @@ async fn loaded_tool_call_gets_no_advisory() {
         .await
         .expect("turn succeeds");
 
-    use crate::conversation::ToolResultContent;
+    use meka_base::conversation::ToolResultContent;
     let items: Vec<&ToolResultContent> = messages
         .iter()
         .flat_map(|message| message.content.iter())
@@ -10484,7 +10497,9 @@ fn only_non_blank_text_counts_as_visible() {
     assert!(!reply(vec![]).has_visible_text());
     assert!(
         !reply(vec![ContentBlock::Thinking {
-            parts: vec![crate::conversation::ReasoningPart::reasoning("pondering")],
+            parts: vec![meka_base::conversation::ReasoningPart::reasoning(
+                "pondering"
+            )],
             opaque: None,
             provider_fields: None,
         }])
@@ -10519,7 +10534,9 @@ fn only_non_blank_text_counts_as_visible() {
     assert!(
         reply(vec![
             ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning("pondering")],
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning(
+                    "pondering"
+                )],
                 opaque: None,
                 provider_fields: None,
             },
@@ -10821,7 +10838,7 @@ fn answer_round(text: &str, stop_reason: crate::provider::mock::MockStopReason) 
     ]
 }
 
-fn checklist_notices(frontend: &crate::frontend::testing::RecordingFrontend) -> Vec<String> {
+fn checklist_notices(frontend: &meka_base::frontend::testing::RecordingFrontend) -> Vec<String> {
     frontend
         .events()
         .iter()
@@ -10916,8 +10933,8 @@ async fn a_reply_that_leaves_an_item_open_is_nudged_until_the_item_is_disposed_o
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let mut messages = Conversation::new();
 
     let outcome = agent
@@ -10969,8 +10986,8 @@ async fn the_cap_ends_a_turn_that_answers_the_nudge_three_times_without_a_tool()
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let mut messages = Conversation::new();
 
     let outcome = agent
@@ -11027,8 +11044,8 @@ async fn a_deferred_item_does_not_hold_the_turn() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let mut messages = Conversation::new();
 
     agent
@@ -11051,7 +11068,9 @@ async fn a_deferred_item_does_not_hold_the_turn() {
 /// delivered the item is open again, and the nudge names the task and how it ended.
 #[tokio::test]
 async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         checklist_call_round(
@@ -11082,12 +11101,12 @@ async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let task_id = "1a2b3c4d-0000-4000-8000-000000000000";
     store
         .background_store()
-        .start_background_task(&crate::task::BackgroundTask {
+        .start_background_task(&meka_base::task::BackgroundTask {
             id: task_id.to_string(),
             session_id,
             tool: "shell_execute".to_string(),
@@ -11164,7 +11183,9 @@ async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
 /// item where it is does not end the turn: the task has ended, so the item is open again.
 #[tokio::test]
 async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         // Turn 1: defer on the running task and stop, which is allowed.
@@ -11197,12 +11218,12 @@ async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let task_id = "1a2b3c4d-0000-4000-8000-000000000000";
     store
         .background_store()
-        .start_background_task(&crate::task::BackgroundTask {
+        .start_background_task(&meka_base::task::BackgroundTask {
             id: task_id.to_string(),
             session_id,
             tool: "shell_execute".to_string(),
@@ -11274,7 +11295,9 @@ async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
 /// echo says so.
 #[tokio::test]
 async fn a_report_turn_reads_the_item_deferred_on_its_task_as_open_again() {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11359,12 +11382,12 @@ async fn a_report_turn_reads_the_item_deferred_on_its_task_as_open_again() {
 async fn start_running_task(store: &Store, session_id: Uuid, task_id: &str) {
     store
         .background_store()
-        .start_background_task(&crate::task::BackgroundTask {
+        .start_background_task(&meka_base::task::BackgroundTask {
             id: task_id.to_string(),
             session_id,
             tool: "shell_execute".to_string(),
             label: "make".to_string(),
-            status: crate::task::TaskStatus::Running,
+            status: meka_base::task::TaskStatus::Running,
             outcome: None,
             scratchpad_entry: None,
             started_at: chrono::Utc::now(),
@@ -11379,7 +11402,7 @@ async fn start_running_task(store: &Store, session_id: Uuid, task_id: &str) {
 
 /// Stamp `task_id` delivered and read its row back, the way every host does ahead of the turn
 /// that reports it.
-async fn claim_task(store: &Store, task_id: &str) -> crate::task::BackgroundTask {
+async fn claim_task(store: &Store, task_id: &str) -> meka_base::task::BackgroundTask {
     store
         .background_store()
         .mark_background_tasks_delivered(&[task_id.to_string()])
@@ -11401,7 +11424,7 @@ async fn checklist_agent_with_session(
     Agent,
     Store,
     Uuid,
-    Arc<crate::frontend::testing::RecordingFrontend>,
+    Arc<meka_base::frontend::testing::RecordingFrontend>,
 ) {
     let provider = Arc::new(MockProvider::from_rounds(rounds));
     let (mut agent, store) = agent_for_test(provider).await;
@@ -11411,8 +11434,8 @@ async fn checklist_agent_with_session(
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     (agent, store, session_id, frontend)
 }
 
@@ -11451,7 +11474,9 @@ fn complete_round(id: &str, item: u64) -> Vec<MockEvent> {
 /// report is what reopens the item, in the turn that carries it.
 #[tokio::test]
 async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_wait_on() {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     let mut deferral = vec![MockEvent::Sleep { ms: 300 }];
     deferral.extend(defer_round("edit-1", 1, "1a2b3c4d"));
@@ -11502,7 +11527,7 @@ async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_w
         "the task ended inside the turn"
     );
     let item = &agent.cells.checklist.get().items[0];
-    assert_eq!(item.status, crate::checklist::ChecklistStatus::Deferred);
+    assert_eq!(item.status, meka_base::checklist::ChecklistStatus::Deferred);
     assert_eq!(item.task.as_deref(), Some("1a2b3c4d"));
     assert_eq!(nudges_in(&messages), 0, "{:?}", messages.as_slice());
 
@@ -11524,7 +11549,9 @@ async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_w
 /// held.
 #[tokio::test]
 async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_nothing_yet() {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     let (agent, store, session_id, frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11620,7 +11647,9 @@ async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_noth
 /// new reason states the deferral afresh, off the task, and that ends the turn.
 #[tokio::test]
 async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_moves_off_it() {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     let (agent, store, session_id, frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11683,7 +11712,7 @@ async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_move
             } => {
                 *is_error
                     && content.iter().any(|content| match content {
-                        crate::conversation::ToolResultContent::Text { text } => {
+                        meka_base::conversation::ToolResultContent::Text { text } => {
                             text.contains("failed and has reported")
                         }
                         _ => false,
@@ -11704,7 +11733,7 @@ async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_move
         "Checklist: 1 open item, continuing, nudge 1 of 3".to_string()
     ]);
     let item = &agent.cells.checklist.get().items[0];
-    assert_eq!(item.status, crate::checklist::ChecklistStatus::Deferred);
+    assert_eq!(item.status, meka_base::checklist::ChecklistStatus::Deferred);
     assert_eq!(item.reason.as_deref(), Some("Sam reviews it"));
     assert_eq!(item.task, None, "off the task, so the turn could end");
 }
@@ -11714,7 +11743,9 @@ async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_move
 #[tokio::test]
 async fn an_item_on_a_task_that_was_canceled_or_interrupted_reopens_on_the_prompt_the_report_rides()
 {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     for (how, ended) in [
         (Some(TaskStatus::Canceled), "was canceled"),
@@ -11788,7 +11819,9 @@ async fn an_item_on_a_task_that_was_canceled_or_interrupted_reopens_on_the_promp
 /// for reference, and a batch that reports both reopens both.
 #[tokio::test]
 async fn only_the_items_on_the_tasks_that_reported_reopen() {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11862,7 +11895,9 @@ async fn only_the_items_on_the_tasks_that_reported_reopen() {
 /// Two tasks reporting in one batch reopen both their items in the one turn.
 #[tokio::test]
 async fn a_batch_of_reports_reopens_every_item_on_them() {
-    use crate::{provider::mock::MockStopReason, task::TaskStatus};
+    use meka_base::task::TaskStatus;
+
+    use crate::provider::mock::MockStopReason;
 
     let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -12013,7 +12048,7 @@ async fn a_list_read_back_is_announced_only_when_it_has_items_to_show() {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: "add-1".to_string(),
-            content: vec![crate::conversation::ToolResultContent::Text {
+            content: vec![meka_base::conversation::ToolResultContent::Text {
                 text: "ok".to_string(),
             }],
             is_error: false,
@@ -12036,7 +12071,7 @@ async fn a_list_read_back_is_announced_only_when_it_has_items_to_show() {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: "edit-1".to_string(),
-            content: vec![crate::conversation::ToolResultContent::Text {
+            content: vec![meka_base::conversation::ToolResultContent::Text {
                 text: "ok".to_string(),
             }],
             is_error: false,
@@ -12079,8 +12114,8 @@ async fn a_token_limit_stop_is_not_nudged() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     let mut messages = Conversation::new();
 
     let outcome = agent
@@ -12105,10 +12140,9 @@ async fn a_token_limit_stop_is_not_nudged() {
 /// way.
 #[tokio::test]
 async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
-    use crate::{
-        conversation::{Event, Role},
-        provider::mock::MockStopReason,
-    };
+    use meka_base::conversation::{Event, Role};
+
+    use crate::provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         answer_round("Still on it.", MockStopReason::EndTurn),
@@ -12121,8 +12155,8 @@ async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn crate::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
     // The log of an earlier process: an item added, the turn ended; the cell knows nothing.
     let mut messages = Conversation::from_events(vec![
         Event::Append(Message::user("plan")),
@@ -12141,7 +12175,7 @@ async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "add-0".to_string(),
-                content: vec![crate::conversation::ToolResultContent::Text {
+                content: vec![meka_base::conversation::ToolResultContent::Text {
                     text: "Added with ids 1.".to_string(),
                 }],
                 is_error: false,
@@ -12183,26 +12217,26 @@ use crate::host::tui::model::{Item, RanUnder, Transcript};
 struct LiveScreen(Arc<std::sync::Mutex<Transcript>>);
 
 #[async_trait::async_trait]
-impl crate::frontend::Frontend for LiveScreen {
+impl meka_base::frontend::Frontend for LiveScreen {
     async fn emit(&self, event: FrontendEvent) {
         self.0.lock().expect("the transcript").apply(event);
     }
 
     async fn request_permission(
         &self,
-        _request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        crate::frontend::PermissionOutcome::Allow
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Allow
     }
 }
 
 fn screen_settings() -> crate::host::tui::model::Settings {
     crate::host::tui::model::Settings {
         show_session_id_on_create: false,
-        turn_end_summary: crate::config::TurnEndFact::DEFAULT_SUMMARY.to_vec(),
+        turn_end_summary: meka_base::config::TurnEndFact::DEFAULT_SUMMARY.to_vec(),
         fold_steps: true,
         expand_streaming_thinking: false,
-        prompt_padding: crate::config::PromptPadding::Full,
+        prompt_padding: meka_base::config::PromptPadding::Full,
     }
 }
 
@@ -12420,8 +12454,8 @@ impl crate::tools::Tool for Echo {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -12454,8 +12488,8 @@ impl crate::tools::Tool for ScreenSteer {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -12694,7 +12728,7 @@ async fn a_compaction_between_turns_replays_as_drawn() {
     agent
         .compact_session(
             &mut messages,
-            crate::session::CompactRequest::new(crate::conversation::CompactionTrigger::Manual),
+            crate::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -12838,7 +12872,7 @@ async fn a_turn_left_with_nothing_to_say_keeps_the_row_its_compaction_names() {
 /// record counts and sums the rows.
 #[tokio::test]
 async fn every_compaction_is_spent_on_a_turn_row() {
-    use crate::turn::{TurnSource, TurnStatus};
+    use meka_base::turn::{TurnSource, TurnStatus};
     let spent = |input_tokens: u64, text: &str| {
         let mut round = vec![MockEvent::Usage { input_tokens }];
         round.extend(text_round(text));
@@ -12868,7 +12902,7 @@ async fn every_compaction_is_spent_on_a_turn_row() {
     agent
         .compact_session(
             &mut messages,
-            crate::session::CompactRequest::new(crate::conversation::CompactionTrigger::Manual),
+            crate::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -12945,7 +12979,7 @@ async fn a_fire_and_an_invocation_replay_as_drawn() {
     let now = chrono::Utc::now();
     store
         .schedule_store()
-        .queue_fire_for_test(session_id, "check the build", crate::inbox::Fire {
+        .queue_fire_for_test(session_id, "check the build", meka_base::inbox::Fire {
             schedule_id: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
             gate_output: None,
             occurrences: 1,
@@ -12974,7 +13008,7 @@ async fn a_fire_and_an_invocation_replay_as_drawn() {
             &mut messages,
             crate::agent::TurnInput::sent(
                 vec![ContentBlock::Invocation {
-                    kind: crate::conversation::InvocationKind::Skill,
+                    kind: meka_base::conversation::InvocationKind::Skill,
                     name: "release".to_string(),
                     directive: "for 0.88".to_string(),
                     text: "[Skill: release]\nsteps\n\nfor 0.88".to_string(),

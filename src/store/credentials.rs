@@ -92,11 +92,11 @@ impl std::fmt::Display for McpCredentialKind {
         formatter.write_str(self.name())
     }
 }
-impl From<crate::error::McpSecretKind> for McpCredentialKind {
-    fn from(secret: crate::error::McpSecretKind) -> Self {
+impl From<meka_base::error::McpSecretKind> for McpCredentialKind {
+    fn from(secret: meka_base::error::McpSecretKind) -> Self {
         match secret {
-            crate::error::McpSecretKind::Bearer => Self::Bearer,
-            crate::error::McpSecretKind::ClientSecret => Self::ClientSecret,
+            meka_base::error::McpSecretKind::Bearer => Self::Bearer,
+            meka_base::error::McpSecretKind::ClientSecret => Self::ClientSecret,
         }
     }
 }
@@ -125,7 +125,7 @@ impl std::str::FromStr for McpCredentialKind {
 pub(crate) struct TokenStore {
     pub(super) connection: Arc<Connection>,
     /// What a credential's `updated_at` reads.
-    pub(super) clock: crate::clock::Clock,
+    pub(super) clock: meka_base::clock::Clock,
     /// Where the per-account credential locks live, shared with the session locks because they are
     /// the same kind of thing: a claim one process makes on a name, released by the OS when it
     /// exits. See [`TokenStore::try_lock_account_credential`].
@@ -686,7 +686,7 @@ impl TokenStore {
 /// refresh token the holder is spending, which an issuer rejects as reused, and the rejection reads
 /// as a dead login while the holder has just stored a live one.
 pub(crate) const CREDENTIAL_LOCK_WAIT: Duration =
-    Duration::from_secs(crate::oauth::REFRESH_TIMEOUT.as_secs() + 5);
+    Duration::from_secs(meka_base::oauth::REFRESH_TIMEOUT.as_secs() + 5);
 /// Wait, briefly, for exclusive use of an account's credential across processes.
 ///
 /// `None` means the wait ran out or the lock could not be asked for at all. The caller proceeds
@@ -694,7 +694,7 @@ pub(crate) const CREDENTIAL_LOCK_WAIT: Duration =
 pub(crate) async fn await_credential_lock(
     store: &TokenStore,
     account: &str,
-) -> Option<crate::fs::FileLock> {
+) -> Option<meka_base::fs::FileLock> {
     await_lock(account, || store.try_lock_account_credential(account)).await
 }
 
@@ -702,15 +702,15 @@ pub(crate) async fn await_credential_lock(
 pub(crate) async fn await_mcp_credential_lock(
     store: &TokenStore,
     server: &str,
-) -> Option<crate::fs::FileLock> {
+) -> Option<meka_base::fs::FileLock> {
     await_lock(server, || store.try_lock_mcp_credential(server)).await
 }
 
 /// The wait under both: `try_lock` until it hands a lock over or [`CREDENTIAL_LOCK_WAIT`] passes.
 async fn await_lock(
     name: &str,
-    try_lock: impl Fn() -> Result<Option<crate::fs::FileLock>>,
-) -> Option<crate::fs::FileLock> {
+    try_lock: impl Fn() -> Result<Option<meka_base::fs::FileLock>>,
+) -> Option<meka_base::fs::FileLock> {
     let deadline = tokio::time::Instant::now() + CREDENTIAL_LOCK_WAIT;
     loop {
         match try_lock() {

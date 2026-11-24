@@ -14,7 +14,7 @@ fn an_unparseable_timestamp_cannot_draw_over_the_line_above_it() {
         "no escape or carriage return may survive: {rendered:?}"
     );
     assert!(
-        crate::text::display_width(&rendered) <= Precision::Seconds.width(),
+        meka_base::text::display_width(&rendered) <= Precision::Seconds.width(),
         "and it stays inside the column a timestamp occupies: {rendered:?}"
     );
     let instant = chrono::DateTime::parse_from_rfc3339("2026-09-02T22:57:28Z")
@@ -22,7 +22,7 @@ fn an_unparseable_timestamp_cannot_draw_over_the_line_above_it() {
         .with_timezone(&chrono::Utc);
     assert_eq!(
         format_stored_timestamp("2026-09-02T22:57:28Z", Precision::Seconds),
-        crate::text::format_timestamp(instant, Precision::Seconds),
+        meka_base::text::format_timestamp(instant, Precision::Seconds),
         "a real timestamp is rendered, not sanitized"
     );
 }
@@ -54,7 +54,7 @@ async fn no_session_row_can_be_forged_by_its_own_preview() {
     manager
         .save_event(
             id,
-            &conversation::Event::Append(crate::conversation::Message::user(
+            &conversation::Event::Append(meka_base::conversation::Message::user(
                 "hello\u{1b}[31m\nffffffff-0000-0000-0000-000000000000  2026-01-01 00:00:00  \
                      other  harmless",
             )),
@@ -67,7 +67,7 @@ async fn no_session_row_can_be_forged_by_its_own_preview() {
         .list_sessions(10, None, &crate::store::SessionFilter::default())
         .await
         .expect("list");
-    let table = crate::text::format_table(
+    let table = meka_base::text::format_table(
         &session_columns(false),
         &session_rows(&sessions, &ids_of(&sessions), false),
     );
@@ -78,7 +78,7 @@ async fn no_session_row_can_be_forged_by_its_own_preview() {
             "a line reaches a terminal verbatim, so an escape may not survive: {line:?}"
         );
         assert!(
-            crate::text::display_width(line) <= crate::text::TABLE_WIDTH,
+            meka_base::text::display_width(line) <= meka_base::text::TABLE_WIDTH,
             "and the preview is capped in columns: {line:?}"
         );
     }
@@ -95,7 +95,7 @@ async fn a_pinned_session_is_marked_and_a_match_shows_its_words() {
     store
         .save_event(
             pinned,
-            &conversation::Event::Append(crate::conversation::Message::user("kept words")),
+            &conversation::Event::Append(meka_base::conversation::Message::user("kept words")),
             None,
         )
         .await
@@ -114,7 +114,7 @@ async fn a_pinned_session_is_marked_and_a_match_shows_its_words() {
     store
         .save_event(
             plain,
-            &conversation::Event::Append(crate::conversation::Message::user(
+            &conversation::Event::Append(meka_base::conversation::Message::user(
                 "plain words about herons",
             )),
             None,
@@ -169,7 +169,7 @@ async fn the_provider_column_takes_what_it_needs_and_the_preview_takes_the_rest(
             manager
                 .save_event(
                     id,
-                    &conversation::Event::Append(crate::conversation::Message::user(
+                    &conversation::Event::Append(meka_base::conversation::Message::user(
                         "word ".repeat(40),
                     )),
                     None,
@@ -181,7 +181,7 @@ async fn the_provider_column_takes_what_it_needs_and_the_preview_takes_the_rest(
             .list_sessions(10, None, &crate::store::SessionFilter::default())
             .await
             .expect("list");
-        crate::text::format_table(
+        meka_base::text::format_table(
             &session_columns(false),
             &session_rows(&sessions, &ids_of(&sessions), false),
         )
@@ -191,7 +191,9 @@ async fn the_provider_column_takes_what_it_needs_and_the_preview_takes_the_rest(
             .lines()
             .nth(1)
             .and_then(|row| row.find("word"))
-            .map(|start| crate::text::display_width(&table.lines().nth(1).expect("row")[start..]))
+            .map(|start| {
+                meka_base::text::display_width(&table.lines().nth(1).expect("row")[start..])
+            })
             .expect("a row with a preview")
     };
 
@@ -208,8 +210,8 @@ async fn the_provider_column_takes_what_it_needs_and_the_preview_takes_the_rest(
     for table in [&short, &long] {
         for row in table.lines().skip(1) {
             assert_eq!(
-                crate::text::display_width(row),
-                crate::text::TABLE_WIDTH,
+                meka_base::text::display_width(row),
+                meka_base::text::TABLE_WIDTH,
                 "every combination spends the budget exactly: {row}"
             );
         }
@@ -243,7 +245,7 @@ async fn an_unreadable_config_refuses_an_import_before_anything_is_written() {
                 "additional_workspace_directories": [],
                 "subagent_spec_json": null,
                 "profile": "work",
-                "stats": crate::stats::SessionStatsSnapshot::default(),
+                "stats": meka_base::stats::SessionStatsSnapshot::default(),
                 "events": [],
                 "scratchpad_entries": {},
             }],
@@ -253,12 +255,12 @@ async fn an_unreadable_config_refuses_an_import_before_anything_is_written() {
     )
     .expect("write archive");
     let store = Store::for_test().await;
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = import_session(
         &store,
         &archive.to_string_lossy(),
-        crate::config::CliOverrides::default(),
-        &crate::config::Environment::default(),
+        meka_base::config::CliOverrides::default(),
+        &meka_base::config::Environment::default(),
         &directories,
     )
     .await;

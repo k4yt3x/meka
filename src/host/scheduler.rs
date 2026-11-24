@@ -7,15 +7,17 @@
 use std::{ops::ControlFlow, sync::Arc};
 
 use async_trait::async_trait;
+use meka_base::{
+    error::MekaError,
+    inbox::{InboxItem, InboxOrigin},
+    task::BackgroundTask,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     background::only_what_was_won,
-    error::MekaError,
     host::{ResidentSession, Sessions, claim_undelivered_outcomes},
-    inbox::{InboxItem, InboxOrigin},
     store::Store,
-    task::BackgroundTask,
 };
 
 /// Who started a turn, for the host's own accounting: `serve` names it on the session feed's
@@ -44,8 +46,8 @@ pub(crate) enum TurnStarter {
 
 impl TurnStarter {
     /// The `source` member of `turn.started`, the word the turn's row records.
-    pub(crate) const fn source(&self) -> crate::turn::TurnSource {
-        use crate::turn::TurnSource;
+    pub(crate) const fn source(&self) -> meka_base::turn::TurnSource {
+        use meka_base::turn::TurnSource;
         match self {
             Self::Client => TurnSource::Client,
             Self::Inbox { .. } => TurnSource::Inbox,
@@ -141,7 +143,7 @@ fn ceiling_reason(attempts: u32, ceiling: std::time::Duration) -> String {
     }
     format!(
         "no turn could deliver it in {attempts} attempt(s) within the retry ceiling of {}",
-        crate::text::format_duration_words(ceiling)
+        meka_base::text::format_duration_words(ceiling)
     )
 }
 
@@ -151,7 +153,7 @@ pub(crate) fn deferral_notice(
     items: &[InboxItem],
     not_before: chrono::DateTime<chrono::Utc>,
 ) -> String {
-    let at = crate::text::format_timestamp(not_before, crate::text::Precision::Seconds);
+    let at = meka_base::text::format_timestamp(not_before, meka_base::text::Precision::Seconds);
     if let [item] = items {
         return format!("Trying {} again at {at}", one_item(item));
     }
@@ -187,7 +189,7 @@ fn one_item(item: &InboxItem) -> String {
         InboxOrigin::Fire(fire) => format!(
             "schedule {}'s fire",
             fire.schedule_id
-                .get(..crate::text::ID_PREFIX)
+                .get(..meka_base::text::ID_PREFIX)
                 .unwrap_or(&fire.schedule_id)
         ),
     }
@@ -203,7 +205,7 @@ fn chrono_duration(duration: std::time::Duration) -> chrono::Duration {
 /// shows, so a client reads the deadline the driver keeps. An item never tried is not expired by
 /// it: its first attempt runs whenever its turn comes, and only a failure after it is not retried.
 pub(crate) fn inbox_deadline(
-    item: &crate::inbox::InboxItem,
+    item: &meka_base::inbox::InboxItem,
     ceiling: std::time::Duration,
 ) -> chrono::DateTime<chrono::Utc> {
     item.created_at
@@ -214,7 +216,7 @@ pub(crate) fn inbox_deadline(
 /// Whether an attempt on `item` at `at` would fall at or past its deadline.
 fn past_ceiling(
     at: chrono::DateTime<chrono::Utc>,
-    item: &crate::inbox::InboxItem,
+    item: &meka_base::inbox::InboxItem,
     ceiling: std::time::Duration,
 ) -> bool {
     at >= inbox_deadline(item, ceiling)
@@ -306,7 +308,7 @@ pub(crate) trait HostHooks: crate::scheduler::ResidentPermissions {
     async fn inbox_given_up(
         &self,
         _entry: &Self::Entry,
-        _item: &crate::inbox::InboxItem,
+        _item: &meka_base::inbox::InboxItem,
         _reason: &str,
         _error: Option<&MekaError>,
     ) {
@@ -318,7 +320,7 @@ pub(crate) trait HostHooks: crate::scheduler::ResidentPermissions {
     async fn inbox_deferred(
         &self,
         _entry: &Self::Entry,
-        _items: &[crate::inbox::InboxItem],
+        _items: &[meka_base::inbox::InboxItem],
         _not_before: chrono::DateTime<chrono::Utc>,
         _error: &MekaError,
     ) {
@@ -400,7 +402,7 @@ where
                 Ok(ControlFlow::Continue(())) => {}
                 Err(panic) => tracing::warn!(
                     "background outcome sweep panicked ({panic}); continuing",
-                    panic = crate::error::panic_message(&*panic)
+                    panic = meka_base::error::panic_message(&*panic)
                 ),
             }
         }
@@ -452,7 +454,7 @@ where
                 }
             };
             for session_id in sessions {
-                if !is_ours(session_id) || !crate::sync::lock(&draining).insert(session_id) {
+                if !is_ours(session_id) || !meka_base::sync::lock(&draining).insert(session_id) {
                     continue;
                 }
                 tokio::spawn({
@@ -470,12 +472,12 @@ where
                                 tracing::warn!(
                                     "inbox driver for session {session_id} panicked ({panic}); \
                                      continuing",
-                                    panic = crate::error::panic_message(&*panic)
+                                    panic = meka_base::error::panic_message(&*panic)
                                 );
                                 InboxDrain::Done
                             }
                         };
-                        crate::sync::lock(&draining).remove(&session_id);
+                        meka_base::sync::lock(&draining).remove(&session_id);
                         // Not when the drain stepped back for capacity: the items are pending on
                         // purpose, and a wake over them would spin until a slot freed. The turn
                         // whose end frees one wakes the driver itself.
@@ -787,7 +789,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
         let item_ids: Vec<uuid::Uuid> = items.iter().map(|item| item.id).collect();
         // From the items the input is built on, by the rule that input's origin follows, so the
         // turn's row and its `turn.started` name the same source.
-        let origin = match crate::inbox::fired_schedules(&items) {
+        let origin = match meka_base::inbox::fired_schedules(&items) {
             Some(schedule_ids) => TurnStarter::Schedule {
                 item_ids: item_ids.clone(),
                 schedule_ids,
@@ -824,7 +826,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
             defer_session_inbox(hooks, session_id, INBOX_RETRY_LONGEST_WAIT).await;
             return InboxDrain::Done;
         };
-        let input = input.retaining(crate::conversation::PromptRetention::Withdraw);
+        let input = input.retaining(meka_base::conversation::PromptRetention::Withdraw);
         let riding = if hooks.background_enabled() {
             claim_undelivered_outcomes(&entry.agent, hooks.store(), session_id).await
         } else {
@@ -1006,7 +1008,7 @@ fn log_inbox_failure<H: HostHooks>(hooks: &H, message: std::fmt::Arguments<'_>) 
 async fn give_up_inbox_item<H: HostHooks>(
     hooks: &H,
     entry: &H::Entry,
-    item: &crate::inbox::InboxItem,
+    item: &meka_base::inbox::InboxItem,
     reason: String,
     error: Option<&MekaError>,
 ) {

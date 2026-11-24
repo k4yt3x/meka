@@ -1,11 +1,10 @@
-//! The ACP client as a [`crate::frontend::Frontend`]: session updates, permission round-trips,
+//! The ACP client as a [`meka_base::frontend::Frontend`]: session updates, permission round-trips,
 //! live terminal output, and the mode and config options an editor is shown.
 
+use meka_base::frontend::{Delegation, PromptedCall};
+
 use super::*;
-use crate::{
-    frontend::{Delegation, PromptedCall},
-    host::{LiveOutput, LiveOutputMode},
-};
+use crate::host::{LiveOutput, LiveOutputMode};
 
 /// Classify an `fs/*` failure into the one distinction the file tools route on.
 ///
@@ -51,18 +50,18 @@ impl SharedClientState {
         capabilities: ClientCapabilities,
         info: Option<Implementation>,
     ) {
-        let mut guard = crate::sync::write(&self.inner);
+        let mut guard = meka_base::sync::write(&self.inner);
         *guard = ClientStateInner { capabilities, info };
     }
 
     pub(super) fn capabilities(&self) -> ClientCapabilities {
-        crate::sync::read(&self.inner).capabilities.clone()
+        meka_base::sync::read(&self.inner).capabilities.clone()
     }
 
     /// Whether the client renders `compaction_update`, which the protocol lets an agent send only
     /// once the client advertised `session.compaction`.
     pub(super) fn renders_compactions(&self) -> bool {
-        crate::sync::read(&self.inner)
+        meka_base::sync::read(&self.inner)
             .capabilities
             .session
             .as_ref()
@@ -72,7 +71,7 @@ impl SharedClientState {
     /// Whether the client renders `notice`, which the protocol lets an agent send only once the
     /// client advertised `session.notices`.
     pub(super) fn renders_notices(&self) -> bool {
-        crate::sync::read(&self.inner)
+        meka_base::sync::read(&self.inner)
             .capabilities
             .session
             .as_ref()
@@ -95,7 +94,7 @@ impl SharedClientState {
 
     #[cfg(test)]
     pub(super) fn client_info(&self) -> Option<Implementation> {
-        crate::sync::read(&self.inner).info.clone()
+        meka_base::sync::read(&self.inner).info.clone()
     }
 }
 /// Render an `Implementation` as a `"name version"` pair for the `initialize` log line. `None`
@@ -118,7 +117,7 @@ pub(crate) struct AcpFrontend {
     /// The `allow_always` and `reject_always` answers given this session, which short-circuit
     /// `request_permission` so the user isn't re-prompted for the same tool. Per-session (one
     /// `AcpFrontend` per session); not persisted.
-    pub(super) sticky: crate::frontend::StickyApprovals,
+    pub(super) sticky: meka_base::frontend::StickyApprovals,
     pub(super) client_state: SharedClientState,
     /// `[acp].client_filesystem`: whether the file tools use the `fs/*` methods the client offers.
     pub(super) client_filesystem: bool,
@@ -389,7 +388,7 @@ impl AcpFrontend {
             connection,
             session_id,
             cwd,
-            sticky: crate::frontend::StickyApprovals::default(),
+            sticky: meka_base::frontend::StickyApprovals::default(),
             client_state,
             client_filesystem,
             transport_dead,
@@ -420,9 +419,9 @@ impl AcpFrontend {
     /// request that nobody asked to stop.
     pub(super) fn current_cancellation(&self) -> CancellationToken {
         // A detached call's own token wins over the session's. See
-        // `crate::frontend::scope_call_cancellation`: without this, canceling any later turn
+        // `meka_base::frontend::scope_call_cancellation`: without this, canceling any later turn
         // abandoned a background task's `fs/*` round-trip mid-flight.
-        if let Some(call) = crate::frontend::current_call_cancellation() {
+        if let Some(call) = meka_base::frontend::current_call_cancellation() {
             return call;
         }
         self.cancel
@@ -501,12 +500,12 @@ impl AcpFrontend {
             // harness that speaks ACP but implements no prompt -- fires no cancellation, so the
             // race above waits on it forever and the turn holds the runtime mutex with it. Deny on
             // expiry rather than allow: an unanswered prompt is not consent.
-            _ = tokio::time::sleep(crate::frontend::APPROVAL_TIMEOUT) => {
+            _ = tokio::time::sleep(meka_base::frontend::APPROVAL_TIMEOUT) => {
                 tracing::warn!(
                     "the client did not answer the approval prompt for '{tool}' within \
                      {timeout:?}; denying it",
                     tool = request.tool_name,
-                    timeout = crate::frontend::APPROVAL_TIMEOUT,
+                    timeout = meka_base::frontend::APPROVAL_TIMEOUT,
                 );
                 return (PermissionOutcome::Deny, Answered::Unanswered);
             }
@@ -568,7 +567,7 @@ impl AcpFrontend {
     pub(super) fn live_output(
         &self,
     ) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, LiveOutput>> {
-        crate::sync::lock(&self.live_output)
+        meka_base::sync::lock(&self.live_output)
     }
 
     /// Open a live-output view for a starting tool call and return how it will be rendered, or
@@ -624,7 +623,7 @@ impl Frontend for AcpFrontend {
             // ACP has no typed slot for a withheld block, so it is said as a thought, in the words
             // a replay of the log says it in.
             FrontendEvent::RedactedThinking => thought_chunk(
-                crate::conversation::REDACTED_THINKING,
+                meka_base::conversation::REDACTED_THINKING,
                 self.after_thought
                     .load(std::sync::atomic::Ordering::Relaxed),
             ),
@@ -645,7 +644,7 @@ impl Frontend for AcpFrontend {
                 // command, file path, URL, ...) so editors show what's actually running instead of
                 // a bare tool name; `raw_input` still carries the full argument object.
                 let id = {
-                    let mut call_ids = crate::sync::lock(&self.call_ids);
+                    let mut call_ids = meka_base::sync::lock(&self.call_ids);
                     let sent = call_ids.open(&id);
                     if crate::tools::subagent::runs_a_worker(&name) {
                         call_ids.await_worker(&id, &sent);
@@ -679,7 +678,7 @@ impl Frontend for AcpFrontend {
                 SessionUpdate::ToolCall(call)
             }
             FrontendEvent::ToolCallOutputDelta { id, chunk } => {
-                let Some(id) = crate::sync::lock(&self.call_ids).running(&id) else {
+                let Some(id) = meka_base::sync::lock(&self.call_ids).running(&id) else {
                     return;
                 };
                 // stdout and stderr drain on separate tasks, so two deltas for the same call can
@@ -714,7 +713,7 @@ impl Frontend for AcpFrontend {
                 metadata,
                 display,
             } => {
-                let id = crate::sync::lock(&self.call_ids).close(&id);
+                let id = meka_base::sync::lock(&self.call_ids).close(&id);
                 // The live view has done its job either way; take it with what it holds.
                 let mut live = self.live_output().remove(&id);
                 // A command that exits immediately after printing can have its last chunk still
@@ -814,7 +813,7 @@ impl Frontend for AcpFrontend {
                 &self.client_state,
                 id,
                 trigger,
-                error.sentence(crate::error::MekaError::sentence),
+                error.sentence(meka_base::error::MekaError::sentence),
                 interrupted,
             ),
             // Told as it finishes, since what it wrote stays written however the compaction ends.
@@ -835,7 +834,7 @@ impl Frontend for AcpFrontend {
                     &self.cwd,
                 );
                 let prompted =
-                    crate::sync::lock(&self.prompted).remove(call.tool_call_id.0.as_ref());
+                    meka_base::sync::lock(&self.prompted).remove(call.tool_call_id.0.as_ref());
                 if prompted {
                     SessionUpdate::ToolCallUpdate(ToolCallUpdate::from(call))
                 } else {
@@ -907,8 +906,8 @@ impl Frontend for AcpFrontend {
             // opening's are.
             FrontendEvent::InboxAppended { blocks, .. } => {
                 for block in &blocks {
-                    if let crate::conversation::ContentBlock::Inbox { text, .. }
-                    | crate::conversation::ContentBlock::Scheduled { text, .. } = block
+                    if let meka_base::conversation::ContentBlock::Inbox { text, .. }
+                    | meka_base::conversation::ContentBlock::Scheduled { text, .. } = block
                     {
                         self.send_update(super::schedule::out_of_band_prompt_update(text));
                     }
@@ -925,31 +924,32 @@ impl Frontend for AcpFrontend {
             } => {
                 for block in &message.content {
                     let text = match block {
-                        crate::conversation::ContentBlock::BackgroundReport {
-                            task_ids, ..
+                        meka_base::conversation::ContentBlock::BackgroundReport {
+                            task_ids,
+                            ..
                         } => {
                             for call in background_report_calls(&outcomes, task_ids) {
                                 self.send_update(SessionUpdate::ToolCall(call));
                             }
                             continue;
                         }
-                        crate::conversation::ContentBlock::Scheduled { text, .. }
-                        | crate::conversation::ContentBlock::Inbox { text, .. } => text,
+                        meka_base::conversation::ContentBlock::Scheduled { text, .. }
+                        | meka_base::conversation::ContentBlock::Inbox { text, .. } => text,
                         // What the editor sent, which it drew itself.
-                        crate::conversation::ContentBlock::Text { .. }
-                        | crate::conversation::ContentBlock::Invocation { .. }
-                        | crate::conversation::ContentBlock::Resource { .. }
-                        | crate::conversation::ContentBlock::TurnContext { .. }
-                        | crate::conversation::ContentBlock::Nudge { .. }
-                        | crate::conversation::ContentBlock::HarnessNote { .. }
-                        | crate::conversation::ContentBlock::Summary { .. }
-                        | crate::conversation::ContentBlock::Refusal { .. }
-                        | crate::conversation::ContentBlock::Unrecognized { .. }
-                        | crate::conversation::ContentBlock::Image { .. }
-                        | crate::conversation::ContentBlock::Thinking { .. }
-                        | crate::conversation::ContentBlock::RedactedThinking { .. }
-                        | crate::conversation::ContentBlock::ToolUse { .. }
-                        | crate::conversation::ContentBlock::ToolResult { .. } => continue,
+                        meka_base::conversation::ContentBlock::Text { .. }
+                        | meka_base::conversation::ContentBlock::Invocation { .. }
+                        | meka_base::conversation::ContentBlock::Resource { .. }
+                        | meka_base::conversation::ContentBlock::TurnContext { .. }
+                        | meka_base::conversation::ContentBlock::Nudge { .. }
+                        | meka_base::conversation::ContentBlock::HarnessNote { .. }
+                        | meka_base::conversation::ContentBlock::Summary { .. }
+                        | meka_base::conversation::ContentBlock::Refusal { .. }
+                        | meka_base::conversation::ContentBlock::Unrecognized { .. }
+                        | meka_base::conversation::ContentBlock::Image { .. }
+                        | meka_base::conversation::ContentBlock::Thinking { .. }
+                        | meka_base::conversation::ContentBlock::RedactedThinking { .. }
+                        | meka_base::conversation::ContentBlock::ToolUse { .. }
+                        | meka_base::conversation::ContentBlock::ToolResult { .. } => continue,
                     };
                     self.send_update(super::schedule::out_of_band_prompt_update(text));
                 }
@@ -960,7 +960,7 @@ impl Frontend for AcpFrontend {
                 if !started {
                     return;
                 }
-                let dropped = crate::sync::lock(&self.call_ids).close_running(&id);
+                let dropped = meka_base::sync::lock(&self.call_ids).close_running(&id);
                 if let Some(id) = dropped {
                     self.close_unrun(id);
                 }
@@ -971,11 +971,11 @@ impl Frontend for AcpFrontend {
             // has it do for every call unfinished at a `session/cancel`.
             FrontendEvent::TurnEnded { ending, .. } => {
                 let unrun = {
-                    let mut call_ids = crate::sync::lock(&self.call_ids);
+                    let mut call_ids = meka_base::sync::lock(&self.call_ids);
                     call_ids.forget_workers();
                     call_ids.abandon_running()
                 };
-                if ending.reason == Some(crate::turn::CancelReason::Client) {
+                if ending.reason == Some(meka_base::turn::CancelReason::Client) {
                     let mut live = self.live_output();
                     for id in &unrun {
                         live.remove(id);
@@ -1017,9 +1017,9 @@ impl Frontend for AcpFrontend {
         tool_call_id: Option<String>,
         live: bool,
     ) -> Arc<dyn Frontend> {
-        let card =
-            tool_call_id.and_then(|id| crate::sync::lock(&self.call_ids).worker_card(&id, live));
-        Arc::new(crate::frontend::PermissionForwardingFrontend::new(
+        let card = tool_call_id
+            .and_then(|id| meka_base::sync::lock(&self.call_ids).worker_card(&id, live));
+        Arc::new(meka_base::frontend::PermissionForwardingFrontend::new(
             this,
             card,
             Some(child),
@@ -1066,7 +1066,7 @@ impl Frontend for AcpFrontend {
         // answered since no report follows.
         let (tool_call_id, announced, owned) = match request.tool_call.clone() {
             Some(PromptedCall::Announced(id)) => {
-                let sent = crate::sync::lock(&self.call_ids).current(&id);
+                let sent = meka_base::sync::lock(&self.call_ids).current(&id);
                 (sent.unwrap_or(id), true, false)
             }
             Some(PromptedCall::Unannounced(id)) => (id, false, false),
@@ -1079,13 +1079,13 @@ impl Frontend for AcpFrontend {
         // the card is the question's own, and who asks is what the answer turns on.
         let title = format!(
             "{}{}",
-            crate::frontend::approval_asker(request.subagent_id),
+            meka_base::frontend::approval_asker(request.subagent_id),
             tool_call_title(&request.tool_name, request.primary_param.as_deref()),
         );
         let content = vec![text_content_block(approval_arguments_block(&request.input))];
         if !announced {
             if !owned {
-                crate::sync::lock(&self.prompted).insert(tool_call_id.clone());
+                meka_base::sync::lock(&self.prompted).insert(tool_call_id.clone());
             }
             self.send_update(SessionUpdate::ToolCall(
                 ToolCall::new(tool_call_id.clone(), title.clone())
@@ -1110,7 +1110,7 @@ impl Frontend for AcpFrontend {
         // background task's, is not one it knows of.
         let client_stopped = outcome == PermissionOutcome::Canceled
             && self.cancel.live().and_then(|turn| turn.reason())
-                == Some(crate::turn::CancelReason::Client);
+                == Some(meka_base::turn::CancelReason::Client);
         if owned && !client_stopped {
             let mut fields =
                 ToolCallUpdateFields::new().status(if outcome == PermissionOutcome::Allow {
@@ -1120,7 +1120,7 @@ impl Frontend for AcpFrontend {
                 });
             if answered != Answered::Unanswered {
                 fields = fields.content(vec![text_content_block(
-                    crate::frontend::approval_answered(
+                    meka_base::frontend::approval_answered(
                         &request.tool_name,
                         outcome == PermissionOutcome::Allow,
                         answered == Answered::ForTheSession,
@@ -1199,9 +1199,9 @@ impl Frontend for AcpFrontend {
 
     async fn handle_elicitation(
         &self,
-        prompt: crate::frontend::ElicitationPrompt,
-    ) -> crate::frontend::ElicitationResponse {
-        use crate::frontend::{ElicitationKind, ElicitationResponse};
+        prompt: meka_base::frontend::ElicitationPrompt,
+    ) -> meka_base::frontend::ElicitationResponse {
+        use meka_base::frontend::{ElicitationKind, ElicitationResponse};
 
         let kind = match &prompt.kind {
             ElicitationKind::Form { .. } => "form",
@@ -1222,7 +1222,7 @@ impl Frontend for AcpFrontend {
         // waiting on the answer fails next and nothing else names the cause.
         if !supported {
             self.emit(FrontendEvent::Notice(
-                crate::frontend::Notice::elicitation_declined(
+                meka_base::frontend::Notice::elicitation_declined(
                     &prompt.server_name,
                     &format!("the client does not support {kind} elicitation"),
                 ),
@@ -1233,7 +1233,7 @@ impl Frontend for AcpFrontend {
 
         let Some(request) = elicitation::to_acp_request(&prompt, &self.session_id) else {
             self.emit(FrontendEvent::Notice(
-                crate::frontend::Notice::elicitation_declined(
+                meka_base::frontend::Notice::elicitation_declined(
                     &prompt.server_name,
                     "its schema uses a field type ACP cannot express",
                 ),
@@ -1271,7 +1271,7 @@ impl Frontend for AcpFrontend {
             Ok(response) => elicitation::from_acp_action(response.action),
             Err(error) => {
                 self.emit(FrontendEvent::Notice(
-                    crate::frontend::Notice::elicitation_declined(
+                    meka_base::frontend::Notice::elicitation_declined(
                         &prompt.server_name,
                         &format!("elicitation/create failed: {error}"),
                     ),
@@ -1284,7 +1284,7 @@ impl Frontend for AcpFrontend {
 }
 /// The update that says a notice: a `notice` for an advisory when the client renders one, else an
 /// assistant-message chunk. The chunk's `[Meka]` prefix (`[Meka warn]` for a
-/// [`crate::frontend::NoticeLevel::Warn`]) tells a person reading the transcript the line is
+/// [`meka_base::frontend::NoticeLevel::Warn`]) tells a person reading the transcript the line is
 /// Meka's; a client that wants the severity advertises `session.notices` and reads it typed. A
 /// stage direction is a chunk whatever the client renders: it annotates a place in the reply, and
 /// a notice has no place.
@@ -1292,28 +1292,28 @@ impl Frontend for AcpFrontend {
 /// Shorter than the label a model reads ahead of Meka's notes, since a person looking at their own
 /// editor needs no gloss on the product's name.
 pub(super) fn notice_update(
-    notice: &crate::frontend::Notice,
+    notice: &meka_base::frontend::Notice,
     client_renders_notices: bool,
 ) -> SessionUpdate {
     // A stage direction lands between the reply it annotates and the reply that follows, in one
     // agent message the editor builds from chunks, so it has to bring its own paragraph breaks or
     // the two replies read as one sentence with a note in the middle.
     let text = match notice.kind {
-        crate::frontend::NoticeKind::StageDirection => format!("\n\n({})\n\n", notice.text),
-        crate::frontend::NoticeKind::Advisory if client_renders_notices => {
+        meka_base::frontend::NoticeKind::StageDirection => format!("\n\n({})\n\n", notice.text),
+        meka_base::frontend::NoticeKind::Advisory if client_renders_notices => {
             let severity = match notice.level {
-                crate::frontend::NoticeLevel::Info => NoticeSeverity::Info,
-                crate::frontend::NoticeLevel::Warn => NoticeSeverity::Warning,
+                meka_base::frontend::NoticeLevel::Info => NoticeSeverity::Info,
+                meka_base::frontend::NoticeLevel::Warn => NoticeSeverity::Warning,
             };
             return SessionUpdate::Notice(agent_client_protocol::v1::schema::Notice::new(
                 severity,
                 notice.text.clone(),
             ));
         }
-        crate::frontend::NoticeKind::Advisory => {
+        meka_base::frontend::NoticeKind::Advisory => {
             let prefix = match notice.level {
-                crate::frontend::NoticeLevel::Info => "[Meka]",
-                crate::frontend::NoticeLevel::Warn => "[Meka warn]",
+                meka_base::frontend::NoticeLevel::Info => "[Meka]",
+                meka_base::frontend::NoticeLevel::Warn => "[Meka warn]",
             };
             format!("{prefix} {}", notice.text)
         }
@@ -1332,7 +1332,7 @@ pub(super) fn notice_update(
 /// What was started is said in the words its own call was titled with, cut to the task's label. A
 /// command and its output are console blocks, since an editor renders a text block as markdown,
 /// which a command line is not.
-pub(super) fn background_report_call(task: &crate::task::BackgroundTask) -> ToolCall {
+pub(super) fn background_report_call(task: &meka_base::task::BackgroundTask) -> ToolCall {
     let is_command = tool_kind_for(&task.tool) == ToolKind::Execute;
     let label = crate::background::shown_label(task);
     let mut content = vec![if is_command {
@@ -1343,7 +1343,7 @@ pub(super) fn background_report_call(task: &crate::task::BackgroundTask) -> Tool
     let outcome = task
         .outcome
         .as_deref()
-        .map(crate::text::sanitize_text)
+        .map(meka_base::text::sanitize_text)
         .filter(|outcome| !outcome.trim().is_empty());
     if let Some(outcome) = outcome {
         content.push(if is_command {
@@ -1352,7 +1352,7 @@ pub(super) fn background_report_call(task: &crate::task::BackgroundTask) -> Tool
             text_content_block(outcome)
         });
     }
-    let status = if task.status == crate::task::TaskStatus::Completed {
+    let status = if task.status == meka_base::task::TaskStatus::Completed {
         ToolCallStatus::Completed
     } else {
         ToolCallStatus::Failed
@@ -1374,7 +1374,7 @@ pub(super) fn background_report_call(task: &crate::task::BackgroundTask) -> Tool
 /// when the store holds none of them, which is all that is left to say of a report whose rows are
 /// gone.
 pub(super) fn background_report_calls(
-    known: &[crate::task::BackgroundTask],
+    known: &[meka_base::task::BackgroundTask],
     task_ids: &[String],
 ) -> Vec<ToolCall> {
     let tasks = crate::background::reported_tasks(known, task_ids);
@@ -1597,8 +1597,8 @@ pub(super) fn tool_locations(
 /// hunks, not the texts the protocol's `diff` needs, and each line numbered on one side only, so
 /// the other side's numbers come from how far the hunks before have moved them: the record keeps
 /// the hunks in order and a prefix of them, so those hold every change ahead of this one.
-pub(super) fn recorded_change_block(change: &crate::conversation::Change) -> ToolCallContent {
-    use crate::conversation::ChangeKind;
+pub(super) fn recorded_change_block(change: &meka_base::conversation::Change) -> ToolCallContent {
+    use meka_base::conversation::ChangeKind;
     let mut unified = String::new();
     let mut drift: isize = 0;
     for hunk in &change.hunks {
@@ -1721,7 +1721,7 @@ pub(super) fn build_completion_content(
     tool_name: &str,
     content: &[ToolResultContent],
     metadata: Option<ToolOutputMetadata>,
-    display: Option<&crate::conversation::ResultDisplay>,
+    display: Option<&meka_base::conversation::ResultDisplay>,
 ) -> Vec<ToolCallContent> {
     // A file the call left text in: the protocol's `diff`, which names the file and its text after
     // the call, so an editor opens its diff view on it. Only the live run has the texts.
@@ -1779,7 +1779,9 @@ pub(super) fn build_completion_content(
                     data.to_string(),
                     source.media_type().to_string(),
                 ))),
-                None => text_content_block(crate::image::UNRESOLVED_IMAGE_PLACEHOLDER.to_string()),
+                None => {
+                    text_content_block(meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER.to_string())
+                }
             }),
             ToolResultContent::ToolReference { tool_name } => {
                 Some(text_content_block(tool_name.clone()))
@@ -1787,7 +1789,7 @@ pub(super) fn build_completion_content(
             // The caption names the file in the transcript, as the model reads it; a large
             // output shows its opening, as the screen does.
             ToolResultContent::ImageCaption { .. } => match block.wire_part() {
-                crate::conversation::ResultPart::Text(caption) => {
+                meka_base::conversation::ResultPart::Text(caption) => {
                     Some(text_content_block(caption.into_owned()))
                 }
                 _ => None,
@@ -1812,7 +1814,7 @@ pub(super) fn completion_content_after_live_text(
     tool_name: &str,
     content: &[ToolResultContent],
     metadata: Option<ToolOutputMetadata>,
-    display: Option<&crate::conversation::ResultDisplay>,
+    display: Option<&meka_base::conversation::ResultDisplay>,
 ) -> Vec<ToolCallContent> {
     if let Some(shown) = shown.filter(|shown| !shown.trim_end().is_empty())
         && content
@@ -1841,18 +1843,18 @@ pub(super) fn completion_content_after_live_text(
 pub(super) enum Replayed<'a> {
     /// A message, and whether it is a reply its record says was cut before it ended.
     Message {
-        message: &'a crate::conversation::Message,
+        message: &'a meka_base::conversation::Message,
         cut: bool,
     },
     Compaction {
         id: String,
-        record: &'a crate::conversation::CompactionRecord,
+        record: &'a meka_base::conversation::CompactionRecord,
         generation: u64,
     },
     /// A compaction that ended without replacing the window, where the log records it.
     CompactionFailed {
         id: String,
-        failure: &'a crate::conversation::FailedCompaction,
+        failure: &'a meka_base::conversation::FailedCompaction,
     },
 }
 
@@ -1884,7 +1886,7 @@ pub(super) fn replay_entries<'a>(
         // Every boundary counts, one a rewind took included, as the history numbers them.
         if matches!(
             row.event,
-            crate::conversation::Event::CompactBoundary { .. }
+            meka_base::conversation::Event::CompactBoundary { .. }
         ) {
             if let Said::Compaction { record } = said {
                 entries.push(Replayed::Compaction {
@@ -1907,7 +1909,7 @@ pub(super) fn replay_entries<'a>(
 pub(super) fn compaction_started_update(
     client_state: &SharedClientState,
     id: String,
-    trigger: crate::conversation::CompactionTrigger,
+    trigger: meka_base::conversation::CompactionTrigger,
 ) -> SessionUpdate {
     if client_state.renders_compactions() {
         SessionUpdate::CompactionUpdate(
@@ -1931,7 +1933,7 @@ pub(super) fn compaction_started_update(
 pub(super) fn compaction_failed_update(
     client_state: &SharedClientState,
     id: String,
-    trigger: crate::conversation::CompactionTrigger,
+    trigger: meka_base::conversation::CompactionTrigger,
     error: String,
     interrupted: bool,
 ) -> SessionUpdate {
@@ -1970,14 +1972,14 @@ pub(super) fn compaction_failed_update(
 pub(super) fn compacted_update(
     client_state: &SharedClientState,
     id: String,
-    record: &crate::conversation::CompactionRecord,
+    record: &meka_base::conversation::CompactionRecord,
     generation: u64,
     announced: bool,
 ) -> SessionUpdate {
     let facts = serde_json::json!(crate::view::CompactionView::new(record, generation));
     // An empty summary would leave an entry that opens onto nothing.
-    let summary =
-        (!crate::text::is_blank(&record.written_summary)).then(|| record.written_summary.clone());
+    let summary = (!meka_base::text::is_blank(&record.written_summary))
+        .then(|| record.written_summary.clone());
     if client_state.renders_compactions() {
         let mut update = CompactionUpdate::new(id, CompactionStatus::Completed)
             .meta(terminal_meta(META_COMPACTION, facts));
@@ -2018,14 +2020,14 @@ pub(super) fn compacted_update(
 
 /// The calls a compaction's checkpoint made, from its record, as the tool calls a replay shows
 /// after the compaction, in the order the live run told them, each under the id
-/// [`crate::frontend::checkpoint_call_id`] gives it. What the checkpoint thought is left out: a
+/// [`meka_base::frontend::checkpoint_call_id`] gives it. What the checkpoint thought is left out: a
 /// thought after the compaction reads as the reply's.
 ///
 /// A round's results are matched to its calls by place, as the record keeps them, since a
 /// provider may give one id to every call.
 pub(super) fn checkpoint_calls(
     compaction_id: &str,
-    rounds: &[crate::conversation::RecordedMessage],
+    rounds: &[meka_base::conversation::RecordedMessage],
     cwd: &SharedCwd,
 ) -> Vec<ToolCall> {
     let mut calls = Vec::new();
@@ -2061,7 +2063,7 @@ pub(super) fn checkpoint_calls(
                 continue;
             }
             calls.push(checkpoint_call(
-                crate::frontend::checkpoint_call_id(compaction_id, calls.len() + 1),
+                meka_base::frontend::checkpoint_call_id(compaction_id, calls.len() + 1),
                 name,
                 input,
                 result,
@@ -2081,7 +2083,7 @@ pub(super) fn checkpoint_call(
     result: Option<(
         &[ToolResultContent],
         bool,
-        Option<&crate::conversation::ResultDisplay>,
+        Option<&meka_base::conversation::ResultDisplay>,
     )>,
     cwd: &SharedCwd,
 ) -> ToolCall {
@@ -2124,7 +2126,7 @@ pub(super) fn replay_session_updates(
     session_id: &SessionId,
     cwd: &SharedCwd,
     entries: &[Replayed<'_>],
-    tasks: &[crate::task::BackgroundTask],
+    tasks: &[meka_base::task::BackgroundTask],
     call_ids: &std::sync::Mutex<CallIds>,
 ) {
     // Each open call's name, by the id it was sent as, so the result update can format output per
@@ -2172,7 +2174,7 @@ pub(super) fn replay_session_updates(
                         failure
                             .error
                             .as_ref()
-                            .map(|error| error.sentence(crate::error::MekaError::sentence))
+                            .map(|error| error.sentence(meka_base::error::MekaError::sentence))
                             .unwrap_or_default(),
                         failure.error.is_none(),
                     ),
@@ -2189,8 +2191,8 @@ pub(super) fn replay_session_updates(
                 connection,
                 session_id,
                 notice_update(
-                    &crate::frontend::Notice::stage_direction(
-                        crate::frontend::NoticeLevel::Info,
+                    &meka_base::frontend::Notice::stage_direction(
+                        meka_base::frontend::NoticeLevel::Info,
                         note.to_string(),
                     ),
                     false,
@@ -2237,16 +2239,16 @@ pub(super) fn replay_session_updates(
                             ..
                         } => {
                             let words = match kind {
-                                crate::conversation::InvocationKind::Skill => {
+                                meka_base::conversation::InvocationKind::Skill => {
                                     format!("/{name} {directive}").trim_end().to_string()
                                 }
-                                crate::conversation::InvocationKind::McpPrompt => {
+                                meka_base::conversation::InvocationKind::McpPrompt => {
                                     send_session_update(
                                         connection,
                                         session_id,
                                         notice_update(
-                                            &crate::frontend::Notice::stage_direction(
-                                                crate::frontend::NoticeLevel::Info,
+                                            &meka_base::frontend::Notice::stage_direction(
+                                                meka_base::frontend::NoticeLevel::Info,
                                                 kind.direction(name),
                                             ),
                                             false,
@@ -2311,7 +2313,7 @@ pub(super) fn replay_session_updates(
                             } else {
                                 ToolCallStatus::Completed
                             };
-                            let id = crate::sync::lock(call_ids).close(tool_use_id);
+                            let id = meka_base::sync::lock(call_ids).close(tool_use_id);
                             let tool_name = open_tools.remove(&id).unwrap_or_default();
                             let mut fields = ToolCallUpdateFields::new().status(status).content(
                                 build_completion_content(
@@ -2385,7 +2387,7 @@ pub(super) fn replay_session_updates(
                     // Match the live path's rich title, which is read off the call alone.
                     let display_summary = crate::tools::resolve_primary_param(name, input);
                     let title = tool_call_title(name, display_summary.as_deref());
-                    let id = crate::sync::lock(call_ids).open(id);
+                    let id = meka_base::sync::lock(call_ids).open(id);
                     let call = ToolCall::new(id.clone(), title)
                         .kind(tool_kind_for(name))
                         .status(ToolCallStatus::InProgress)
@@ -2413,7 +2415,7 @@ pub(super) fn reply_update(
 ) -> Option<SessionUpdate> {
     let (update, thought) = match block {
         MekaContentBlock::Text { text, .. } | MekaContentBlock::Refusal { text, .. } => {
-            if crate::text::is_blank(text) {
+            if meka_base::text::is_blank(text) {
                 return None;
             }
             let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
@@ -2422,14 +2424,14 @@ pub(super) fn reply_update(
             (update, false)
         }
         MekaContentBlock::Thinking { parts, .. } => {
-            let reasoning = crate::conversation::reasoning_text(parts);
-            if crate::text::is_blank(&reasoning) {
+            let reasoning = meka_base::conversation::reasoning_text(parts);
+            if meka_base::text::is_blank(&reasoning) {
                 return None;
             }
             (thought_chunk(&reasoning, *after_thought), true)
         }
         MekaContentBlock::RedactedThinking { .. } => (
-            thought_chunk(crate::conversation::REDACTED_THINKING, *after_thought),
+            thought_chunk(meka_base::conversation::REDACTED_THINKING, *after_thought),
             true,
         ),
         _ => return None,
@@ -2461,7 +2463,7 @@ fn close_orphans(
     if open_tools.is_empty() {
         return;
     }
-    crate::sync::lock(call_ids).abandon_running();
+    meka_base::sync::lock(call_ids).abandon_running();
     for orphan_id in open_tools.drain().map(|(id, _)| id) {
         let fields = ToolCallUpdateFields::new().status(ToolCallStatus::Failed);
         send_session_update(
@@ -2486,7 +2488,7 @@ pub(super) fn send_session_update(
     }
 }
 /// Emit a `session_info_update` carrying the session title exactly once. The title is
-/// [`crate::conversation::Conversation::title`]'s definition applied by whoever holds the first
+/// [`meka_base::conversation::Conversation::title`]'s definition applied by whoever holds the first
 /// user words: the resident log after a first prompt, the session row on a load, resume or fork,
 /// since a hydrated log begins at the last compaction boundary. It never changes once those words
 /// are in, so `title_sent` guards against re-emission across the first prompt and any later
@@ -2621,7 +2623,7 @@ pub(super) fn approvals_config_option(permission: &SharedPermission) -> SessionC
 /// "nothing selected", which is the truth. Inventing a selection would show a profile the session
 /// is not going to run on.
 pub(super) fn profile_config_option(
-    profiles: &std::collections::BTreeMap<String, crate::config::ProfileConfig>,
+    profiles: &std::collections::BTreeMap<String, meka_base::config::ProfileConfig>,
     current: &str,
 ) -> SessionConfigOption {
     SessionConfigOption::select(

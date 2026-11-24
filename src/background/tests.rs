@@ -1,5 +1,6 @@
+use meka_base::task::TaskStatus;
+
 use super::*;
-use crate::task::TaskStatus;
 
 fn task(status: TaskStatus, outcome: Option<&str>) -> BackgroundTask {
     BackgroundTask {
@@ -166,10 +167,13 @@ async fn canceling_every_task_and_waiting_lets_them_run_their_cleanup() {
 async fn a_stop_records_its_word_before_the_work_records_a_failure() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
-    let store =
-        crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
-            .await
-            .expect("open");
+    let store = crate::store::Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
     let session_id = store
         .create_session(None, "p".to_string())
         .await
@@ -328,9 +332,9 @@ fn an_outputs_own_trailing_newline_is_not_carried_into_the_report() {
 fn a_tasks_output_is_quoted_line_by_line_in_its_report() {
     let rendered = render_outcomes(&[task(
         TaskStatus::Completed,
-        Some(crate::text::FORGING_PAYLOAD),
+        Some(meka_base::text::FORGING_PAYLOAD),
     )]);
-    crate::text::assert_payload_is_quoted(&rendered);
+    meka_base::text::assert_payload_is_quoted(&rendered);
 }
 
 /// Each terminal state has to read differently: "your build failed" and "your build never ran"
@@ -494,30 +498,30 @@ fn a_report_carries_only_the_outcomes_the_stamp_won() {
 fn a_prompt_carrying_an_outcome_is_never_withdrawn() {
     let carried = [task(TaskStatus::Canceled, None)];
     for asked in [
-        crate::conversation::PromptRetention::Keep,
-        crate::conversation::PromptRetention::Withdraw,
+        meka_base::conversation::PromptRetention::Keep,
+        meka_base::conversation::PromptRetention::Withdraw,
     ] {
         assert_eq!(
             retention_carrying(&carried, asked),
-            crate::conversation::PromptRetention::Keep,
+            meka_base::conversation::PromptRetention::Keep,
             "an outcome rides on this prompt, so a failure must not take it with it"
         );
     }
     assert_eq!(
-        retention_carrying(&[], crate::conversation::PromptRetention::Withdraw),
-        crate::conversation::PromptRetention::Withdraw,
+        retention_carrying(&[], meka_base::conversation::PromptRetention::Withdraw),
+        meka_base::conversation::PromptRetention::Withdraw,
         "and a schedule carrying only its own prompt keeps the schedule's answer: the next occurrence \
              regenerates it"
     );
     assert_eq!(
-        retention_carrying(&[], crate::conversation::PromptRetention::Keep),
-        crate::conversation::PromptRetention::Keep
+        retention_carrying(&[], meka_base::conversation::PromptRetention::Keep),
+        meka_base::conversation::PromptRetention::Keep
     );
 }
 
 /// The notice rides on a prompt rather than standing as a message of its own.
 ///
-/// A lone user message opens a turn (`crate::conversation::opens_turn`), so one nobody answers
+/// A lone user message opens a turn (`meka_base::conversation::opens_turn`), so one nobody answers
 /// is a boundary with no turn behind it: `/rewind 1` cuts there instead of at the user's last
 /// exchange, compaction reads the conversation as ending on an unanswered prompt, and the next
 /// real prompt goes out as a second consecutive user turn.

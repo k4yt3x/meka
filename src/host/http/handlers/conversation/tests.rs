@@ -7,7 +7,7 @@ use super::*;
 /// compacting turn's own messages are its own.
 #[tokio::test]
 async fn a_kept_turn_keeps_its_turn_and_time_once_retention_takes_its_rows() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = crate::store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -21,8 +21,8 @@ async fn a_kept_turn_keeps_its_turn_and_time_once_retention_takes_its_rows() {
             .open_turn(
                 id,
                 turn,
-                crate::turn::TurnSource::Client,
-                crate::permission::Permission::Read,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
                 &long_ago,
             )
             .await
@@ -46,9 +46,9 @@ async fn a_kept_turn_keeps_its_turn_and_time_once_retention_takes_its_rows() {
         .turn_store()
         .close_turn(
             said,
-            &crate::turn::TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
-                crate::turn::TurnUsage::default(),
+            &meka_base::turn::TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                meka_base::turn::TurnUsage::default(),
             ),
         )
         .await
@@ -62,7 +62,7 @@ async fn a_kept_turn_keeps_its_turn_and_time_once_retention_takes_its_rows() {
     let boundary = Event::CompactBoundary {
         summary: Message::user("summary"),
         replaced_count: 2,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
@@ -152,8 +152,9 @@ async fn a_kept_turn_keeps_its_turn_and_time_once_retention_takes_its_rows() {
         Some(compacting)
     ]);
     // A rewind to the kept turn takes it and the turn after it: two turns, as they were said.
-    let mut conversation =
-        crate::conversation::Conversation::from_events(store.load_events(id).await.expect("load"));
+    let mut conversation = meka_base::conversation::Conversation::from_events(
+        store.load_events(id).await.expect("load"),
+    );
     let rewind = conversation.rewind_messages(4).expect("four messages");
     store.save_rewind(id, &rewind).await.expect("rewind");
     let stretches = store.rewound(id).await.expect("stretches");

@@ -13,6 +13,11 @@ use std::{
 use base64::Engine as _;
 use crossterm::event::{Event, KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use futures::StreamExt;
+use meka_base::{
+    config::PromptPadding,
+    frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
+    streams::capture,
+};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Position, Rect},
@@ -33,12 +38,9 @@ use super::{
     view::{self, StatusFacts, Viewport},
 };
 use crate::{
-    config::PromptPadding,
-    frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
     host::terminal::{Escalation, INTERRUPT_RELAY, escalation_for},
     render::tui::{self as draw, TEXT_EDGE, gray},
     store::inbox::InboxClass,
-    streams::capture,
 };
 
 /// Log lines kept for `/log`: enough to read back a turn's worth, little enough to hold.
@@ -96,7 +98,7 @@ const SESSION_DIRECTORY_SHARE: usize = 4;
 const SHELL_DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// What a `!command` prints is kept to this much per stream, the tail, so a command that never
 /// stops printing cannot grow the screen's memory with it.
-const SHELL_OUTPUT_KEEP_BYTES: usize = crate::text::MIB;
+const SHELL_OUTPUT_KEEP_BYTES: usize = meka_base::text::MIB;
 /// And to this many lines, since every line is a row of layout whatever its length.
 const SHELL_OUTPUT_KEEP_LINES: usize = 10_000;
 /// A question takes no answer this soon after opening: a key already on its way to the composer,
@@ -121,7 +123,7 @@ fn held_by_question_grace(
 }
 /// A listing shown in a panel is cut to its last bytes past this; a task's outcome is the one
 /// that can run to its 64 MiB bound.
-const PANEL_TEXT_KEEP_BYTES: usize = crate::text::MIB;
+const PANEL_TEXT_KEEP_BYTES: usize = meka_base::text::MIB;
 
 /// Everything the screen is launched with. Built by the host loop from the session it has just
 /// assembled; the screen owns nothing here that the host does not also hold a handle to.
@@ -136,16 +138,16 @@ pub(crate) struct ScreenLaunch {
     /// `tracing` lines, routed here by the relay so none lands on the terminal.
     pub(crate) logs: crate::relay::ScreenLogs,
     pub(crate) transcript: Transcript,
-    pub(crate) sandbox_state: crate::sandbox::SandboxState,
+    pub(crate) sandbox_state: meka_base::sandbox::SandboxState,
     /// Where Meka was started, which is what a bare `/cd` returns to.
     pub(crate) launch_cwd: PathBuf,
     /// What the status row shows, in order.
-    pub(crate) status_row: Vec<crate::config::StatusFact>,
+    pub(crate) status_row: Vec<meka_base::config::StatusFact>,
     pub(crate) recall: Option<crate::store::recall::RecallStore>,
     pub(crate) completer: Completer,
     pub(crate) skill_roots: Vec<PathBuf>,
-    pub(crate) configured_profiles: Vec<crate::config::ProfileSummary>,
-    pub(crate) schedule: crate::config::ResolvedScheduleConfig,
+    pub(crate) configured_profiles: Vec<meka_base::config::ProfileSummary>,
+    pub(crate) schedule: meka_base::config::ResolvedScheduleConfig,
     pub(crate) store: crate::store::Store,
     /// The session on screen, whose cells the status row, the pickers and the commands the screen
     /// answers read and move.
@@ -172,7 +174,7 @@ enum PanelKind {
     /// Something to read; Enter and Esc close it.
     Info,
     /// The levels offered, in the order drawn.
-    Permission(Vec<crate::permission::Permission>),
+    Permission(Vec<meka_base::permission::Permission>),
     Approvals,
     /// The profile names offered, in the order drawn.
     Profile(Vec<String>),
@@ -288,7 +290,7 @@ impl ShellRun {
         self.ended = true;
         self.stop.cancel();
         if let Some(pid) = self.pid {
-            crate::process::kill_tree_now(pid);
+            meka_base::process::kill_tree_now(pid);
         }
     }
 }
@@ -357,7 +359,10 @@ impl Elicitation {
 /// A server-supplied string on one row of Meka's own, cut at `columns` the way every cut on the
 /// screen is made: at the end, with the marker.
 fn one_line(text: &str, columns: usize) -> String {
-    draw::cut_text(&crate::text::sanitize_to_line(text, usize::MAX), columns)
+    draw::cut_text(
+        &meka_base::text::sanitize_to_line(text, usize::MAX),
+        columns,
+    )
 }
 
 /// A picker row's description: the first line of what something says about itself, or nothing
@@ -380,7 +385,7 @@ fn field_value(kind: &str, value: String) -> serde_json::Value {
         // a whole number (`42.0`, `1e3`), which JSON Schema's `integer` matches too.
         "integer" => match value.parse::<i64>().ok().or_else(|| {
             let number = serde_json::Value::from(value.parse::<f64>().ok()?);
-            i64::try_from(crate::text::whole_number(&number)?).ok()
+            i64::try_from(meka_base::text::whole_number(&number)?).ok()
         }) {
             Some(number) => serde_json::Value::from(number),
             None => serde_json::Value::String(value),
@@ -411,12 +416,12 @@ const APPROVAL_CHOICES: [(&str, Option<char>, ApprovalDecision); 4] = [
 /// asks when one does. The asker leads and the tool's name has what is left of the width, so a
 /// narrow panel cuts the name before it.
 fn approval_title(request: &ApprovalRequest, width: usize) -> Line<'static> {
-    let asker = crate::frontend::approval_asker(request.subagent_id);
+    let asker = meka_base::frontend::approval_asker(request.subagent_id);
     let mut title = draw::tool_row(
         &request.tool_name,
         Vec::new(),
         Vec::new(),
-        width.saturating_sub(crate::text::display_width(&asker)),
+        width.saturating_sub(meka_base::text::display_width(&asker)),
     );
     if !asker.is_empty() {
         // After the glyph, which is the row's first span.
@@ -431,7 +436,7 @@ struct Screen {
     viewport: Viewport,
     composer: Composer,
     overlay: Option<Overlay>,
-    skill_watch: crate::skills::SkillNameWatch,
+    skill_watch: meka_base::skills::SkillNameWatch,
     /// What was logged lately, at every level the screen's layer keeps, for `/log`.
     log_ring: std::collections::VecDeque<crate::relay::LogLine>,
     /// Whether the host is answering something the screen sent it, and since when.
@@ -511,7 +516,7 @@ struct Screen {
 
 impl Screen {
     fn new(mut launch: ScreenLaunch) -> Self {
-        let skill_watch = crate::skills::SkillNameWatch::new(launch.skill_roots.clone());
+        let skill_watch = meka_base::skills::SkillNameWatch::new(launch.skill_roots.clone());
         let recall = launch.recall.take();
         let busy = launch.busy.then(Instant::now);
         let mut screen = Self {
@@ -698,7 +703,7 @@ impl Screen {
         } else if let Some((id, text)) = self.followups.pop_front() {
             self.launch.transcript.send_followup(id, text.clone());
             self.ask_host(HostEvent::UserInput {
-                parts: vec![crate::conversation::ContentBlock::Text {
+                parts: vec![meka_base::conversation::ContentBlock::Text {
                     text,
                     provider_fields: None,
                 }],
@@ -802,7 +807,7 @@ impl Screen {
 
     fn refresh_skill_names(&mut self) {
         if let Some(discovered) = self.skill_watch.refresh() {
-            *crate::sync::write(&self.launch.completer.skill_names) = discovered;
+            *meka_base::sync::write(&self.launch.completer.skill_names) = discovered;
         }
     }
 
@@ -894,14 +899,14 @@ impl Screen {
             .filter(|session| Some(session.id) != current)
             .map(|session| {
                 let age = chrono::DateTime::parse_from_rfc3339(&session.updated_at)
-                    .map(|at| crate::text::format_age(at.with_timezone(&chrono::Utc), now))
+                    .map(|at| meka_base::text::format_age(at.with_timezone(&chrono::Utc), now))
                     .unwrap_or_else(|_| session.updated_at.clone());
                 let directory = session
                     .cwd
                     .as_deref()
                     .map(super::input::shorten_path_with_tilde)
                     .unwrap_or_default();
-                let title = crate::text::sanitize_to_line(&session.title, usize::MAX);
+                let title = meka_base::text::sanitize_to_line(&session.title, usize::MAX);
                 let title = if title.is_empty() {
                     "(untitled)".to_string()
                 } else {
@@ -912,17 +917,17 @@ impl Screen {
             .collect();
         let longest_directory = offered
             .iter()
-            .map(|(_, _, directory, _)| crate::text::display_width(directory))
+            .map(|(_, _, directory, _)| meka_base::text::display_width(directory))
             .max()
             .unwrap_or(0);
         let longest_profile = offered
             .iter()
-            .map(|(session, ..)| crate::text::display_width(&session.profile))
+            .map(|(session, ..)| meka_base::text::display_width(&session.profile))
             .max()
             .unwrap_or(0);
         let longest_age = offered
             .iter()
-            .map(|(_, _, _, age)| crate::text::display_width(age))
+            .map(|(_, _, _, age)| meka_base::text::display_width(age))
             .max()
             .unwrap_or(0);
         let columns = SessionColumns::fit(width, longest_directory, longest_profile, longest_age);
@@ -1117,15 +1122,15 @@ impl Screen {
         match event {
             UiEvent::Agent(event) => {
                 match &event {
-                    crate::frontend::FrontendEvent::CompactionStarted { .. } => {
+                    meka_base::frontend::FrontendEvent::CompactionStarted { .. } => {
                         self.compacting = true;
                     }
-                    crate::frontend::FrontendEvent::Compacted { .. }
-                    | crate::frontend::FrontendEvent::CompactionFailed { .. } => {
+                    meka_base::frontend::FrontendEvent::Compacted { .. }
+                    | meka_base::frontend::FrontendEvent::CompactionFailed { .. } => {
                         self.compacting = false;
                     }
                     // The turn took the images; its opening draws them as the composer did.
-                    crate::frontend::FrontendEvent::TurnStarted { .. } => {
+                    meka_base::frontend::FrontendEvent::TurnStarted { .. } => {
                         let pictures = std::mem::take(&mut self.invoked_with)
                             .into_iter()
                             .map(|attachment| attachment.picture)
@@ -1490,7 +1495,7 @@ impl Screen {
         }
     }
 
-    fn set_permission(&mut self, level: crate::permission::Permission) {
+    fn set_permission(&mut self, level: meka_base::permission::Permission) {
         let agent = self.launch.agent.get();
         match agent.cells().permission.try_set(level) {
             Ok(()) => {
@@ -1525,7 +1530,7 @@ impl Screen {
             self.show_hint("Discarded: the turn had already been stopped");
             return;
         }
-        self.push(Item::note(crate::frontend::approval_answered(
+        self.push(Item::note(meka_base::frontend::approval_answered(
             &one_line(&request.tool_name, 64),
             decision.allows(),
             matches!(
@@ -1887,10 +1892,10 @@ impl Screen {
         });
         // Re-said at the moment the user enters the read level, so a misconfigured sandbox
         // surfaces now instead of at the first `shell_execute` failure.
-        if level == crate::permission::Permission::Read {
-            crate::sandbox::warn_if_sandbox_issues(
+        if level == meka_base::permission::Permission::Read {
+            meka_base::sandbox::warn_if_sandbox_issues(
                 &self.launch.sandbox_state,
-                crate::sandbox::WarnContext::ReadModeEntry,
+                meka_base::sandbox::WarnContext::ReadModeEntry,
             );
         }
     }
@@ -1925,7 +1930,7 @@ impl Screen {
                     .background_tasks()
                     .stop_all(
                         &agent.store().background_store(),
-                        crate::task::TaskStatus::Canceled,
+                        meka_base::task::TaskStatus::Canceled,
                     )
                     .await;
                 if let Some(notice) = crate::host::terminal::background_cancellation_notice(stopped)
@@ -1956,7 +1961,9 @@ impl Screen {
     /// Leave, as an interrupt when the ladder's last press asked. A `!command` still running is
     /// killed too: nothing shows it once the screen is gone, and the process is about to exit.
     fn leave_with(&mut self, interrupted: bool) {
-        self.launch.cancel.cancel(crate::turn::CancelReason::Client);
+        self.launch
+            .cancel
+            .cancel(meka_base::turn::CancelReason::Client);
         if let Some(mut run) = self.shell.take() {
             run.kill();
         }
@@ -2003,7 +2010,7 @@ impl Screen {
         // Asked ahead of taking anything, so a command that takes no image leaves the line and the
         // image where they were.
         let routed = if self.composer.has_attachments() && command_line {
-            let images: Vec<crate::image::ImageSource> = self
+            let images: Vec<meka_base::image::ImageSource> = self
                 .composer
                 .attachments()
                 .iter()
@@ -2076,7 +2083,7 @@ impl Screen {
                 parts: if trimmed.is_empty() {
                     Vec::new()
                 } else {
-                    vec![crate::conversation::ContentBlock::Text {
+                    vec![meka_base::conversation::ContentBlock::Text {
                         text: trimmed,
                         provider_fields: None,
                     }]
@@ -2105,7 +2112,7 @@ impl Screen {
             ran_under: super::model::RanUnder::Pending,
         });
         self.ask_host(HostEvent::UserInput {
-            parts: vec![crate::conversation::ContentBlock::Text {
+            parts: vec![meka_base::conversation::ContentBlock::Text {
                 text: trimmed,
                 provider_fields: None,
             }],
@@ -2200,7 +2207,7 @@ impl Screen {
                 0,
                 &format!(
                     "(cut to the last {})\n",
-                    crate::text::format_size(PANEL_TEXT_KEEP_BYTES)
+                    meka_base::text::format_size(PANEL_TEXT_KEEP_BYTES)
                 ),
             );
         }
@@ -2295,7 +2302,7 @@ impl Screen {
             SlashCommand::Permission(None) => {
                 let permission = self.launch.agent.get().cells().permission.clone();
                 let current = permission.get();
-                let levels: Vec<crate::permission::Permission> =
+                let levels: Vec<meka_base::permission::Permission> =
                     permission.enabled().iter().collect();
                 let choices = levels
                     .iter()
@@ -2315,7 +2322,7 @@ impl Screen {
                 );
             }
             SlashCommand::Permission(Some(level)) => {
-                match level.parse::<crate::permission::Permission>() {
+                match level.parse::<meka_base::permission::Permission>() {
                     Ok(permission) => self.set_permission(permission),
                     Err(error) => self.reply(error),
                 }
@@ -2373,7 +2380,7 @@ impl Screen {
             // shows it, which is what a person who typed the command is there for. The columns a
             // terminal table carried (priority, age, tags, elapsed) are the show panel's.
             SlashCommand::SkillList => {
-                let index = crate::skills::discover_skills_in_roots(&self.launch.skill_roots);
+                let index = meka_base::skills::discover_skills_in_roots(&self.launch.skill_roots);
                 if index.skills.is_empty() {
                     self.reply("No skills");
                 } else {
@@ -2427,7 +2434,7 @@ impl Screen {
                 Some(id) => match self.launch.store.schedule_store().list_schedules(id).await {
                     Ok(schedules) if schedules.is_empty() => self.reply("No schedules"),
                     Ok(schedules) => {
-                        let shown = crate::text::unique_prefix_len(
+                        let shown = meka_base::text::unique_prefix_len(
                             schedules.iter().map(|schedule| schedule.id.as_str()),
                         );
                         let schedules = crate::cli::schedule::with_levels(
@@ -2444,12 +2451,12 @@ impl Screen {
                                     schedule.id.get(..shown).unwrap_or(&schedule.id).to_string();
                                 // The one fact a row carries beyond what the schedule is: whether
                                 // it can fire, since a schedule that cannot is the one to look at.
-                                let held = match crate::schedule::schedule_withheld(
+                                let held = match meka_base::schedule::schedule_withheld(
                                     memory, schedule, *level, None,
                                 ) {
-                                    crate::schedule::Withheld::Yes(_) => "  held",
-                                    crate::schedule::Withheld::Undetermined => "  held?",
-                                    crate::schedule::Withheld::No => "",
+                                    meka_base::schedule::Withheld::Yes(_) => "  held",
+                                    meka_base::schedule::Withheld::Undetermined => "  held?",
+                                    meka_base::schedule::Withheld::No => "",
                                 };
                                 (
                                     id.clone(),
@@ -2491,7 +2498,7 @@ impl Screen {
                 {
                     Ok(tasks) if tasks.is_empty() => self.reply("No background tasks"),
                     Ok(tasks) => {
-                        let shown = crate::text::unique_prefix_len(
+                        let shown = meka_base::text::unique_prefix_len(
                             tasks.iter().map(|task| task.id.as_str()),
                         );
                         let rows = tasks
@@ -2557,7 +2564,7 @@ impl Screen {
                             }
                             self.push(Item::note(format!(
                                 "Canceling {}",
-                                crate::text::counted(
+                                meka_base::text::counted(
                                     canceled.len() as u64,
                                     "background task",
                                     "background tasks"
@@ -2656,7 +2663,7 @@ impl Screen {
                     let kept = if lines_cut {
                         format!("{SHELL_OUTPUT_KEEP_LINES} lines")
                     } else {
-                        crate::text::format_size(SHELL_OUTPUT_KEEP_BYTES)
+                        meka_base::text::format_size(SHELL_OUTPUT_KEEP_BYTES)
                     };
                     self.push(Item::note(format!("Output cut to its last {kept}")));
                 }
@@ -2664,7 +2671,7 @@ impl Screen {
                     self.push(Item::ShellOutput(printed));
                 }
                 match output.ended {
-                    crate::process::Ended::Exited(status) => {
+                    meka_base::process::Ended::Exited(status) => {
                         if !status.success()
                             && let Some(code) = status.code()
                         {
@@ -2673,9 +2680,9 @@ impl Screen {
                     }
                     // A `!command` has no timeout and no budget: the stop is the one way the
                     // screen ends it.
-                    crate::process::Ended::Stopped
-                    | crate::process::Ended::TimedOut
-                    | crate::process::Ended::OutputBound => self.push(Item::interrupted()),
+                    meka_base::process::Ended::Stopped
+                    | meka_base::process::Ended::TimedOut
+                    | meka_base::process::Ended::OutputBound => self.push(Item::interrupted()),
                 }
             }
             Err(error) => self.reply(format!("Failed to execute command: {error}")),
@@ -2943,13 +2950,16 @@ impl Screen {
                         Err(error) => return Err(format!("Cannot read the clipboard: {error}")),
                     },
                 };
-                crate::image::prepare_image_source(crate::image::classify_bytes(&bytes), &bytes)
-                    .map(|source| super::input::Attachment {
-                        source,
-                        label,
-                        picture: draw::Picture::from_bytes(&bytes),
-                    })
-                    .map_err(|error| format!("Cannot attach the image: {error}"))
+                meka_base::image::prepare_image_source(
+                    meka_base::image::classify_bytes(&bytes),
+                    &bytes,
+                )
+                .map(|source| super::input::Attachment {
+                    source,
+                    label,
+                    picture: draw::Picture::from_bytes(&bytes),
+                })
+                .map_err(|error| format!("Cannot attach the image: {error}"))
             })
             .await;
             // Answered whatever happened to the read, since its chip stands until it is.
@@ -2974,13 +2984,13 @@ impl Screen {
             Some(Overlay::Elicitation(elicitation)) => {
                 elicitation
                     .answer
-                    .push_str(&crate::text::sanitize_to_line(&text, usize::MAX));
+                    .push_str(&meka_base::text::sanitize_to_line(&text, usize::MAX));
                 self.dirty = true;
                 return;
             }
             Some(Overlay::Panel { panel, .. }) => {
                 if panel.is_typing() {
-                    for character in crate::text::sanitize_to_line(&text, usize::MAX).chars() {
+                    for character in meka_base::text::sanitize_to_line(&text, usize::MAX).chars() {
                         panel.filter_type(character);
                     }
                     self.dirty = true;
@@ -3016,7 +3026,7 @@ impl Screen {
                 // any level wraps under its target.
                 format!(
                     "{} {:<5}  {}: {}\n",
-                    crate::text::format_timestamp(line.at, crate::text::Precision::Seconds),
+                    meka_base::text::format_timestamp(line.at, meka_base::text::Precision::Seconds),
                     line.level,
                     line.target,
                     line.message
@@ -3445,7 +3455,7 @@ impl SessionColumns {
         let mut columns = Self {
             title: 0,
             directory: longest_directory.min(width / SESSION_DIRECTORY_SHARE),
-            profile: longest_profile.min(crate::text::NAME_WIDTH),
+            profile: longest_profile.min(meka_base::text::NAME_WIDTH),
             age: longest_age,
         };
         columns.title = columns.title_room(width);
@@ -3478,7 +3488,7 @@ impl SessionColumns {
     /// start so its tail stays; the profile padded or cut at its end; the age right-aligned.
     fn facts(&self, directory: &str, profile: &str, age: &str) -> String {
         let blanks = |text: &str, columns: usize| {
-            " ".repeat(columns.saturating_sub(crate::text::display_width(text)))
+            " ".repeat(columns.saturating_sub(meka_base::text::display_width(text)))
         };
         let mut cells = Vec::new();
         if self.directory > 0 {
@@ -3553,13 +3563,13 @@ async fn page_pictures(
         .rows
         .iter()
         .filter_map(|row| match &row.event {
-            crate::conversation::Event::Append(message) => Some(message),
+            meka_base::conversation::Event::Append(message) => Some(message),
             _ => None,
         })
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {
-            crate::conversation::ContentBlock::Image {
-                source: crate::image::ImageSource::Blob { hash, .. },
+            meka_base::conversation::ContentBlock::Image {
+                source: meka_base::image::ImageSource::Blob { hash, .. },
             } => Some(hash.clone()),
             _ => None,
         })
@@ -3687,7 +3697,7 @@ fn log_item(line: crate::relay::LogLine) -> Item {
     match line.level {
         tracing::Level::ERROR => Item::Error(line.message),
         tracing::Level::WARN => Item::Notice {
-            level: crate::frontend::NoticeLevel::Warn,
+            level: meka_base::frontend::NoticeLevel::Warn,
             text: line.message,
         },
         _ => Item::Log {
@@ -3699,7 +3709,10 @@ fn log_item(line: crate::relay::LogLine) -> Item {
 
 /// Start `command` through the shell in `working_dir`, its output captured and its input closed:
 /// the terminal is the screen's, so the command gets no stdin to read from it.
-fn spawn_shell_command(command: &str, working_dir: &Path) -> std::io::Result<crate::process::Tree> {
+fn spawn_shell_command(
+    command: &str,
+    working_dir: &Path,
+) -> std::io::Result<meka_base::process::Tree> {
     #[cfg(windows)]
     let mut shell = {
         let mut shell = tokio::process::Command::new("powershell");
@@ -3719,24 +3732,24 @@ fn spawn_shell_command(command: &str, working_dir: &Path) -> std::io::Result<cra
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     // A tree of its own, so a stop reaches what the command started and not only the shell.
-    crate::process::spawn_tree(&mut shell)
+    meka_base::process::spawn_tree(&mut shell)
 }
 
 /// Wait for a started command to exit, or for `stop` to fire, which kills it with every process
 /// it started; then what it printed, each stream cut to its tail.
 async fn wait_for_shell_command(
-    child: crate::process::Tree,
+    child: meka_base::process::Tree,
     stop: tokio_util::sync::CancellationToken,
 ) -> Result<super::frontend::ShellOutput, String> {
-    let capture = crate::process::Capture {
-        stdout: crate::process::Keep::Tail(SHELL_OUTPUT_KEEP_BYTES),
-        stderr: crate::process::Keep::Tail(SHELL_OUTPUT_KEEP_BYTES),
+    let capture = meka_base::process::Capture {
+        stdout: meka_base::process::Keep::Tail(SHELL_OUTPUT_KEEP_BYTES),
+        stderr: meka_base::process::Keep::Tail(SHELL_OUTPUT_KEEP_BYTES),
         sink: None,
     };
     // Killed at once on a stop: the screen has signaled the tree itself by then, and a grace
     // would only hold back the row that says so.
-    let stop = crate::process::Stop::AtOnce(&stop);
-    let finished = crate::process::run(child, capture, None, Some(stop), SHELL_DRAIN_GRACE)
+    let stop = meka_base::process::Stop::AtOnce(&stop);
+    let finished = meka_base::process::run(child, capture, None, Some(stop), SHELL_DRAIN_GRACE)
         .await
         .map_err(|error| error.to_string())?;
     if finished.drained.stopped_early {
@@ -3746,7 +3759,7 @@ async fn wait_for_shell_command(
             seconds = SHELL_DRAIN_GRACE.as_secs()
         );
     }
-    let crate::process::Drained { stdout, stderr, .. } = finished.drained;
+    let meka_base::process::Drained { stdout, stderr, .. } = finished.drained;
     Ok(super::frontend::ShellOutput {
         ended: finished.ended,
         dropped_bytes: stdout.dropped + stderr.dropped,

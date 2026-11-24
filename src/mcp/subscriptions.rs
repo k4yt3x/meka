@@ -12,6 +12,7 @@
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
+use meka_base::error::{MekaError, Result};
 use rmcp::{
     model::{
         ServerNotification, SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
@@ -21,7 +22,6 @@ use rmcp::{
 use tokio_util::sync::CancellationToken;
 
 use super::{ServerEntry, bounded, handler};
-use crate::error::{MekaError, Result};
 
 /// How long the pump waits before opening another stream in place of one that ended while its
 /// connection lives. Doubled after each stream that ended within [`REOPEN_MAX_BACKOFF`] of
@@ -63,15 +63,15 @@ struct Pump {
 impl Subscriptions {
     /// The URIs the model asked for, in one order.
     pub(crate) fn uris(&self) -> Vec<String> {
-        crate::sync::lock(&self.uris).iter().cloned().collect()
+        meka_base::sync::lock(&self.uris).iter().cloned().collect()
     }
 
     fn insert(&self, uri: &str) {
-        crate::sync::lock(&self.uris).insert(uri.to_string());
+        meka_base::sync::lock(&self.uris).insert(uri.to_string());
     }
 
     fn remove(&self, uri: &str) {
-        crate::sync::lock(&self.uris).remove(uri);
+        meka_base::sync::lock(&self.uris).remove(uri);
     }
 }
 

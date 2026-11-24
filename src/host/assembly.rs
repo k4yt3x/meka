@@ -19,25 +19,25 @@ pub(crate) struct SharedDeps {
     /// runs with, and one `meka serve` may host sessions naming different ones.
     pub(crate) providers: Arc<crate::provider::ProviderRegistry>,
     pub(crate) mcp_manager: Option<Arc<crate::mcp::McpClientManager>>,
-    pub(crate) skills: Arc<crate::skills::SkillCache>,
+    pub(crate) skills: Arc<meka_base::skills::SkillCache>,
     pub(crate) memories: Arc<crate::store::memory::MemoryStore>,
-    pub(crate) builtin_filter: crate::config::BuiltinToolFilter,
+    pub(crate) builtin_filter: meka_base::config::BuiltinToolFilter,
     pub(crate) agent_options: AgentOptions,
     /// What the sandbox probe found at startup; every session's materials are built from it.
-    pub(crate) sandbox: crate::sandbox::SandboxResolution,
+    pub(crate) sandbox: meka_base::sandbox::SandboxResolution,
     /// What `[permissions].confine_reads` and `[shell].additional_readable_directories` resolve
     /// to, once: every session this host builds reads within it.
-    pub(crate) read_boundary: crate::workspace::ReadBoundary,
+    pub(crate) read_boundary: meka_base::workspace::ReadBoundary,
     /// The dispatcher a scheduled gate's tool probe resolves against.
-    pub(crate) gate_tools: Option<Arc<dyn crate::schedule::GateTools>>,
+    pub(crate) gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
     /// The standing instructions and where they came from, resolved at startup and again when
     /// `PUT /v1/instructions` writes them, so a session that opens after the write runs under
     /// it; the text alone, since a session appends the files `[instructions].files` names when
     /// it opens, through [`session_agent_options`]. A session already open keeps what it opened
     /// under, as it keeps its provider.
-    pub(crate) instructions: Arc<std::sync::RwLock<Option<crate::instructions::Instructions>>>,
+    pub(crate) instructions: Arc<std::sync::RwLock<Option<meka_base::instructions::Instructions>>>,
     /// Shared by every session this host builds, so two of them writing one file serialize.
-    pub(crate) write_locks: crate::workspace::WriteLocks,
+    pub(crate) write_locks: meka_base::workspace::WriteLocks,
     /// Shared by every session this host builds, so the host can say which sub-agents are in a
     /// turn.
     pub(crate) running_subagents: crate::session::RunningSubagents,
@@ -55,7 +55,7 @@ pub(crate) struct SharedDeps {
 }
 
 /// A host's part of serving `config.toml`; see [`SharedDeps::serve_also`].
-type ServeHook = Box<dyn Fn(&crate::config::ConfigFile) + Send + Sync>;
+type ServeHook = Box<dyn Fn(&meka_base::config::ConfigFile) + Send + Sync>;
 
 /// One whole read of `config.toml`: when it was made, and the file's modification time as it was
 /// then, which a host compares with the file's now to say whether an edit is unread.
@@ -76,12 +76,12 @@ pub(crate) enum Unservable {
     Entry(String),
     /// What startup refuses the file for, typed, so a surface words a refusal whose remedy is a
     /// command with its own.
-    Startup(crate::error::MekaError),
+    Startup(meka_base::error::MekaError),
 }
 
 impl std::fmt::Display for Unservable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.worded(crate::error::MekaError::sentence))
+        f.write_str(&self.worded(meka_base::error::MekaError::sentence))
     }
 }
 
@@ -90,7 +90,7 @@ impl std::error::Error for Unservable {}
 impl Unservable {
     /// Why the file cannot be served, a startup refusal in `word`'s terms: the shell's sentence
     /// by [`Display`](std::fmt::Display), a surface's own by its wording.
-    pub(crate) fn worded(&self, word: impl Fn(&crate::error::MekaError) -> String) -> String {
+    pub(crate) fn worded(&self, word: impl Fn(&meka_base::error::MekaError) -> String) -> String {
         match self {
             Self::Parse(sentence) => {
                 format!("config.toml fails to parse; repair it first: {sentence}")
@@ -109,7 +109,7 @@ impl Unservable {
     /// an edit from outside broke it in between, so the write is in the file and not served.
     pub(crate) fn after_the_write(
         &self,
-        word: impl Fn(&crate::error::MekaError) -> String,
+        word: impl Fn(&meka_base::error::MekaError) -> String,
     ) -> String {
         let (what, sentence) = match self {
             Self::Parse(sentence) => ("fails to parse", sentence.clone()),
@@ -154,14 +154,14 @@ pub(crate) enum ServeFailure {
     /// stands unservable.
     Unservable(Unservable),
     /// The store or the manager failed the serving.
-    Fault(crate::error::MekaError),
+    Fault(meka_base::error::MekaError),
 }
 
 impl std::fmt::Display for ServeFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unservable(unservable) => {
-                f.write_str(&unservable.after_the_write(crate::error::MekaError::sentence))
+                f.write_str(&unservable.after_the_write(meka_base::error::MekaError::sentence))
             }
             Self::Fault(error) => error.fmt(f),
         }
@@ -174,20 +174,20 @@ pub(crate) enum InstructionsFailure<E> {
     /// The write failed, in its own terms.
     Write(E),
     /// The write landed and the instructions could not be read again.
-    Reload(crate::error::MekaError),
+    Reload(meka_base::error::MekaError),
 }
 
-impl From<InstallationFailure<crate::error::MekaError>> for crate::error::MekaError {
-    /// A write of the installation whose edit speaks in [`crate::error::MekaError`], as one: the
-    /// file's own defect as the refusal it is, the edit's and the serving's as they are.
-    fn from(failure: InstallationFailure<crate::error::MekaError>) -> Self {
+impl From<InstallationFailure<meka_base::error::MekaError>> for meka_base::error::MekaError {
+    /// A write of the installation whose edit speaks in [`meka_base::error::MekaError`], as one:
+    /// the file's own defect as the refusal it is, the edit's and the serving's as they are.
+    fn from(failure: InstallationFailure<meka_base::error::MekaError>) -> Self {
         match failure {
             InstallationFailure::Unservable(unservable) => {
                 crate::installation::refusal(unservable.to_string())
             }
             InstallationFailure::Unserved(ServeFailure::Unservable(unservable)) => {
                 crate::installation::refusal(
-                    unservable.after_the_write(crate::error::MekaError::sentence),
+                    unservable.after_the_write(meka_base::error::MekaError::sentence),
                 )
             }
             InstallationFailure::Edit(error)
@@ -199,7 +199,7 @@ impl From<InstallationFailure<crate::error::MekaError>> for crate::error::MekaEr
 impl SharedDeps {
     /// The last whole read of `config.toml`.
     pub(crate) fn whole_read(&self) -> WholeRead {
-        *crate::sync::lock(&self.whole_read)
+        *meka_base::sync::lock(&self.whole_read)
     }
 
     /// The sections of `config.toml` that state something else than the file this process
@@ -207,8 +207,10 @@ impl SharedDeps {
     /// None while the file fails to parse: what it would change cannot be told, and the parse error
     /// is what a write or a reload answers.
     pub(crate) fn sections_awaiting_restart(&self) -> Vec<&'static str> {
-        match crate::config::ConfigRead::now(&self.config.directories).sections() {
-            Some(now) => crate::config::sections_awaiting_restart(&self.config.started_on, &now),
+        match meka_base::config::ConfigRead::now(&self.config.directories).sections() {
+            Some(now) => {
+                meka_base::config::sections_awaiting_restart(&self.config.started_on, &now)
+            }
             None => Vec::new(),
         }
     }
@@ -226,17 +228,18 @@ impl SharedDeps {
     /// moved since the read, so the host never runs something other than what the file states.
     pub(crate) async fn write_installation<T, E>(
         &self,
-        edit: impl AsyncFnOnce(&crate::config::ConfigFile) -> std::result::Result<T, E>,
+        edit: impl AsyncFnOnce(&meka_base::config::ConfigFile) -> std::result::Result<T, E>,
     ) -> std::result::Result<(T, ServedServers), InstallationFailure<E>> {
         let _doors = self.installation_doors.lock().await;
-        let read = crate::config::ConfigRead::now(&self.config.directories);
+        let read = meka_base::config::ConfigRead::now(&self.config.directories);
         let config_file = self
             .servable(&read, read.modified != self.whole_read().modified)
             .map_err(InstallationFailure::Unservable)?;
         let value = match edit(&config_file).await {
             Ok(value) => value,
             Err(error) => {
-                if crate::config::config_file_modified(&self.config.directories) != read.modified
+                if meka_base::config::config_file_modified(&self.config.directories)
+                    != read.modified
                     && let Err(failure) = self.serve_installation().await
                 {
                     tracing::warn!(
@@ -274,8 +277,8 @@ impl SharedDeps {
     /// serving that recorded the read.
     pub(crate) fn installation_as_written(
         &self,
-    ) -> std::result::Result<crate::config::ConfigFile, Unservable> {
-        let read = crate::config::ConfigRead::now(&self.config.directories);
+    ) -> std::result::Result<meka_base::config::ConfigFile, Unservable> {
+        let read = meka_base::config::ConfigRead::now(&self.config.directories);
         self.servable(&read, read.modified != self.whole_read().modified)
     }
 
@@ -284,9 +287,9 @@ impl SharedDeps {
     /// resolved under the command line this process started with.
     fn servable(
         &self,
-        read: &crate::config::ConfigRead,
+        read: &meka_base::config::ConfigRead,
         in_full: bool,
-    ) -> std::result::Result<crate::config::ConfigFile, Unservable> {
+    ) -> std::result::Result<meka_base::config::ConfigFile, Unservable> {
         if let Some(refusal) = read.parse_refusal() {
             return Err(Unservable::Parse(refusal));
         }
@@ -296,7 +299,7 @@ impl SharedDeps {
         crate::mcp::sanitize::validate_server_entries(&config_file.mcp_servers())
             .map_err(Unservable::Entry)?;
         if in_full {
-            let resolved = crate::config::ResolvedConfig::resolve_from(
+            let resolved = meka_base::config::ResolvedConfig::resolve_from(
                 self.config.overrides.clone(),
                 &self.config.environment,
                 &self.config.directories,
@@ -307,7 +310,7 @@ impl SharedDeps {
             // secret, so it goes to the log and the refusal names the section.
             refuse_an_unbuildable_web_client(&resolved).map_err(|error| {
                 tracing::warn!("config.toml's `[web]` cannot be started on: {error}");
-                Unservable::Startup(crate::error::MekaError::Config(
+                Unservable::Startup(meka_base::error::MekaError::Config(
                     "the `[web]` settings build no client; the server log says why".to_string(),
                 ))
             })?;
@@ -315,7 +318,7 @@ impl SharedDeps {
             if self.config.overrides.serve {
                 crate::host::http::resolve_serve(resolved.serve).map_err(|refusal| {
                     tracing::warn!("config.toml's `[serve]` cannot be started on: {refusal}");
-                    Unservable::Startup(crate::error::MekaError::Config(
+                    Unservable::Startup(meka_base::error::MekaError::Config(
                         "the `[serve]` settings cannot be started on; the server log says why"
                             .to_string(),
                     ))
@@ -331,7 +334,7 @@ impl SharedDeps {
     /// instructions are read again, and the read is recorded. Asked under
     /// [`Self::installation_doors`] by [`Self::write_installation`] alone.
     async fn serve_installation(&self) -> std::result::Result<ServedServers, ServeFailure> {
-        let read = crate::config::ConfigRead::now(&self.config.directories);
+        let read = meka_base::config::ConfigRead::now(&self.config.directories);
         // In full whatever changed: a door validates what it writes, and an edit from outside
         // landing between the read a door decided on and this one is in the file served.
         let config_file = self
@@ -349,10 +352,10 @@ impl SharedDeps {
             .reconcile_servers(&wanted)
             .await
             .map_err(ServeFailure::Fault)?;
-        *crate::sync::lock(&self.whole_read) = WholeRead {
+        *meka_base::sync::lock(&self.whole_read) = WholeRead {
             at: read.at,
             modified: if wrote_device_ids {
-                crate::config::config_file_modified(&self.config.directories)
+                meka_base::config::config_file_modified(&self.config.directories)
             } else {
                 read.modified
             },
@@ -381,7 +384,7 @@ impl SharedDeps {
     /// beyond the rest. One per process; a second is ignored.
     pub(crate) fn serve_also(
         &self,
-        hook: impl Fn(&crate::config::ConfigFile) + Send + Sync + 'static,
+        hook: impl Fn(&meka_base::config::ConfigFile) + Send + Sync + 'static,
     ) {
         if self.serve_also.set(Box::new(hook)).is_err() {
             tracing::debug!("a host's serving hook is set already; the second is ignored");
@@ -403,8 +406,8 @@ impl SharedDeps {
     /// has nothing to bring anywhere.
     async fn reconcile_servers(
         &self,
-        wanted: &[crate::config::McpServerConfig],
-    ) -> crate::error::Result<ServedServers> {
+        wanted: &[meka_base::config::McpServerConfig],
+    ) -> meka_base::error::Result<ServedServers> {
         let Some(manager) = self.mcp_manager.as_ref() else {
             return Ok(ServedServers::default());
         };
@@ -461,7 +464,7 @@ impl SharedDeps {
 /// stating the default in each of them is how the two came to be able to disagree about what a
 /// deployment configured to withhold actually withholds. The screen and `--oneshot` never consult
 /// it: their reader is the operator.
-pub(crate) fn relay_provider_errors(serve: Option<&crate::config::ServeConfig>) -> bool {
+pub(crate) fn relay_provider_errors(serve: Option<&meka_base::config::ServeConfig>) -> bool {
     serve
         .and_then(|serve| serve.relay_provider_errors)
         .unwrap_or(true)
@@ -473,7 +476,7 @@ pub(crate) fn relay_provider_errors(serve: Option<&crate::config::ServeConfig>) 
 /// silently, at every verbosity.
 pub(crate) fn warn_on_stale_tool_config(
     config: &ResolvedConfig,
-    builtin_filter: &crate::config::BuiltinToolFilter,
+    builtin_filter: &meka_base::config::BuiltinToolFilter,
 ) {
     crate::tools::warn_on_stale_builtin_tool_config(builtin_filter);
     crate::tools::warn_on_stale_subagent_config(
@@ -532,7 +535,7 @@ pub(crate) async fn refuse_a_spawned_session(
         // so say what it is rather than naming a door that is not there.
         None => ", so it cannot be driven",
     };
-    Err(crate::error::MekaError::SessionNotDrivable(format!(
+    Err(meka_base::error::MekaError::SessionNotDrivable(format!(
         "{}{remedy}",
         terms.describe(session_id)
     ))
@@ -612,7 +615,7 @@ pub(crate) async fn apply_recorded_bindings(
 /// a `ca_cert_file` that is not there or a proxy URL that is not one surfaces on the first turn,
 /// per session, as whatever that host reports a registry failure as, which on `serve` hands the
 /// operator's path to a remote caller. Asked at startup and of every file served.
-fn refuse_an_unbuildable_web_client(config: &ResolvedConfig) -> crate::error::Result<()> {
+fn refuse_an_unbuildable_web_client(config: &ResolvedConfig) -> meka_base::error::Result<()> {
     crate::tools::build_web_client(
         &config.web_client,
         crate::tools::web::web_fetch_refuses_own_addresses(config.network),
@@ -662,41 +665,41 @@ pub(crate) async fn build_shared_deps(
 
     // Detection, not configuration: which backend this machine can run is probed once here, and
     // the startup warning about an unusable or improvable sandbox is given from the same answer.
-    let sandbox = crate::sandbox::resolve_backend(config.sandbox_backend, config.sandbox);
-    crate::sandbox::warn_if_sandbox_issues(
-        &crate::sandbox::SandboxState::new(
+    let sandbox = meka_base::sandbox::resolve_backend(config.sandbox_backend, config.sandbox);
+    meka_base::sandbox::warn_if_sandbox_issues(
+        &meka_base::sandbox::SandboxState::new(
             config.sandbox,
             config.confine_reads,
             config.network,
             &sandbox,
         ),
-        crate::sandbox::WarnContext::Startup,
+        meka_base::sandbox::WarnContext::Startup,
     );
-    let sandbox_capability = crate::sandbox::capability_from_probe(&sandbox.probe);
+    let sandbox_capability = meka_base::sandbox::capability_from_probe(&sandbox.probe);
     // Resolved once: the base paths are canonicalized here, and an extra that does not resolve
     // is warned about once rather than per session.
-    let read_boundary = crate::workspace::ReadBoundary::from_config(&config);
+    let read_boundary = meka_base::workspace::ReadBoundary::from_config(&config);
     let sandboxed_shell = config.sandbox
         && !matches!(
             sandbox_capability,
-            crate::sandbox::SandboxCapability::Unavailable
+            meka_base::sandbox::SandboxCapability::Unavailable
         );
 
     // Both stores are instance-scoped, so one cache each serves every session this process runs.
     // `disabled()` is distinct from an empty store: it keeps the subsystem's tools out of the
     // registry entirely, which is the point of the config switch.
     let skills = if config.skills_enabled {
-        crate::skills::SkillCache::discover(
+        meka_base::skills::SkillCache::discover(
             &config.directories,
             config.skills_additional_directories.clone(),
         )
     } else {
-        crate::skills::SkillCache::disabled()
+        meka_base::skills::SkillCache::disabled()
     };
     // Always connected, `enabled` carrying the config switch: it gates the agent's tools, not the
     // operator's access to a store that already exists.
     let memories = store.memory_store(config.memory_enabled, config.memory_inline_max_bytes);
-    let builtin_filter = crate::config::BuiltinToolFilter::from_config(
+    let builtin_filter = meka_base::config::BuiltinToolFilter::from_config(
         config.builtin_allowed_tools.clone(),
         config.builtin_disabled_tools.clone(),
         config.builtin_tool_permissions.clone(),
@@ -706,7 +709,7 @@ pub(crate) async fn build_shared_deps(
     // One dispatcher for the whole process, for the same reason the MCP manager is process-wide: a
     // gate's tool probe is answered by the process that picks the schedule up, not by the session
     // that wrote it.
-    let gate_tools: Option<Arc<dyn crate::schedule::GateTools>> =
+    let gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>> =
         Some(Arc::new(crate::tools::GateToolset::new(
             mcp_manager.clone(),
             CoreMaterials::from_config(&config, builtin_filter.clone(), &sandbox),
@@ -717,7 +720,7 @@ pub(crate) async fn build_shared_deps(
     // Read here rather than during configuration: the tier is config's choice, the text is a
     // file's, and a run that cannot load the guidance the user named must not start.
     let instructions =
-        crate::instructions::resolve(&config.standing_instructions, &config.directories)?;
+        meka_base::instructions::resolve(&config.standing_instructions, &config.directories)?;
     if let Some(found) = &instructions {
         tracing::info!("instructions loaded from {source}", source = found.source);
     }
@@ -745,7 +748,7 @@ pub(crate) async fn build_shared_deps(
     let whole_read = Arc::new(std::sync::Mutex::new(WholeRead {
         at: config.read_at,
         modified: if wrote_device_ids {
-            crate::config::config_file_modified(&config.directories)
+            meka_base::config::config_file_modified(&config.directories)
         } else {
             config.file_modified
         },
@@ -763,7 +766,7 @@ pub(crate) async fn build_shared_deps(
         memories,
         builtin_filter,
         agent_options,
-        write_locks: crate::workspace::WriteLocks::default(),
+        write_locks: meka_base::workspace::WriteLocks::default(),
         running_subagents: crate::session::RunningSubagents::default(),
         installation_doors: Arc::new(tokio::sync::Mutex::new(())),
         whole_read,
@@ -828,12 +831,12 @@ pub(crate) struct SessionSpec {
     /// which profile the agent runs on: see `crate::provider::resolve_session_profile`.
     pub(crate) session_id: Option<uuid::Uuid>,
     pub(crate) permission: SharedPermission,
-    pub(crate) frontend: Arc<dyn crate::frontend::Frontend>,
-    pub(crate) cwd: crate::workspace::SharedCwd,
-    pub(crate) roots: crate::workspace::SharedRoots,
+    pub(crate) frontend: Arc<dyn meka_base::frontend::Frontend>,
+    pub(crate) cwd: meka_base::workspace::SharedCwd,
+    pub(crate) roots: meka_base::workspace::SharedRoots,
     /// What the session reads beyond its workspace: each `--additional-readable-directory` on a
     /// run, under the screen, a one-shot run or ACP; nothing for a served session.
-    pub(crate) read_only_roots: crate::workspace::SharedRoots,
+    pub(crate) read_only_roots: meka_base::workspace::SharedRoots,
     pub(crate) context_tokens: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) context_overhead: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) context_window: Arc<std::sync::atomic::AtomicU64>,
@@ -849,12 +852,12 @@ pub(crate) struct SessionSpec {
 pub(crate) async fn session_stats_for(
     store: &Store,
     session_id: Option<uuid::Uuid>,
-) -> crate::error::Result<Arc<crate::stats::SessionStats>> {
+) -> meka_base::error::Result<Arc<meka_base::stats::SessionStats>> {
     let Some(id) = session_id else {
-        return Ok(Arc::new(crate::stats::SessionStats::default()));
+        return Ok(Arc::new(meka_base::stats::SessionStats::default()));
     };
     let snapshot = store.load_session_stats(id).await?;
-    Ok(Arc::new(crate::stats::SessionStats::from_snapshot(
+    Ok(Arc::new(meka_base::stats::SessionStats::from_snapshot(
         &snapshot,
     )))
 }
@@ -943,16 +946,16 @@ fn session_agent_options(
     let mut options = shared.agent_options.clone();
     // The standing text as it stands now, not as the process started: a `PUT /v1/instructions`
     // between the two is for the sessions that open after it.
-    let standing = crate::sync::read(&shared.instructions).clone();
+    let standing = meka_base::sync::read(&shared.instructions).clone();
     let listed = if shared.config.instruction_files.is_empty() {
         None
     } else {
-        crate::instructions::read_files(&shared.config.instruction_files, directory)
+        meka_base::instructions::read_files(&shared.config.instruction_files, directory)
     };
     if let Some(found) = &listed {
         tracing::info!("instructions loaded from {source}", source = found.source);
     }
-    crate::instructions::warn_if_large(
+    meka_base::instructions::warn_if_large(
         &standing.iter().chain(listed.iter()).collect::<Vec<_>>(),
         &profile.profile,
         profile.context_window,
@@ -960,7 +963,8 @@ fn session_agent_options(
     options.user_instructions_count = standing.as_ref().map_or(0, |found| found.count());
     options.user_instructions = standing.map(|found| found.text);
     options.user_instructions_count += listed.as_ref().map_or(0, |found| found.count());
-    options.user_instructions = crate::instructions::join(options.user_instructions.take(), listed);
+    options.user_instructions =
+        meka_base::instructions::join(options.user_instructions.take(), listed);
     options
 }
 /// What [`ResidentSession::release`] does, for an agent that never became a session: a screen that
@@ -973,14 +977,14 @@ pub(crate) async fn release_agent(
 ) -> usize {
     // A release that still finds a turn is one a client asked for (`session/close`, a screen
     // leaving); a shutdown stops every turn as the server's own ahead of releasing anything.
-    cancel.cancel(crate::turn::CancelReason::Client);
+    cancel.cancel(meka_base::turn::CancelReason::Client);
     // Recorded as the session let go of, ahead of the signal, as every bulk stop does: the work
     // would otherwise record its own interruption as a failure.
     let stopped = agent
         .background_tasks()
         .stop_all(
             &agent.store().background_store(),
-            crate::task::TaskStatus::Interrupted,
+            meka_base::task::TaskStatus::Interrupted,
         )
         .await;
     if let Some(manager) = mcp_manager {
@@ -1007,11 +1011,11 @@ pub(crate) async fn open_session(
     id: uuid::Uuid,
     spec: SessionSpec,
     opening: Opening,
-    session_lock: crate::fs::FileLock,
+    session_lock: meka_base::fs::FileLock,
     cancel: CancelCell,
 ) -> anyhow::Result<ResidentSession> {
     let conversation = match opening {
-        Opening::Fresh => crate::conversation::Conversation::new(),
+        Opening::Fresh => meka_base::conversation::Conversation::new(),
         Opening::Hydrate => hydrate_conversation(&shared.store, id).await?,
     };
     // Every door that opens a row names its id in the spec it hands over; the row id and the
@@ -1039,7 +1043,7 @@ pub(crate) async fn open_session(
 /// credential is refused here rather than on the next turn. The three mid-session switches ask
 /// this: `/profile`, a resident `PATCH /v1/sessions/{id}` and ACP's `session/set_config_option`.
 /// `--profile` on a resume and a dormant `PATCH` repin the row before any agent exists, so they
-/// ask [`crate::config::require_profile`] directly and resolve at build.
+/// ask [`meka_base::config::require_profile`] directly and resolve at build.
 pub(crate) async fn resolve_profile_switch(
     shared: &SharedDeps,
     name: &str,
@@ -1079,7 +1083,7 @@ pub(crate) async fn record_session_change(
     store: &Store,
     session_id: uuid::Uuid,
     patch: crate::store::SessionPatch,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let must_land = patch.profile.is_some()
         || patch.project.is_some()
         || patch.title.is_some()
@@ -1145,7 +1149,7 @@ pub(crate) async fn collect_background_outcomes(
     agent: &crate::agent::Agent,
     store: &Store,
     session_id: Option<uuid::Uuid>,
-) -> Vec<crate::task::BackgroundTask> {
+) -> Vec<meka_base::task::BackgroundTask> {
     let Some(session_id) = session_id else {
         return Vec::new();
     };
@@ -1163,11 +1167,11 @@ pub(crate) async fn shutdown_mcp_manager(manager: Arc<crate::mcp::McpClientManag
 /// What `meka -c` / `-r` resolved to, and the settings the resumed session brings with it.
 pub(crate) struct ResumedSession {
     pub(crate) session_id: Option<uuid::Uuid>,
-    pub(crate) messages: crate::conversation::Conversation,
-    pub(crate) lock: Option<crate::fs::FileLock>,
+    pub(crate) messages: meka_base::conversation::Conversation,
+    pub(crate) lock: Option<meka_base::fs::FileLock>,
     /// The level this run starts at: the session's recorded one, unless `--permission` asked for
     /// something else, and the configured default for a run that resumed nothing.
-    pub(crate) permission: crate::permission::Permission,
+    pub(crate) permission: meka_base::permission::Permission,
     /// The approvals switch this run starts with: the row's for a resume, the configured default
     /// for a run that resumed nothing.
     pub(crate) approvals: bool,
@@ -1178,7 +1182,7 @@ pub(crate) struct ResumedSession {
     /// The level `--permission` asked this session to run at, when it differs from the row's, also
     /// uncommitted and for the same reason: written here, a run that then failed to start left
     /// the row at a level it never ran at, for every other reader of it.
-    pub(crate) permission_to_record: Option<crate::permission::Permission>,
+    pub(crate) permission_to_record: Option<meka_base::permission::Permission>,
     /// The project the session of this run is on: `--project` for a fresh session, checked
     /// against the store; a resumed row's own, moved by `--project` where `-r <id>` named it.
     /// What the banner shows and the opening skill is checked against; the build reads a row's
@@ -1190,7 +1194,7 @@ pub(crate) struct ResumedSession {
     /// The directory the session recorded, which is where it reopens.
     ///
     /// Carried out rather than applied here because the caller owns the
-    /// [`crate::workspace::SharedCwd`] and the fallback: `None` here means the row carried no
+    /// [`meka_base::workspace::SharedCwd`] and the fallback: `None` here means the row carried no
     /// directory (an imported archive may omit it) and the launch directory decides.
     ///
     /// **A resume never writes this column back.** The recorded directory is the session's, and at
@@ -1222,7 +1226,7 @@ pub(crate) async fn resolve_session_resume(
     let fresh = || ResumedSession {
         permission_to_record: None,
         session_id: None,
-        messages: crate::conversation::Conversation::new(),
+        messages: meka_base::conversation::Conversation::new(),
         lock: None,
         permission: config.permission,
         approvals: config.approvals,
@@ -1241,14 +1245,14 @@ pub(crate) async fn resolve_session_resume(
         // `--continue` on a store with no sessions yet is not an error: there is simply nothing to
         // pick up, so the run starts fresh. With `--project`, the latest session on that project,
         // or a fresh one on it.
-        Some(crate::config::SessionResume::Last) => {
+        Some(meka_base::config::SessionResume::Last) => {
             store.last_session_id(requested_project).await?
         }
-        Some(crate::config::SessionResume::Id(value)) => {
+        Some(meka_base::config::SessionResume::Id(value)) => {
             Some(store.resolve_session_id(value).await?)
         }
         // The pick is made on the screen once it is up; until then there is nothing to resume.
-        Some(crate::config::SessionResume::Pick) => return Ok(fresh()),
+        Some(meka_base::config::SessionResume::Pick) => return Ok(fresh()),
     };
     let Some(id) = resolved else {
         return Ok(fresh());
@@ -1270,7 +1274,7 @@ pub(crate) async fn resolve_session_resume(
     // Only computed here. `apply_session_repin` commits it, once the profile is known to produce a
     // provider.
     let repin = if let Some(requested) = &config.request.requested_profile {
-        crate::config::require_profile(requested, &config.profiles)?;
+        meka_base::config::require_profile(requested, &config.profiles)?;
         Some(requested.clone())
     } else {
         None
@@ -1279,7 +1283,7 @@ pub(crate) async fn resolve_session_resume(
     // <id>` the row is repinned, with `-c` the project chose the session above and the row
     // already says so.
     let project_repin = match &config.request.session_resume {
-        Some(crate::config::SessionResume::Id(_)) => requested_project.map(str::to_string),
+        Some(meka_base::config::SessionResume::Id(_)) => requested_project.map(str::to_string),
         _ => None,
     };
 
@@ -1376,7 +1380,7 @@ pub(crate) fn resume_working_directory(
     }
     // Warn rather than fail: the conversation is still worth resuming, and the alternative is
     // refusing to open a session because a directory moved. Matches how a scheduled gate reports
-    // the same loss (`crate::schedule`'s `run_shell_probe`).
+    // the same loss (`meka_base::schedule`'s `run_shell_probe`).
     let session = session_id.map_or_else(|| "?".to_string(), |id| id.to_string());
     let recorded = recorded.display();
     let launch = launch_cwd.display();
@@ -1415,7 +1419,7 @@ pub(crate) async fn commit_resume_repin(
 pub(crate) async fn record_resume_permission(
     store: &Store,
     session_id: Option<uuid::Uuid>,
-    permission_to_record: Option<crate::permission::Permission>,
+    permission_to_record: Option<meka_base::permission::Permission>,
 ) {
     let (Some(session_id), Some(requested)) = (session_id, permission_to_record) else {
         return;
@@ -1456,7 +1460,7 @@ pub(crate) async fn apply_session_repin(
 pub(crate) async fn hydrate_conversation(
     store: &Store,
     session_id: uuid::Uuid,
-) -> anyhow::Result<crate::conversation::Conversation> {
+) -> anyhow::Result<meka_base::conversation::Conversation> {
     // Retire whatever the last process left running before hydrating anything else; see
     // `crate::host::claim_session`.
     crate::host::claim_session(store, session_id).await;
@@ -1478,18 +1482,18 @@ impl SharedDeps {
     /// catalog as it stands then.
     pub(crate) fn default_profile(
         &self,
-    ) -> std::result::Result<String, crate::config::ProfileRefusal> {
+    ) -> std::result::Result<String, meka_base::config::ProfileRefusal> {
         self.providers.catalog().default_profile.clone()
     }
 
     /// Read the standing instructions again from the tier this process resolves them from, after
     /// a write this process made to the conventional file, for the sessions that open after it.
-    pub(crate) fn reload_instructions(&self) -> crate::error::Result<()> {
-        let found = crate::instructions::resolve(
+    pub(crate) fn reload_instructions(&self) -> meka_base::error::Result<()> {
+        let found = meka_base::instructions::resolve(
             &self.config.standing_instructions,
             &self.config.directories,
         )?;
-        *crate::sync::write(&self.instructions) = found;
+        *meka_base::sync::write(&self.instructions) = found;
         Ok(())
     }
 }
@@ -1497,7 +1501,7 @@ impl SharedDeps {
     /// What every session this host builds is made of, around the one session's own counters.
     pub(crate) fn materials(
         &self,
-        session_stats: Arc<crate::stats::SessionStats>,
+        session_stats: Arc<meka_base::stats::SessionStats>,
     ) -> SessionMaterials {
         SessionMaterials {
             core: CoreMaterials {

@@ -6,10 +6,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use uuid::Uuid;
-
-use super::{Tool, ToolOutput, util::resolve_session_id};
-use crate::{
+use meka_base::{
     checklist::{
         ADD_TOOL_NAME, ChecklistState, EDIT_TOOL_NAME, EditOutcome, ItemEdit, NewItem,
         READ_TOOL_NAME, ReportedTask, SharedChecklist, format_checklist, parse_add, parse_edit,
@@ -17,10 +14,11 @@ use crate::{
     conversation::{ContentBlock, Conversation},
     error::Result,
     permission::Permission,
-    provider::ToolDefinition,
-    session::ToolSite,
-    store::Store,
 };
+use uuid::Uuid;
+
+use super::{Tool, ToolOutput, util::resolve_session_id};
+use crate::{provider::ToolDefinition, session::ToolSite, store::Store};
 
 /// Whether a call of `name` can change the list: what the dispatcher watches to announce a change
 /// to the display. `checklist_read` cannot, so it is not here.
@@ -426,7 +424,7 @@ pub(crate) fn replay_checklist(conversation: &Conversation) -> ChecklistState {
 /// replay that starts from the boundary, rather than twice.
 pub(crate) fn replay_checklist_over(
     mut state: ChecklistState,
-    messages: &[crate::conversation::Message],
+    messages: &[meka_base::conversation::Message],
 ) -> ChecklistState {
     let mut pending: HashMap<&str, Pending> = HashMap::new();
     for message in messages {

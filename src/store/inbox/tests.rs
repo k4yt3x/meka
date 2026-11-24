@@ -1,5 +1,6 @@
+use meka_base::inbox::InboxState;
+
 use super::*;
-use crate::inbox::InboxState;
 
 /// One row this build cannot decode is quarantined, not the whole read: withdrawn with the
 /// reason, so it leaves the pending count the driver re-wakes on, while the session's other
@@ -72,10 +73,13 @@ async fn an_unreadable_inbox_row_is_withdrawn_and_the_rest_still_read() {
 async fn mark_delivered_waits_for_a_writer_beside_it_instead_of_failing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("meka.db");
-    let store =
-        crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
-            .await
-            .expect("open");
+    let store = crate::store::Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
     let session = store
         .create_session(None, "p".to_string())
         .await
@@ -281,11 +285,11 @@ async fn a_row_naming_a_schedule_reads_as_its_fire_and_one_missing_a_fact_is_qua
 async fn a_stamp_by_the_id_a_joined_fire_had_touches_nothing_and_the_fire_is_read_again() {
     let (store, session_id) = store_with_session().await;
     let inbox = store.inbox_store();
-    let schedule = crate::schedule::Schedule {
+    let schedule = meka_base::schedule::Schedule {
         attempts: 0,
         id: Uuid::new_v4().to_string(),
         session_id,
-        timing: crate::schedule::Timing::parse_every("1h").expect("parses"),
+        timing: meka_base::schedule::Timing::parse_every("1h").expect("parses"),
         prompt: "check the deploy".to_string(),
         gate: None,
         created_at: Utc::now(),
@@ -297,7 +301,7 @@ async fn a_stamp_by_the_id_a_joined_fire_had_touches_nothing_and_the_fire_is_rea
         .create_schedule(&schedule, usize::MAX)
         .await
         .expect("create the schedule");
-    let fire = |schedule: &crate::schedule::Schedule| {
+    let fire = |schedule: &meka_base::schedule::Schedule| {
         let store = store.clone();
         let schedule = schedule.clone();
         async move {
@@ -355,7 +359,7 @@ async fn a_stamp_by_the_id_a_joined_fire_had_touches_nothing_and_the_fire_is_rea
     store
         .save_event_marking_inbox(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user_turn(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
                 "",
                 "the fire as the turn read it",
                 Vec::new(),
@@ -635,11 +639,11 @@ async fn taking_an_items_text_out_of_the_log_offers_it_again_in_the_same_write()
         .await
         .expect("enqueue")
         .id;
-    let prompt = crate::conversation::Message::user_turn("", "hello", Vec::new());
+    let prompt = meka_base::conversation::Message::user_turn("", "hello", Vec::new());
     store
         .save_event_marking_inbox(
             session_id,
-            &crate::conversation::Event::Append(prompt),
+            &meka_base::conversation::Event::Append(prompt),
             &[carried],
             None,
         )
@@ -649,7 +653,7 @@ async fn taking_an_items_text_out_of_the_log_offers_it_again_in_the_same_write()
     store
         .save_event_resetting_inbox(
             session_id,
-            &crate::conversation::Event::Repair {
+            &meka_base::conversation::Event::Repair {
                 replaced_count: 1,
                 messages: Vec::new(),
             },
@@ -689,7 +693,7 @@ async fn taking_an_items_text_out_of_the_log_offers_it_again_in_the_same_write()
     store
         .save_event_marking_inbox(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user_turn(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
                 "",
                 "again",
                 Vec::new(),
@@ -703,7 +707,7 @@ async fn taking_an_items_text_out_of_the_log_offers_it_again_in_the_same_write()
     store
         .save_event_marking_inbox(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user_turn(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
                 "",
                 "later",
                 Vec::new(),
@@ -714,7 +718,7 @@ async fn taking_an_items_text_out_of_the_log_offers_it_again_in_the_same_write()
         .await
         .expect("save");
     store
-        .save_rewind(session_id, &crate::conversation::Event::Repair {
+        .save_rewind(session_id, &meka_base::conversation::Event::Repair {
             replaced_count: 1,
             messages: Vec::new(),
         })
@@ -760,7 +764,7 @@ async fn delivery_stamps_only_what_was_appended_and_withdrawal_only_what_was_not
     store
         .save_event_marking_inbox(
             session_id,
-            &crate::conversation::Event::Append(crate::conversation::Message::user_turn(
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
                 "",
                 "in the log",
                 Vec::new(),

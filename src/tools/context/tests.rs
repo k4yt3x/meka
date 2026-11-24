@@ -79,7 +79,7 @@ fn a_reservation_takes_from_the_headroom_and_never_less_than_the_inline_bound() 
     // Spent, so the floor is all that is left, and it is still charged.
     assert_eq!(
         gauge.reserve(&digits),
-        Some(crate::conversation::MAX_INLINE_RESULT_BYTES)
+        Some(meka_base::conversation::MAX_INLINE_RESULT_BYTES)
     );
     assert_eq!(gauge.reserved.load(Ordering::Relaxed), 90_000);
 
@@ -149,7 +149,7 @@ async fn compact_requests_carry_instructions_and_the_tail_decision() {
     let request = pending.lock().expect("lock").take().expect("recorded");
     assert_eq!(
         request.trigger,
-        crate::conversation::CompactionTrigger::Requested
+        meka_base::conversation::CompactionTrigger::Requested
     );
     assert_eq!(request.instructions.as_deref(), Some("keep the decisions"));
     assert_eq!(request.keep_recent, Some(false));

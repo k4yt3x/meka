@@ -9,19 +9,17 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use meka_base::frontend::ElicitationResponse;
 use serde::Deserialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    frontend::ElicitationResponse,
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        http_frontend::{PendingKind, PermissionResolution},
-        reattach::require_session_exists,
-        scope,
-        state::ServerState,
-    },
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    http_frontend::{PendingKind, PermissionResolution},
+    reattach::require_session_exists,
+    scope,
+    state::ServerState,
 };
 
 #[derive(Debug, Deserialize, ToSchema)]

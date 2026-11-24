@@ -3,12 +3,15 @@ use super::*;
 /// `meka.db` holds every provider credential, so with no data directory there is no store at
 /// all, neither one under the working directory nor a guess at the platform's; a data
 /// directory is used verbatim. A relative `MEKA_DATA_DIR` never reaches here:
-/// [`paths::Directories::from_environment`] refuses it.
+/// [`meka_base::paths::Directories::from_environment`] refuses it.
 #[test]
 fn a_store_needs_a_data_directory_and_takes_it_verbatim() {
     let absolute_dir = std::env::temp_dir().join("meka-data-dir-test");
-    let none = store_path(&paths::Directories::new(None, None));
-    let absolute = store_path(&paths::Directories::new(None, Some(absolute_dir.clone())));
+    let none = store_path(&meka_base::paths::Directories::new(None, None));
+    let absolute = store_path(&meka_base::paths::Directories::new(
+        None,
+        Some(absolute_dir.clone()),
+    ));
 
     assert!(
         none.is_err(),

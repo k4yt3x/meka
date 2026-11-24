@@ -5,8 +5,8 @@
 //! SQLite, a [`tools`] registry, an MCP client manager, and a [`host::tui`] screen. The
 //! [`agent`] module owns the per-turn loop that streams provider output and dispatches tool calls.
 
-// A test panics on failure by design, so the `[lints.clippy]` panic lints in `Cargo.toml` are
-// relaxed for test builds alone. A build without the HTTP API leaves the items only it reads
+// A test panics on failure by design, so the `[workspace.lints.clippy]` panic lints in `Cargo.toml`
+// are relaxed for test builds alone. A build without the HTTP API leaves the items only it reads
 // unused; that configuration is secondary, and the items are not.
 #![cfg_attr(not(feature = "serve"), allow(dead_code))]
 #![cfg_attr(
@@ -26,53 +26,27 @@
 
 mod agent;
 mod background;
-mod checklist;
 mod cli;
-mod clock;
-mod config;
-mod conversation;
-mod entry;
-mod error;
-mod frontend;
-mod fs;
 mod host;
-mod image;
-mod inbox;
 mod installation;
-mod instructions;
 mod mcp;
-mod memory;
-mod oauth;
-mod paths;
-mod permission;
-mod process;
 mod prompt;
 mod provider;
 mod relay;
 mod render;
 mod runtime;
-mod sandbox;
-mod schedule;
 mod scheduler;
 mod session;
-mod skills;
-mod stats;
 mod store;
-mod streams;
-mod sync;
-mod task;
-mod text;
-mod tokens;
 mod tools;
-mod turn;
 mod view;
-mod workspace;
 
 use std::sync::Arc;
 
 use clap::Parser;
+use meka_base::config::ResolvedConfig;
 
-use crate::{config::ResolvedConfig, store::Store};
+use crate::store::Store;
 
 fn main() -> anyhow::Result<()> {
     let mut cli = cli::Cli::parse();
@@ -91,7 +65,7 @@ fn main() -> anyhow::Result<()> {
         // A list is the boundary; none is reading everywhere. A confined set is never empty, since
         // it always holds the system directories.
         let readable = (!readable.is_empty()).then_some(readable.as_slice());
-        let error = crate::sandbox::run_confined(writable, readable, scratch, command);
+        let error = meka_base::sandbox::run_confined(writable, readable, scratch, command);
         eprintln!("meka confine: failed to run the command inside the sandbox: {error}");
         std::process::exit(126);
     }
@@ -130,8 +104,9 @@ fn main() -> anyhow::Result<()> {
     // Before anything reads either directory: a relative override would otherwise be dropped for
     // the real one, its store and its credentials. Read here once, as the operational variables
     // are, and handed down as values.
-    let directories = crate::paths::Directories::from_environment().map_err(anyhow::Error::msg)?;
-    let environment = config::Environment::from_process();
+    let directories =
+        meka_base::paths::Directories::from_environment().map_err(anyhow::Error::msg)?;
+    let environment = meka_base::config::Environment::from_process();
 
     // Multi-threaded, and one caller depends on that rather than merely preferring it:
     // `GateToolset::resolve` answers a scheduled gate's authority question synchronously and blocks
@@ -150,15 +125,15 @@ fn main() -> anyhow::Result<()> {
     // Ahead of the interrupt arm below, which exits without unwinding. Placed here rather than
     // duplicated into that arm because this is the funnel: every ordinary end of the process, clean
     // or interrupted, passes this line.
-    crate::sandbox::release_process_grants();
+    meka_base::sandbox::release_process_grants();
 
     // User-initiated interrupts are already acknowledged by the rollback warn log ("interrupted;
     // rolling back …") and the shell typically echoes `^C` itself; anyhow's default "Error:
     // agent interrupted by user" on top of that is just noise. Exit with the conventional
     // SIGINT code (128 + 2) silently instead.
     if let Err(error) = &result
-        && let Some(crate::error::MekaError::Interrupted) =
-            error.downcast_ref::<crate::error::MekaError>()
+        && let Some(meka_base::error::MekaError::Interrupted) =
+            error.downcast_ref::<meka_base::error::MekaError>()
     {
         std::process::exit(130);
     }
@@ -167,7 +142,7 @@ fn main() -> anyhow::Result<()> {
     // left of it is the status. Both arms sit below `release_process_grants` for that reason.
     if let Err(error) = &result
         && error
-            .downcast_ref::<crate::error::AlreadyReported>()
+            .downcast_ref::<meka_base::error::AlreadyReported>()
             .is_some()
     {
         std::process::exit(1);
@@ -201,8 +176,8 @@ fn main() -> anyhow::Result<()> {
 fn run_on_runtime(
     runtime: &tokio::runtime::Runtime,
     cli: cli::Cli,
-    environment: &config::Environment,
-    directories: &paths::Directories,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     // `meka acp` and `meka serve` are heavyweight (full config + credential resolution + MCP
     // setup) so they route through `async_main` rather than the lightweight subcommand block
@@ -213,7 +188,7 @@ fn run_on_runtime(
     // Refused rather than ignored, ahead of every subcommand: the flag shapes what a one-shot run
     // prints and nothing else reads it, so a script that wrote `--format json` ahead of
     // `profile list` meant the subcommand's own `--format`.
-    if cli.format != config::OutputFormat::Plain && !cli.oneshot {
+    if cli.format != meka_base::config::OutputFormat::Plain && !cli.oneshot {
         return Err(anyhow::anyhow!("`--format` needs `--oneshot`"));
     }
 
@@ -243,14 +218,14 @@ fn run_on_runtime(
             // refusing every subcommand would close the only door out. The migration refuses
             // instead, and only when it actually has rows to stamp.
             let (context, memory_inline_max_bytes) =
-                match config::default_profile_on_disk(directories, None) {
+                match meka_base::config::default_profile_on_disk(directories, None) {
                     Ok(adopted) => {
                         // The file is read again for its profile table and its memory table,
                         // which the default reader does not hand back.
-                        let file = config::load_config_file_or_err(directories)?;
+                        let file = meka_base::config::load_config_file_or_err(directories)?;
                         let memory_inline_max_bytes =
-                            config::MemoryConfig::inline_max_bytes(file.memory.as_ref());
-                        let context = match config::default_permission_on_disk(directories) {
+                            meka_base::config::MemoryConfig::inline_max_bytes(file.memory.as_ref());
+                        let context = match meka_base::config::default_permission_on_disk(directories) {
                             Ok(permission) => {
                                 store::migrations::Context::adopting(adopted.as_deref())
                                     .starting_at(&permission.to_string())
@@ -282,12 +257,12 @@ fn run_on_runtime(
                         );
                         (
                             store::migrations::Context::on_unreadable_config(),
-                            config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
+                            meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
                         )
                     }
                 };
             let store =
-                Store::open(&store_path(directories)?, &context, clock::Clock::system()).await?;
+                Store::open(&store_path(directories)?, &context, meka_base::clock::Clock::system()).await?;
             match command {
                 cli::Command::Account { action } => {
                     crate::cli::account::run(action, &store, cli_ref, environment, directories)
@@ -464,13 +439,15 @@ fn run_on_runtime(
 
 /// Where the store lives: `meka.db` in the installation's data directory, or the refusal when the
 /// platform names none and `MEKA_DATA_DIR` is unset. Beside the two opens that use it rather than
-/// on [`paths::Directories`], because the refusal is a [`error::MekaError::Config`], which the leaf
-/// `paths` cannot name.
-fn store_path(directories: &paths::Directories) -> error::Result<std::path::PathBuf> {
+/// on [`meka_base::paths::Directories`], because the refusal is a
+/// [`meka_base::error::MekaError::Config`], which the leaf `paths` cannot name.
+fn store_path(
+    directories: &meka_base::paths::Directories,
+) -> meka_base::error::Result<std::path::PathBuf> {
     // Joined from the same directories the sandbox masks are computed from: two answers to "where
     // is the store" would leave one of them unmasked.
     let directory = directories.data_dir().ok_or_else(|| {
-        error::MekaError::Config(
+        meka_base::error::MekaError::Config(
             "failed to determine a data directory for the store; set `MEKA_DATA_DIR` to an \
              absolute path"
                 .into(),
@@ -552,7 +529,7 @@ fn build_screen_log_filter(
 
 async fn async_main(
     config: ResolvedConfig,
-    skill_invocation: Option<conversation::ContentBlock>,
+    skill_invocation: Option<meka_base::conversation::ContentBlock>,
     acp_mode: bool,
     serve_mode: bool,
 ) -> anyhow::Result<()> {
@@ -565,7 +542,9 @@ async fn async_main(
     // later process, and a `--permission` given once must not become what old sessions run at.
     let context =
         store::migrations::Context::adopting(config.configured_default_profile.as_deref())
-            .starting_at(&config::default_permission_on_disk(&config.directories)?.to_string())
+            .starting_at(
+                &meka_base::config::default_permission_on_disk(&config.directories)?.to_string(),
+            )
             .binding_mcp_credentials_to(installation::mcp::endpoints_of(&config.mcp_servers))
             .sealing_chatgpt_reasoning_at(provider::chatgpt_reasoning_origins(
                 &config.accounts,
@@ -574,7 +553,7 @@ async fn async_main(
     let store = Store::open(
         &store_path(&config.directories)?,
         &context,
-        clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await?;
     let token_store = store.token_store();
@@ -628,7 +607,7 @@ async fn async_main(
             .request
             .prompt
             .clone()
-            .map(|text| conversation::ContentBlock::Text {
+            .map(|text| meka_base::conversation::ContentBlock::Text {
                 text,
                 provider_fields: None,
             })

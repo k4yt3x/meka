@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
+use meka_base::config::{McpAuthConfig, McpServerConfig};
 use tokio::sync::{Mutex, RwLock};
 
 use super::*;
-use crate::{
-    config::{McpAuthConfig, McpServerConfig},
-    mcp::McpClientContext,
-};
+use crate::mcp::McpClientContext;
 
 /// The probe gets half the connect timeout, and never more than ten seconds of it.
 #[test]
@@ -165,8 +163,8 @@ fn bare_entry(name: &str) -> Arc<ServerEntry> {
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
         removed: tokio_util::sync::CancellationToken::new(),
-        tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
-        directories: crate::paths::Directories::new(None, None),
+        tool_call_timeout: meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        directories: meka_base::paths::Directories::new(None, None),
         refused: None,
         instructions: std::sync::RwLock::new(None),
         request_timeout: std::sync::OnceLock::new(),
@@ -204,8 +202,8 @@ async fn missing_stdio_binary_names_the_command() {
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
         removed: tokio_util::sync::CancellationToken::new(),
-        tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
-        directories: crate::paths::Directories::new(None, None),
+        tool_call_timeout: meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        directories: meka_base::paths::Directories::new(None, None),
         refused: None,
         instructions: std::sync::RwLock::new(None),
         request_timeout: std::sync::OnceLock::new(),
@@ -222,7 +220,7 @@ async fn missing_stdio_binary_names_the_command() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("empty manager");
@@ -278,8 +276,8 @@ async fn a_refused_entry_is_never_connected() {
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
         removed: tokio_util::sync::CancellationToken::new(),
-        tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
-        directories: crate::paths::Directories::new(None, None),
+        tool_call_timeout: meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        directories: meka_base::paths::Directories::new(None, None),
         refused: Some(reason.to_string()),
         instructions: std::sync::RwLock::new(None),
         request_timeout: std::sync::OnceLock::new(),
@@ -296,7 +294,7 @@ async fn a_refused_entry_is_never_connected() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("empty manager");
@@ -341,8 +339,8 @@ async fn connect_one_timeout_marks_entry_failed() {
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
         removed: tokio_util::sync::CancellationToken::new(),
-        tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
-        directories: crate::paths::Directories::new(None, None),
+        tool_call_timeout: meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        directories: meka_base::paths::Directories::new(None, None),
         refused: None,
         instructions: std::sync::RwLock::new(None),
         request_timeout: OnceLock::new(),
@@ -363,7 +361,7 @@ async fn connect_one_timeout_marks_entry_failed() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("empty manager");
@@ -400,7 +398,7 @@ async fn failed_entry(name: &str, command: &str) -> (Arc<ServerEntry>, Arc<McpCl
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("a manager over the one server");

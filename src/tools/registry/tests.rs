@@ -1,7 +1,7 @@
+use meka_base::{config::BuiltinToolFilter, conversation::Role};
+
 use super::*;
 use crate::{
-    config::BuiltinToolFilter,
-    conversation::Role,
     store::Store,
     tools::tests::{
         checklist_for_test, shared_permission_for_test, tool_registry_for_test,
@@ -21,14 +21,14 @@ use crate::{
 #[tokio::test]
 async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let workspace = crate::workspace::canonical_for_test(temp.path());
+    let workspace = meka_base::workspace::canonical_for_test(temp.path());
 
-    let permission = crate::permission::SharedPermission::new(
-        crate::permission::Permission::Workspace,
-        crate::permission::EnabledPermissions::ALL,
+    let permission = meka_base::permission::SharedPermission::new(
+        meka_base::permission::Permission::Workspace,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let store = Store::for_test().await;
-    let sandbox_capability = crate::sandbox::detect();
+    let sandbox_capability = meka_base::sandbox::detect();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -36,21 +36,21 @@ async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: sandbox_capability.clone(),
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
-                backend_probe: crate::sandbox::BackendProbe::Ok(sandbox_capability),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Ok(sandbox_capability),
                 builtin_filter: BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -60,9 +60,9 @@ async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 permission,
-                crate::workspace::SharedCwd::new(workspace.clone()),
-                crate::workspace::SharedRoots::new(vec![workspace.clone()]),
-                Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::SharedCwd::new(workspace.clone()),
+                meka_base::workspace::SharedRoots::new(vec![workspace.clone()]),
+                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -81,7 +81,7 @@ async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
         .await;
     assert!(result.is_ok(), "the confined command must run: {result:?}");
 
-    let granted = crate::sandbox::windows::process_grants().granted_roots();
+    let granted = meka_base::sandbox::windows::process_grants().granted_roots();
     assert!(
         granted.contains(&workspace),
         "the registry's shell must grant through the process-wide ledger, but it holds \
@@ -100,16 +100,16 @@ async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
 #[tokio::test]
 async fn the_write_boundary_follows_the_session_permission_cell() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let workspace = crate::workspace::canonical_for_test(temp.path());
-    let outside = crate::workspace::canonical_for_test(std::env::temp_dir())
+    let workspace = meka_base::workspace::canonical_for_test(temp.path());
+    let outside = meka_base::workspace::canonical_for_test(std::env::temp_dir())
         .join(format!("meka-outside-{}.txt", uuid::Uuid::new_v4()));
 
-    let permission = crate::permission::SharedPermission::new(
-        crate::permission::Permission::Workspace,
-        crate::permission::EnabledPermissions::ALL,
+    let permission = meka_base::permission::SharedPermission::new(
+        meka_base::permission::Permission::Workspace,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let store = Store::for_test().await;
-    let sandbox_capability = crate::sandbox::detect();
+    let sandbox_capability = meka_base::sandbox::detect();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -117,21 +117,21 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: sandbox_capability.clone(),
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
-                backend_probe: crate::sandbox::BackendProbe::Ok(sandbox_capability),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Ok(sandbox_capability),
                 builtin_filter: BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -141,9 +141,9 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 permission.clone(),
-                crate::workspace::SharedCwd::new(workspace.clone()),
-                crate::workspace::roots_for_test(),
-                Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::SharedCwd::new(workspace.clone()),
+                meka_base::workspace::roots_for_test(),
+                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -193,7 +193,7 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
 
     // The same registry, the same tool object, one cell mutation later.
     permission
-        .try_set(crate::permission::Permission::Unrestricted)
+        .try_set(meka_base::permission::Permission::Unrestricted)
         .expect("unrestricted is enabled in this fixture");
     let allowed = write_outside().await.expect("write");
     assert!(
@@ -543,7 +543,7 @@ fn stale_config_entry_is_pointed_at_the_renamed_tool() {
 #[tokio::test]
 async fn subagent_never_gets_skill_authoring_tools() {
     let registry =
-        subagent_registry(ToolScope::default(), crate::config::MemoryAccess::Write).await;
+        subagent_registry(ToolScope::default(), meka_base::config::MemoryAccess::Write).await;
     assert!(
         registry.get("skill_read").is_some(),
         "a sub-agent still reads skills"
@@ -559,8 +559,8 @@ async fn subagent_never_gets_skill_authoring_tools() {
 #[tokio::test]
 async fn disabled_stores_register_no_tools() {
     let store = Store::for_test().await;
-    let sandbox_capability = crate::sandbox::detect();
-    let backend_probe = crate::sandbox::BackendProbe::Ok(sandbox_capability.clone());
+    let sandbox_capability = meka_base::sandbox::detect();
+    let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -568,21 +568,21 @@ async fn disabled_stores_register_no_tools() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability,
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
                 backend_probe,
                 builtin_filter: BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::disabled(),
+            skills: meka_base::skills::SkillCache::disabled(),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::disabled(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -592,9 +592,9 @@ async fn disabled_stores_register_no_tools() {
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 shared_permission_for_test(),
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -866,12 +866,12 @@ fn a_listing_replaces_a_server_s_deferred_marks_with_its_tools() {
 /// thoroughly as a missing tool, and a name list cannot see either.
 #[tokio::test]
 async fn the_tools_array_is_byte_identical_at_every_permission_level() {
-    let permission = crate::permission::SharedPermission::new(
-        crate::permission::Permission::None,
-        crate::permission::EnabledPermissions::ALL,
+    let permission = meka_base::permission::SharedPermission::new(
+        meka_base::permission::Permission::None,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let store = Store::for_test().await;
-    let sandbox_capability = crate::sandbox::detect();
+    let sandbox_capability = meka_base::sandbox::detect();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -879,21 +879,21 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: sandbox_capability.clone(),
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
-                backend_probe: crate::sandbox::BackendProbe::Ok(sandbox_capability),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Ok(sandbox_capability),
                 builtin_filter: BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -903,9 +903,9 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 permission.clone(),
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -917,12 +917,12 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
         serde_json::to_string(&registry.definitions_active(&[])).expect("definitions serialize")
     };
 
-    let mut baseline: Option<(crate::permission::Permission, String)> = None;
+    let mut baseline: Option<(meka_base::permission::Permission, String)> = None;
     for level in [
-        crate::permission::Permission::None,
-        crate::permission::Permission::Read,
-        crate::permission::Permission::Workspace,
-        crate::permission::Permission::Unrestricted,
+        meka_base::permission::Permission::None,
+        meka_base::permission::Permission::Read,
+        meka_base::permission::Permission::Workspace,
+        meka_base::permission::Permission::Unrestricted,
     ] {
         permission
             .try_set(level)
@@ -1630,8 +1630,8 @@ async fn registry_permission_override_excludes_tool_from_lower_level() {
 async fn subagent_registry_honors_filter() {
     let filter =
         BuiltinToolFilter::from_config(None, vec!["web_fetch".to_string()], HashMap::new());
-    let sandbox_capability = crate::sandbox::detect();
-    let backend_probe = crate::sandbox::BackendProbe::Ok(sandbox_capability.clone());
+    let sandbox_capability = meka_base::sandbox::detect();
+    let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
     let store = Store::for_test().await;
     let shared_session_id = crate::session::SharedSessionId::default();
     let registry = ToolRegistry::build_for_subagent(
@@ -1641,17 +1641,17 @@ async fn subagent_registry_honors_filter() {
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability,
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
                 backend_probe,
                 builtin_filter: filter,
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             memories: crate::store::memory::MemoryStore::detached(),
             ..crate::session::SessionMaterials::for_test(store)
         },
@@ -1660,18 +1660,18 @@ async fn subagent_registry_honors_filter() {
             project: Default::default(),
             checklist: checklist_for_test(),
             ..crate::session::SessionCells::for_test(
-                crate::permission::SharedPermission::new(
+                meka_base::permission::SharedPermission::new(
                     Permission::Read,
-                    crate::permission::EnabledPermissions::ALL,
+                    meka_base::permission::EnabledPermissions::ALL,
                 ),
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         crate::tools::registry::RegistryScope {
             tool_scope: ToolScope::default(),
-            memory_access: crate::config::MemoryAccess::Write,
+            memory_access: meka_base::config::MemoryAccess::Write,
             parent_session_id: None,
             inherited_scratchpad_names: Vec::new(),
             context_ceiling_percent: 80,
@@ -1704,7 +1704,7 @@ impl Tool for StubTool {
         &self,
         _input: serde_json::Value,
         _context: crate::tools::ToolContext,
-    ) -> crate::error::Result<ToolOutput> {
+    ) -> meka_base::error::Result<ToolOutput> {
         Ok(ToolOutput::text(String::new(), false))
     }
 }
@@ -1713,10 +1713,10 @@ impl Tool for StubTool {
 /// default, so a case reads as "denials X, memory Y" rather than nineteen positional arguments.
 async fn subagent_registry(
     tool_scope: ToolScope,
-    memory_access: crate::config::MemoryAccess,
+    memory_access: meka_base::config::MemoryAccess,
 ) -> ToolRegistry {
-    let sandbox_capability = crate::sandbox::detect();
-    let backend_probe = crate::sandbox::BackendProbe::Ok(sandbox_capability.clone());
+    let sandbox_capability = meka_base::sandbox::detect();
+    let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
     let store = Store::for_test().await;
     ToolRegistry::build_for_subagent(
         &crate::session::SessionMaterials {
@@ -1725,17 +1725,17 @@ async fn subagent_registry(
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability,
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
                 backend_probe,
                 builtin_filter: BuiltinToolFilter::default(),
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             memories: crate::store::memory::MemoryStore::detached(),
             ..crate::session::SessionMaterials::for_test(store)
         },
@@ -1744,13 +1744,13 @@ async fn subagent_registry(
             project: Default::default(),
             checklist: checklist_for_test(),
             ..crate::session::SessionCells::for_test(
-                crate::permission::SharedPermission::new(
+                meka_base::permission::SharedPermission::new(
                     Permission::Unrestricted,
-                    crate::permission::EnabledPermissions::ALL,
+                    meka_base::permission::EnabledPermissions::ALL,
                 ),
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         crate::tools::registry::RegistryScope {
@@ -1775,7 +1775,8 @@ const MEMORY_TOOLS: [&str; 5] = [
 
 #[tokio::test]
 async fn subagent_memory_access_none_registers_no_memory_tools() {
-    let registry = subagent_registry(ToolScope::default(), crate::config::MemoryAccess::None).await;
+    let registry =
+        subagent_registry(ToolScope::default(), meka_base::config::MemoryAccess::None).await;
     for name in MEMORY_TOOLS {
         assert!(
             registry.get(name).is_none(),
@@ -1788,7 +1789,8 @@ async fn subagent_memory_access_none_registers_no_memory_tools() {
 
 #[tokio::test]
 async fn subagent_memory_access_read_registers_exactly_the_readers() {
-    let registry = subagent_registry(ToolScope::default(), crate::config::MemoryAccess::Read).await;
+    let registry =
+        subagent_registry(ToolScope::default(), meka_base::config::MemoryAccess::Read).await;
     assert!(registry.get("memory_read").is_some());
     assert!(registry.get("memory_search").is_some());
     assert!(
@@ -1801,7 +1803,7 @@ async fn subagent_memory_access_read_registers_exactly_the_readers() {
 #[tokio::test]
 async fn subagent_memory_access_write_registers_all_four() {
     let registry =
-        subagent_registry(ToolScope::default(), crate::config::MemoryAccess::Write).await;
+        subagent_registry(ToolScope::default(), meka_base::config::MemoryAccess::Write).await;
     for name in MEMORY_TOOLS {
         assert!(registry.get(name).is_some(), "expected '{name}'");
     }
@@ -1811,7 +1813,7 @@ async fn subagent_memory_access_write_registers_all_four() {
 async fn subagent_denied_builtin_is_absent() {
     let registry = subagent_registry(
         ToolScope::new(Vec::new(), vec!["file_write".to_string()]),
-        crate::config::MemoryAccess::Write,
+        meka_base::config::MemoryAccess::Write,
     )
     .await;
     assert!(registry.get("file_write").is_none());
@@ -1827,7 +1829,7 @@ async fn subagent_denied_builtin_is_absent() {
 async fn subagent_denied_server_tools_are_dropped_on_replace() {
     let registry = subagent_registry(
         ToolScope::new(vec!["blocked".to_string()], Vec::new()),
-        crate::config::MemoryAccess::Write,
+        meka_base::config::MemoryAccess::Write,
     )
     .await;
     registry.replace_server_tools(
@@ -1864,7 +1866,7 @@ async fn subagent_tools_outside_the_allow_lists_are_dropped_on_replace() {
                 "mcp__other__send".to_string(),
             ]),
         ),
-        crate::config::MemoryAccess::Write,
+        meka_base::config::MemoryAccess::Write,
     )
     .await;
     registry.replace_server_tools(
@@ -2009,13 +2011,14 @@ fn the_stale_entries_of_a_scope_are_reported_with_their_list() {
 /// ability to delegate at all.
 #[tokio::test]
 async fn registry_admits_is_answered_by_the_registry_not_the_config() {
-    let root = subagent_registry(ToolScope::default(), crate::config::MemoryAccess::Write).await;
+    let root =
+        subagent_registry(ToolScope::default(), meka_base::config::MemoryAccess::Write).await;
     assert!(root.admits("agent_spawn"));
     assert!(root.admits("agent_delete"));
 
     let worker = subagent_registry(
         ToolScope::new(Vec::new(), vec!["agent_spawn".to_string()]),
-        crate::config::MemoryAccess::Write,
+        meka_base::config::MemoryAccess::Write,
     )
     .await;
     assert!(!worker.admits("agent_spawn"));
@@ -2028,7 +2031,7 @@ async fn registry_admits_is_answered_by_the_registry_not_the_config() {
 async fn registry_admits_covers_the_directly_registered_tools() {
     let registry = subagent_registry(
         ToolScope::new(Vec::new(), vec!["mcp_resource_read".to_string()]),
-        crate::config::MemoryAccess::Write,
+        meka_base::config::MemoryAccess::Write,
     )
     .await;
     assert!(!registry.admits("mcp_resource_read"));
@@ -2045,11 +2048,11 @@ async fn allowed_tools_does_not_reach_the_mcp_meta_tools() {
     // guards was in the wiring (which predicate `register_all` calls), so a test that only
     // exercised `admits_infrastructure` would pass with the wiring wrong.
     let manager = crate::mcp::McpClientManager::prepare(
-        &[crate::config::McpServerConfig::for_test("notes")],
+        &[meka_base::config::McpServerConfig::for_test("notes")],
         None,
         None,
         crate::mcp::McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");

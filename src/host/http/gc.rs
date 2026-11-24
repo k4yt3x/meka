@@ -37,7 +37,7 @@ pub(crate) fn spawn(state: ServerState) -> tokio::task::JoinHandle<()> {
             let scan =
                 std::panic::AssertUnwindSafe(evict_idle(&state, idle_timeout, delete_on_idle));
             if let Err(panic) = futures::FutureExt::catch_unwind(scan).await {
-                let panic = crate::error::panic_message(&*panic);
+                let panic = meka_base::error::panic_message(&*panic);
                 tracing::warn!("session GC scan panicked ({panic}); continuing");
             }
         }

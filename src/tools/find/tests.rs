@@ -11,8 +11,8 @@ async fn find_files_matches_a_glob_under_a_directory() {
 
     let tool = FindFilesTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -31,8 +31,8 @@ async fn find_files_matches_a_glob_under_a_directory() {
     assert!(!result.text_content().contains("c.rs"));
 }
 
-/// End-to-end guard for the root set `execute` picks. [`crate::workspace::search_roots`] and
-/// [`crate::workspace::glob_roots`] have identical signatures, so swapping one for the other
+/// End-to-end guard for the root set `execute` picks. [`meka_base::workspace::search_roots`] and
+/// [`meka_base::workspace::glob_roots`] have identical signatures, so swapping one for the other
 /// still compiles and the `run_walk` tests (which take patterns, not roots) stay green.
 /// Only a tool-level search of a workspace whose roots nest catches it.
 #[tokio::test]
@@ -45,8 +45,8 @@ async fn find_files_sweeps_cwd_when_an_additional_root_contains_it() {
 
     let tool = FindFilesTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(nested.clone()))
-            .with_roots(crate::workspace::SharedRoots::new(vec![
+            .with_cwd(meka_base::workspace::SharedCwd::new(nested.clone()))
+            .with_roots(meka_base::workspace::SharedRoots::new(vec![
                 top.path().to_path_buf(),
             ])),
     };
@@ -75,8 +75,8 @@ async fn find_files_inline_default_cap_reports_total() {
 
     let tool = FindFilesTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -105,8 +105,8 @@ async fn find_files_limit_overrides_default() {
 
     let tool = FindFilesTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -136,8 +136,8 @@ async fn find_files_scratchpad_lifts_cap() {
 
     let tool = FindFilesTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -174,8 +174,8 @@ async fn find_files_explicit_limit_with_scratchpad_caps() {
 
     let tool = FindFilesTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let result = tool
         .execute(
@@ -205,8 +205,8 @@ async fn find_files_canceled_walk_is_interrupted() {
 
     let tool = FindFilesTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_roots(crate::workspace::roots_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_roots(meka_base::workspace::roots_for_test()),
     };
     let cancellation = CancellationToken::new();
     cancellation.cancel();
@@ -237,9 +237,9 @@ fn run_walk_stops_on_exhausted_budget() {
         &[pattern],
         500,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
         &Mutex::default(),
     )
@@ -255,7 +255,7 @@ fn run_walk_stops_on_exhausted_budget() {
 async fn the_call_answers_at_the_deadline_with_what_the_walk_has_found() {
     let found = Mutex::new(Found::default());
     {
-        let mut found = crate::sync::lock(&found);
+        let mut found = meka_base::sync::lock(&found);
         found.matches = vec!["/work/a.md".to_string(), "/work/b.md".to_string()];
         found.total = 2;
     }
@@ -290,9 +290,9 @@ fn run_walk_errors_on_a_malformed_caller_pattern() {
         &[pattern],
         500,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
         &Mutex::default(),
     ) else {
@@ -330,9 +330,9 @@ fn glob_metacharacters_in_a_root_are_literal() {
         &[pattern],
         500,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
         &Mutex::default(),
     )
@@ -359,9 +359,9 @@ fn run_walk_accumulates_across_roots() {
         &patterns,
         500,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
         &Mutex::default(),
     )
@@ -395,9 +395,9 @@ fn run_walk_finds_files_under_a_root_nested_in_another() {
         &patterns,
         500,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
         &Mutex::default(),
     )
@@ -431,9 +431,9 @@ fn run_walk_reports_a_doubly_matched_file_once() {
         &patterns,
         500,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
         &Mutex::default(),
     )
@@ -468,9 +468,9 @@ fn run_walk_shares_one_budget_across_roots() {
         &patterns,
         500,
         &budget,
-        &crate::workspace::ReadFence::at(
-            crate::permission::Permission::Unrestricted,
-            &crate::paths::Directories::new(None, None),
+        &meka_base::workspace::ReadFence::at(
+            meka_base::permission::Permission::Unrestricted,
+            &meka_base::paths::Directories::new(None, None),
         ),
         &Mutex::default(),
     )
@@ -524,10 +524,10 @@ fn render_outcome_clean_walk_has_no_notes() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_confined_find_refuses_a_base_outside_the_roots_and_hides_a_link_out() {
-    use crate::permission::{EnabledPermissions, Permission, SharedPermission};
+    use meka_base::permission::{EnabledPermissions, Permission, SharedPermission};
     let temp = tempfile::tempdir().expect("tempdir");
-    let work = crate::workspace::canonical_for_test(temp.path()).join("work");
-    let elsewhere = crate::workspace::canonical_for_test(temp.path()).join("elsewhere");
+    let work = meka_base::workspace::canonical_for_test(temp.path()).join("work");
+    let elsewhere = meka_base::workspace::canonical_for_test(temp.path()).join("elsewhere");
     std::fs::create_dir_all(work.join("sub")).expect("mkdir");
     std::fs::create_dir_all(&elsewhere).expect("mkdir");
     std::fs::write(work.join("sub/inside.txt"), "").expect("write");
@@ -535,15 +535,15 @@ async fn a_confined_find_refuses_a_base_outside_the_roots_and_hides_a_link_out()
     std::os::unix::fs::symlink(&elsewhere, work.join("link")).expect("link");
     let tool = FindFilesTool {
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(work.clone()))
+            .with_cwd(meka_base::workspace::SharedCwd::new(work.clone()))
             .with_permission(SharedPermission::new(
                 Permission::Read,
                 EnabledPermissions::ALL,
             ))
-            .with_read_boundary(crate::workspace::ReadBoundary {
+            .with_read_boundary(meka_base::workspace::ReadBoundary {
                 confined: true,
                 base: Vec::new(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             }),
     };
     let refused = tool

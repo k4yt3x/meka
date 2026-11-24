@@ -1,11 +1,11 @@
 use std::io::Cursor;
 
 use image::{ImageFormat, RgbaImage};
+use meka_base::conversation::ToolResultContent;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::conversation::ToolResultContent;
 
 fn synthesize_image_bytes(format: ImageFormat) -> Vec<u8> {
     let img = RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));

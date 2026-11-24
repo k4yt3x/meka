@@ -2,10 +2,11 @@ fn params(input: serde_json::Value) -> String {
     super::render_whole_params(&input, TEST_WIDTH).join("\n")
 }
 
-use super::*;
-use crate::text::{
+use meka_base::text::{
     format_columns, format_duration_short, sanitize_for_display, sanitize_stream_text,
 };
+
+use super::*;
 
 #[test]
 fn format_duration_short_picks_the_two_largest_units() {
@@ -161,7 +162,7 @@ const TEST_WIDTH: usize = 200;
 /// cells rather than the rendered row.
 #[test]
 fn a_wide_cell_pads_to_its_rendered_width_not_its_character_count() {
-    let table = crate::text::format_columns(&["Tool", "Status"], &[
+    let table = meka_base::text::format_columns(&["Tool", "Status"], &[
         vec!["aaaa".to_string(), "ok".to_string()],
         vec!["本本".to_string(), "ok".to_string()],
     ]);
@@ -186,11 +187,11 @@ fn an_uppercase_prefix_matches_the_lowercase_id_it_was_copied_from() {
     let id = "4d71eeca-9f21-4c3a-b8e7-1a2b3c4d5e6f";
     for typed in ["4D71EECA", "4d71EEca", "4d71eeca"] {
         assert!(
-            crate::text::is_usable_id_prefix(typed),
+            meka_base::text::is_usable_id_prefix(typed),
             "{typed} is a usable prefix"
         );
         assert!(
-            id.starts_with(&crate::text::id_prefix_for_matching(typed)),
+            id.starts_with(&meka_base::text::id_prefix_for_matching(typed)),
             "{typed} must match the id it was copied from"
         );
     }
@@ -205,17 +206,17 @@ fn an_uppercase_prefix_matches_the_lowercase_id_it_was_copied_from() {
 #[test]
 fn an_empty_or_impossible_prefix_matches_nothing_rather_than_everything() {
     assert!(
-        !crate::text::is_usable_id_prefix(""),
+        !meka_base::text::is_usable_id_prefix(""),
         "an unset shell variable must not name the only session, schedule or task"
     );
-    assert!(!crate::text::is_usable_id_prefix("  "));
+    assert!(!meka_base::text::is_usable_id_prefix("  "));
     assert!(
-        !crate::text::is_usable_id_prefix("zz"),
+        !meka_base::text::is_usable_id_prefix("zz"),
         "no id contains a non-hex character, so this can only be a typo"
     );
-    assert!(crate::text::is_usable_id_prefix("4d71eeca"));
+    assert!(meka_base::text::is_usable_id_prefix("4d71eeca"));
     assert!(
-        crate::text::is_usable_id_prefix("4d71eeca-3f2b-4c1a-9e8d-5a6b7c8d9e0f"),
+        meka_base::text::is_usable_id_prefix("4d71eeca-3f2b-4c1a-9e8d-5a6b7c8d9e0f"),
         "a full id is a prefix of itself"
     );
 }
@@ -228,12 +229,12 @@ fn wrapping_a_zero_width_flood_is_linear() {
     let flood = format!("{}x", "\u{200B}".repeat(200_000));
     let marks = format!("a{}", "\u{0301}".repeat(200_000));
     let started = std::time::Instant::now();
-    let kept = crate::text::take_columns(&flood, 10);
+    let kept = meka_base::text::take_columns(&flood, 10);
     assert_eq!(
         kept, flood,
         "zero width spends no budget, so everything fits"
     );
-    let kept = crate::text::take_columns(&marks, 10);
+    let kept = meka_base::text::take_columns(&marks, 10);
     assert!(kept.starts_with('a'));
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
@@ -246,7 +247,7 @@ fn wrapping_a_zero_width_flood_is_linear() {
 fn take_columns_measures_the_prefix_not_the_sum_of_characters() {
     let text = "1\u{fe0f}".repeat(50);
     for budget in [1usize, 2, 5, 20, 60] {
-        let kept = crate::text::take_columns(&text, budget);
+        let kept = meka_base::text::take_columns(&text, budget);
         assert!(
             super::display_width(&kept) <= budget,
             "budget {} kept {} columns",

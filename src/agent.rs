@@ -4,20 +4,22 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
-
-use crate::{
+use meka_base::{
     conversation::{
         ContentBlock, Conversation, Message, Role, Stop, StopReason, ToolResultContent,
     },
     error::{MekaError, Result},
     frontend::{FrontendEvent, PermissionOutcome, PermissionRequest, PromptedCall},
     image::ImageSource,
+    skills::SkillCache,
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::{
     prompt,
     provider::{CompletionRequest, Provider, ResolvedProfile, StreamEvent, ToolDefinition},
-    skills::SkillCache,
     store::{Store, memory::MemoryStore},
     tools::ToolRegistry,
 };
@@ -65,7 +67,7 @@ pub(crate) struct Agent {
     cells: SessionCells,
     /// What the shell holds for `cells.network`, which its backend may narrow; fixed with the
     /// cells, since neither the setting nor the backend changes within a session.
-    shell_network: crate::config::Network,
+    shell_network: meka_base::config::Network,
     /// Whether the shell's reads follow the read boundary on this backend.
     shell_confines_reads: bool,
     /// Whether this is the session's own agent or a worker spawned from it.
@@ -83,7 +85,7 @@ pub(crate) struct Agent {
     /// Last checklist state pushed to the frontend, so a `checklist_*` call that changes nothing
     /// doesn't re-render the list. Private to this `Agent`; sub-agents route through `Agent::new`
     /// and so get their own.
-    last_rendered_checklist: tokio::sync::RwLock<Option<crate::checklist::ChecklistState>>,
+    last_rendered_checklist: tokio::sync::RwLock<Option<meka_base::checklist::ChecklistState>>,
     /// The tool/skill/MCP picture the model was last shown. `None` means "tell it everything": a
     /// fresh or rewound conversation. Compaction publishes the snapshot restored into its saved
     /// summary, so the continuing loop has that picture already.
@@ -95,7 +97,7 @@ pub(crate) struct Agent {
     /// What the compactions run since the current turn opened have spent, for the turn's row: a
     /// turn's spend is its rounds and the compactions it ran. Never shared with a sub-agent, whose
     /// turns are rows of its own session.
-    compaction_spend: std::sync::Mutex<crate::stats::TokenUsage>,
+    compaction_spend: std::sync::Mutex<meka_base::stats::TokenUsage>,
     /// Whether a write of the conversation failed since memory last matched the store, so memory
     /// may hold what the store lacks; see [`Agent::match_the_store`].
     store_behind: std::sync::atomic::AtomicBool,
@@ -137,13 +139,13 @@ pub(crate) struct Agent {
     /// waiting to be recorded on the conversation the moment the round's answer lands. Cleared
     /// before each request, so a report from a compaction's own requests never lands on a view it
     /// does not address.
-    pending_redactions: Arc<std::sync::Mutex<Vec<crate::image::RedactedImage>>>,
+    pending_redactions: Arc<std::sync::Mutex<Vec<meka_base::image::RedactedImage>>>,
     /// Ceiling on this session's concurrent background tasks, from `[background] max_tasks`. Zero
     /// when the feature is off, which is also what refuses a call that somehow arrives anyway.
     background_max_tasks: usize,
     /// Counters surfaced by `/status`. Shared with the Claude providers, which increment the
     /// redaction-related fields when oversized request bodies trigger image-block redaction.
-    session_stats: Arc<crate::stats::SessionStats>,
+    session_stats: Arc<meka_base::stats::SessionStats>,
     /// Where this conversation's most recent provider request id waits for the next request to
     /// name it. Per-`Agent`, so a sub-agent reports its own last response rather than its
     /// spawner's. Read and written only by the Claude subscription provider, which is the one
@@ -198,7 +200,7 @@ pub(crate) enum RewindCut {
 /// nothing to cut there, and whether it first replaced the conversation with what the store holds.
 #[derive(Debug)]
 pub(crate) struct ResidentRewind {
-    pub(crate) event: Option<crate::conversation::Event>,
+    pub(crate) event: Option<meka_base::conversation::Event>,
     pub(crate) matched: bool,
 }
 
@@ -259,9 +261,9 @@ impl Agent {
             _ => 0,
         };
         let shell_network =
-            crate::sandbox::held_network(&materials.core.sandbox_capability, cells.network);
+            meka_base::sandbox::held_network(&materials.core.sandbox_capability, cells.network);
         let shell_confines_reads =
-            crate::sandbox::shell_confines_reads(&materials.core.sandbox_capability);
+            meka_base::sandbox::shell_confines_reads(&materials.core.sandbox_capability);
         Self {
             cells,
             shell_network,
@@ -275,7 +277,7 @@ impl Agent {
             last_rendered_checklist: tokio::sync::RwLock::new(None),
             last_rendered_world: tokio::sync::RwLock::new(None),
             current_turn: std::sync::Mutex::new(None),
-            compaction_spend: std::sync::Mutex::new(crate::stats::TokenUsage::default()),
+            compaction_spend: std::sync::Mutex::new(meka_base::stats::TokenUsage::default()),
             store_behind: std::sync::atomic::AtomicBool::new(false),
             unaccepted_from: std::sync::Mutex::new(None),
             skills: materials.skills.clone(),
@@ -336,7 +338,7 @@ impl Agent {
     /// with nothing sent from this process yet. A context that holds none, as after a compaction
     /// that kept no turn, carries nothing another profile produced, so it is no switch.
     pub(crate) async fn switched_from(&self) -> Option<String> {
-        let known = crate::sync::lock(&self.served_by).clone();
+        let known = meka_base::sync::lock(&self.served_by).clone();
         let last = match known {
             Some(last) => last,
             None => self.recorded_server().await?,
@@ -371,7 +373,7 @@ impl Agent {
     /// its place, which records nothing: the profile coming back after it is no switch.
     pub(crate) fn note_served(&self) {
         if self.serving_fallback().is_none() {
-            *crate::sync::lock(&self.served_by) = Some(self.own_server());
+            *meka_base::sync::lock(&self.served_by) = Some(self.own_server());
         }
     }
 
@@ -525,10 +527,10 @@ impl Agent {
     /// dynamically.
     ///
     /// `frontend` decides where the sub-agent's output and permission requests go. The standard
-    /// caller (the `agent_spawn` tool) uses [`crate::frontend::PermissionForwardingFrontend`]
+    /// caller (the `agent_spawn` tool) uses [`meka_base::frontend::PermissionForwardingFrontend`]
     /// wrapping the parent's frontend. That wrapper drops emits (the sub-agent's report flows back
     /// via the tool result) but forwards approval prompts so the user is asked in their original
-    /// UI. Tests can pass [`crate::frontend::SilentFrontend`] for fully-isolated sub-agent
+    /// UI. Tests can pass [`meka_base::frontend::SilentFrontend`] for fully-isolated sub-agent
     /// runs.
     ///
     /// Doesn't call `set_mcp_manager`. MCP tool dispatch from the sub-agent's registry works
@@ -622,7 +624,7 @@ impl Agent {
     }
 
     /// Snapshot of the per-session counters used by `/status`. Called from the screen on demand.
-    pub(crate) fn session_stats_snapshot(&self) -> crate::stats::SessionStatsSnapshot {
+    pub(crate) fn session_stats_snapshot(&self) -> meka_base::stats::SessionStatsSnapshot {
         self.session_stats.snapshot()
     }
 
@@ -712,10 +714,10 @@ impl Agent {
     pub(crate) async fn match_the_store(
         &self,
         session_id: Uuid,
-        conversation: &mut crate::conversation::Conversation,
+        conversation: &mut meka_base::conversation::Conversation,
     ) -> Result<bool> {
         let stored = self.store.load_view_events(session_id).await?;
-        let stored_len = crate::conversation::Conversation::from_events(stored).len();
+        let stored_len = meka_base::conversation::Conversation::from_events(stored).len();
         if stored_len == conversation.len() {
             self.store_behind
                 .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -729,7 +731,7 @@ impl Agent {
             .take_while(|(stored, held)| stored == held)
             .count();
         {
-            let mut from = crate::sync::lock(&self.unaccepted_from);
+            let mut from = meka_base::sync::lock(&self.unaccepted_from);
             *from = Some(from.map_or(unchanged, |earlier| earlier.min(unchanged)));
         }
         tracing::warn!(
@@ -740,7 +742,7 @@ impl Agent {
         );
         self.cells
             .frontend
-            .emit(FrontendEvent::Notice(crate::frontend::Notice::warn(
+            .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
                 "A save failed, so the conversation goes on as the session's store holds it."
                     .to_string(),
             )))
@@ -758,7 +760,7 @@ impl Agent {
     pub(crate) async fn match_the_store_after_a_failed_save(
         &self,
         session_id: Uuid,
-        conversation: &mut crate::conversation::Conversation,
+        conversation: &mut meka_base::conversation::Conversation,
     ) -> Result<bool> {
         if !self.store_behind.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(false);
@@ -773,7 +775,7 @@ impl Agent {
     pub(crate) async fn rewind_resident(
         &self,
         session_id: Uuid,
-        conversation: &mut crate::conversation::Conversation,
+        conversation: &mut meka_base::conversation::Conversation,
         cut: RewindCut,
     ) -> Result<ResidentRewind> {
         let matched = self.match_the_store(session_id, conversation).await?;
@@ -843,7 +845,7 @@ impl Agent {
     /// leaves the rest stale.
     pub(crate) async fn reset_conversation_markers(
         &self,
-        conversation: &crate::conversation::Conversation,
+        conversation: &meka_base::conversation::Conversation,
     ) {
         let messages = conversation.as_slice();
         self.hydrate_checklist(conversation).await;
@@ -858,18 +860,18 @@ impl Agent {
             .iter()
             .any(|message| message.role == Role::Assistant)
         {
-            *crate::sync::lock(&self.previous_message) = None;
-            *crate::sync::lock(&self.previous_request) = None;
+            *meka_base::sync::lock(&self.previous_message) = None;
+            *meka_base::sync::lock(&self.previous_request) = None;
         }
         // What served the conversation is read back from its replies when next asked: the rewrite
         // may have taken the one last accepted here.
-        *crate::sync::lock(&self.served_by) = None;
+        *meka_base::sync::lock(&self.served_by) = None;
         *self.last_rendered_world.write().await = None;
-        *crate::sync::lock(&self.context_compacted) = None;
-        *crate::sync::lock(&self.main_thread.before_compaction) = None;
+        *meka_base::sync::lock(&self.context_compacted) = None;
+        *meka_base::sync::lock(&self.main_thread.before_compaction) = None;
         self.note_tools_called(messages);
         self.tool_registry.clear_read_tracker().await;
-        crate::sync::lock(&self.schema_advisories_sent).clear();
+        meka_base::sync::lock(&self.schema_advisories_sent).clear();
         self.record_context_tokens(self.cells.estimate_context_tokens(messages))
             .await;
     }
@@ -880,7 +882,10 @@ impl Agent {
     /// the conversation and the cell can disagree: when a persisted session becomes resident, at
     /// the start of every turn, and after every rewrite of the log. The dispatcher announces the
     /// changes the tools make through the same marker, so neither door announces twice.
-    pub(crate) async fn hydrate_checklist(&self, conversation: &crate::conversation::Conversation) {
+    pub(crate) async fn hydrate_checklist(
+        &self,
+        conversation: &meka_base::conversation::Conversation,
+    ) {
         let state = crate::tools::checklist::replay_checklist(conversation);
         self.cells.checklist.replace(state.clone());
         let changed = {
@@ -903,7 +908,7 @@ impl Agent {
     /// The compaction the next request is the first to follow, if any; see
     /// [`Self::context_compacted`].
     pub(super) fn take_context_compacted(&self) -> Option<crate::provider::CompactionKind> {
-        crate::sync::lock(&self.context_compacted).take()
+        meka_base::sync::lock(&self.context_compacted).take()
     }
 
     /// The main thread's records, for a turn's requests to carry; `None` on a worker, whose
@@ -919,9 +924,9 @@ impl Agent {
         if !self.role.is_root() {
             return None;
         }
-        crate::sync::lock(&self.main_thread.last)
+        meka_base::sync::lock(&self.main_thread.last)
             .take()
-            .or_else(|| crate::sync::lock(&self.main_thread.before_compaction).take())
+            .or_else(|| meka_base::sync::lock(&self.main_thread.before_compaction).take())
     }
 
     /// Arm what [`Self::take_response_before_compaction`] took, once the compaction is done.
@@ -929,7 +934,7 @@ impl Agent {
         &self,
         response: Option<crate::provider::MainResponse>,
     ) {
-        *crate::sync::lock(&self.main_thread.before_compaction) = response;
+        *meka_base::sync::lock(&self.main_thread.before_compaction) = response;
     }
 
     /// Record the tool `name` among those the session called, when the call reaches a tool: one
@@ -942,7 +947,7 @@ impl Agent {
             return;
         }
         self.session_stats
-            .record_tools_used([crate::stats::ToolUsed {
+            .record_tools_used([meka_base::stats::ToolUsed {
                 name: name.to_string(),
                 mcp: crate::tools::server_of_tool(name).is_some(),
             }]);
@@ -953,11 +958,11 @@ impl Agent {
     /// transcript on a resume, so a session whose calls were never saved names them still.
     pub(super) fn note_tools_called<'a>(
         &self,
-        messages: impl IntoIterator<Item = &'a crate::conversation::Message>,
+        messages: impl IntoIterator<Item = &'a meka_base::conversation::Message>,
     ) {
         for message in messages {
             for block in &message.content {
-                if let crate::conversation::ContentBlock::ToolUse { name, .. } = block {
+                if let meka_base::conversation::ContentBlock::ToolUse { name, .. } = block {
                     self.note_tool_called(name);
                 }
             }

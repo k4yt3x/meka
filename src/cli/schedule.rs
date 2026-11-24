@@ -4,11 +4,9 @@
 //! picking one from the command line would mean guessing which conversation the user meant; the
 //! agent creates schedules through `schedule_create`, where the session is unambiguous.
 
-use crate::{
-    cli::ScheduleAction,
-    error::{MekaError, Result},
-    store::Store,
-};
+use meka_base::error::{MekaError, Result};
+
+use crate::{cli::ScheduleAction, store::Store};
 
 /// Ceiling on the timing column: a spec is shown for information, and `show` has the whole one.
 const TIMING_TRUNCATE: usize = 24;
@@ -25,23 +23,27 @@ pub(crate) async fn run(
     store: &Store,
     action: &ScheduleAction,
     cli_args: &crate::cli::Cli,
-    environment: &crate::config::Environment,
-    directories: &crate::paths::Directories,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {
         ScheduleAction::List { session, format } => {
             // Read for its refusal, not its contents: this listing answers about schedules that a
             // differently-configured host will run, and a table rendered over an unreadable config
             // is a listing of what may already be wrong.
-            crate::config::ResolvedConfig::resolve(cli_args.overrides(), environment, directories)
-                .require_readable_config()?;
+            meka_base::config::ResolvedConfig::resolve(
+                cli_args.overrides(),
+                environment,
+                directories,
+            )
+            .require_readable_config()?;
             list(store, session.as_deref(), *format).await
         }
         ScheduleAction::Show { id, format } => {
             // Contents as well as refusal here, since `withheld` is decided against
             // `[permissions].enabled` and answering off defaults would report a schedule as able to
             // fire that the running host declines on every sweep.
-            let config = crate::config::ResolvedConfig::resolve(
+            let config = meka_base::config::ResolvedConfig::resolve(
                 cli_args.overrides(),
                 environment,
                 directories,
@@ -80,11 +82,11 @@ pub(crate) async fn run(
 /// see. "I cannot tell" is the honest answer.
 pub(crate) async fn with_levels(
     store: &Store,
-    config: &crate::config::ResolvedScheduleConfig,
-    schedules: Vec<crate::schedule::Schedule>,
+    config: &meka_base::config::ResolvedScheduleConfig,
+    schedules: Vec<meka_base::schedule::Schedule>,
 ) -> Vec<(
-    crate::schedule::Schedule,
-    Option<crate::permission::Permission>,
+    meka_base::schedule::Schedule,
+    Option<meka_base::permission::Permission>,
 )> {
     let mut out = Vec::with_capacity(schedules.len());
     for schedule in schedules {
@@ -159,25 +161,25 @@ async fn list(
 /// `Session` only where it can differ. `meka schedule list` spans every session, so a row without
 /// it names no owner; `/schedule` on the screen is already scoped to one conversation, where the
 /// column would repeat the same id on every line.
-const COLUMNS: [crate::text::Column; 6] = [
-    crate::text::Column::content("ID"),
-    crate::text::Column::content("Session"),
-    crate::text::Column::capped("Timing", TIMING_TRUNCATE),
-    crate::text::Column::content("Next"),
-    crate::text::Column::content("Gate"),
-    crate::text::Column::remainder("Prompt"),
+const COLUMNS: [meka_base::text::Column; 6] = [
+    meka_base::text::Column::content("ID"),
+    meka_base::text::Column::content("Session"),
+    meka_base::text::Column::capped("Timing", TIMING_TRUNCATE),
+    meka_base::text::Column::content("Next"),
+    meka_base::text::Column::content("Gate"),
+    meka_base::text::Column::remainder("Prompt"),
 ];
 
 /// [`COLUMNS`] with `Held` in place of `Session`: one is unanswerable on the surface that has room
 /// for the other. It sits last-but-one rather than second, because dropping a column shifts the row
 /// rather than blanking a cell, and `Held` reads beside the gate it is a verdict about.
-const SESSION_SCOPED_COLUMNS: [crate::text::Column; 6] = [
-    crate::text::Column::content("ID"),
-    crate::text::Column::capped("Timing", TIMING_TRUNCATE),
-    crate::text::Column::content("Next"),
-    crate::text::Column::content("Gate"),
-    crate::text::Column::content("Held"),
-    crate::text::Column::remainder("Prompt"),
+const SESSION_SCOPED_COLUMNS: [meka_base::text::Column; 6] = [
+    meka_base::text::Column::content("ID"),
+    meka_base::text::Column::capped("Timing", TIMING_TRUNCATE),
+    meka_base::text::Column::content("Next"),
+    meka_base::text::Column::content("Gate"),
+    meka_base::text::Column::content("Held"),
+    meka_base::text::Column::remainder("Prompt"),
 ];
 
 /// Which of the two tables is being built.
@@ -204,8 +206,8 @@ impl Resolvable {
     /// test about layout wants.
     fn of(
         schedules: &[(
-            crate::schedule::Schedule,
-            Option<crate::permission::Permission>,
+            meka_base::schedule::Schedule,
+            Option<meka_base::permission::Permission>,
         )],
     ) -> Self {
         Self {
@@ -224,7 +226,7 @@ impl Resolvable {
 /// One row per schedule, separated from printing so it can be tested.
 ///
 /// The `Prompt` cell carries text Meka did not write, possibly composed from a page the agent
-/// fetched, so it goes through [`crate::text::sanitize_to_line`]. The separation from `render`
+/// fetched, so it goes through [`meka_base::text::sanitize_to_line`]. The separation from `render`
 /// matters for exactly that: `render` prints, so sanitizing done there has no way to be asserted.
 ///
 /// `Timing` goes through the same helper without ever having been a way in: everything
@@ -234,33 +236,33 @@ impl Resolvable {
 /// depend on a parser two modules away staying that strict. The rest of the row is an id, a
 /// duration, and a word from an enum.
 fn rows_for(
-    memory: &crate::schedule::SchedulerMemory,
+    memory: &meka_base::schedule::SchedulerMemory,
     schedules: &[(
-        crate::schedule::Schedule,
-        Option<crate::permission::Permission>,
+        meka_base::schedule::Schedule,
+        Option<meka_base::permission::Permission>,
     )],
     layout: Layout,
-    tools: Option<&dyn crate::schedule::GateTools>,
+    tools: Option<&dyn meka_base::schedule::GateTools>,
     resolvable: &Resolvable,
 ) -> Vec<Vec<String>> {
     let now = chrono::Utc::now();
     // Widened only as far as resolving requires, and sized against `resolvable` rather than the
     // rows, because `--session` narrows the listing while `show` and `cancel` still scan every
     // schedule.
-    let schedule_width = crate::text::unique_prefix_len_within(
+    let schedule_width = meka_base::text::unique_prefix_len_within(
         schedules.iter().map(|(schedule, _)| schedule.id.as_str()),
         resolvable.schedules.iter().map(String::as_str),
     )
-    .max(crate::text::ID_PREFIX);
+    .max(meka_base::text::ID_PREFIX);
     let sessions: Vec<String> = schedules
         .iter()
         .map(|(schedule, _)| schedule.session_id.to_string())
         .collect();
-    let session_width = crate::text::unique_prefix_len_within(
+    let session_width = meka_base::text::unique_prefix_len_within(
         sessions.iter().map(String::as_str),
         resolvable.sessions.iter().map(String::as_str),
     )
-    .max(crate::text::ID_PREFIX);
+    .max(meka_base::text::ID_PREFIX);
 
     schedules
         .iter()
@@ -288,7 +290,7 @@ fn rows_for(
                 // columns this table budgeted for it, pushing the row past 120. Nobody reads a
                 // four-digit day count as anything but "not soon", and `show` carries the instant.
                 remaining if remaining >= NEVER_SOON => format!(">{NEVER_SOON_DAYS}d"),
-                remaining => crate::text::format_duration_short(remaining.num_seconds()),
+                remaining => meka_base::text::format_duration_short(remaining.num_seconds()),
             });
             // The kind alone. What the gate *runs* is model-authored text that no column can hold
             // legibly, and `shell` against `tool` is the distinction worth a column: an unsandboxed
@@ -302,27 +304,27 @@ fn rows_for(
             // splits the row on whitespace.
             if layout == Layout::SessionScoped {
                 row.push(
-                    match crate::schedule::schedule_withheld(memory, schedule, *level, tools) {
-                        crate::schedule::Withheld::Yes(_) => "yes".to_string(),
-                        crate::schedule::Withheld::Undetermined => "unknown".to_string(),
-                        crate::schedule::Withheld::No => "no".to_string(),
+                    match meka_base::schedule::schedule_withheld(memory, schedule, *level, tools) {
+                        meka_base::schedule::Withheld::Yes(_) => "yes".to_string(),
+                        meka_base::schedule::Withheld::Undetermined => "unknown".to_string(),
+                        meka_base::schedule::Withheld::No => "no".to_string(),
                     },
                 );
             }
-            row.push(crate::text::prose_cell(&schedule.prompt));
+            row.push(meka_base::text::prose_cell(&schedule.prompt));
             row
         })
         .collect()
 }
 
 fn render(
-    memory: &crate::schedule::SchedulerMemory,
+    memory: &meka_base::schedule::SchedulerMemory,
     schedules: &[(
-        crate::schedule::Schedule,
-        Option<crate::permission::Permission>,
+        meka_base::schedule::Schedule,
+        Option<meka_base::permission::Permission>,
     )],
     layout: Layout,
-    tools: Option<&dyn crate::schedule::GateTools>,
+    tools: Option<&dyn meka_base::schedule::GateTools>,
     stream: crate::render::Stream,
     resolvable: &Resolvable,
     format: crate::cli::OutputFormat,
@@ -338,15 +340,15 @@ fn render(
     if schedules.is_empty() {
         // stderr: an empty list is a status note, not the data a script asked for. A caller piping
         // this still gets a clean empty stdout.
-        crate::streams::write_stderr_line("No schedules.");
+        meka_base::streams::write_stderr_line("No schedules.");
         return Ok(());
     }
 
-    let columns: &[crate::text::Column] = match layout {
+    let columns: &[meka_base::text::Column] = match layout {
         Layout::Unscoped => &COLUMNS,
         Layout::SessionScoped => &SESSION_SCOPED_COLUMNS,
     };
-    stream.write(crate::text::format_table(
+    stream.write(meka_base::text::format_table(
         columns,
         &rows_for(memory, schedules, layout, tools, resolvable),
     ))?;
@@ -362,7 +364,7 @@ fn render(
 pub(crate) async fn show(
     store: &Store,
     id_prefix: &str,
-    config: &crate::config::ResolvedScheduleConfig,
+    config: &meka_base::config::ResolvedScheduleConfig,
     scope: Option<uuid::Uuid>,
 ) -> Result<()> {
     show_schedule(
@@ -381,7 +383,7 @@ pub(crate) async fn show(
 async fn show_schedule(
     store: &Store,
     id_prefix: &str,
-    config: &crate::config::ResolvedScheduleConfig,
+    config: &meka_base::config::ResolvedScheduleConfig,
     scope: Option<uuid::Uuid>,
     format: crate::cli::OutputFormat,
     stream: crate::render::Stream,
@@ -409,15 +411,21 @@ async fn show_schedule(
         ("timing", sanitize_untruncated(&schedule.timing.describe())),
         (
             "next fire",
-            crate::text::format_timestamp(schedule.next_fire_at, crate::text::Precision::Minutes),
+            meka_base::text::format_timestamp(
+                schedule.next_fire_at,
+                meka_base::text::Precision::Minutes,
+            ),
         ),
         ("last fired", match schedule.last_fired_at {
-            Some(at) => crate::text::format_timestamp(at, crate::text::Precision::Minutes),
+            Some(at) => meka_base::text::format_timestamp(at, meka_base::text::Precision::Minutes),
             None => "never".to_string(),
         }),
         (
             "created",
-            crate::text::format_timestamp(schedule.created_at, crate::text::Precision::Minutes),
+            meka_base::text::format_timestamp(
+                schedule.created_at,
+                meka_base::text::Precision::Minutes,
+            ),
         ),
         // Every value below is model-authored or server-chosen, so all of it is sanitized.
         // Untruncated is the point of this command; `sanitize_to_line` still collapses anything
@@ -445,7 +453,7 @@ async fn show_schedule(
     // prompt is prose the model wrote for its own future self and is routinely multi-line, and the
     // indent is what stops a line in it reading as another field.
     fields.push(("prompt", String::new()));
-    let mut out = crate::text::format_fields(&fields);
+    let mut out = meka_base::text::format_fields(&fields);
     for line in schedule.prompt.lines() {
         out.push_str("  ");
         out.push_str(&sanitize_untruncated(line));
@@ -461,14 +469,14 @@ async fn show_schedule(
 /// the schedule cannot fire, as on the wire: this process cannot resolve a tool gate, and "cannot
 /// tell" is not a reason.
 fn schedule_view(
-    memory: &crate::schedule::SchedulerMemory,
-    schedule: &crate::schedule::Schedule,
-    level: Option<crate::permission::Permission>,
-    tools: Option<&dyn crate::schedule::GateTools>,
+    memory: &meka_base::schedule::SchedulerMemory,
+    schedule: &meka_base::schedule::Schedule,
+    level: Option<meka_base::permission::Permission>,
+    tools: Option<&dyn meka_base::schedule::GateTools>,
 ) -> crate::view::ScheduleView {
-    let withheld = match crate::schedule::schedule_withheld(memory, schedule, level, tools) {
-        crate::schedule::Withheld::Yes(reason) => Some(reason),
-        crate::schedule::Withheld::No | crate::schedule::Withheld::Undetermined => None,
+    let withheld = match meka_base::schedule::schedule_withheld(memory, schedule, level, tools) {
+        meka_base::schedule::Withheld::Yes(reason) => Some(reason),
+        meka_base::schedule::Withheld::No | meka_base::schedule::Withheld::Undetermined => None,
     };
     crate::view::ScheduleView::new(schedule, true, withheld)
 }
@@ -479,31 +487,31 @@ fn schedule_view(
 /// Encoded as `yes` / `?` / blank, a blank would be a verdict that reads as missing data; with a
 /// line to itself each one can say which it is.
 fn withheld_summary(
-    memory: &crate::schedule::SchedulerMemory,
-    schedule: &crate::schedule::Schedule,
-    level: Option<crate::permission::Permission>,
-    tools: Option<&dyn crate::schedule::GateTools>,
+    memory: &meka_base::schedule::SchedulerMemory,
+    schedule: &meka_base::schedule::Schedule,
+    level: Option<meka_base::permission::Permission>,
+    tools: Option<&dyn meka_base::schedule::GateTools>,
 ) -> &'static str {
-    match crate::schedule::schedule_withheld(memory, schedule, level, tools) {
-        crate::schedule::Withheld::Yes(_) => "yes: this schedule cannot fire",
+    match meka_base::schedule::schedule_withheld(memory, schedule, level, tools) {
+        meka_base::schedule::Withheld::Yes(_) => "yes: this schedule cannot fire",
         // `Undetermined` has two causes and they send an operator to different places, so the one
         // this reader is in is named rather than the commoner one guessed at. A missing level is
         // its own answer: the row records no permission, or the one it records is not in
         // `[permissions] enabled` any more, which is the case that makes a schedule stop firing
         // after a config change and has nothing to do with gates.
-        crate::schedule::Withheld::Undetermined if level.is_none() => {
+        meka_base::schedule::Withheld::Undetermined if level.is_none() => {
             "unknown: this session's permission level could not be established"
         }
-        crate::schedule::Withheld::Undetermined => {
+        meka_base::schedule::Withheld::Undetermined => {
             "unknown: this process cannot resolve a tool gate"
         }
-        crate::schedule::Withheld::No => "no",
+        meka_base::schedule::Withheld::No => "no",
     }
 }
 
 /// Sanitize without a ceiling, for [`show`], whose whole job is to not truncate.
 fn sanitize_untruncated(text: &str) -> String {
-    crate::text::sanitize_to_line(text, usize::MAX)
+    meka_base::text::sanitize_to_line(text, usize::MAX)
 }
 
 /// Find the one schedule whose id starts with `id_prefix`, for `show`, or say why not.
@@ -517,8 +525,8 @@ async fn resolve_schedule(
     store: &Store,
     id_prefix: &str,
     scope: Option<uuid::Uuid>,
-) -> Result<crate::schedule::Schedule> {
-    if !crate::text::is_usable_id_prefix(id_prefix) {
+) -> Result<meka_base::schedule::Schedule> {
+    if !meka_base::text::is_usable_id_prefix(id_prefix) {
         return Err(no_schedule_matching(id_prefix));
     }
     let schedules = match scope {
@@ -528,7 +536,7 @@ async fn resolve_schedule(
         Some(session) => store.schedule_store().list_schedules(session).await?,
         None => store.schedule_store().list_all_schedules().await?,
     };
-    let wanted = crate::text::id_prefix_for_matching(id_prefix);
+    let wanted = meka_base::text::id_prefix_for_matching(id_prefix);
     let mut matches = schedules
         .into_iter()
         .filter(|schedule| schedule.id.starts_with(&wanted));
@@ -572,7 +580,7 @@ async fn cancel(store: &Store, id_prefix: &str) -> Result<()> {
         }
         None => Err(MekaError::Usage(format!(
             "schedule '{}' was already gone",
-            id.get(..crate::text::ID_PREFIX).unwrap_or(&id)
+            id.get(..meka_base::text::ID_PREFIX).unwrap_or(&id)
         ))),
     }
 }

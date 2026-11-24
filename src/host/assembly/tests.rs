@@ -57,8 +57,8 @@ async fn a_session_another_one_spawned_cannot_be_built_as_a_plain_agent() {
         .expect_err("a session with a parent cannot be built as a plain agent");
     assert!(
         matches!(
-            error.downcast_ref::<crate::error::MekaError>(),
-            Some(crate::error::MekaError::SessionNotDrivable(_))
+            error.downcast_ref::<meka_base::error::MekaError>(),
+            Some(meka_base::error::MekaError::SessionNotDrivable(_))
         ),
         "the refusal has to be the variant the HTTP layer answers 422 for: {error}"
     );
@@ -97,7 +97,7 @@ async fn spawn_terms_without_a_parent_are_still_a_sub_agent() {
                 new_parent_id: None,
                 created_at: "2026-08-31T00:00:00Z".to_string(),
                 cwd: None,
-                permission: crate::permission::Permission::Read,
+                permission: meka_base::permission::Permission::Read,
                 approvals: false,
                 capabilities_json: None,
                 additional_roots: Vec::new(),
@@ -121,8 +121,8 @@ async fn spawn_terms_without_a_parent_are_still_a_sub_agent() {
         .expect_err("spawn terms with no parent are what an imported sub-agent looks like");
     assert!(
         matches!(
-            error.downcast_ref::<crate::error::MekaError>(),
-            Some(crate::error::MekaError::SessionNotDrivable(_))
+            error.downcast_ref::<meka_base::error::MekaError>(),
+            Some(meka_base::error::MekaError::SessionNotDrivable(_))
         ),
         "the same refusal the parented case gets: {error}"
     );
@@ -140,7 +140,7 @@ async fn spawn_terms_without_a_parent_are_still_a_sub_agent() {
 async fn a_cd_records_the_directory_on_the_session_row() {
     let manager = crate::store::Store::for_test().await;
     let temp = tempfile::tempdir().expect("tempdir");
-    let moved = crate::workspace::canonical_for_test(temp.path());
+    let moved = meka_base::workspace::canonical_for_test(temp.path());
     let id = manager
         .create_session(
             Some(std::path::PathBuf::from("/somewhere/else")),

@@ -1,3 +1,5 @@
+use meka_base::frontend::{Frontend, FrontendEvent, testing::RecordingFrontend};
+
 use super::{
     BUILTINS_WITHOUT_ARGUMENTS, builtin_primary_param, primary_param_answers_for_schema,
     resolve_primary_param,
@@ -32,15 +34,15 @@ fn only_a_tool_with_a_start_step_detaches() {
             )
         }
 
-        fn required_permission(&self) -> crate::permission::Permission {
-            crate::permission::Permission::Read
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
             _context: super::ToolContext,
-        ) -> crate::error::Result<super::ToolOutput> {
+        ) -> meka_base::error::Result<super::ToolOutput> {
             Ok(super::ToolOutput::text("ok".to_string(), false))
         }
     }
@@ -191,18 +193,19 @@ fn a_pathological_name_does_not_run_a_distance_matrix_per_candidate() {
     );
 }
 
-use super::*;
-use crate::config::BuiltinToolFilter;
+use meka_base::config::BuiltinToolFilter;
 
-pub(super) fn shared_permission_for_test() -> crate::permission::SharedPermission {
-    crate::permission::SharedPermission::new(
+use super::*;
+
+pub(super) fn shared_permission_for_test() -> meka_base::permission::SharedPermission {
+    meka_base::permission::SharedPermission::new(
         Permission::Unrestricted,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::EnabledPermissions::ALL,
     )
 }
 
-pub(super) fn checklist_for_test() -> crate::checklist::SharedChecklist {
-    crate::checklist::SharedChecklist::default()
+pub(super) fn checklist_for_test() -> meka_base::checklist::SharedChecklist {
+    meka_base::checklist::SharedChecklist::default()
 }
 
 /// Every built-in that takes a meaningful argument must be able to show one in the tool-call
@@ -383,9 +386,9 @@ async fn registry_with_every_builtin() -> ToolRegistry {
             .expect("register subagent schema");
     }
 
-    let server = crate::config::McpServerConfig {
+    let server = meka_base::config::McpServerConfig {
         name: "fixture-srv".to_string(),
-        transport: crate::config::McpTransport::Stdio,
+        transport: meka_base::config::McpTransport::Stdio,
         command: Some("/bin/false".to_string()),
         args: None,
         env: None,
@@ -408,7 +411,7 @@ async fn registry_with_every_builtin() -> ToolRegistry {
         None,
         None,
         crate::mcp::McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare with one configured server");
@@ -444,7 +447,7 @@ impl Tool for SchemaOnlyTool {
         _input: serde_json::Value,
         _context: crate::tools::ToolContext,
     ) -> Result<ToolOutput> {
-        Err(crate::error::MekaError::ToolExecution {
+        Err(meka_base::error::MekaError::ToolExecution {
             tool_name: self.definition.name.clone(),
             message: "registered for its schema only and cannot run".to_string(),
         })
@@ -465,8 +468,8 @@ pub(super) async fn tool_registry_for_test_with(
 ) -> ToolRegistry {
     let store = Store::for_test().await;
     let shared_session_id = crate::session::SharedSessionId::default();
-    let sandbox_capability = crate::sandbox::detect();
-    let backend_probe = crate::sandbox::BackendProbe::Ok(sandbox_capability.clone());
+    let sandbox_capability = meka_base::sandbox::detect();
+    let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
     ToolRegistry::build_default(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
@@ -474,21 +477,21 @@ pub(super) async fn tool_registry_for_test_with(
                 &["test-profile"],
             )),
             core: crate::session::CoreMaterials {
-                web_client: crate::config::WebClientConfig::default(),
+                web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability,
-                sandbox_backend: crate::config::SandboxBackend::Landlock,
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
                 backend_probe,
                 builtin_filter: filter,
-                write_locks: crate::workspace::WriteLocks::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
                 running_subagents: Default::default(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             },
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: skills_managed,
             memories: crate::store::memory::MemoryStore::detached(),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
             ..crate::session::SessionMaterials::for_test(store)
         },
         &crate::session::SessionCells {
@@ -498,9 +501,9 @@ pub(super) async fn tool_registry_for_test_with(
             background_tasks: crate::background::BackgroundTasks::default(),
             ..crate::session::SessionCells::for_test(
                 shared_permission_for_test(),
-                crate::workspace::cwd_for_test(),
-                crate::workspace::roots_for_test(),
-                Arc::new(crate::frontend::SilentFrontend),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -1144,7 +1147,7 @@ async fn register_duplicate_returns_error() {
             &self,
             _input: serde_json::Value,
             _context: crate::tools::ToolContext,
-        ) -> crate::error::Result<ToolOutput> {
+        ) -> meka_base::error::Result<ToolOutput> {
             Ok(ToolOutput::text(String::new(), false))
         }
     }
@@ -1645,4 +1648,34 @@ fn a_built_in_is_shown_by_its_rule_alone() {
         resolve_primary_param("not_a_tool", &serde_json::json!({"anything": "here"})),
         None
     );
+}
+
+/// The agent pre-resolves the primary argument through [`crate::tools::resolve_primary_param`]
+/// and ships it on [`FrontendEvent::ToolCallStarted`], so no frontend needs the tool's JSON
+/// Schema. End-to-end emission from `Agent::run_turn` is covered by `tests/acp.rs`.
+#[tokio::test]
+async fn tool_call_started_carries_resolved_display_summary() {
+    let recorder = RecordingFrontend::new();
+    let input = serde_json::json!({"path": "/etc/hosts"});
+    let display_summary = crate::tools::resolve_primary_param("file_read", &input);
+    assert_eq!(display_summary.as_deref(), Some("/etc/hosts"));
+    recorder
+        .emit(FrontendEvent::ToolCallStarted {
+            id: "call_1".to_string(),
+            name: "file_read".to_string(),
+            input: input.clone(),
+            display_summary: display_summary.clone(),
+            unparsed: None,
+        })
+        .await;
+    let events = recorder.events();
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        FrontendEvent::ToolCallStarted {
+            display_summary, ..
+        } => {
+            assert_eq!(display_summary.as_deref(), Some("/etc/hosts"));
+        }
+        other => panic!("expected ToolCallStarted; got {other:?}"),
+    }
 }

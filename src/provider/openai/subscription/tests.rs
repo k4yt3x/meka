@@ -26,7 +26,7 @@ fn credential_for_test() -> AuthCredential {
 fn provider_for_test() -> ChatGptSubscriptionProvider {
     ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -44,7 +44,7 @@ fn provider_for_test() -> ChatGptSubscriptionProvider {
 /// A stream that never started is retryable here too.
 ///
 /// The Codex sibling of the pair in `provider::anthropic::subscription`: its own `.send()`
-/// site, so its own wiring into [`crate::error::provider_transport_error`] and its own chance
+/// site, so its own wiring into [`meka_base::error::provider_transport_error`] and its own chance
 /// to regress to a bare `MekaError::Provider` that the agent loop discards.
 /// `credential_for_test`'s expiry is a day out, so `ensure_valid_credential` takes no
 /// refresh round trip first.
@@ -57,7 +57,7 @@ async fn a_stream_that_could_not_start_reports_a_retryable_failure() {
 
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -142,7 +142,7 @@ async fn a_turn_request_carries_one_content_type_header() {
     let (local, head_receiver) = mock_endpoint_capturing_the_head().await;
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -223,7 +223,7 @@ async fn a_turn_request_carries_its_session_in_the_affinity_headers() {
     let (local, head_receiver) = mock_endpoint_capturing_the_head().await;
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -270,7 +270,7 @@ async fn an_account_read_nobody_answers_ends_on_its_own_timeout() {
     let endpoint = crate::provider::credential::testing::SilentEndpoint::after(&[]).await;
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -311,7 +311,7 @@ async fn the_stats_probe_reports_a_dead_endpoint_as_retryable() {
 
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -373,7 +373,7 @@ fn the_subscription_asks_chatgpt_to_summarize_its_reasoning() {
 fn an_unconfigured_profile_still_asks_for_a_summary_and_encrypted_reasoning() {
     let unconfigured = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-6-astra".to_string(),
         )
@@ -403,7 +403,7 @@ fn an_unconfigured_profile_sends_no_reasoning_effort() {
     // which Meka asks for by omitting the field rather than by naming a tier.
     let unconfigured = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-6-astra".to_string(),
         )
@@ -420,7 +420,7 @@ fn an_unconfigured_profile_sends_no_reasoning_effort() {
 
     let configured = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-6-astra".to_string(),
         )
@@ -582,7 +582,7 @@ fn responses_url_default_appends_backend_api_codex() {
 fn responses_url_user_supplied_backend_api_path_preserved() {
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -617,7 +617,7 @@ fn a_host_named_codex_is_not_a_codex_path() {
     ] {
         let provider = ChatGptSubscriptionProvider::from_settings(
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::ChatGptSubscription,
+                meka_base::config::Backend::ChatGptSubscription,
                 credential_for_test(),
                 "gpt-5".to_string(),
             )
@@ -690,7 +690,7 @@ fn a_base_url_is_one_of_two_shapes_or_refused() {
 fn building_the_provider_refuses_a_base_url_of_neither_shape() {
     let error = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -712,7 +712,7 @@ fn building_the_provider_refuses_a_base_url_of_neither_shape() {
 fn responses_url_strips_trailing_slash() {
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )
@@ -746,7 +746,7 @@ async fn ensure_valid_credential_returns_token_and_account_id() {
 async fn ensure_valid_credential_rejects_api_key() {
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             AuthCredential::ApiKey("sk-test".to_string()),
             "gpt-5".to_string(),
         )
@@ -768,7 +768,7 @@ async fn ensure_valid_credential_no_refresh_token_when_expired() {
     // Token already expired, no refresh available → error.
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             AuthCredential::OAuthToken {
                 access_token: "old".to_string(),
                 refresh_token: None,
@@ -796,7 +796,7 @@ async fn ensure_valid_credential_no_refresh_token_when_expired() {
 ///
 /// The sibling of `anthropic::subscription::tests::
 /// what_the_token_endpoint_answered_decides_whether_a_refresh_is_retried`. The classification
-/// they exercise lives in one place (`crate::error::oauth_refresh_error`, reached through
+/// they exercise lives in one place (`meka_base::error::oauth_refresh_error`, reached through
 /// `crate::provider::credential::exchange_refresh_token`), so this is a wiring test: what it
 /// proves is that *this* backend reaches that path, with its own `context`, and that its answer
 /// still comes back as this backend's own message. A bare `MekaError::Provider` here kills a
@@ -849,7 +849,7 @@ async fn what_the_codex_token_endpoint_answered_decides_whether_a_refresh_is_ret
         };
         let provider = ChatGptSubscriptionProvider::from_settings(
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::ChatGptSubscription,
+                meka_base::config::Backend::ChatGptSubscription,
                 credential,
                 "gpt-5".to_string(),
             )
@@ -983,7 +983,7 @@ async fn a_rejection_forces_one_refresh_despite_a_valid_expiry() {
 
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             AuthCredential::OAuthToken {
                 access_token: "stale".to_string(),
                 refresh_token: Some("rt".to_string()),
@@ -1049,7 +1049,7 @@ async fn two_rejections_of_one_token_cost_one_refresh_and_both_get_the_new_one()
 
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             AuthCredential::OAuthToken {
                 access_token: "stale".to_string(),
                 refresh_token: Some("rt".to_string()),
@@ -1100,7 +1100,7 @@ async fn a_late_rejection_of_a_replaced_token_does_not_refresh_the_replacement()
 
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             AuthCredential::OAuthToken {
                 access_token: "stale".to_string(),
                 refresh_token: Some("rt".to_string()),
@@ -1162,7 +1162,7 @@ async fn a_late_rejection_of_an_old_token_keeps_a_live_rejection_of_the_current_
 
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             AuthCredential::OAuthToken {
                 access_token: "stale".to_string(),
                 refresh_token: Some("rt".to_string()),
@@ -1270,7 +1270,7 @@ async fn a_rejected_refresh_adopts_the_credential_a_sibling_stored() {
 
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             stale,
             "gpt-5".to_string(),
         )
@@ -1371,7 +1371,7 @@ async fn a_stale_row_is_not_installed_over_a_newer_credential_in_memory() {
 
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             AuthCredential::OAuthToken {
                 access_token: "newer-but-due".to_string(),
                 refresh_token: Some("rt-live".to_string()),
@@ -1409,7 +1409,7 @@ async fn a_stale_row_is_not_installed_over_a_newer_credential_in_memory() {
 async fn a_token_with_no_refresh_token_names_the_login_remedy() {
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             AuthCredential::OAuthToken {
                 access_token: "expired".to_string(),
                 refresh_token: None,
@@ -1444,7 +1444,7 @@ async fn a_token_with_no_refresh_token_names_the_login_remedy() {
 fn account_urls_for_a_codex_base_land_beside_it() {
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::ChatGptSubscription,
+            meka_base::config::Backend::ChatGptSubscription,
             credential_for_test(),
             "gpt-5".to_string(),
         )

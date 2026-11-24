@@ -15,6 +15,10 @@
 use std::sync::{Arc, RwLock};
 
 use axum::http::StatusCode;
+use meka_base::{
+    permission::{Permission, SharedPermission},
+    workspace::SharedCwd,
+};
 use uuid::Uuid;
 
 use super::{
@@ -22,14 +26,10 @@ use super::{
     http_frontend::{HttpFrontend, SessionCapabilities},
     state::{ServerState, SessionEntry},
 };
-use crate::{
-    permission::{Permission, SharedPermission},
-    workspace::SharedCwd,
-};
 
 /// How a failed [`crate::host::build_session_agent`] reaches the caller.
 ///
-/// A [`crate::error::MekaError`] inside answers as its own kind says, through
+/// A [`meka_base::error::MekaError`] inside answers as its own kind says, through
 /// [`ProblemDetail::for_error`], the one mapping every refusal takes. A builder's refusal is the
 /// caller's to act on and names what to do about it: a session pinned to a profile that has since
 /// left `config.toml`, a profile whose account has no stored credential, a session another one
@@ -38,7 +38,7 @@ use crate::{
 ///
 /// A `MekaError` of the [`ErrorKind::Internal`] kind, or an error that is no `MekaError`, is a
 /// server fault: it answers "internal server error; consult server logs", with `context` and the
-/// error in the log. [`crate::error::MekaError::Installation`] is one, Meka's own sentence but
+/// error in the log. [`meka_base::error::MekaError::Installation`] is one, Meka's own sentence but
 /// naming the operator's `ca_cert_file`, proxy or `base_url`, which no caller can act on and none
 /// should read.
 ///
@@ -51,7 +51,7 @@ pub(crate) fn agent_build_problem(
     context: &str,
     error: impl Into<anyhow::Error>,
 ) -> ProblemDetail {
-    use crate::error::MekaError;
+    use meka_base::error::MekaError;
     // Builders answer in `anyhow` and the profile resolver in `MekaError`; both downcast the same
     // way once wrapped, so one discriminator serves every door.
     let error: anyhow::Error = error.into();
@@ -69,7 +69,7 @@ pub(crate) fn agent_build_problem(
 /// `relay_provider_errors` is `false` because the variant carries no upstream body for the switch
 /// to decide about.
 pub(crate) fn session_not_found(id: Uuid) -> ProblemDetail {
-    ProblemDetail::for_error(&crate::error::MekaError::SessionNotFound(id), false)
+    ProblemDetail::for_error(&meka_base::error::MekaError::SessionNotFound(id), false)
 }
 
 /// Assert a session exists, without building anything.
@@ -130,7 +130,7 @@ impl ReconstructionLocks {
     /// is the one statement of what such a path owes.
     pub(crate) async fn lock(&self, id: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
-            let mut registry = crate::sync::lock(&self.0);
+            let mut registry = meka_base::sync::lock(&self.0);
             registry.retain(|_, held| Arc::strong_count(held) > 1);
             Arc::clone(
                 registry
@@ -143,7 +143,7 @@ impl ReconstructionLocks {
 
     #[cfg(test)]
     fn held(&self) -> usize {
-        crate::sync::lock(&self.0).len()
+        meka_base::sync::lock(&self.0).len()
     }
 }
 
@@ -269,7 +269,7 @@ pub(crate) async fn ensure_session_loaded(
 pub(crate) async fn ensure_session_loaded_holding(
     state: &ServerState,
     id: Uuid,
-    held_lock: Option<crate::fs::FileLock>,
+    held_lock: Option<meka_base::fs::FileLock>,
 ) -> Result<SessionEntry, ProblemDetail> {
     // Fast path: in-memory entry.
     if let Some(entry) = state.sessions.read().await.get(&id).cloned() {
@@ -392,7 +392,7 @@ pub(crate) async fn ensure_session_loaded_holding(
     let cwd = SharedCwd::new(cwd_path.clone());
 
     let http_frontend = Arc::new(HttpFrontend::with_capabilities(capabilities));
-    let frontend_dyn: Arc<dyn crate::frontend::Frontend> = http_frontend.clone();
+    let frontend_dyn: Arc<dyn meka_base::frontend::Frontend> = http_frontend.clone();
 
     let context_used = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let context_overhead = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -404,8 +404,8 @@ pub(crate) async fn ensure_session_loaded_holding(
             permission: shared_permission.clone(),
             frontend: frontend_dyn,
             cwd: cwd.clone(),
-            roots: crate::workspace::SharedRoots::default(),
-            read_only_roots: crate::workspace::SharedRoots::default(),
+            roots: meka_base::workspace::SharedRoots::default(),
+            read_only_roots: meka_base::workspace::SharedRoots::default(),
             context_tokens: Arc::clone(&context_used),
             context_overhead: Arc::clone(&context_overhead),
             context_window: Arc::new(std::sync::atomic::AtomicU64::new(0)),

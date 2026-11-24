@@ -20,10 +20,10 @@ fn a_detached_command_streams_no_output() {
     assert!(OutputRelay::for_call(&in_the_background).is_none());
 }
 
-fn shared_permission_for_test() -> crate::permission::SharedPermission {
-    crate::permission::SharedPermission::new(
+fn shared_permission_for_test() -> meka_base::permission::SharedPermission {
+    meka_base::permission::SharedPermission::new(
         Permission::Unrestricted,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::EnabledPermissions::ALL,
     )
 }
 
@@ -34,7 +34,7 @@ pub(super) fn text_of(output: &ToolOutput) -> String {
         .content
         .iter()
         .filter_map(|content| {
-            if let crate::conversation::ToolResultContent::Text { text } = content {
+            if let meka_base::conversation::ToolResultContent::Text { text } = content {
                 Some(text.as_str())
             } else {
                 None
@@ -57,9 +57,9 @@ impl ChunkRecorder {
 }
 
 #[async_trait]
-impl crate::frontend::Frontend for ChunkRecorder {
-    async fn emit(&self, event: crate::frontend::FrontendEvent) {
-        if let crate::frontend::FrontendEvent::ToolCallOutputDelta { chunk, .. } = event
+impl meka_base::frontend::Frontend for ChunkRecorder {
+    async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
+        if let meka_base::frontend::FrontendEvent::ToolCallOutputDelta { chunk, .. } = event
             && let Ok(mut chunks) = self.chunks.lock()
         {
             chunks.push(chunk);
@@ -68,15 +68,15 @@ impl crate::frontend::Frontend for ChunkRecorder {
 
     async fn request_permission(
         &self,
-        _request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        crate::frontend::PermissionOutcome::Deny
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Deny
     }
 }
 
 /// A relay into `recorder`, tagged as one tool call.
 fn relay_into(recorder: &Arc<ChunkRecorder>) -> Option<OutputRelay> {
-    let frontend: Arc<dyn crate::frontend::Frontend> = recorder.clone();
+    let frontend: Arc<dyn meka_base::frontend::Frontend> = recorder.clone();
     Some(OutputRelay {
         frontend,
         tool_call_id: "call_1".to_string(),
@@ -91,8 +91,8 @@ async fn drain_for_test<R>(reader: R, relay: Option<OutputRelay>) -> String
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
-    let budget = Arc::new(crate::process::OutputBudget::new(MAX_OUTPUT_BYTES));
-    let drained = crate::process::Drains::start(
+    let budget = Arc::new(meka_base::process::OutputBudget::new(MAX_OUTPUT_BYTES));
+    let drained = meka_base::process::Drains::start(
         Some(reader),
         None::<tokio::io::Empty>,
         command_capture(&budget, relay),
@@ -107,22 +107,22 @@ where
 /// unavailable" hard-error path) should build `ExecuteCommandTool` directly with the desired
 /// `BackendProbe` rather than going through this helper.
 pub(super) fn tool_for_test(
-    shared_permission: crate::permission::SharedPermission,
+    shared_permission: meka_base::permission::SharedPermission,
     sandbox_enabled: bool,
 ) -> ExecuteCommandTool {
-    let sandbox_capability = crate::sandbox::detect();
-    let backend_probe = crate::sandbox::BackendProbe::Ok(sandbox_capability.clone());
+    let sandbox_capability = meka_base::sandbox::detect();
+    let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
     ExecuteCommandTool {
         #[cfg(windows)]
-        windows_grants: std::sync::Arc::new(crate::sandbox::windows::WindowsGrants::default()),
-        scope: crate::workspace::WriteScope::unconfined(),
+        windows_grants: std::sync::Arc::new(meka_base::sandbox::windows::WindowsGrants::default()),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         sandbox_capability,
-        sandbox_backend: crate::config::SandboxBackend::Landlock,
+        sandbox_backend: meka_base::config::SandboxBackend::Landlock,
         backend_probe,
         sandbox_enabled,
         site: crate::session::ToolSite::for_test()
             .with_permission(shared_permission)
-            .with_cwd(crate::workspace::cwd_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test()),
     }
 }
 
@@ -166,7 +166,7 @@ fn signal_naming_is_consistent_between_a_real_kill_and_a_timeout() {
         "unknown signals stay unambiguous"
     );
 
-    let crate::frontend::ToolOutputMetadata::CommandExit {
+    let meka_base::frontend::ToolOutputMetadata::CommandExit {
         exit_code, signal, ..
     } = killed_exit_metadata("stopped", None)
     else {
@@ -199,7 +199,7 @@ async fn a_command_a_signal_ended_carries_the_line_its_text_ends_on() {
         .expect("tool runs");
     assert!(result.is_error, "a command a signal ended failed");
     let text = result.text_content();
-    let Some(crate::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
         exit_code,
         signal,
         reason,
@@ -234,7 +234,7 @@ async fn execute_command_reports_its_exit_code_as_metadata() {
         .expect("tool runs");
     assert!(result.is_error, "a non-zero exit is a failed call");
     let text = result.text_content();
-    let Some(crate::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
         exit_code,
         signal,
         reason,
@@ -321,7 +321,7 @@ async fn the_relay_loses_nothing_across_a_stream_of_many_reads() {
     // A 3-byte character repeated, so no power-of-two read size can land on a boundary and
     // every read carries a partial character into the next.
     let unit = "日";
-    let source = unit.repeat(crate::text::MIB / unit.len() + 4096);
+    let source = unit.repeat(meka_base::text::MIB / unit.len() + 4096);
 
     let recorder = Arc::new(ChunkRecorder::default());
     let relay = relay_into(&recorder);
@@ -432,19 +432,19 @@ async fn execute_command_timeout_kills_grandchild() {
 #[tokio::test]
 async fn a_sandboxed_command_with_no_backend_is_refused_not_run_bare() {
     let tool = ExecuteCommandTool {
-        scope: crate::workspace::WriteScope::unconfined(),
-        sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
-        sandbox_backend: crate::config::SandboxBackend::Landlock,
-        backend_probe: crate::sandbox::BackendProbe::Ok(
-            crate::sandbox::SandboxCapability::Landlock { abi_version: 9 },
+        scope: meka_base::workspace::WriteScope::unconfined(),
+        sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+        sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+        backend_probe: meka_base::sandbox::BackendProbe::Ok(
+            meka_base::sandbox::SandboxCapability::Landlock { abi_version: 9 },
         ),
         sandbox_enabled: true,
         site: crate::session::ToolSite::for_test()
-            .with_permission(crate::permission::SharedPermission::new(
+            .with_permission(meka_base::permission::SharedPermission::new(
                 Permission::Read,
-                crate::permission::EnabledPermissions::ALL,
+                meka_base::permission::EnabledPermissions::ALL,
             ))
-            .with_cwd(crate::workspace::cwd_for_test()),
+            .with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -495,7 +495,7 @@ async fn a_command_that_prints_past_the_bound_is_stopped_and_its_output_kept() {
     let tool = tool_for_test(shared_permission_for_test(), false);
     // Past the bound by a margin, with a recognizable first line, so the result can be checked
     // for both ends of what it must hold.
-    let past_the_bound = MAX_OUTPUT_BYTES + 4 * crate::text::MIB;
+    let past_the_bound = MAX_OUTPUT_BYTES + 4 * meka_base::text::MIB;
     let result = tool
         .execute(
             serde_json::json!({
@@ -525,7 +525,7 @@ async fn a_command_that_prints_past_the_bound_is_stopped_and_its_output_kept() {
         !text.contains("NEVER-REACHED"),
         "the command was stopped rather than run to its end"
     );
-    let Some(crate::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
         exit_code,
         signal,
         reason,
@@ -550,7 +550,7 @@ async fn a_command_that_prints_past_the_bound_is_stopped_and_its_output_kept() {
 #[tokio::test]
 async fn a_command_whose_drains_reach_the_bound_after_it_exits_is_not_reported_clean() {
     use std::os::unix::process::ExitStatusExt;
-    let budget = crate::process::OutputBudget::new(16);
+    let budget = meka_base::process::OutputBudget::new(16);
     assert!(!budget.spend(32), "the budget is spent past its bound");
     let drained = DrainedOutput {
         stdout: "printed before the cut\n".to_string(),
@@ -566,7 +566,7 @@ async fn a_command_whose_drains_reach_the_bound_after_it_exits_is_not_reported_c
         text.starts_with(&format!("{}\nprinted before the cut\n", output_cut_note())),
         "the cut leads and the output follows: {text}"
     );
-    let Some(crate::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
         exit_code,
         signal,
         reason,
@@ -640,7 +640,7 @@ async fn a_timed_out_command_keeps_the_output_it_printed() {
     let text = result.text_content();
     let reason = timed_out_reason(
         std::time::Duration::from_millis(300),
-        &crate::process::OutputBudget::new(MAX_OUTPUT_BYTES),
+        &meka_base::process::OutputBudget::new(MAX_OUTPUT_BYTES),
     );
     assert!(
         text.starts_with(&format!("{reason}\nbefore-the-stall\n")),
@@ -688,7 +688,7 @@ async fn a_pipe_held_open_by_a_grandchild_does_not_lose_the_output_already_read(
         text.contains("kept the output pipe open"),
         "and the result says the drain stopped early: {text}"
     );
-    let Some(crate::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
         closing: Some(closing),
         ..
     }) = result.frontend_metadata
@@ -738,20 +738,22 @@ async fn workspace_refuses_the_shell_when_the_sandbox_is_disabled() {
 }
 
 async fn refuses_at(level: Permission) {
-    let workspace_perm =
-        crate::permission::SharedPermission::new(level, crate::permission::EnabledPermissions::ALL);
+    let workspace_perm = meka_base::permission::SharedPermission::new(
+        level,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
     let tool = ExecuteCommandTool {
         #[cfg(windows)]
-        windows_grants: std::sync::Arc::clone(crate::sandbox::windows::process_grants()),
-        scope: crate::workspace::WriteScope::confined(vec![]),
-        sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
-        sandbox_backend: crate::config::SandboxBackend::Bubblewrap,
-        backend_probe: crate::sandbox::BackendProbe::Missing {
+        windows_grants: std::sync::Arc::clone(meka_base::sandbox::windows::process_grants()),
+        scope: meka_base::workspace::WriteScope::confined(vec![]),
+        sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+        sandbox_backend: meka_base::config::SandboxBackend::Bubblewrap,
+        backend_probe: meka_base::sandbox::BackendProbe::Missing {
             reason: "sandbox disabled in config".to_string(),
         },
         sandbox_enabled: false,
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_permission(workspace_perm),
     };
     let result = tool
@@ -780,22 +782,22 @@ async fn refuses_at(level: Permission) {
 /// or describing it as a tool result.
 #[tokio::test]
 async fn execute_command_hard_errors_when_backend_unavailable() {
-    let read_only_perm = crate::permission::SharedPermission::new(
+    let read_only_perm = meka_base::permission::SharedPermission::new(
         Permission::Read,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let tool = ExecuteCommandTool {
         #[cfg(windows)]
-        windows_grants: std::sync::Arc::new(crate::sandbox::windows::WindowsGrants::default()),
-        scope: crate::workspace::WriteScope::unconfined(),
-        sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
-        sandbox_backend: crate::config::SandboxBackend::Bubblewrap,
-        backend_probe: crate::sandbox::BackendProbe::Missing {
+        windows_grants: std::sync::Arc::new(meka_base::sandbox::windows::WindowsGrants::default()),
+        scope: meka_base::workspace::WriteScope::unconfined(),
+        sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+        sandbox_backend: meka_base::config::SandboxBackend::Bubblewrap,
+        backend_probe: meka_base::sandbox::BackendProbe::Missing {
             reason: "bwrap not found on PATH".to_string(),
         },
         sandbox_enabled: true,
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_permission(read_only_perm),
     };
     let result = tool
@@ -810,8 +812,8 @@ async fn execute_command_hard_errors_when_backend_unavailable() {
             // The backend as this platform calls it: the value's name where the platform takes
             // one, the mechanism where it takes none, so the assertion holds on macOS as on
             // Linux.
-            let label = crate::sandbox::backend_label(
-                crate::config::SandboxBackend::Bubblewrap,
+            let label = meka_base::sandbox::backend_label(
+                meka_base::config::SandboxBackend::Bubblewrap,
                 &tool.backend_probe,
             )
             .expect("every platform in the matrix names its backend");
@@ -825,7 +827,7 @@ async fn execute_command_hard_errors_when_backend_unavailable() {
             );
             // The remedy where a setting can fix it and none where none can: macOS has one
             // backend and no value for it, so an unusable probe there names nothing to set.
-            match crate::sandbox::backend_remedy(&tool.backend_probe) {
+            match meka_base::sandbox::backend_remedy(&tool.backend_probe) {
                 Some(remedy) => assert!(
                     message.contains(remedy),
                     "expected the remedy in error: {message}"
@@ -847,22 +849,22 @@ async fn execute_command_hard_errors_when_backend_unavailable() {
 /// this arm worth pinning separately.
 #[tokio::test]
 async fn execute_command_runs_without_sandbox_when_unrestricted() {
-    let unrestricted_perm = crate::permission::SharedPermission::new(
+    let unrestricted_perm = meka_base::permission::SharedPermission::new(
         Permission::Unrestricted,
-        crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::EnabledPermissions::ALL,
     );
     let tool = ExecuteCommandTool {
         #[cfg(windows)]
-        windows_grants: std::sync::Arc::new(crate::sandbox::windows::WindowsGrants::default()),
-        scope: crate::workspace::WriteScope::unconfined(),
-        sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
-        sandbox_backend: crate::config::SandboxBackend::Bubblewrap,
-        backend_probe: crate::sandbox::BackendProbe::Missing {
+        windows_grants: std::sync::Arc::new(meka_base::sandbox::windows::WindowsGrants::default()),
+        scope: meka_base::workspace::WriteScope::unconfined(),
+        sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+        sandbox_backend: meka_base::config::SandboxBackend::Bubblewrap,
+        backend_probe: meka_base::sandbox::BackendProbe::Missing {
             reason: "bwrap not found on PATH".to_string(),
         },
         sandbox_enabled: true,
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_permission(unrestricted_perm),
     };
     let result = tool
@@ -972,10 +974,10 @@ mod windows_sandbox {
         format!("{module}::windows_process_read_probe_child")
     }
 
-    fn read_permission() -> crate::permission::SharedPermission {
-        crate::permission::SharedPermission::new(
+    fn read_permission() -> meka_base::permission::SharedPermission {
+        meka_base::permission::SharedPermission::new(
             Permission::Read,
-            crate::permission::EnabledPermissions::ALL,
+            meka_base::permission::EnabledPermissions::ALL,
         )
     }
 
@@ -984,20 +986,22 @@ mod windows_sandbox {
     /// `RestrictedToken` on Windows anyway) but constructs the fields explicitly so the tests
     /// document the intended state.
     fn windows_test_tool(
-        shared_permission: crate::permission::SharedPermission,
+        shared_permission: meka_base::permission::SharedPermission,
     ) -> ExecuteCommandTool {
-        let sandbox_capability = crate::sandbox::SandboxCapability::RestrictedToken;
-        let backend_probe = crate::sandbox::BackendProbe::Ok(sandbox_capability.clone());
+        let sandbox_capability = meka_base::sandbox::SandboxCapability::RestrictedToken;
+        let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
         ExecuteCommandTool {
-            scope: crate::workspace::WriteScope::unconfined(),
-            windows_grants: std::sync::Arc::new(crate::sandbox::windows::WindowsGrants::default()),
+            scope: meka_base::workspace::WriteScope::unconfined(),
+            windows_grants: std::sync::Arc::new(
+                meka_base::sandbox::windows::WindowsGrants::default(),
+            ),
             sandbox_capability,
-            sandbox_backend: crate::config::SandboxBackend::RestrictedToken,
+            sandbox_backend: meka_base::config::SandboxBackend::RestrictedToken,
             backend_probe,
             sandbox_enabled: true,
             site: crate::session::ToolSite::for_test()
                 .with_permission(shared_permission)
-                .with_cwd(crate::workspace::cwd_for_test()),
+                .with_cwd(meka_base::workspace::cwd_for_test()),
         }
     }
 
@@ -1015,18 +1019,18 @@ mod windows_sandbox {
     #[tokio::test]
     async fn a_workspace_shell_writes_inside_the_root_and_is_refused_outside() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let base = crate::workspace::canonical_for_test(temp.path());
+        let base = meka_base::workspace::canonical_for_test(temp.path());
         let work = base.join("work");
         let outside = base.join("outside");
         std::fs::create_dir(&work).expect("work");
         std::fs::create_dir(&outside).expect("outside");
 
-        let mut tool = windows_test_tool(crate::permission::SharedPermission::new(
+        let mut tool = windows_test_tool(meka_base::permission::SharedPermission::new(
             Permission::Workspace,
-            crate::permission::EnabledPermissions::ALL,
+            meka_base::permission::EnabledPermissions::ALL,
         ));
-        tool.site.cwd = crate::workspace::SharedCwd::new(work.clone());
-        tool.scope = crate::workspace::WriteScope::confined(vec![work.clone()]);
+        tool.site.cwd = meka_base::workspace::SharedCwd::new(work.clone());
+        tool.scope = meka_base::workspace::WriteScope::confined(vec![work.clone()]);
 
         let result = tool
             .execute(
@@ -1157,7 +1161,7 @@ mod windows_sandbox {
         let secret: &'static str =
             Box::leak("MEKA-CANARY-7f3a91d4c8e2".to_string().into_boxed_str());
         let temp = tempfile::tempdir().expect("tempdir");
-        let work = crate::workspace::canonical_for_test(temp.path());
+        let work = meka_base::workspace::canonical_for_test(temp.path());
         let runner = std::env::current_exe().expect("the test binary's own path");
 
         for (label, permission) in [
@@ -1172,12 +1176,12 @@ mod windows_sandbox {
             )
             .expect("hand the target to the child");
 
-            let mut tool = windows_test_tool(crate::permission::SharedPermission::new(
+            let mut tool = windows_test_tool(meka_base::permission::SharedPermission::new(
                 permission,
-                crate::permission::EnabledPermissions::ALL,
+                meka_base::permission::EnabledPermissions::ALL,
             ));
-            tool.site.cwd = crate::workspace::SharedCwd::new(work.clone());
-            tool.scope = crate::workspace::WriteScope::confined(vec![work.clone()]);
+            tool.site.cwd = meka_base::workspace::SharedCwd::new(work.clone());
+            tool.scope = meka_base::workspace::WriteScope::confined(vec![work.clone()]);
 
             let result = tool
                 .execute(
@@ -1444,7 +1448,7 @@ mod bubblewrap_boundary {
             Some(&readable),
             &work,
             &[],
-            crate::config::Network::Host,
+            meka_base::config::Network::Host,
         )
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -1507,7 +1511,7 @@ mod bubblewrap_boundary {
             return;
         };
         let temp = tempfile::tempdir().expect("tempdir");
-        let base = crate::workspace::canonical_for_test(temp.path());
+        let base = meka_base::workspace::canonical_for_test(temp.path());
         let work = base.join("work");
         let outside = base.join("outside");
         std::fs::create_dir(&work).expect("work");
@@ -1515,11 +1519,11 @@ mod bubblewrap_boundary {
         std::fs::write(work.join("inside.txt"), "inside\n").expect("write");
         std::fs::write(outside.join("secret.txt"), "secret\n").expect("write");
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let boundary = crate::workspace::ReadBoundary::new(
+        let boundary = meka_base::workspace::ReadBoundary::new(
             true,
             &[],
             &[],
-            &crate::paths::Directories::new(None, None),
+            &meka_base::paths::Directories::new(None, None),
         );
         let readable: Vec<PathBuf> = std::iter::once(work.clone())
             .chain(boundary.base.iter().cloned())
@@ -1545,7 +1549,7 @@ mod bubblewrap_boundary {
                 Some(&readable),
                 &work,
                 &[],
-                crate::config::Network::Host,
+                meka_base::config::Network::Host,
             ))
             .arg("--")
             .arg("sh")
@@ -1573,7 +1577,7 @@ mod bubblewrap_boundary {
             return;
         };
         let temp = tempfile::tempdir().expect("tempdir");
-        let home = crate::workspace::canonical_for_test(temp.path());
+        let home = meka_base::workspace::canonical_for_test(temp.path());
         let private = home.join(".local").join("share").join("meka");
         std::fs::create_dir_all(&private).expect("private");
         std::fs::write(private.join("meka.db"), "secret\n").expect("write");
@@ -1584,7 +1588,7 @@ mod bubblewrap_boundary {
                 None,
                 &home,
                 std::slice::from_ref(&private),
-                crate::config::Network::Host,
+                meka_base::config::Network::Host,
             ))
             .arg("--")
             .arg("sh")
@@ -1621,13 +1625,15 @@ mod bubblewrap_boundary {
     /// what the model plans against.
     #[test]
     fn the_shell_needs_unrestricted_whenever_nothing_can_confine_it() {
-        use crate::{permission::Permission, sandbox::SandboxCapability, tools::Tool};
+        use meka_base::{permission::Permission, sandbox::SandboxCapability};
+
+        use crate::tools::Tool;
 
         let check = |sandbox_enabled: bool, capability: SandboxCapability, expected: Permission| {
             let mut tool = super::tool_for_test(
-                crate::permission::SharedPermission::new(
+                meka_base::permission::SharedPermission::new(
                     Permission::Read,
-                    crate::permission::EnabledPermissions::ALL,
+                    meka_base::permission::EnabledPermissions::ALL,
                 ),
                 sandbox_enabled,
             );
@@ -1655,7 +1661,7 @@ mod bubblewrap_boundary {
         // per-platform, so the positive leg uses whatever this host actually has.
         // Skipped rather than faked where there is none: an invented variant would
         // assert against a state Meka cannot reach here.
-        let available = crate::sandbox::detect();
+        let available = meka_base::sandbox::detect();
         if matches!(available, SandboxCapability::Unavailable) {
             eprintln!("skipping the confined leg: no sandbox backend on this host");
             return;
@@ -1687,7 +1693,7 @@ mod bubblewrap_boundary {
         ];
         for cwd in masked {
             let text: Vec<String> =
-                super::bwrap_args(&[], None, &cwd, &[], crate::config::Network::Host)
+                super::bwrap_args(&[], None, &cwd, &[], meka_base::config::Network::Host)
                     .iter()
                     .map(|arg| arg.to_string_lossy().into_owned())
                     .collect();
@@ -1738,9 +1744,9 @@ mod bubblewrap_boundary {
     fn the_network_is_unshared_on_every_setting_but_host() {
         let cwd = PathBuf::from("/tmp/session-cwd");
         for (network, unshared) in [
-            (crate::config::Network::Host, false),
-            (crate::config::Network::Remote, true),
-            (crate::config::Network::None, true),
+            (meka_base::config::Network::Host, false),
+            (meka_base::config::Network::Remote, true),
+            (meka_base::config::Network::None, true),
         ] {
             let args = super::bwrap_args(&[], None, &cwd, &[], network);
             assert_eq!(
@@ -1755,7 +1761,7 @@ mod bubblewrap_boundary {
     #[cfg(target_os = "linux")]
     fn the_child_is_given_a_working_directory_it_can_reach() {
         let cwd = PathBuf::from("/tmp/session-cwd");
-        let args = super::bwrap_args(&[], None, &cwd, &[], crate::config::Network::Host);
+        let args = super::bwrap_args(&[], None, &cwd, &[], meka_base::config::Network::Host);
         let text: Vec<String> = args
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -1792,7 +1798,7 @@ mod bubblewrap_boundary {
             None,
             &cwd,
             &[],
-            crate::config::Network::Host,
+            meka_base::config::Network::Host,
         );
         let rw: Vec<String> = rw
             .iter()
@@ -1813,7 +1819,7 @@ mod bubblewrap_boundary {
             None,
             std::path::Path::new("/tmp/work"),
             &[],
-            crate::config::Network::Host,
+            meka_base::config::Network::Host,
         );
         let last_mask = args
             .iter()
@@ -1839,7 +1845,7 @@ mod bubblewrap_boundary {
         };
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let base = crate::workspace::canonical_for_test(temp.path());
+        let base = meka_base::workspace::canonical_for_test(temp.path());
         let work = base.join("work");
         std::fs::create_dir(&work).expect("work");
 
@@ -1850,7 +1856,7 @@ mod bubblewrap_boundary {
         // namespace at all. That is not the boundary refusing anything, and it would keep
         // passing with the boundary removed. `$HOME` is present and writable outside the
         // sandbox, so a refusal there is the ruleset's doing.
-        let outside = crate::workspace::canonical_for_test(
+        let outside = meka_base::workspace::canonical_for_test(
             std::env::var_os("HOME")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir),
@@ -1875,7 +1881,7 @@ mod bubblewrap_boundary {
                 None,
                 &work,
                 &[],
-                crate::config::Network::Host,
+                meka_base::config::Network::Host,
             ))
             .arg("--")
             .arg("sh")
@@ -1915,7 +1921,7 @@ mod bubblewrap_boundary {
             None,
             &root,
             std::slice::from_ref(&store),
-            crate::config::Network::Host,
+            meka_base::config::Network::Host,
         )
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -1950,7 +1956,7 @@ mod bubblewrap_boundary {
             return;
         };
         let temp = tempfile::tempdir().expect("tempdir");
-        let root = crate::workspace::canonical_for_test(temp.path());
+        let root = meka_base::workspace::canonical_for_test(temp.path());
         let store = root.join("meka-store");
         std::fs::create_dir(&store).expect("store");
         std::fs::write(store.join("meka.db"), "secret").expect("seed the store");
@@ -1970,7 +1976,7 @@ mod bubblewrap_boundary {
                 None,
                 &work,
                 std::slice::from_ref(&store),
-                crate::config::Network::Host,
+                meka_base::config::Network::Host,
             ))
             .arg("--")
             .arg("sh")
@@ -2053,7 +2059,7 @@ mod bubblewrap_boundary {
             None,
             &cwd,
             &[],
-            crate::config::Network::Host,
+            meka_base::config::Network::Host,
         ));
         assert!(!open.iter().any(|arg| arg == "--unshare-net"), "{open:?}");
         let closed = strings(&super::bwrap_args(
@@ -2061,7 +2067,7 @@ mod bubblewrap_boundary {
             None,
             &cwd,
             &[],
-            crate::config::Network::None,
+            meka_base::config::Network::None,
         ));
         assert!(
             closed.iter().any(|arg| arg == "--unshare-net"),
@@ -2080,12 +2086,12 @@ mod bubblewrap_boundary {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
         let port = listener.local_addr().expect("address").port();
         let temp = tempfile::tempdir().expect("tempdir");
-        let work = crate::workspace::canonical_for_test(temp.path());
+        let work = meka_base::workspace::canonical_for_test(temp.path());
         let script = format!(
             "python3 -c \"import socket; socket.create_connection(('127.0.0.1', {port}), 2)\" \
                  >/dev/null 2>&1 && exit 5; exit 6"
         );
-        let exit_under = |network: crate::config::Network| -> Option<i32> {
+        let exit_under = |network: meka_base::config::Network| -> Option<i32> {
             std::process::Command::new(&bwrap)
                 .args(super::bwrap_args(&[], None, &work, &[], network))
                 .arg("--")
@@ -2097,12 +2103,12 @@ mod bubblewrap_boundary {
                 .code()
         };
         assert_eq!(
-            exit_under(crate::config::Network::Host),
+            exit_under(meka_base::config::Network::Host),
             Some(5),
             "the listener must be reachable on `host`, or the test proves nothing"
         );
         assert_eq!(
-            exit_under(crate::config::Network::None),
+            exit_under(meka_base::config::Network::None),
             Some(6),
             "the connect must fail on `none`"
         );
@@ -2119,17 +2125,17 @@ mod bubblewrap_boundary {
             return;
         };
         let temp = tempfile::tempdir().expect("tempdir");
-        let root = crate::workspace::canonical_for_test(temp.path());
+        let root = meka_base::workspace::canonical_for_test(temp.path());
         let work = root.join("work");
         let private = root.join("meka-store");
         for directory in [&work, &private] {
             std::fs::create_dir(directory).expect("mkdir");
         }
-        let base = crate::workspace::ReadBoundary::new(
+        let base = meka_base::workspace::ReadBoundary::new(
             true,
             &[],
             &[],
-            &crate::paths::Directories::new(None, None),
+            &meka_base::paths::Directories::new(None, None),
         )
         .base;
         let confined: Vec<PathBuf> = std::iter::once(root.clone()).chain(base).collect();
@@ -2149,7 +2155,7 @@ mod bubblewrap_boundary {
                     readable,
                     &work,
                     std::slice::from_ref(&private),
-                    crate::config::Network::Host,
+                    meka_base::config::Network::Host,
                 ))
                 .arg("--")
                 .arg("cat")
@@ -2204,7 +2210,7 @@ mod bubblewrap_boundary {
 ///
 /// The Linux dialects are each tested through their helpers (`bwrap_args`, `apply_landlock`)
 /// with a hand-built root list, so nothing else exercises the wire between `Confinement` and
-/// the backend: cut it (`bwrap_args(&[], crate::config::Network::Host)`, `apply_landlock(abi,
+/// the backend: cut it (`bwrap_args(&[], meka_base::config::Network::Host)`, `apply_landlock(abi,
 /// &[])`) and the workspace shell is silently read-only, which is the level's central
 /// promise.
 #[cfg(unix)]
@@ -2223,8 +2229,8 @@ mod workspace_shell_boundary {
         // returns would leave `Confinement::writable() -> bwrap_args` unexercised end to end on
         // the backend most hosts actually use.
         let mut backends = Vec::new();
-        let detected = crate::sandbox::detect();
-        if !matches!(detected, crate::sandbox::SandboxCapability::Unavailable) {
+        let detected = meka_base::sandbox::detect();
+        if !matches!(detected, meka_base::sandbox::SandboxCapability::Unavailable) {
             backends.push(detected);
         }
         backends.extend(a_backend_detect_does_not_name());
@@ -2242,7 +2248,7 @@ mod workspace_shell_boundary {
         }
     }
 
-    /// A backend production would choose that [`crate::sandbox::detect`] does not name.
+    /// A backend production would choose that [`meka_base::sandbox::detect`] does not name.
     ///
     /// Linux only. `detect()` there consults `probe_landlock` alone, so it never returns
     /// `Bubblewrap`, while production resolves through `resolve_sandbox_backend`, which
@@ -2252,7 +2258,7 @@ mod workspace_shell_boundary {
     /// is itself `cfg(target_os = "linux")`: this module is `cfg(all(test, unix))`, so naming
     /// the variant unconditionally fails the macOS build.
     #[cfg(target_os = "linux")]
-    fn a_backend_detect_does_not_name() -> Option<crate::sandbox::SandboxCapability> {
+    fn a_backend_detect_does_not_name() -> Option<meka_base::sandbox::SandboxCapability> {
         // Deliberately not `sandbox::bwrap_on_path`, which demands a root-owned binary: this
         // only answers "can this test spawn it", and a developer with a local build in
         // `~/.local/bin` should still get the leg run rather than silently skipped.
@@ -2268,11 +2274,11 @@ mod workspace_shell_boundary {
             Some(executable) => {
                 super::super::INNER_LAYER_EXECUTABLE
                     .with(|slot| *slot.borrow_mut() = Some(executable));
-                crate::sandbox::layer_landlock_abi()
+                meka_base::sandbox::layer_landlock_abi()
             }
             None => None,
         };
-        Some(crate::sandbox::SandboxCapability::Bubblewrap {
+        Some(meka_base::sandbox::SandboxCapability::Bubblewrap {
             bwrap_path,
             landlock_abi,
         })
@@ -2282,20 +2288,20 @@ mod workspace_shell_boundary {
     /// returned.
     #[cfg(target_os = "linux")]
     async fn read_shell_text(
-        capability: crate::sandbox::SandboxCapability,
+        capability: meka_base::sandbox::SandboxCapability,
         cwd: &std::path::Path,
         command: &str,
     ) -> String {
         let mut tool = super::tool_for_test(
-            crate::permission::SharedPermission::new(
+            meka_base::permission::SharedPermission::new(
                 Permission::Read,
-                crate::permission::EnabledPermissions::ALL,
+                meka_base::permission::EnabledPermissions::ALL,
             ),
             true,
         );
-        tool.backend_probe = crate::sandbox::BackendProbe::Ok(capability.clone());
+        tool.backend_probe = meka_base::sandbox::BackendProbe::Ok(capability.clone());
         tool.sandbox_capability = capability;
-        tool.site.cwd = crate::workspace::SharedCwd::new(cwd.to_path_buf());
+        tool.site.cwd = meka_base::workspace::SharedCwd::new(cwd.to_path_buf());
         let result = tool
             .execute(
                 serde_json::json!({"command": command}),
@@ -2318,12 +2324,12 @@ mod workspace_shell_boundary {
             return;
         };
         let temp = tempfile::tempdir().expect("tempdir");
-        let base = crate::workspace::canonical_for_test(temp.path());
+        let base = meka_base::workspace::canonical_for_test(temp.path());
         let work = base.join("work");
         // Outside the roots and outside the masks: a target under `/tmp` is invisible to
         // every bwrap confinement, so the control read below would be refused for a reason
         // that is not the boundary's.
-        let outside = crate::workspace::canonical_for_test(
+        let outside = meka_base::workspace::canonical_for_test(
             std::env::var_os("HOME")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir),
@@ -2341,20 +2347,20 @@ mod workspace_shell_boundary {
         );
         let confined = {
             let mut tool = super::tool_for_test(
-                crate::permission::SharedPermission::new(
+                meka_base::permission::SharedPermission::new(
                     Permission::Read,
-                    crate::permission::EnabledPermissions::ALL,
+                    meka_base::permission::EnabledPermissions::ALL,
                 ),
                 true,
             );
-            tool.backend_probe = crate::sandbox::BackendProbe::Ok(capability.clone());
+            tool.backend_probe = meka_base::sandbox::BackendProbe::Ok(capability.clone());
             tool.sandbox_capability = capability.clone();
-            tool.site.cwd = crate::workspace::SharedCwd::new(work.clone());
-            tool.site.read_boundary = crate::workspace::ReadBoundary::new(
+            tool.site.cwd = meka_base::workspace::SharedCwd::new(work.clone());
+            tool.site.read_boundary = meka_base::workspace::ReadBoundary::new(
                 true,
                 &[],
                 &[],
-                &crate::paths::Directories::new(None, None),
+                &meka_base::paths::Directories::new(None, None),
             );
             let result = tool
                 .execute(
@@ -2388,7 +2394,7 @@ mod workspace_shell_boundary {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_bubblewrapped_tool_call_runs_inside_the_landlock_layer() {
-        let Some(crate::sandbox::SandboxCapability::Bubblewrap {
+        let Some(meka_base::sandbox::SandboxCapability::Bubblewrap {
             bwrap_path,
             landlock_abi: Some(abi),
         }) = a_backend_detect_does_not_name()
@@ -2399,11 +2405,11 @@ mod workspace_shell_boundary {
             return;
         };
         let temp = tempfile::tempdir().expect("tempdir");
-        let cwd = crate::workspace::canonical_for_test(temp.path());
+        let cwd = meka_base::workspace::canonical_for_test(temp.path());
         let rename = "echo meka > /proc/self/comm 2>/dev/null && echo RENAMED || echo REFUSED";
 
         let layered = read_shell_text(
-            crate::sandbox::SandboxCapability::Bubblewrap {
+            meka_base::sandbox::SandboxCapability::Bubblewrap {
                 bwrap_path: bwrap_path.clone(),
                 landlock_abi: Some(abi),
             },
@@ -2416,7 +2422,7 @@ mod workspace_shell_boundary {
             "the layer grants nothing under /proc: {layered}"
         );
         let alone = read_shell_text(
-            crate::sandbox::SandboxCapability::Bubblewrap {
+            meka_base::sandbox::SandboxCapability::Bubblewrap {
                 bwrap_path,
                 landlock_abi: None,
             },
@@ -2440,7 +2446,7 @@ mod workspace_shell_boundary {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_bubblewrapped_tool_call_refuses_a_socket_the_masks_leave_reachable() {
-        let Some(crate::sandbox::SandboxCapability::Bubblewrap {
+        let Some(meka_base::sandbox::SandboxCapability::Bubblewrap {
             bwrap_path,
             landlock_abi: Some(abi),
         }) = a_backend_detect_does_not_name()
@@ -2455,7 +2461,7 @@ mod workspace_shell_boundary {
             return;
         }
         let temp = tempfile::tempdir().expect("tempdir");
-        let cwd = crate::workspace::canonical_for_test(temp.path());
+        let cwd = meka_base::workspace::canonical_for_test(temp.path());
         let socket = cwd.join("outside.sock");
         let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("listen");
         let connect = format!(
@@ -2465,7 +2471,7 @@ mod workspace_shell_boundary {
         );
 
         let layered = read_shell_text(
-            crate::sandbox::SandboxCapability::Bubblewrap {
+            meka_base::sandbox::SandboxCapability::Bubblewrap {
                 bwrap_path: bwrap_path.clone(),
                 landlock_abi: Some(abi),
             },
@@ -2478,7 +2484,7 @@ mod workspace_shell_boundary {
             "the layer refuses the socket: {layered}"
         );
         let alone = read_shell_text(
-            crate::sandbox::SandboxCapability::Bubblewrap {
+            meka_base::sandbox::SandboxCapability::Bubblewrap {
                 bwrap_path,
                 landlock_abi: None,
             },
@@ -2499,7 +2505,7 @@ mod workspace_shell_boundary {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_layer_survives_its_executable_being_replaced() {
-        let Some(crate::sandbox::SandboxCapability::Bubblewrap {
+        let Some(meka_base::sandbox::SandboxCapability::Bubblewrap {
             bwrap_path,
             landlock_abi: Some(abi),
         }) = a_backend_detect_does_not_name()
@@ -2511,7 +2517,7 @@ mod workspace_shell_boundary {
         };
         let binary = super::bubblewrap_boundary::meka_binary_for_test().expect("checked above");
         let temp = tempfile::tempdir().expect("tempdir");
-        let cwd = crate::workspace::canonical_for_test(temp.path());
+        let cwd = meka_base::workspace::canonical_for_test(temp.path());
         let copy = cwd.join("meka-that-will-be-gone");
         std::fs::copy(&binary, &copy).expect("copy the binary");
         let executable = std::fs::File::open(&copy).expect("open the copy");
@@ -2519,7 +2525,7 @@ mod workspace_shell_boundary {
         super::super::INNER_LAYER_EXECUTABLE.with(|slot| *slot.borrow_mut() = Some(executable));
 
         let layered = read_shell_text(
-            crate::sandbox::SandboxCapability::Bubblewrap {
+            meka_base::sandbox::SandboxCapability::Bubblewrap {
                 bwrap_path,
                 landlock_abi: Some(abi),
             },
@@ -2540,22 +2546,22 @@ mod workspace_shell_boundary {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_landlock_shell_has_no_temp_space() {
-        let capability = crate::sandbox::detect();
+        let capability = meka_base::sandbox::detect();
         if !matches!(
             capability,
-            crate::sandbox::SandboxCapability::Landlock { .. }
+            meka_base::sandbox::SandboxCapability::Landlock { .. }
         ) {
             eprintln!("skipping: no usable Landlock on this host");
             return;
         }
         let mut tool = super::tool_for_test(
-            crate::permission::SharedPermission::new(
+            meka_base::permission::SharedPermission::new(
                 Permission::Read,
-                crate::permission::EnabledPermissions::ALL,
+                meka_base::permission::EnabledPermissions::ALL,
             ),
             true,
         );
-        tool.backend_probe = crate::sandbox::BackendProbe::Ok(capability.clone());
+        tool.backend_probe = meka_base::sandbox::BackendProbe::Ok(capability.clone());
         tool.sandbox_capability = capability;
 
         let result = tool
@@ -2581,31 +2587,33 @@ mod workspace_shell_boundary {
 
     /// macOS has one `read`-level backend and `detect()` names it, so there is nothing to add.
     #[cfg(not(target_os = "linux"))]
-    fn a_backend_detect_does_not_name() -> Option<crate::sandbox::SandboxCapability> {
+    fn a_backend_detect_does_not_name() -> Option<meka_base::sandbox::SandboxCapability> {
         None
     }
 
     /// One backend's worth of the boundary check above.
-    async fn a_workspace_shell_boundary_holds_for(capability: crate::sandbox::SandboxCapability) {
+    async fn a_workspace_shell_boundary_holds_for(
+        capability: meka_base::sandbox::SandboxCapability,
+    ) {
         let temp = tempfile::tempdir().expect("tempdir");
-        let base = crate::workspace::canonical_for_test(temp.path());
+        let base = meka_base::workspace::canonical_for_test(temp.path());
         let work = base.join("work");
         let outside = base.join("outside");
         std::fs::create_dir(&work).expect("work");
         std::fs::create_dir(&outside).expect("outside");
 
         let mut tool = super::tool_for_test(
-            crate::permission::SharedPermission::new(
+            meka_base::permission::SharedPermission::new(
                 Permission::Workspace,
-                crate::permission::EnabledPermissions::ALL,
+                meka_base::permission::EnabledPermissions::ALL,
             ),
             true,
         );
         // The backend under test, not whatever `detect()` picked.
-        tool.backend_probe = crate::sandbox::BackendProbe::Ok(capability.clone());
+        tool.backend_probe = meka_base::sandbox::BackendProbe::Ok(capability.clone());
         tool.sandbox_capability = capability;
-        tool.site.cwd = crate::workspace::SharedCwd::new(work.clone());
-        tool.scope = crate::workspace::WriteScope::confined(vec![work.clone()]);
+        tool.site.cwd = meka_base::workspace::SharedCwd::new(work.clone());
+        tool.scope = meka_base::workspace::WriteScope::confined(vec![work.clone()]);
 
         let result = tool
             .execute(

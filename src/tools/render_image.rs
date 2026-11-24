@@ -3,16 +3,14 @@
 
 use async_trait::async_trait;
 use base64::Engine;
-
-use super::{Tool, ToolOutput, util::optional_str};
-use crate::{
+use meka_base::{
     error::{MekaError, Result},
     image::classify_bytes,
     permission::Permission,
-    provider::ToolDefinition,
-    store::Store,
-    tools::util::build_image_tool_output,
 };
+
+use super::{Tool, ToolOutput, util::optional_str};
+use crate::{provider::ToolDefinition, store::Store, tools::util::build_image_tool_output};
 
 pub(super) struct RenderImageTool {
     pub(crate) site: crate::session::ToolSite,

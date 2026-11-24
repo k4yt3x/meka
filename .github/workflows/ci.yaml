@@ -6,6 +6,7 @@ on:
       - master
     paths:
       - "src/**"
+      - "crates/**"
       - "tests/**"
       - "docs/**"
       - "scripts/**"
@@ -17,6 +18,7 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "crates/**"
       - "tests/**"
       - "docs/**"
       - "scripts/**"
@@ -69,7 +71,7 @@ jobs:
           key: lint-${{ matrix.os }}
 
       - name: Check formatting
-        run: cargo +nightly fmt --check
+        run: cargo +nightly fmt --all --check
 
       - name: Install cargo-sort
         uses: taiki-e/install-action@288e746965032cfcc232e09af2daf5f23c14d780 # v2
@@ -133,7 +135,7 @@ jobs:
       - name: Read the declared MSRV
         id: msrv
         run: |
-          version=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)
+          version=$(grep -m1 '^rust-version = ' Cargo.toml | cut -d'"' -f2)
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install the MSRV toolchain

@@ -13,18 +13,18 @@
 //! The key comes from the profile's stored credential, never from the environment.
 
 use async_trait::async_trait;
+use meka_base::{
+    conversation::{ContentBlock, Message, OpaqueReasoning, Role},
+    error::{MekaError, Result},
+    stats::TokenUsage,
+};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    conversation::{ContentBlock, Message, OpaqueReasoning, Role},
-    error::{MekaError, Result},
-    provider::{
-        CompletionRequest, Provider, Stop, StopReason, StreamEvent, ToolCallAccumulator,
-        ToolDefinition, finalize_tool_call_accumulators,
-        sse::{End, Step},
-    },
-    stats::TokenUsage,
+use crate::provider::{
+    CompletionRequest, Provider, Stop, StopReason, StreamEvent, ToolCallAccumulator,
+    ToolDefinition, finalize_tool_call_accumulators,
+    sse::{End, Step},
 };
 
 /// The `openai-chat-completions` backend: one profile's model, endpoint and API key.
@@ -38,11 +38,11 @@ pub(crate) struct OpenAiChatCompletionsProvider {
     /// its own default, which matters most for the local servers this backend also reaches.
     resolved_effort: Option<String>,
     max_output_tokens: Option<u64>,
-    /// See [`crate::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
+    /// See [`meka_base::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
     max_request_bytes: Option<usize>,
     /// See `AccountConfig::stream_usage`.
     stream_usage: bool,
-    /// See [`crate::config::ProfileConfig::parameters`].
+    /// See [`meka_base::config::ProfileConfig::parameters`].
     parameters: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -95,7 +95,7 @@ impl OpenAiChatCompletionsProvider {
         messages: &[Message],
         tools: &[ToolDefinition],
         stream: bool,
-    ) -> Result<(String, Option<crate::frontend::Notice>)> {
+    ) -> Result<(String, Option<meka_base::frontend::Notice>)> {
         match self.max_request_bytes {
             Some(max_request_bytes) => crate::provider::budget::fit_body_to_budget(
                 messages,
@@ -204,7 +204,7 @@ impl OpenAiChatCompletionsProvider {
                                         }),
                                         None => serde_json::json!({
                                             "type": "text",
-                                            "text": crate::image::UNRESOLVED_IMAGE_PLACEHOLDER,
+                                            "text": meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER,
                                         }),
                                     });
                                 }
@@ -237,7 +237,7 @@ impl OpenAiChatCompletionsProvider {
                                 "type": "function",
                                 "function": {
                                     "name": name,
-                                    "arguments": crate::conversation::call_arguments_text(
+                                    "arguments": meka_base::conversation::call_arguments_text(
                                         input,
                                         unparsed.as_ref(),
                                     ),
@@ -285,7 +285,7 @@ impl OpenAiChatCompletionsProvider {
                         .iter()
                         .filter_map(|block| match block {
                             ContentBlock::Thinking { parts, .. } => {
-                                Some(crate::conversation::reasoning_as_streamed(parts))
+                                Some(meka_base::conversation::reasoning_as_streamed(parts))
                             }
                             _ => None,
                         })
@@ -375,9 +375,9 @@ impl OpenAiChatCompletionsProvider {
         let reasoning = reasoning_of(assistant_message);
         if let Some((_, reasoning)) = reasoning {
             content_blocks.push(ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart {
+                parts: vec![meka_base::conversation::ReasoningPart {
                     kind: reasoning_kind(assistant_message)
-                        .unwrap_or(crate::conversation::ReasoningKind::Reasoning),
+                        .unwrap_or(meka_base::conversation::ReasoningKind::Reasoning),
                     text: reasoning.to_string(),
                 }],
                 opaque: Some(OpaqueReasoning::Verbatim),
@@ -497,7 +497,7 @@ fn not_a_completion(what: &str, body: &str) -> MekaError {
     tracing::debug!("Chat Completions reply that is not a completion: {body}");
     MekaError::Provider(format!(
         "{what}: {}",
-        crate::error::bounded_upstream_body(crate::error::render_error_body(body))
+        meka_base::error::bounded_upstream_body(meka_base::error::render_error_body(body))
     ))
 }
 
@@ -537,13 +537,13 @@ impl Provider for OpenAiChatCompletionsProvider {
 
         let response = crate::provider::credential::send_with_one_refresh(
             self,
-            crate::error::ProviderRequest::Completion,
-            |error| crate::error::provider_transport_error("HTTP request failed", error, None),
+            meka_base::error::ProviderRequest::Completion,
+            |error| meka_base::error::provider_transport_error("HTTP request failed", error, None),
             || async {
                 Ok(self
                     .client
                     .post(format!("{}/chat/completions", self.base_url))
-                    .header("Authorization", crate::text::bearer(&self.api_key))
+                    .header("Authorization", meka_base::text::bearer(&self.api_key))
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .body(body_json.clone()))
             },
@@ -551,16 +551,16 @@ impl Provider for OpenAiChatCompletionsProvider {
         )
         .await?;
 
-        let retry_after = crate::error::parse_retry_after(response.headers());
+        let retry_after = meka_base::error::parse_retry_after(response.headers());
         let response = crate::provider::succeeded(
             response,
             "completion",
-            crate::error::ProviderRequest::Completion,
+            meka_base::error::ProviderRequest::Completion,
             &cancellation,
         )
         .await?;
         let response_text =
-            crate::error::read_whole_reply(response, retry_after, &cancellation).await?;
+            meka_base::error::read_whole_reply(response, retry_after, &cancellation).await?;
 
         let response_json: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|error| {
@@ -607,13 +607,13 @@ impl Provider for OpenAiChatCompletionsProvider {
 
         let response = crate::provider::credential::send_with_one_refresh(
             self,
-            crate::error::ProviderRequest::Completion,
-            |error| crate::error::provider_transport_error("HTTP request failed", error, None),
+            meka_base::error::ProviderRequest::Completion,
+            |error| meka_base::error::provider_transport_error("HTTP request failed", error, None),
             || async {
                 Ok(self
                     .client
                     .post(format!("{}/chat/completions", self.base_url))
-                    .header("Authorization", crate::text::bearer(&self.api_key))
+                    .header("Authorization", meka_base::text::bearer(&self.api_key))
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .body(body_json.clone()))
             },
@@ -748,7 +748,7 @@ struct ChatCompletionsStream {
     /// stream's end closes one that nothing followed.
     reasoning_open: bool,
     /// The kind of the open block's part in progress, once a delta has said it.
-    reasoning_kind: Option<crate::conversation::ReasoningKind>,
+    reasoning_kind: Option<meka_base::conversation::ReasoningKind>,
     /// The `index` of the choice this stream follows: the first one it names. A profile's
     /// `parameters` may ask for `n` answers, which stream interleaved, one choice per chunk.
     choice_index: Option<u64>,
@@ -817,7 +817,7 @@ fn reasoning_of(carrier: &serde_json::Value) -> Option<(&'static str, &str)> {
 /// beside it says: a summary when its readable entry is a `reasoning.summary`, raw reasoning when
 /// it is a `reasoning.text`. `None` when no entry says, which for a whole message, and every other
 /// endpoint's reasoning field, is raw reasoning.
-fn reasoning_kind(carrier: &serde_json::Value) -> Option<crate::conversation::ReasoningKind> {
+fn reasoning_kind(carrier: &serde_json::Value) -> Option<meka_base::conversation::ReasoningKind> {
     carrier
         .get("reasoning_details")
         .and_then(serde_json::Value::as_array)
@@ -825,8 +825,8 @@ fn reasoning_kind(carrier: &serde_json::Value) -> Option<crate::conversation::Re
         .flatten()
         .filter_map(|detail| detail.get("type").and_then(serde_json::Value::as_str))
         .find_map(|kind| match kind {
-            "reasoning.summary" => Some(crate::conversation::ReasoningKind::Summary),
-            "reasoning.text" => Some(crate::conversation::ReasoningKind::Reasoning),
+            "reasoning.summary" => Some(meka_base::conversation::ReasoningKind::Summary),
+            "reasoning.text" => Some(meka_base::conversation::ReasoningKind::Reasoning),
             _ => None,
         })
 }
@@ -836,7 +836,7 @@ fn reasoning_kind(carrier: &serde_json::Value) -> Option<crate::conversation::Re
 fn message_remainder(
     message: &serde_json::Value,
     reasoning_field: Option<&str>,
-) -> Option<crate::conversation::ProviderFields> {
+) -> Option<meka_base::conversation::ProviderFields> {
     let mut held = vec!["role", "content", "refusal", "tool_calls"];
     held.extend(reasoning_field);
     message
@@ -850,7 +850,7 @@ fn message_remainder(
 fn response_remainder(
     completion: &serde_json::Map<String, serde_json::Value>,
     followed: Option<usize>,
-) -> Option<crate::conversation::ProviderFields> {
+) -> Option<meka_base::conversation::ProviderFields> {
     let mut remainder = completion.clone();
     remainder.remove("model");
     if let Some(choice) = followed.and_then(|followed| {
@@ -995,7 +995,7 @@ async fn handle_stream_chunk(
     // `"error": null` is a field some servers emit on every chunk, and is no error.
     if let Some(error) = data.get("error").filter(|error| !error.is_null()) {
         tracing::debug!("Chat Completions error frame: {data}");
-        return ChunkOutcome::Fail(crate::error::provider_stream_error_object(
+        return ChunkOutcome::Fail(meka_base::error::provider_stream_error_object(
             error,
             "the endpoint reported an error in the stream",
         ));
@@ -1105,7 +1105,7 @@ async fn handle_stream_chunk(
         let current = stream
             .reasoning_kind
             .filter(|_| stream.reasoning_open)
-            .unwrap_or(crate::conversation::ReasoningKind::Reasoning);
+            .unwrap_or(meka_base::conversation::ReasoningKind::Reasoning);
         let kind = reasoning_kind(delta).unwrap_or(current);
         stream.reasoning_open = true;
         stream.reasoning_kind = Some(kind);

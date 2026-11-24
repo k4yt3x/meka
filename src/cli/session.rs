@@ -7,7 +7,9 @@
 //! ([`crate::store::export::SESSION_EXPORT_FORMAT_VERSION`]) and carries sub-agent descendants
 //! alongside their parent; the Markdown form is a rendering for people, and is not re-importable.
 
-use crate::{cli, conversation, store::Store, text::Precision, view::SessionView};
+use meka_base::{conversation, text::Precision};
+
+use crate::{cli, store::Store, view::SessionView};
 
 /// The listing's columns: an id prefix every session command accepts, the timestamp, the profile
 /// and, once the store has a project, the project for information, and the first message's words
@@ -16,19 +18,19 @@ use crate::{cli, conversation, store::Store, text::Precision, view::SessionView}
 ///
 /// A full UUID would cost 36 of the 120 to repeat what eight characters usually say, and
 /// [`show_session`] has the whole one.
-fn session_columns(with_project: bool) -> Vec<crate::text::Column> {
+fn session_columns(with_project: bool) -> Vec<meka_base::text::Column> {
     let mut columns = vec![
-        crate::text::Column::content("ID"),
-        crate::text::Column::content("Updated"),
-        crate::text::Column::capped("Profile", crate::text::NAME_WIDTH),
+        meka_base::text::Column::content("ID"),
+        meka_base::text::Column::content("Updated"),
+        meka_base::text::Column::capped("Profile", meka_base::text::NAME_WIDTH),
     ];
     if with_project {
-        columns.push(crate::text::Column::capped(
+        columns.push(meka_base::text::Column::capped(
             "Project",
-            crate::text::NAME_WIDTH,
+            meka_base::text::NAME_WIDTH,
         ));
     }
-    columns.push(crate::text::Column::remainder("Title"));
+    columns.push(meka_base::text::Column::remainder("Title"));
     columns
 }
 
@@ -38,11 +40,11 @@ const PIN_MARK: &str = "*";
 
 /// The search listing's columns: the id prefix, the timestamp, the title cut to a name's width,
 /// and the words the session was found by spending the rest.
-const SEARCH_COLUMNS: [crate::text::Column; 4] = [
-    crate::text::Column::content("ID"),
-    crate::text::Column::content("Updated"),
-    crate::text::Column::capped("Title", crate::text::NAME_WIDTH),
-    crate::text::Column::remainder("Match"),
+const SEARCH_COLUMNS: [meka_base::text::Column; 4] = [
+    meka_base::text::Column::content("ID"),
+    meka_base::text::Column::content("Updated"),
+    meka_base::text::Column::capped("Title", meka_base::text::NAME_WIDTH),
+    meka_base::text::Column::remainder("Match"),
 ];
 
 /// `meka session fork <id>`: copy a session's conversation into a new one and print the new id.
@@ -63,7 +65,7 @@ pub(crate) async fn fork_session_command(
         )
         .await
         .map_err(cannot_copy_while_written)?
-        .ok_or(crate::error::MekaError::SessionNotFound(session_id))?;
+        .ok_or(meka_base::error::MekaError::SessionNotFound(session_id))?;
     // The copy is handed back as an id, not held: `meka -r` on it takes its own lock.
     drop(copy_lock);
 
@@ -85,16 +87,16 @@ pub(crate) async fn fork_session_command(
         }
     };
     match spawned.map(|terms| terms.parent) {
-        Some(Some(parent)) => crate::streams::write_stderr_line(format!(
+        Some(Some(parent)) => meka_base::streams::write_stderr_line(format!(
             "Forked session; it is a sub-agent of {parent}, so continue it with `agent_followup` \
              from there."
         )),
         // A copy of a worker whose parent is not in this store: still a worker, still not
         // resumable, and with no id to name.
-        Some(None) => crate::streams::write_stderr_line(
+        Some(None) => meka_base::streams::write_stderr_line(
             "Forked session; its parent is not in this store, so it cannot be resumed.",
         ),
-        None => crate::streams::write_stderr_line(format!(
+        None => meka_base::streams::write_stderr_line(format!(
             "Forked session; resume it with `meka -r {}`",
             forked.id
         )),
@@ -111,9 +113,9 @@ pub(crate) async fn run_session_subcommand(
     // sessions start at, per run, while the migration context the caller builds ignores both,
     // because that stamps rows once and irreversibly. Unused by every other action here, as are
     // the environment and the installation they resolve with.
-    overrides: crate::config::CliOverrides,
-    environment: &crate::config::Environment,
-    directories: &crate::paths::Directories,
+    overrides: meka_base::config::CliOverrides,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {
         cli::SessionAction::List {
@@ -154,7 +156,7 @@ pub(crate) async fn run_session_subcommand(
                 }
             }
             for problem in &unresolved {
-                crate::streams::write_stderr_line(problem);
+                meka_base::streams::write_stderr_line(problem);
             }
             // A name that resolved to nothing is a refusal like any other, and has to reach the
             // exit code the same way: `delete_sessions` never learns these ids, so leaving it to
@@ -287,18 +289,18 @@ pub(crate) async fn search_sessions(
         let views: Vec<crate::view::SessionMatchView> = found
             .iter()
             .map(|found| {
-                crate::view::SessionMatchView::new(found, crate::error::MekaError::sentence)
+                crate::view::SessionMatchView::new(found, meka_base::error::MekaError::sentence)
             })
             .collect();
         cli::write_json_listing("sessions", &views)?;
         return Ok(());
     }
     if found.is_empty() {
-        crate::streams::write_stderr_line("No matches.");
+        meka_base::streams::write_stderr_line("No matches.");
         return Ok(());
     }
     let resolvable = store.all_session_ids().await?;
-    crate::render::write_stdout(crate::text::format_table(
+    crate::render::write_stdout(meka_base::text::format_table(
         &SEARCH_COLUMNS,
         &search_rows(&found, &resolvable),
     ))?;
@@ -311,7 +313,7 @@ fn search_rows(found: &[crate::store::SessionMatch], resolvable: &[String]) -> V
         .iter()
         .map(|found| found.session.id.to_string())
         .collect();
-    let id_width = crate::text::unique_prefix_len_within(
+    let id_width = meka_base::text::unique_prefix_len_within(
         ids.iter().map(String::as_str),
         resolvable.iter().map(String::as_str),
     )
@@ -323,11 +325,11 @@ fn search_rows(found: &[crate::store::SessionMatch], resolvable: &[String]) -> V
             vec![
                 id.get(..id_width).unwrap_or(id).to_string(),
                 format_stored_timestamp(&found.session.updated_at, Precision::Minutes),
-                crate::text::prose_cell(&found.session.title),
+                meka_base::text::prose_cell(&found.session.title),
                 found
                     .excerpt
                     .as_deref()
-                    .map(crate::text::prose_cell)
+                    .map(meka_base::text::prose_cell)
                     .unwrap_or_default(),
             ]
         })
@@ -348,11 +350,11 @@ async fn show_session(
     let session = store
         .session_info(session_id)
         .await?
-        .ok_or(crate::error::MekaError::SessionNotFound(session_id))?;
+        .ok_or(meka_base::error::MekaError::SessionNotFound(session_id))?;
     if format == cli::OutputFormat::Json {
         cli::write_json(&SessionView::new(
             &session,
-            crate::error::MekaError::sentence,
+            meka_base::error::MekaError::sentence,
         ))?;
         return Ok(());
     }
@@ -371,18 +373,18 @@ async fn show_session(
         // surface that does not truncate.
         (
             "profile",
-            crate::text::sanitize_to_line(&session.profile, usize::MAX),
+            meka_base::text::sanitize_to_line(&session.profile, usize::MAX),
         ),
         (
             "project",
             if session.project.is_empty() {
                 "-".to_string()
             } else {
-                crate::text::sanitize_to_line(&session.project, usize::MAX)
+                meka_base::text::sanitize_to_line(&session.project, usize::MAX)
             },
         ),
         ("working directory", match &session.cwd {
-            Some(cwd) => crate::text::sanitize_to_line(&cwd.to_string_lossy(), usize::MAX),
+            Some(cwd) => meka_base::text::sanitize_to_line(&cwd.to_string_lossy(), usize::MAX),
             None => "-".to_string(),
         }),
         // A level the store could parse, or nothing: the row is read into `Permission` where it is
@@ -404,10 +406,10 @@ async fn show_session(
         }),
         (
             "title",
-            crate::text::sanitize_to_line(&session.title, usize::MAX),
+            meka_base::text::sanitize_to_line(&session.title, usize::MAX),
         ),
     ];
-    crate::render::write_stdout(crate::text::format_fields(&fields))?;
+    crate::render::write_stdout(meka_base::text::format_fields(&fields))?;
     Ok(())
 }
 
@@ -429,7 +431,7 @@ pub(crate) async fn rewind_session_command(
     // Held for the whole read-modify-write. A screen, `meka serve`, or `meka acp` holding this
     // session has its own in-memory conversation that would overwrite the rewind on its next turn.
     if !store.session_exists(session_id).await? {
-        return Err(crate::error::MekaError::SessionNotFound(session_id).into());
+        return Err(meka_base::error::MekaError::SessionNotFound(session_id).into());
     }
     let _lock = store.lock_session(session_id)?;
 
@@ -441,8 +443,8 @@ pub(crate) async fn rewind_session_command(
     };
     store.save_rewind(session_id, &event).await?;
 
-    let rewound = crate::text::counted(turns as u64, "turn", "turns");
-    let remain = crate::text::counted(conversation.len() as u64, "message", "messages");
+    let rewound = meka_base::text::counted(turns as u64, "turn", "turns");
+    let remain = meka_base::text::counted(conversation.len() as u64, "message", "messages");
     tracing::info!("rewound {rewound} of session {session_id}; {remain} remain");
     Ok(())
 }
@@ -465,13 +467,13 @@ pub(crate) async fn list_sessions(
     if format == cli::OutputFormat::Json {
         let views: Vec<SessionView> = sessions
             .iter()
-            .map(|session| SessionView::new(session, crate::error::MekaError::sentence))
+            .map(|session| SessionView::new(session, meka_base::error::MekaError::sentence))
             .collect();
         cli::write_json_listing("sessions", &views)?;
         return Ok(());
     }
     if sessions.is_empty() {
-        crate::streams::write_stderr_line("No sessions.");
+        meka_base::streams::write_stderr_line("No sessions.");
         return Ok(());
     }
 
@@ -479,7 +481,7 @@ pub(crate) async fn list_sessions(
     // the ones this listing chose to show.
     let resolvable = store.all_session_ids().await?;
     let with_project = !store.project_names().await?.is_empty();
-    crate::render::write_stdout(crate::text::format_table(
+    crate::render::write_stdout(meka_base::text::format_table(
         &session_columns(with_project),
         &session_rows(&sessions, &resolvable, with_project),
     ))?;
@@ -500,7 +502,7 @@ fn session_rows(
         .iter()
         .map(|session| session.id.to_string())
         .collect();
-    let id_width = crate::text::unique_prefix_len_within(
+    let id_width = meka_base::text::unique_prefix_len_within(
         ids.iter().map(String::as_str),
         resolvable.iter().map(String::as_str),
     )
@@ -526,8 +528,8 @@ fn session_rows(
             // what says why. The words are a title someone set, or a first message's, which a
             // model composed or an API caller sent through `POST /v1/sessions`.
             row.push(match session.pinned_at {
-                Some(_) => format!("{PIN_MARK} {}", crate::text::prose_cell(&session.title)),
-                None => crate::text::prose_cell(&session.title),
+                Some(_) => format!("{PIN_MARK} {}", meka_base::text::prose_cell(&session.title)),
+                None => meka_base::text::prose_cell(&session.title),
             });
             row
         })
@@ -543,7 +545,7 @@ pub(crate) async fn export_session(
     format: cli::SessionExportFormat,
 ) -> anyhow::Result<Option<std::path::PathBuf>> {
     if !store.session_exists(session_id).await? {
-        return Err(crate::error::MekaError::SessionNotFound(session_id).into());
+        return Err(meka_base::error::MekaError::SessionNotFound(session_id).into());
     }
 
     let (body, default_ext) = match format {
@@ -605,7 +607,7 @@ fn write_export(path: &std::path::Path, body: &str) -> std::io::Result<()> {
         Ok(metadata) if !metadata.is_file() && !metadata.file_type().is_symlink() => {
             std::fs::write(path, body)
         }
-        _ => crate::fs::write_file_atomic(path, body),
+        _ => meka_base::fs::write_file_atomic(path, body),
     }
 }
 
@@ -614,15 +616,15 @@ fn write_export(path: &std::path::Path, body: &str) -> std::io::Result<()> {
 pub(crate) async fn import_session(
     store: &Store,
     input: &str,
-    overrides: crate::config::CliOverrides,
-    environment: &crate::config::Environment,
-    directories: &crate::paths::Directories,
+    overrides: meka_base::config::CliOverrides,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     // A `config.toml` that did not parse leaves nothing to check an archive's profile name
     // against, so the import is refused ahead of the first write rather than writing that name
     // unchecked. Here rather than in `main.rs`, whose unreadable-config arm serves every
     // subcommand and has to stay open for the ones that repair the file.
-    let config = crate::config::ResolvedConfig::resolve(overrides, environment, directories);
+    let config = meka_base::config::ResolvedConfig::resolve(overrides, environment, directories);
     config.require_readable_config()?;
     let raw = if input == "-" {
         let mut buffer = String::new();
@@ -651,12 +653,12 @@ pub(crate) async fn import_session(
         projects: store.project_names().await?,
         permission: config.permission,
         approvals: config.approvals,
-        accept_directory: crate::workspace::judge_directory,
+        accept_directory: meka_base::workspace::judge_directory,
     })?;
     let count = records.len();
     store.import_sessions(records, blobs).await?;
 
-    crate::streams::write_stderr_line(format!(
+    meka_base::streams::write_stderr_line(format!(
         "Imported {count} session(s); resume the root with `meka -r {root_new_id}`"
     ));
     // The one line a script reads: the id it can resume.
@@ -718,13 +720,15 @@ pub(crate) async fn delete_sessions(
             // script must be able to tell from success. Reachable without a race by naming one
             // session twice (a prefix and its full id), where the second pass finds it gone.
             Ok(false) => {
-                crate::streams::write_stderr_line(
-                    crate::error::MekaError::SessionNotFound(*session_id).to_string(),
+                meka_base::streams::write_stderr_line(
+                    meka_base::error::MekaError::SessionNotFound(*session_id).to_string(),
                 );
                 refused.push(*session_id);
             }
             Err(error) => {
-                crate::streams::write_stderr_line(format!("Cannot remove {session_id}: {error}"));
+                meka_base::streams::write_stderr_line(format!(
+                    "Cannot remove {session_id}: {error}"
+                ));
                 refused.push(*session_id);
             }
         }
@@ -781,7 +785,7 @@ pub(crate) fn report_sessions_left_open(sweep: crate::store::SessionSweep) {
 pub(crate) fn hold_still_for_a_copy(
     store: &Store,
     session_id: uuid::Uuid,
-) -> anyhow::Result<crate::fs::FileLock> {
+) -> anyhow::Result<meka_base::fs::FileLock> {
     store
         .lock_session(session_id)
         .map_err(cannot_copy_while_written)
@@ -789,9 +793,9 @@ pub(crate) fn hold_still_for_a_copy(
 
 /// The remedy for a copy refused because another process holds the source, for the two CLI doors
 /// that copy a conversation; any other error passes through as itself.
-fn cannot_copy_while_written(error: crate::error::MekaError) -> anyhow::Error {
+fn cannot_copy_while_written(error: meka_base::error::MekaError) -> anyhow::Error {
     match error {
-        crate::error::MekaError::SessionLocked(_) => anyhow::anyhow!(
+        meka_base::error::MekaError::SessionLocked(_) => anyhow::anyhow!(
             "{error}: a conversation cannot be copied while it is being written; close the Meka \
              that has it open and try again"
         ),
@@ -799,8 +803,8 @@ fn cannot_copy_while_written(error: crate::error::MekaError) -> anyhow::Error {
     }
 }
 
-/// A stored timestamp as [`crate::text::format_timestamp`] renders one, or the raw value when it
-/// will not parse.
+/// A stored timestamp as [`meka_base::text::format_timestamp`] renders one, or the raw value when
+/// it will not parse.
 ///
 /// The fallback is sanitized and cut to the width a real timestamp occupies, because it is the one
 /// branch that prints a column's bytes rather than a rendering of them. `import_sessions` copies
@@ -811,9 +815,9 @@ fn cannot_copy_while_written(error: crate::error::MekaError) -> anyhow::Error {
 pub(crate) fn format_stored_timestamp(rfc3339: &str, precision: Precision) -> String {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
         .map(|datetime| {
-            crate::text::format_timestamp(datetime.with_timezone(&chrono::Utc), precision)
+            meka_base::text::format_timestamp(datetime.with_timezone(&chrono::Utc), precision)
         })
-        .unwrap_or_else(|_| crate::text::sanitize_to_line(rfc3339, precision.width()))
+        .unwrap_or_else(|_| meka_base::text::sanitize_to_line(rfc3339, precision.width()))
 }
 #[cfg(test)]
 mod tests;

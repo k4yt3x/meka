@@ -123,7 +123,11 @@ a test is `Store::for_test()`, and a test that needs an installation builds
 `paths::Directories::new` over a temporary directory and a `config::Environment` of the fields it
 means: `Directories::from_environment()` is the developer's own config and `meka.db`, and
 `only_main_reads_the_installation_and_the_environment` in `tests/layering.rs` refuses a call of it,
-or of `Environment::from_process()`, outside `src/main.rs`.
+or of `Environment::from_process()`, outside `src/main.rs`. A test-only item that another crate's
+tests use sits behind its crate's `testing` feature (`#[cfg(any(test, feature = "testing"))]`),
+which only a dev-dependency turns on, so the binary carries none. A workspace test build turns that
+feature on for the crate's product code too, so the panic lints are never relaxed crate-wide under
+it: a fixture that trips one carries its own `#[allow]`.
 
 ## Changelog and documentation
 
@@ -171,7 +175,8 @@ or of `Environment::from_process()`, outside `src/main.rs`.
 - A module's tests are a file of their own, never an inline module: `src/some_module.rs` ends with
   `#[cfg(test)] mod tests;` and the tests are `src/some_module/tests.rs`. A test-only helper that
   product code defines (a `for_test` constructor, a fixture module other modules' tests use) stays
-  where it is, under its own `#[cfg(test)]`.
+  where it is, under its own `#[cfg(test)]`, or behind its crate's `testing` feature when another
+  crate's tests use it.
 - New crates set `[lib] path = "..."` in `Cargo.toml` for a descriptive root name.
 - Never hand-wrap comments: one line per paragraph, which `cargo +nightly fmt` wraps
   (`.rustfmt.toml` sets `wrap_comments = true`). If a wrap lands awkwardly, reword rather than
@@ -185,8 +190,10 @@ or of `Environment::from_process()`, outside `src/main.rs`.
   `test_` prefix. A test-only constructor is `for_test()` or ends in `_for_test`.
 - `new` is infallible; `open`, `from_*` and `resolve` are fallible. No `fresh`, `try_new` or
   `from_connection`. Predicates are `is_*`; the feature-on question is `is_enabled()`.
-- `pub(crate)` for anything another module reads, `pub(super)` for a parent alone, never bare `pub`
-  in this binary crate; child modules are `pub(crate) mod`.
+- In the binary crate: `pub(crate)` for anything another module reads, `pub(super)` for a parent
+  alone, never bare `pub`; child modules are `pub(crate) mod`. In a library crate under `crates/`:
+  `pub` only for what a crate above names and `pub(crate)` for the rest, so the compiler still
+  reports what nothing uses.
 - Every public item has a `///` comment, except an axum handler (its route documents it) and a
   tool's struct (its `definition()` does).
 - Time is a `Duration` constant; `_MILLIS`/`_SECONDS` only for an integer that goes on a wire. Sizes
@@ -200,11 +207,11 @@ or of `Environment::from_process()`, outside `src/main.rs`.
 
 ## Build gate
 
-Run `cargo +nightly fmt` and `cargo sort -w` after editing. Before declaring done, reproduce CI's
-exact gate:
+Run `cargo +nightly fmt --all` and `cargo sort -w` after editing. Before declaring done, reproduce
+CI's exact gate, from the workspace's root, whose default members are every crate:
 
 ```
-cargo +nightly fmt --check
+cargo +nightly fmt --all --check
 cargo sort -w --check
 cargo clippy --locked --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --document-private-items
@@ -738,12 +745,12 @@ defines a blank, so Meka does, once.
   JSON string included, is refused naming the field, since read as absent it sends the call
   without what it asked for (a fetch without its `headers`).
 
-A tool that parses through a serde struct carries the string rule with
-`#[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]` on each optional
-string. `tests/layering.rs::tool_arguments_are_read_through_the_shared_readers` fails on a raw read
-anywhere in `src/tools` outside the two functions its ledger names, both of which read recorded
-calls among others and must tolerate what history holds; a new raw read is a new reader to write,
-not a ledger entry to add.
+A tool that parses through a serde struct carries the string rule with `#[serde(default,
+deserialize_with = "meka_base::text::deserialize_blank_as_none")]` on each optional string.
+`tests/layering.rs::tool_arguments_are_read_through_the_shared_readers` fails on a raw read anywhere
+in `src/tools` outside the two functions its ledger names, both of which read recorded calls among
+others and must tolerate what history holds; a new raw read is a new reader to write, not a ledger
+entry to add.
 
 ## Background calls
 
@@ -800,13 +807,16 @@ implements. `mcp` publishes its tools and never names a registry; `tools/mcp_ada
 they become `Tool`s. `render` is reached only from `host`, `cli` and the frontend implementations;
 `streams` is the leaf that writes stderr for everyone.
 
-`tests/layering.rs` ranks every top-level module (0 at the top) and lets a `crate::<module>` edge
-point only at a strictly greater rank, further down the tree, so siblings cannot name each other.
-Its tolerated list is empty, and no edge points up by design. A new module fails the test until it
-is placed. Put new code where its callers already are: a type read by `store` and `host` belongs in
-`store` or below, never in `host`.
+Between crates the compiler holds the direction: a crate cannot name one above it, and may name
+anything in one below it. Inside a crate `tests/layering.rs` does: it ranks every top-level module
+(0 at the top) and lets a `crate::<module>` edge point only at a strictly greater rank, further down
+the tree, so siblings cannot name each other. Its tolerated list is empty, and no edge points up by
+design. A new module fails the test until it is placed. Put new code where its callers already are:
+a type read by `store` and `host` belongs in `store` or below, never in `host`.
 
-Meka ships as one crate. The provider layer serves Meka's own wires and is not a library: the
-Messages driver and the Claude subscription driver share one wire module, and the harness reads
-`config.toml` and the store. A library crate would need a contract a party outside this repository
-holds and pins, and none does; a program that wants Meka drives it over the HTTP API.
+Meka is a workspace: the `meka` binary at the root over library crates under `crates/`, one per
+lower layer, each depending only on the ones below it. `meka-base` is the first: the model, the
+configuration, the sandbox, the workspace and the OS utilities. The crates are Meka's own parts,
+not libraries for anyone else: none is published and none keeps a stable interface, since that
+would need a contract a party outside this repository holds and pins, and none does. A program that
+wants Meka drives it over the HTTP API.

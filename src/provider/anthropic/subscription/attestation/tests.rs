@@ -140,7 +140,7 @@ fn the_fingerprint_reads_a_compaction_s_summary() {
 
 #[test]
 fn extract_first_user_message_text_no_text_block() {
-    use crate::conversation::ToolResultContent;
+    use meka_base::conversation::ToolResultContent;
     let messages = vec![Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
@@ -297,18 +297,18 @@ fn the_billing_header_names_the_response_before_a_compaction_last() {
     let prompt_id = Uuid::new_v4();
     let attribution = |message_id: Option<&str>| {
         let main_thread = crate::provider::MainThreadResponses::default();
-        *crate::sync::lock(&main_thread.before_compaction) =
+        *meka_base::sync::lock(&main_thread.before_compaction) =
             message_id.map(|message_id| crate::provider::MainResponse {
                 message_id: Some(message_id.to_string()),
-                turn_position: Some(crate::stats::TurnPosition {
+                turn_position: Some(meka_base::stats::TurnPosition {
                     prompt_index: 2,
                     turn_index: 2,
                 }),
             });
         crate::provider::Attribution {
             prompt_id: Some(prompt_id),
-            turn_origin: Some(crate::turn::TurnSource::Client),
-            turn_position: Some(crate::stats::TurnPosition {
+            turn_origin: Some(meka_base::turn::TurnSource::Client),
+            turn_position: Some(meka_base::stats::TurnPosition {
                 prompt_index: 3,
                 turn_index: 3,
             }),
@@ -339,14 +339,14 @@ fn the_billing_header_names_the_response_before_a_compaction_last() {
 #[test]
 fn the_billing_header_names_the_turn_origin_after_the_prompt_id() {
     let previous = crate::provider::PreviousRequestSlot::default();
-    *crate::sync::lock(&previous) = Some("req_011abc".to_string());
+    *meka_base::sync::lock(&previous) = Some("req_011abc".to_string());
     let prompt_id = Uuid::new_v4();
     let attribution = crate::provider::Attribution {
         worker: Some(crate::provider::WorkerIdentity::for_test()),
         prompt_id: Some(prompt_id),
         previous_request: Some(previous),
-        turn_origin: Some(crate::turn::TurnSource::Schedule),
-        turn_position: Some(crate::stats::TurnPosition {
+        turn_origin: Some(meka_base::turn::TurnSource::Schedule),
+        turn_position: Some(meka_base::stats::TurnPosition {
             prompt_index: 2,
             turn_index: 3,
         }),
@@ -361,7 +361,7 @@ fn the_billing_header_names_the_turn_origin_after_the_prompt_id() {
     // A turn of a session that numbers nothing reports the origin and no
     // position: the pair goes together or not at all.
     let unstamped = crate::provider::Attribution {
-        turn_origin: Some(crate::turn::TurnSource::Client),
+        turn_origin: Some(meka_base::turn::TurnSource::Client),
         ..Default::default()
     };
     let header = generate_billing_header(&[Message::user("hello")], &unstamped);
@@ -540,7 +540,7 @@ fn request_hints_sit_between_x_app_and_the_client_request_id() {
 /// the MCP one marked.
 #[test]
 fn the_tools_used_header_lists_each_tool_as_the_captures_do() {
-    let tool = |name: &str, mcp: bool| crate::stats::ToolUsed {
+    let tool = |name: &str, mcp: bool| meka_base::stats::ToolUsed {
         name: name.to_string(),
         mcp,
     };
@@ -558,7 +558,7 @@ fn the_tools_used_header_lists_each_tool_as_the_captures_do() {
 /// there are, and never marked as an MCP tool's.
 #[test]
 fn an_unreadable_tool_name_is_listed_once_as_the_unreadable_name() {
-    let tool = |name: &str, mcp: bool| crate::stats::ToolUsed {
+    let tool = |name: &str, mcp: bool| meka_base::stats::ToolUsed {
         name: name.to_string(),
         mcp,
     };
@@ -577,7 +577,7 @@ fn an_unreadable_tool_name_is_listed_once_as_the_unreadable_name() {
 /// switch, is not named to it either.
 #[test]
 fn a_tool_the_endpoint_rejects_is_not_listed() {
-    let tool = |name: &str| crate::stats::ToolUsed {
+    let tool = |name: &str| meka_base::stats::ToolUsed {
         name: name.to_string(),
         mcp: false,
     };
@@ -591,8 +591,8 @@ fn a_tool_the_endpoint_rejects_is_not_listed() {
 /// many of the rest as fit behind it.
 #[test]
 fn a_list_past_a_cap_opens_on_the_unreadable_name() {
-    let many: Vec<crate::stats::ToolUsed> = (0..65)
-        .map(|index| crate::stats::ToolUsed {
+    let many: Vec<meka_base::stats::ToolUsed> = (0..65)
+        .map(|index| meka_base::stats::ToolUsed {
             name: format!("tool_{index:02}"),
             mcp: false,
         })
@@ -611,8 +611,8 @@ fn a_list_past_a_cap_opens_on_the_unreadable_name() {
         "64 entries fit as they are"
     );
 
-    let long: Vec<crate::stats::ToolUsed> = (0..40)
-        .map(|index| crate::stats::ToolUsed {
+    let long: Vec<meka_base::stats::ToolUsed> = (0..40)
+        .map(|index| meka_base::stats::ToolUsed {
             name: format!("{index:02}{}", "n".repeat(200)),
             mcp: false,
         })

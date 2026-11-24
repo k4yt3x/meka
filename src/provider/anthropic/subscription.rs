@@ -9,6 +9,11 @@
 mod attestation;
 
 use async_trait::async_trait;
+use meka_base::{
+    config::ThinkingMode,
+    conversation::Message,
+    error::{MekaError, Result},
+};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -20,9 +25,6 @@ use super::shared::{
     model_supports_modern_features, model_supports_per_turn_effort, model_supports_temperature,
 };
 use crate::{
-    config::ThinkingMode,
-    conversation::Message,
-    error::{MekaError, Result},
     provider::{
         AccountIdentity, AccountUsage, CompletionRequest, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
         ExtraUsage, Provider, StreamEvent, ToolDefinition, UsageStats, UsageWindow,
@@ -106,16 +108,16 @@ pub(crate) struct ClaudeSubscriptionProvider {
     resolved_effort: Option<String>,
     /// When true, request `redacted_thinking` blocks via the `redact-thinking-2026-02-12` beta
     /// header.
-    thinking_display: crate::config::ThinkingDisplay,
+    thinking_display: meka_base::config::ThinkingDisplay,
     /// See `ProfileConfig::deferred_tools`: whether deferred tools are declared with
     /// `defer_loading` and loaded in place. The beta they need is already on every request that
     /// carries tools, as Claude Code's is.
-    deferred_tools: crate::config::DeferredTools,
+    deferred_tools: meka_base::config::DeferredTools,
     /// The profile's window; a million or more asks for the 1M-context beta.
     context_window: Option<u64>,
     /// Per-request output token cap from the profile; `None` keeps the built-in default.
     max_output_tokens: Option<u64>,
-    /// See [`crate::config::ProfileConfig::max_request_bytes`].
+    /// See [`meka_base::config::ProfileConfig::max_request_bytes`].
     max_request_bytes: Option<usize>,
 }
 
@@ -335,9 +337,9 @@ impl ClaudeSubscriptionProvider {
             return None;
         }
         match self.thinking_display {
-            crate::config::ThinkingDisplay::Updates => Some(WireThinkingDisplay::Updates),
-            crate::config::ThinkingDisplay::Summarized => Some(WireThinkingDisplay::Summarized),
-            crate::config::ThinkingDisplay::Redacted => None,
+            meka_base::config::ThinkingDisplay::Updates => Some(WireThinkingDisplay::Updates),
+            meka_base::config::ThinkingDisplay::Summarized => Some(WireThinkingDisplay::Summarized),
+            meka_base::config::ThinkingDisplay::Redacted => None,
         }
     }
 
@@ -346,9 +348,9 @@ impl ClaudeSubscriptionProvider {
     /// with thinking on. Collapsed here to what reaches the wire.
     fn sends_redaction_beta(&self, thinking_on: bool) -> bool {
         match self.thinking_display {
-            crate::config::ThinkingDisplay::Redacted => true,
-            crate::config::ThinkingDisplay::Summarized => false,
-            crate::config::ThinkingDisplay::Updates => !thinking_on,
+            meka_base::config::ThinkingDisplay::Redacted => true,
+            meka_base::config::ThinkingDisplay::Summarized => false,
+            meka_base::config::ThinkingDisplay::Updates => !thinking_on,
         }
     }
 
@@ -362,7 +364,10 @@ impl ClaudeSubscriptionProvider {
                     .await
             })
             .await?;
-        Ok(("Authorization", crate::text::bearer(&access.access_token)))
+        Ok((
+            "Authorization",
+            meka_base::text::bearer(&access.access_token),
+        ))
     }
 
     /// Record that the backend rejected the bearer a request carried, so every credential read
@@ -387,9 +392,9 @@ impl ClaudeSubscriptionProvider {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let response = crate::provider::credential::send_with_one_refresh(
             self,
-            crate::error::ProviderRequest::Auxiliary,
+            meka_base::error::ProviderRequest::Auxiliary,
             |error| {
-                crate::error::provider_transport_error(
+                meka_base::error::provider_transport_error(
                     &format!("{what} request failed"),
                     error,
                     None,
@@ -411,15 +416,15 @@ impl ClaudeSubscriptionProvider {
             &cancellation,
         )
         .await?;
-        let retry_after = crate::error::parse_retry_after(response.headers());
+        let retry_after = meka_base::error::parse_retry_after(response.headers());
         let response = crate::provider::succeeded(
             response,
             what,
-            crate::error::ProviderRequest::Auxiliary,
+            meka_base::error::ProviderRequest::Auxiliary,
             &cancellation,
         )
         .await?;
-        crate::error::read_whole_reply(response, retry_after, &cancellation).await
+        meka_base::error::read_whole_reply(response, retry_after, &cancellation).await
     }
 
     async fn refresh_oauth_token(
@@ -664,7 +669,7 @@ impl shared::ClaudeBackend for ClaudeSubscriptionProvider {
 
     fn max_request_bytes(&self) -> usize {
         self.max_request_bytes
-            .unwrap_or(crate::config::ANTHROPIC_MAX_REQUEST_BYTES)
+            .unwrap_or(meka_base::config::ANTHROPIC_MAX_REQUEST_BYTES)
     }
 
     fn request_body(
@@ -735,10 +740,12 @@ impl Provider for ClaudeSubscriptionProvider {
 
     fn deferred_tool_delivery(&self) -> crate::provider::DeferredToolDelivery {
         match self.deferred_tools {
-            crate::config::DeferredTools::Native => {
+            meka_base::config::DeferredTools::Native => {
                 crate::provider::DeferredToolDelivery::Referenced
             }
-            crate::config::DeferredTools::Append => crate::provider::DeferredToolDelivery::Appended,
+            meka_base::config::DeferredTools::Append => {
+                crate::provider::DeferredToolDelivery::Appended
+            }
         }
     }
 
@@ -808,7 +815,7 @@ impl Provider for ClaudeSubscriptionProvider {
             match request.send().await {
                 Ok(response) if response.status().is_success() => {
                     let cancellation = tokio_util::sync::CancellationToken::new();
-                    crate::error::read_whole_reply(response, None, &cancellation)
+                    meka_base::error::read_whole_reply(response, None, &cancellation)
                         .await
                         .ok()
                         .and_then(|text| serde_json::from_str::<OAuthRolesResponse>(&text).ok())

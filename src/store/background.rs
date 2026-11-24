@@ -1,7 +1,8 @@
 //! Background tasks: the `background_tasks` table.
 
+use meka_base::task::{BackgroundTask, TaskStatus};
+
 use super::*;
-use crate::task::{BackgroundTask, TaskStatus};
 
 /// A background call's whole output, for the scratchpad entry the call named.
 #[derive(Clone)]
@@ -16,20 +17,20 @@ pub(crate) struct SavedOutput {
 #[derive(Clone)]
 pub(crate) struct BackgroundStore {
     pub(crate) connection: std::sync::Arc<super::connection::Connection>,
-    clock: crate::clock::Clock,
+    clock: meka_base::clock::Clock,
 }
 impl BackgroundStore {
     /// A handle on the table over `connection`, stamping by `clock`.
     pub(crate) fn new(
         connection: std::sync::Arc<super::connection::Connection>,
-        clock: crate::clock::Clock,
+        clock: meka_base::clock::Clock,
     ) -> Self {
         Self { connection, clock }
     }
 
     /// What this handle reads as now, for a caller whose `now` is compared with the stamps it
     /// writes.
-    pub(crate) fn clock(&self) -> &crate::clock::Clock {
+    pub(crate) fn clock(&self) -> &meka_base::clock::Clock {
         &self.clock
     }
 
@@ -38,7 +39,7 @@ impl BackgroundStore {
     pub(crate) async fn start_background_task(
         &self,
         task: &BackgroundTask,
-    ) -> crate::error::Result<()> {
+    ) -> meka_base::error::Result<()> {
         let id = task.id.clone();
         let session_id = task.session_id.to_string();
         let tool = task.tool.clone();
@@ -73,7 +74,7 @@ impl BackgroundStore {
         status: TaskStatus,
         outcome: Option<String>,
         scratchpad_entry: Option<String>,
-    ) -> crate::error::Result<()> {
+    ) -> meka_base::error::Result<()> {
         let id = id.to_string();
         let status = status.name().to_string();
         let finished_at = self.clock.now().to_rfc3339();
@@ -101,7 +102,7 @@ impl BackgroundStore {
         &self,
         ids: Vec<String>,
         status: TaskStatus,
-    ) -> crate::error::Result<Vec<String>> {
+    ) -> meka_base::error::Result<Vec<String>> {
         if ids.is_empty() {
             return Ok(ids);
         }
@@ -139,7 +140,7 @@ impl BackgroundStore {
         status: TaskStatus,
         outcome: String,
         entry: SavedOutput,
-    ) -> crate::error::Result<()> {
+    ) -> meka_base::error::Result<()> {
         let id = id.to_string();
         let status = status.name().to_string();
         let finished_at = self.clock.now().to_rfc3339();
@@ -177,7 +178,7 @@ impl BackgroundStore {
     pub(crate) async fn list_background_tasks(
         &self,
         session_id: Uuid,
-    ) -> crate::error::Result<Vec<BackgroundTask>> {
+    ) -> meka_base::error::Result<Vec<BackgroundTask>> {
         self.query_background_tasks(
             "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
              started_at, finished_at, announced_at, delivered_at, subagent_id FROM background_tasks \
@@ -192,7 +193,7 @@ impl BackgroundStore {
     pub(crate) async fn list_running_background_tasks(
         &self,
         session_id: Uuid,
-    ) -> crate::error::Result<Vec<BackgroundTask>> {
+    ) -> meka_base::error::Result<Vec<BackgroundTask>> {
         self.query_background_tasks(
             "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
              started_at, finished_at, announced_at, delivered_at, subagent_id FROM background_tasks \
@@ -214,7 +215,7 @@ impl BackgroundStore {
     pub(crate) async fn list_undelivered_background_tasks(
         &self,
         session_id: Uuid,
-    ) -> crate::error::Result<Vec<BackgroundTask>> {
+    ) -> meka_base::error::Result<Vec<BackgroundTask>> {
         self.query_background_tasks(
             "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
              started_at, finished_at, announced_at, delivered_at, subagent_id FROM background_tasks \
@@ -238,7 +239,7 @@ impl BackgroundStore {
     pub(crate) async fn mark_background_tasks_delivered(
         &self,
         ids: &[String],
-    ) -> crate::error::Result<Vec<String>> {
+    ) -> meka_base::error::Result<Vec<String>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -277,7 +278,7 @@ impl BackgroundStore {
     pub(crate) async fn release_background_tasks(
         &self,
         ids: &[String],
-    ) -> crate::error::Result<()> {
+    ) -> meka_base::error::Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -314,7 +315,7 @@ impl BackgroundStore {
     pub(crate) async fn list_unannounced_background_tasks(
         &self,
         session_id: Uuid,
-    ) -> crate::error::Result<Vec<BackgroundTask>> {
+    ) -> meka_base::error::Result<Vec<BackgroundTask>> {
         self.query_background_tasks(
             "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
              started_at, finished_at, announced_at, delivered_at, subagent_id FROM background_tasks \
@@ -330,7 +331,7 @@ impl BackgroundStore {
     pub(crate) async fn mark_background_tasks_announced(
         &self,
         ids: &[String],
-    ) -> crate::error::Result<Vec<String>> {
+    ) -> meka_base::error::Result<Vec<String>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -371,7 +372,7 @@ impl BackgroundStore {
     pub(crate) async fn sweep_interrupted_background_tasks(
         &self,
         session_id: Uuid,
-    ) -> crate::error::Result<usize> {
+    ) -> meka_base::error::Result<usize> {
         let session_id = session_id.to_string();
         let status = TaskStatus::Interrupted.name().to_string();
         let finished_at = self.clock.now().to_rfc3339();
@@ -394,7 +395,7 @@ impl BackgroundStore {
     pub(crate) async fn background_task_by_id(
         &self,
         id: &str,
-    ) -> crate::error::Result<Option<BackgroundTask>> {
+    ) -> meka_base::error::Result<Option<BackgroundTask>> {
         let tasks = self
             .query_background_tasks(
                 "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
@@ -409,7 +410,7 @@ impl BackgroundStore {
     /// Remove the row of a call that did not start, so the call leaves no task. A stop recorded on
     /// it while the call was starting goes with it, since nothing ran for a report to tell of; a
     /// row with an outcome or a delivery is not one this call alone wrote, and stays.
-    pub(crate) async fn withdraw_background_task(&self, id: &str) -> crate::error::Result<()> {
+    pub(crate) async fn withdraw_background_task(&self, id: &str) -> meka_base::error::Result<()> {
         let id = id.to_string();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -432,7 +433,7 @@ impl BackgroundStore {
         &self,
         task_id: &str,
         subagent_id: Uuid,
-    ) -> crate::error::Result<()> {
+    ) -> meka_base::error::Result<()> {
         let task_id = task_id.to_string();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -452,7 +453,7 @@ impl BackgroundStore {
     pub(crate) async fn list_all_background_tasks(
         &self,
         status: Option<TaskStatus>,
-    ) -> crate::error::Result<Vec<BackgroundTask>> {
+    ) -> meka_base::error::Result<Vec<BackgroundTask>> {
         match status {
             Some(status) => {
                 self.query_background_tasks(
@@ -484,11 +485,11 @@ impl BackgroundStore {
         &self,
         session_id: Uuid,
         id_prefix: &str,
-    ) -> crate::error::Result<Option<BackgroundTask>> {
-        if !crate::text::is_usable_id_prefix(id_prefix) {
+    ) -> meka_base::error::Result<Option<BackgroundTask>> {
+        if !meka_base::text::is_usable_id_prefix(id_prefix) {
             return Ok(None);
         }
-        let wanted = crate::text::id_prefix_for_matching(id_prefix);
+        let wanted = meka_base::text::id_prefix_for_matching(id_prefix);
         let tasks = self.list_background_tasks(session_id).await?;
         let matches: Vec<BackgroundTask> = tasks
             .into_iter()
@@ -511,7 +512,7 @@ impl BackgroundStore {
         &self,
         sql: &'static str,
         params: Vec<String>,
-    ) -> crate::error::Result<Vec<BackgroundTask>> {
+    ) -> meka_base::error::Result<Vec<BackgroundTask>> {
         let rows: Vec<BackgroundTaskRow> = self
             .connection
             .call(move |connection| -> rusqlite::Result<_> {

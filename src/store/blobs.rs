@@ -6,13 +6,13 @@
 //! readers that want it, the HTTP API's conversation reads and an export.
 
 use base64::Engine;
-use sha2::Digest;
-
-use super::*;
-use crate::{
+use meka_base::{
     conversation::{ContentBlock, Event, Message, ToolResultContent},
     image::ImageSource,
 };
+use sha2::Digest;
+
+use super::*;
 
 /// Bytes taken out of a message on its way to a row, not yet written.
 pub(super) struct NewBlob {

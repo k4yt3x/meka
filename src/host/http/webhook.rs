@@ -164,9 +164,9 @@ impl WebhookDispatcher {
     pub(crate) async fn announce_finished_tasks(
         &self,
         store: &crate::store::background::BackgroundStore,
-        tasks: &[crate::task::BackgroundTask],
+        tasks: &[meka_base::task::BackgroundTask],
     ) -> Announced {
-        let unannounced: Vec<&crate::task::BackgroundTask> = tasks
+        let unannounced: Vec<&meka_base::task::BackgroundTask> = tasks
             .iter()
             .filter(|task| task.announced_at.is_none())
             .collect();
@@ -220,7 +220,7 @@ impl WebhookDispatcher {
     pub(crate) async fn announce_claimed_tasks(
         &self,
         store: &crate::store::background::BackgroundStore,
-        tasks: &[crate::task::BackgroundTask],
+        tasks: &[meka_base::task::BackgroundTask],
     ) {
         for delay in ANNOUNCE_RETRY_DELAYS {
             tokio::time::sleep(delay).await;

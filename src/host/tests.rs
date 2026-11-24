@@ -6,9 +6,13 @@ use super::*;
 async fn recall_is_swept_by_the_shorter_window() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
-    let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("a migrated store");
+    let store = Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("a migrated store");
     let recall =
         crate::store::recall::RecallStore::open(&path, 100, store.clock().clone()).expect("recall");
     recall.append("ten days ago").expect("append");
@@ -47,7 +51,7 @@ async fn recall_is_swept_by_the_shorter_window() {
 /// the next tick. The one path the startup sweep does not cover, so the wiring is the test.
 #[tokio::test(start_paused = true)]
 async fn the_hourly_sweeper_takes_what_aged_since_startup() {
-    use crate::{
+    use meka_base::{
         conversation::{Event, Message},
         turn::{TurnEnding, TurnUsage},
     };
@@ -64,8 +68,8 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
         .open_turn(
             session,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             &long_ago,
         )
         .await
@@ -79,7 +83,7 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
         .close_turn(
             turn,
             &TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
+                meka_base::conversation::StopReason::EndTurn,
                 TurnUsage::default(),
             ),
         )
@@ -96,7 +100,7 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
             &Event::CompactBoundary {
                 summary: Message::user("summary"),
                 replaced_count: 1,
-                record: crate::conversation::CompactionRecord::for_test(),
+                record: meka_base::conversation::CompactionRecord::for_test(),
                 loaded_tools_snapshot: Default::default(),
                 checklist_snapshot: Default::default(),
             },

@@ -25,9 +25,9 @@ pub(crate) struct ProviderBuilder {
     pub(super) thinking_budget_tokens: u64,
     pub(super) device_id: String,
     pub(super) effort: Option<String>,
-    pub(super) thinking_display: crate::config::ThinkingDisplay,
+    pub(super) thinking_display: meka_base::config::ThinkingDisplay,
     /// See `ProfileConfig::deferred_tools`; read by every backend but Chat Completions.
-    pub(super) deferred_tools: crate::config::DeferredTools,
+    pub(super) deferred_tools: meka_base::config::DeferredTools,
     pub(super) context_window: Option<u64>,
     pub(super) max_output_tokens: Option<u64>,
     pub(super) max_request_bytes: Option<usize>,
@@ -67,8 +67,8 @@ impl ProviderBuilder {
             thinking_budget_tokens: 0,
             device_id: String::new(),
             effort: None,
-            thinking_display: crate::config::ThinkingDisplay::default(),
-            deferred_tools: crate::config::DeferredTools::Append,
+            thinking_display: meka_base::config::ThinkingDisplay::default(),
+            deferred_tools: meka_base::config::DeferredTools::Append,
             context_window: None,
             max_output_tokens: None,
             max_request_bytes: None,
@@ -200,12 +200,12 @@ impl ProviderBuilder {
     }
 
     /// How thinking is presented. Only consumed by `claude-subscription`.
-    pub(crate) fn thinking_display(mut self, value: crate::config::ThinkingDisplay) -> Self {
+    pub(crate) fn thinking_display(mut self, value: meka_base::config::ThinkingDisplay) -> Self {
         self.thinking_display = value;
         self
     }
 
-    pub(crate) fn deferred_tools(mut self, value: crate::config::DeferredTools) -> Self {
+    pub(crate) fn deferred_tools(mut self, value: meka_base::config::DeferredTools) -> Self {
         self.deferred_tools = value;
         self
     }
@@ -396,8 +396,8 @@ pub(super) struct CachedProvider {
 /// Reuse does not extend to a credential that has moved: see [`CachedProvider`].
 pub(crate) struct ProviderRegistry {
     /// The accounts and profiles every resolution reads, and the default they pick; see
-    /// [`crate::config::ProfileCatalog`] for why it is a snapshot and when it is replaced.
-    pub(super) catalog: std::sync::RwLock<Arc<crate::config::ProfileCatalog>>,
+    /// [`meka_base::config::ProfileCatalog`] for why it is a snapshot and when it is replaced.
+    pub(super) catalog: std::sync::RwLock<Arc<meka_base::config::ProfileCatalog>>,
     /// `--profile` on this run, which selects the default over `default_profile` each time the
     /// catalog is replaced, as it did at startup.
     pub(super) requested_profile: Option<String>,
@@ -411,7 +411,7 @@ pub(crate) struct ProviderRegistry {
     /// process never uses is never seeded.
     pub(super) device_ids: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// The installation whose `config.toml` a seeded device id is written into.
-    pub(super) directories: crate::paths::Directories,
+    pub(super) directories: meka_base::paths::Directories,
     pub(super) token_store: Arc<TokenStore>,
     pub(super) built: std::sync::Mutex<std::collections::HashMap<ProviderKey, CachedProvider>>,
     /// Profiles whose upstream failed a turn over to a fallback, and until when each is skipped
@@ -433,7 +433,7 @@ pub(crate) struct ProviderRegistry {
         std::sync::Mutex<std::collections::HashMap<String, Arc<dyn Provider>>>,
 }
 impl ProviderRegistry {
-    pub(crate) fn new(config: &crate::config::ResolvedConfig, token_store: TokenStore) -> Self {
+    pub(crate) fn new(config: &meka_base::config::ResolvedConfig, token_store: TokenStore) -> Self {
         Self {
             catalog: std::sync::RwLock::new(Arc::clone(&config.catalog)),
             requested_profile: config.request.requested_profile.clone(),
@@ -451,8 +451,8 @@ impl ProviderRegistry {
 
     /// The accounts and profiles as this process knows them right now. A reader holds the
     /// snapshot it took, so one request sees one catalog.
-    pub(crate) fn catalog(&self) -> Arc<crate::config::ProfileCatalog> {
-        Arc::clone(&crate::sync::read(&self.catalog))
+    pub(crate) fn catalog(&self) -> Arc<meka_base::config::ProfileCatalog> {
+        Arc::clone(&meka_base::sync::read(&self.catalog))
     }
 
     /// Replace the catalog with what a parsed `config.toml` holds, after a write this process
@@ -462,24 +462,25 @@ impl ProviderRegistry {
     /// no longer states this way must not serve the next ask. A provider already handed to a
     /// session stays with that session until it is evicted or repinned, as it does across a
     /// rotated credential.
-    pub(crate) fn replace_catalog(&self, config_file: &crate::config::ConfigFile) {
-        let catalog = crate::config::ProfileCatalog::from_file(
+    pub(crate) fn replace_catalog(&self, config_file: &meka_base::config::ConfigFile) {
+        let catalog = meka_base::config::ProfileCatalog::from_file(
             config_file,
             self.requested_profile.as_deref(),
         );
         // An account the file no longer names takes its device id with it, so one added again
         // under the name is given an id the file records, rather than one only this process holds.
-        crate::sync::lock(&self.device_ids).retain(|name, _| catalog.accounts.contains_key(name));
+        meka_base::sync::lock(&self.device_ids)
+            .retain(|name, _| catalog.accounts.contains_key(name));
         // Swapped under the cache's lock, which a resolution takes to read or fill the cache, so
         // none finds the new catalog beside a provider built from the old one.
-        let mut built = crate::sync::lock(&self.built);
-        *crate::sync::write(&self.catalog) = Arc::new(catalog);
+        let mut built = meka_base::sync::lock(&self.built);
+        *meka_base::sync::write(&self.catalog) = Arc::new(catalog);
         built.clear();
     }
 
     /// Whether `name` is a configured profile, refused naming the configured ones otherwise.
     pub(crate) fn require_profile(&self, name: &str) -> Result<()> {
-        crate::config::require_profile(name, &self.catalog().profiles).map(|_| ())
+        meka_base::config::require_profile(name, &self.catalog().profiles).map(|_| ())
     }
 
     /// The profiles `profile` falls back to, in order; empty for one that names none or that is
@@ -494,18 +495,18 @@ impl ProviderRegistry {
     /// turn over to a fallback, and spending the retry budget on it at every turn of an outage
     /// would make each one that much slower to answer.
     pub(crate) fn mark_unavailable(&self, profile: &str, cooldown: std::time::Duration) {
-        crate::sync::lock(&self.unavailable)
+        meka_base::sync::lock(&self.unavailable)
             .insert(profile.to_string(), tokio::time::Instant::now() + cooldown);
     }
 
     /// `profile`'s upstream answered, so it is not skipped any longer, whatever its cooldown said.
     pub(crate) fn mark_available(&self, profile: &str) {
-        crate::sync::lock(&self.unavailable).remove(profile);
+        meka_base::sync::lock(&self.unavailable).remove(profile);
     }
 
     /// Whether `profile` failed over within its cooldown and is skipped at the start of a turn.
     pub(crate) fn is_unavailable(&self, profile: &str) -> bool {
-        crate::sync::lock(&self.unavailable)
+        meka_base::sync::lock(&self.unavailable)
             .get(profile)
             .is_some_and(|until| *until > tokio::time::Instant::now())
     }
@@ -521,8 +522,8 @@ impl ProviderRegistry {
     /// it. Answers whether an account stated no id, so one was written into `config.toml`.
     pub(crate) async fn preload_device_ids(&self) -> bool {
         let catalog = self.catalog();
-        let pending: Vec<(String, crate::config::AccountConfig)> = {
-            let cache = crate::sync::lock(&self.device_ids);
+        let pending: Vec<(String, meka_base::config::AccountConfig)> = {
+            let cache = meka_base::sync::lock(&self.device_ids);
             catalog
                 .accounts
                 .iter()
@@ -546,7 +547,7 @@ impl ProviderRegistry {
                 let name = name.clone();
                 let directories = self.directories.clone();
                 move || {
-                    crate::config::resolve_device_id(
+                    meka_base::config::resolve_device_id(
                         &directories,
                         Backend::ClaudeSubscription,
                         &name,
@@ -562,7 +563,7 @@ impl ProviderRegistry {
             match resolved {
                 Ok(device_id) => {
                     wrote |= !stated;
-                    crate::sync::lock(&self.device_ids)
+                    meka_base::sync::lock(&self.device_ids)
                         .entry(name)
                         .or_insert(device_id);
                 }
@@ -586,20 +587,20 @@ impl ProviderRegistry {
     /// longer has it: a session runs on the profile it recorded, never on the default in its place,
     /// because quietly running the conversation somewhere else is the failure this arrangement
     /// exists to prevent.
-    pub(crate) fn settings(&self, profile: &str) -> Result<crate::config::ProfileSettings> {
+    pub(crate) fn settings(&self, profile: &str) -> Result<meka_base::config::ProfileSettings> {
         self.settings_in(&self.catalog(), profile)
     }
 
     /// [`Self::settings`], as `catalog` states the profile.
     fn settings_in(
         &self,
-        catalog: &crate::config::ProfileCatalog,
+        catalog: &meka_base::config::ProfileCatalog,
         profile: &str,
-    ) -> Result<crate::config::ProfileSettings> {
-        let configured = crate::config::require_profile(profile, &catalog.profiles)?;
-        let account = crate::config::account_for(profile, configured, &catalog.accounts)
+    ) -> Result<meka_base::config::ProfileSettings> {
+        let configured = meka_base::config::require_profile(profile, &catalog.profiles)?;
+        let account = meka_base::config::account_for(profile, configured, &catalog.accounts)
             .map_err(MekaError::Config)?;
-        crate::config::resolve_profile(
+        meka_base::config::resolve_profile(
             configured,
             account,
             catalog.session_context_window,
@@ -613,16 +614,16 @@ impl ProviderRegistry {
     pub(super) fn device_id_for(
         &self,
         name: &str,
-        account: &crate::config::AccountConfig,
+        account: &meka_base::config::AccountConfig,
     ) -> Result<String> {
-        let mut cache = crate::sync::lock(&self.device_ids);
+        let mut cache = meka_base::sync::lock(&self.device_ids);
         if let Some(device_id) = cache.get(name) {
             return Ok(device_id.clone());
         }
         // A `backend` that does not parse resolves no device id; `settings` refuses the profile a
         // moment later with the message that names the typo.
         let device_id = match account.backend.parse::<Backend>() {
-            Ok(backend) => crate::config::resolve_device_id(
+            Ok(backend) => meka_base::config::resolve_device_id(
                 &self.directories,
                 backend,
                 name,
@@ -642,7 +643,7 @@ impl ProviderRegistry {
     pub(crate) async fn resolve(
         &self,
         profile: &str,
-    ) -> Result<(Arc<dyn Provider>, crate::config::ProfileSettings)> {
+    ) -> Result<(Arc<dyn Provider>, meka_base::config::ProfileSettings)> {
         // Built from one catalog and cached only while it is still the one served: a write's
         // `replace_catalog` landing during the awaits below clears the cache and would otherwise
         // have this build fill it again with the settings it replaced, under a key that does not
@@ -659,24 +660,24 @@ impl ProviderRegistry {
     /// provider could be cached.
     async fn resolve_in(
         &self,
-        catalog: &Arc<crate::config::ProfileCatalog>,
+        catalog: &Arc<meka_base::config::ProfileCatalog>,
         profile: &str,
-    ) -> Result<Option<(Arc<dyn Provider>, crate::config::ProfileSettings)>> {
+    ) -> Result<Option<(Arc<dyn Provider>, meka_base::config::ProfileSettings)>> {
         let settings = self.settings_in(catalog, profile)?;
 
         #[cfg(test)]
-        if let Some(scripted) = crate::sync::lock(&self.scripted_by_profile).get(profile) {
+        if let Some(scripted) = meka_base::sync::lock(&self.scripted_by_profile).get(profile) {
             return Ok(Some((Arc::clone(scripted), settings)));
         }
         #[cfg(any(debug_assertions, feature = "mock-provider"))]
-        if let Some(scripted) = crate::sync::lock(&self.scripted).as_ref() {
+        if let Some(scripted) = meka_base::sync::lock(&self.scripted).as_ref() {
             return Ok(Some((Arc::clone(scripted), settings)));
         }
 
         // Asked of the profile this session actually names, not of the process default. A pairing
         // that cannot produce a valid request is worth catching before the request, and only this
         // profile's own values can say whether it can.
-        crate::config::validate_max_output_tokens(
+        meka_base::config::validate_max_output_tokens(
             profile,
             Some(settings.backend),
             settings.max_output_tokens,
@@ -700,7 +701,7 @@ impl ProviderRegistry {
             .account_credential_version(&settings.account)
             .await?;
         {
-            let built = crate::sync::lock(&self.built);
+            let built = meka_base::sync::lock(&self.built);
             if !Arc::ptr_eq(catalog, &self.catalog()) {
                 return Ok(None);
             }
@@ -712,7 +713,8 @@ impl ProviderRegistry {
         }
 
         let credential = self.credential_for(&settings.account).await?;
-        let model = crate::config::require_model(profile, settings.model.as_deref())?.to_string();
+        let model =
+            meka_base::config::require_model(profile, settings.model.as_deref())?.to_string();
         let needs_token_store = matches!(credential, AuthCredential::OAuthToken { .. });
         let provider = ProviderBuilder::new(settings.backend, credential, model)
             .base_url(settings.base_url.clone())
@@ -740,7 +742,7 @@ impl ProviderRegistry {
             .build()?;
 
         let provider = {
-            let mut built = crate::sync::lock(&self.built);
+            let mut built = meka_base::sync::lock(&self.built);
             if !Arc::ptr_eq(catalog, &self.catalog()) {
                 return Ok(None);
             }
@@ -777,7 +779,7 @@ impl ProviderRegistry {
     pub(crate) async fn resolve_account(&self, name: &str) -> Result<(Arc<dyn Provider>, Backend)> {
         let catalog = self.catalog();
         let account = catalog.accounts.get(name).ok_or_else(|| {
-            MekaError::Config(crate::text::unknown_name(
+            MekaError::Config(meka_base::text::unknown_name(
                 "account",
                 name,
                 catalog.accounts.keys(),
@@ -789,7 +791,7 @@ impl ProviderRegistry {
             .map_err(|error| MekaError::Config(format!("account '{name}': {error}")))?;
 
         #[cfg(any(debug_assertions, feature = "mock-provider"))]
-        if let Some(scripted) = crate::sync::lock(&self.scripted).as_ref() {
+        if let Some(scripted) = meka_base::sync::lock(&self.scripted).as_ref() {
             return Ok((Arc::clone(scripted), backend));
         }
 
@@ -819,7 +821,7 @@ impl ProviderRegistry {
     /// Install a scripted provider in place of every profile's. Debug builds only.
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     pub(crate) fn install_scripted(&self, provider: Arc<dyn Provider>) {
-        *crate::sync::lock(&self.scripted) = Some(provider);
+        *meka_base::sync::lock(&self.scripted) = Some(provider);
     }
 }
 
@@ -833,7 +835,7 @@ impl ProviderRegistry {
             names
                 .iter()
                 .map(|name| {
-                    (name.to_string(), crate::config::AccountConfig {
+                    (name.to_string(), meka_base::config::AccountConfig {
                         backend: "anthropic-messages".to_string(),
                         ..Default::default()
                     })
@@ -842,7 +844,7 @@ impl ProviderRegistry {
             names
                 .iter()
                 .map(|name| {
-                    (name.to_string(), crate::config::ProfileConfig {
+                    (name.to_string(), meka_base::config::ProfileConfig {
                         account: name.to_string(),
                         ..Default::default()
                     })
@@ -856,18 +858,18 @@ impl ProviderRegistry {
     /// and nothing it does not. The one test constructor; [`Self::for_test`] and the provider
     /// tests' own builder both go through it.
     pub(crate) fn for_test_over(
-        accounts: std::collections::BTreeMap<String, crate::config::AccountConfig>,
-        profiles: std::collections::BTreeMap<String, crate::config::ProfileConfig>,
+        accounts: std::collections::BTreeMap<String, meka_base::config::AccountConfig>,
+        profiles: std::collections::BTreeMap<String, meka_base::config::ProfileConfig>,
         token_store: TokenStore,
     ) -> Self {
         Self {
-            catalog: std::sync::RwLock::new(Arc::new(crate::config::ProfileCatalog {
+            catalog: std::sync::RwLock::new(Arc::new(meka_base::config::ProfileCatalog {
                 default_thinking_budget: Some(4_096),
-                ..crate::config::ProfileCatalog::select(accounts, profiles, None, None)
+                ..meka_base::config::ProfileCatalog::select(accounts, profiles, None, None)
             })),
             requested_profile: None,
             device_ids: std::sync::Mutex::new(std::collections::HashMap::new()),
-            directories: crate::paths::Directories::new(None, None),
+            directories: meka_base::paths::Directories::new(None, None),
             token_store: Arc::new(token_store),
             built: std::sync::Mutex::new(std::collections::HashMap::new()),
             unavailable: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -879,7 +881,7 @@ impl ProviderRegistry {
 
     /// Install a scripted provider for one profile alone.
     pub(crate) fn install_scripted_for(&self, profile: &str, provider: Arc<dyn Provider>) {
-        crate::sync::lock(&self.scripted_by_profile).insert(profile.to_string(), provider);
+        meka_base::sync::lock(&self.scripted_by_profile).insert(profile.to_string(), provider);
     }
 }
 /// A session's profile, resolved into everything that follows from it.
@@ -1005,7 +1007,7 @@ pub(crate) async fn resolved_profile(
         // model name, so a profile that states none gets the one value the docs name.
         context_window: settings
             .context_window
-            .unwrap_or(crate::config::DEFAULT_CONTEXT_WINDOW),
+            .unwrap_or(meka_base::config::DEFAULT_CONTEXT_WINDOW),
         vision: settings.vision,
         max_output_tokens: settings.max_output_tokens,
         profile,
@@ -1023,7 +1025,7 @@ pub(crate) fn profile_context_window(providers: &ProviderRegistry, profile: &str
     providers.settings(profile).ok().map(|settings| {
         settings
             .context_window
-            .unwrap_or(crate::config::DEFAULT_CONTEXT_WINDOW)
+            .unwrap_or(meka_base::config::DEFAULT_CONTEXT_WINDOW)
     })
 }
 
@@ -1097,7 +1099,7 @@ impl PublishedProfile {
     /// A poisoned lock costs nothing here: the guarded value is one owner's profiles, and a writer
     /// that panicked mid-store left them whole either way.
     pub(crate) fn current(&self) -> ResolvedProfile {
-        let published = crate::sync::read(&self.published);
+        let published = meka_base::sync::read(&self.published);
         published
             .serving
             .as_ref()
@@ -1107,12 +1109,12 @@ impl PublishedProfile {
 
     /// The profile the session names, whether or not a fallback serves in its place.
     pub(crate) fn named(&self) -> ResolvedProfile {
-        crate::sync::read(&self.published).named.clone()
+        meka_base::sync::read(&self.published).named.clone()
     }
 
     /// The fallback serving now, by name; `None` while the session's own profile serves.
     pub(crate) fn serving_fallback(&self) -> Option<String> {
-        crate::sync::read(&self.published)
+        meka_base::sync::read(&self.published)
             .serving
             .as_ref()
             .map(|serving| serving.profile.clone())
@@ -1133,7 +1135,7 @@ impl PublishedProfile {
     /// changes no setting, and a worker spawned or a row written from here on names the profile
     /// the file now calls it.
     pub(crate) fn rename_profile(&self, from: &str, to: &str) {
-        let mut guard = crate::sync::write(&self.published);
+        let mut guard = meka_base::sync::write(&self.published);
         let published = &mut *guard;
         for resolved in std::iter::once(&mut published.named).chain(published.serving.as_mut()) {
             if resolved.profile == from {
@@ -1147,7 +1149,7 @@ impl PublishedProfile {
     /// profile's place, so nothing later puts back the profile the user just left.
     pub(crate) fn store(&self, resolved: &ResolvedProfile) {
         {
-            let mut published = crate::sync::write(&self.published);
+            let mut published = meka_base::sync::write(&self.published);
             published.named = resolved.clone();
             published.serving = None;
         }
@@ -1159,12 +1161,12 @@ impl PublishedProfile {
     /// when the session compacts is decided by its own profile alone. Its fallbacks' windows are no
     /// smaller, by `config::validate_fallback_chains`, so the extra room is simply never drawn on.
     pub(crate) fn serve(&self, fallback: &ResolvedProfile) {
-        crate::sync::write(&self.published).serving = Some(fallback.clone());
+        meka_base::sync::write(&self.published).serving = Some(fallback.clone());
     }
 
     /// Put the named profile back in charge, at the end of whatever a fallback served.
     pub(crate) fn restore(&self) {
-        crate::sync::write(&self.published).serving = None;
+        meka_base::sync::write(&self.published).serving = None;
     }
 
     fn publish_window(&self, window: u64) {

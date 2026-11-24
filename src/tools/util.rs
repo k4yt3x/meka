@@ -5,15 +5,15 @@ use std::{
     time::Duration,
 };
 
-use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
-
-use super::ToolOutput;
-use crate::{
+use meka_base::{
     conversation::ToolResultContent,
     error::{MekaError, Result},
     image::{ImageHandling, prepare_image_source},
 };
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::ToolOutput;
 
 /// Default cap for regex-search-mode hits; shared by `file_read` and `scratchpad_read`.
 pub(super) const MAX_SEARCH_MATCHES: usize = 100;
@@ -123,7 +123,7 @@ pub(super) fn require_str(
     // empty one is never that thing: `file_edit` with an empty `old_string` and `replace_all`
     // spliced the replacement between every character of the file and reported success.
     string_field(input, field, tool_name)?
-        .filter(|value| !crate::text::is_blank(value))
+        .filter(|value| !meka_base::text::is_blank(value))
         .map(str::to_string)
         .ok_or_else(|| MekaError::ToolExecution {
             tool_name: tool_name.to_string(),
@@ -140,7 +140,7 @@ pub(super) fn optional_str<'a>(
     field: &str,
     tool_name: &str,
 ) -> Result<Option<&'a str>> {
-    Ok(string_field(input, field, tool_name)?.filter(|value| !crate::text::is_blank(value)))
+    Ok(string_field(input, field, tool_name)?.filter(|value| !meka_base::text::is_blank(value)))
 }
 
 /// [`optional_str`] for a field whose blank value is meaningful: the replacement an edit makes,
@@ -187,10 +187,10 @@ pub(super) fn optional_bool(
 }
 
 /// An optional whole-number parameter: `None` when absent or `null`, refused naming the field when
-/// it holds anything but a non-negative integer as [`crate::text::whole_number`] reads one, `2.0`
-/// included. Read as absent, `"3"` or `-1` would hand the call its default in place of the bound
-/// it asked for: ten results to a call that asked for three, or a worker the nesting budget its
-/// caller had just tried to deny it.
+/// it holds anything but a non-negative integer as [`meka_base::text::whole_number`] reads one,
+/// `2.0` included. Read as absent, `"3"` or `-1` would hand the call its default in place of the
+/// bound it asked for: ten results to a call that asked for three, or a worker the nesting budget
+/// its caller had just tried to deny it.
 pub(super) fn optional_u64(
     input: &serde_json::Value,
     field: &str,
@@ -198,7 +198,7 @@ pub(super) fn optional_u64(
 ) -> Result<Option<u64>> {
     match input.get(field) {
         None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => crate::text::whole_number(value)
+        Some(value) => meka_base::text::whole_number(value)
             .and_then(|number| u64::try_from(number).ok())
             .map(Some)
             .ok_or_else(|| MekaError::ToolExecution {
@@ -216,7 +216,7 @@ pub(super) fn optional_i64(
 ) -> Result<Option<i64>> {
     match input.get(field) {
         None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => crate::text::whole_number(value)
+        Some(value) => meka_base::text::whole_number(value)
             .and_then(|number| i64::try_from(number).ok())
             .map(Some)
             .ok_or_else(|| MekaError::ToolExecution {
@@ -267,7 +267,7 @@ pub(super) fn string_or_list(
     match input.get(field) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(single)) => {
-            Ok((!crate::text::is_blank(single)).then(|| vec![single.clone()]))
+            Ok((!meka_base::text::is_blank(single)).then(|| vec![single.clone()]))
         }
         Some(serde_json::Value::Array(values)) => {
             let mut entries = Vec::with_capacity(values.len());
@@ -278,7 +278,7 @@ pub(super) fn string_or_list(
                         message: format!("every entry in '{field}' must be a string"),
                     });
                 };
-                if !crate::text::is_blank(text) {
+                if !meka_base::text::is_blank(text) {
                     entries.push(text.to_string());
                 }
             }
@@ -331,8 +331,8 @@ pub(super) fn replace_anchored(
 /// engines already avoid catastrophic backtracking at *match* time; the remaining DoS surface is
 /// the one-time cost of building the automaton, which this bounds.
 pub(super) fn compile_user_regex(pattern: &str, tool_name: &str) -> Result<regex::Regex> {
-    const MAX_PATTERN_BYTES: usize = crate::text::MIB;
-    const MAX_DFA_BYTES: usize = crate::text::MIB;
+    const MAX_PATTERN_BYTES: usize = meka_base::text::MIB;
+    const MAX_DFA_BYTES: usize = meka_base::text::MIB;
 
     regex::RegexBuilder::new(pattern)
         .size_limit(MAX_PATTERN_BYTES)
@@ -360,7 +360,7 @@ pub(super) async fn admit_read(
     site: &crate::session::ToolSite,
     path: &str,
 ) -> Result<PathBuf> {
-    let resolved = crate::workspace::resolve_against_cwd(&site.cwd, path);
+    let resolved = meka_base::workspace::resolve_against_cwd(&site.cwd, path);
     let fence = site.read_scope().fence(&site.cwd);
     let refuse = |message: String| MekaError::ToolExecution {
         tool_name: tool_name.to_string(),
@@ -389,7 +389,7 @@ pub(super) async fn canonicalize_for_tool(tool_name: &str, path: &Path) -> Resul
         // Windows' `canonicalize` returns the `\\?\` spelling, and this path is compared and keyed
         // against paths produced elsewhere (`WriteScope::admit`, the read tracker, the per-path
         // write lock) that were stripped; `strip_verbatim` is the identity everywhere else.
-        .map(crate::workspace::strip_verbatim)
+        .map(meka_base::workspace::strip_verbatim)
         .map_err(|error| MekaError::ToolExecution {
             tool_name: tool_name.to_string(),
             message: format!("failed to resolve path '{}': {}", path.display(), error),
@@ -490,7 +490,9 @@ fn line_number(input: &serde_json::Value, key: &str, tool_name: &str) -> Result<
     match input.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(value) => {
-            match crate::text::whole_number(value).and_then(|number| usize::try_from(number).ok()) {
+            match meka_base::text::whole_number(value)
+                .and_then(|number| usize::try_from(number).ok())
+            {
                 Some(number) if number >= 1 => Ok(Some(number)),
                 _ => Err(MekaError::ToolExecution {
                     tool_name: tool_name.to_string(),
@@ -548,7 +550,7 @@ pub(super) fn redirects_to_scratchpad(input: &serde_json::Value) -> bool {
     // ahead of dispatch, by `meka_parameter_error`.
     matches!(
         input.get(crate::tools::SCRATCHPAD_PARAMETER),
-        Some(serde_json::Value::String(name)) if !crate::text::is_blank(name)
+        Some(serde_json::Value::String(name)) if !meka_base::text::is_blank(name)
     )
 }
 

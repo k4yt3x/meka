@@ -1,10 +1,11 @@
 //! `meka profile` subcommand suite: the flags, the prompts and the listing, over the doors in
 //! [`crate::installation::profile`].
 
+use meka_base::config;
+
 use super::account::{prompt_line, prompt_yes_no};
 use crate::{
     cli::ProfileAction,
-    config,
     installation::{
         Patch,
         account::validate_backend,
@@ -21,7 +22,7 @@ pub(crate) async fn run(
     // Taken whole rather than as a bare token store because `remove` has to say how many sessions
     // it is about to strand, and only the session table can answer that.
     store: &crate::store::Store,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {
         ProfileAction::Add {
@@ -86,7 +87,7 @@ fn run_add(
     name: &str,
     account_flag: Option<&str>,
     model_flag: Option<String>,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
     tuning_flags: ProfileTuning,
 ) -> anyhow::Result<()> {
     crate::installation::refuse_an_unusable_name("profile", name)?;
@@ -165,7 +166,7 @@ fn unknown_account(
 ) -> anyhow::Error {
     anyhow::anyhow!(
         "{}; create it with `meka account add {account}`",
-        crate::text::unknown_name("account", account, known)
+        meka_base::text::unknown_name("account", account, known)
     )
 }
 
@@ -322,21 +323,21 @@ fn parse_profile_change(key: &str, value: Option<&str>) -> anyhow::Result<Profil
         "deferred_tools" => {
             changes.deferred_tools = patch(value, |value| {
                 value
-                    .parse::<crate::config::DeferredTools>()
+                    .parse::<meka_base::config::DeferredTools>()
                     .map_err(anyhow::Error::msg)
             })?;
         }
         "thinking_display" => {
             changes.thinking_display = patch(value, |value| {
                 value
-                    .parse::<crate::config::ThinkingDisplay>()
+                    .parse::<meka_base::config::ThinkingDisplay>()
                     .map_err(anyhow::Error::msg)
             })?;
         }
         "thinking" => {
             changes.thinking = patch(value, |value| {
                 value
-                    .parse::<crate::config::ThinkingMode>()
+                    .parse::<meka_base::config::ThinkingMode>()
                     .map_err(anyhow::Error::msg)
             })?;
         }
@@ -425,7 +426,7 @@ fn run_set(
     key: &str,
     value: Option<&str>,
     unset: bool,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     ensure_settable_key(key)?;
     // Clap's `conflicts_with` rules out "both"; this is the other half, which it cannot express.
@@ -444,7 +445,7 @@ fn run_set(
     Ok(())
 }
 
-fn run_use(name: &str, directories: &crate::paths::Directories) -> anyhow::Result<()> {
+fn run_use(name: &str, directories: &meka_base::paths::Directories) -> anyhow::Result<()> {
     edit_profile(name, &ProfileChanges::default(), true, directories)?;
     tracing::info!("default profile set to '{name}'");
     Ok(())
@@ -452,25 +453,25 @@ fn run_use(name: &str, directories: &crate::paths::Directories) -> anyhow::Resul
 
 /// The listing's columns: the name `--profile` and `/profile` take, the account and the model for
 /// information, and the two facts.
-const PROFILE_COLUMNS: [crate::text::Column; 6] = [
-    crate::text::Column::content("Name"),
-    crate::text::Column::capped("Account", crate::text::NAME_WIDTH),
-    crate::text::Column::content("Backend"),
-    crate::text::Column::remainder("Model"),
-    crate::text::Column::capped("Fallbacks", crate::text::NAME_WIDTH),
-    crate::text::Column::content("Default"),
+const PROFILE_COLUMNS: [meka_base::text::Column; 6] = [
+    meka_base::text::Column::content("Name"),
+    meka_base::text::Column::capped("Account", meka_base::text::NAME_WIDTH),
+    meka_base::text::Column::content("Backend"),
+    meka_base::text::Column::remainder("Model"),
+    meka_base::text::Column::capped("Fallbacks", meka_base::text::NAME_WIDTH),
+    meka_base::text::Column::content("Default"),
 ];
 
 fn run_list(
     format: crate::cli::OutputFormat,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let config_file = config::load_config_file_or_err(directories)?;
     let views = profile_views(&config_file);
     match format {
         crate::cli::OutputFormat::Json => crate::cli::write_json_listing("profiles", &views)?,
         crate::cli::OutputFormat::Plain if views.is_empty() => {
-            crate::streams::write_stderr_line("No profiles.");
+            meka_base::streams::write_stderr_line("No profiles.");
         }
         crate::cli::OutputFormat::Plain => {
             let rows: Vec<Vec<String>> = views
@@ -490,7 +491,7 @@ fn run_list(
                     ]
                 })
                 .collect();
-            crate::render::write_stdout(crate::text::format_table(&PROFILE_COLUMNS, &rows))?;
+            crate::render::write_stdout(meka_base::text::format_table(&PROFILE_COLUMNS, &rows))?;
         }
     }
     // After every branch, the empty one included: a `default_profile` naming nothing over zero
@@ -535,11 +536,11 @@ fn report_broken_profiles(config_file: &config::ConfigFile) {
     if let Some(default) = default
         && !config_file.profiles.contains_key(default)
     {
-        let default = crate::text::sanitize_for_display(default);
-        crate::streams::write_stderr_line("");
-        crate::streams::write_stderr_line(format!(
+        let default = meka_base::text::sanitize_for_display(default);
+        meka_base::streams::write_stderr_line("");
+        meka_base::streams::write_stderr_line(format!(
             "`default_profile` names '{default}': {}",
-            crate::text::unknown_name("profile", &default, config_file.profiles.keys())
+            meka_base::text::unknown_name("profile", &default, config_file.profiles.keys())
         ));
         crate::render::render_hint("Point it at one with `meka profile use <name>`.");
     }
@@ -547,12 +548,12 @@ fn report_broken_profiles(config_file: &config::ConfigFile) {
     // state a hand-deleted `[accounts.<name>]` leaves, and every session on it refuses to run.
     for (name, profile) in &config_file.profiles {
         if !config_file.accounts.contains_key(&profile.account) {
-            let name = crate::text::sanitize_for_display(name);
-            let account = crate::text::sanitize_for_display(&profile.account);
-            crate::streams::write_stderr_line("");
-            crate::streams::write_stderr_line(format!(
+            let name = meka_base::text::sanitize_for_display(name);
+            let account = meka_base::text::sanitize_for_display(&profile.account);
+            meka_base::streams::write_stderr_line("");
+            meka_base::streams::write_stderr_line(format!(
                 "Profile '{name}': {}",
-                crate::text::unknown_name("account", &account, config_file.accounts.keys())
+                meka_base::text::unknown_name("account", &account, config_file.accounts.keys())
             ));
             crate::render::render_hint(&format!("Create it with `meka account add {account}`."));
         }
@@ -576,7 +577,7 @@ fn unset_defaults_summary(
     if takes_thinking && tuning.thinking.is_none() {
         defaults.push(format!(
             "thinking {}",
-            crate::config::ThinkingMode::default().name()
+            meka_base::config::ThinkingMode::default().name()
         ));
     }
     if tuning.context_window.is_none() {
@@ -599,8 +600,8 @@ fn unset_defaults_summary(
 /// Split out from the prompt for the reason [`unset_defaults_summary`] is: the prompt itself is the
 /// one part of [`resolve_tuning`] a test cannot drive, so the condition deciding whether it fires
 /// has to be reachable on its own or it is guarded by nothing.
-fn budget_is_worth_asking_about(thinking: Option<crate::config::ThinkingMode>) -> bool {
-    thinking == Some(crate::config::ThinkingMode::Budgeted)
+fn budget_is_worth_asking_about(thinking: Option<meka_base::config::ThinkingMode>) -> bool {
+    thinking == Some(meka_base::config::ThinkingMode::Budgeted)
 }
 
 /// The `profile add` flag that states `key`: its own name, singular for the two that repeat.
@@ -626,11 +627,12 @@ fn resolve_tuning(
     // What an unset profile would actually budget against: `[session].context_window` if the user
     // already set one, else the built-in default. Showing the constant unconditionally would state
     // a window the run is not going to use.
-    let effective_window = session_window.unwrap_or(crate::config::DEFAULT_CONTEXT_WINDOW);
+    let effective_window = session_window.unwrap_or(meka_base::config::DEFAULT_CONTEXT_WINDOW);
     // The same question one field over: a budget prompt showing the built-in constant while the
     // profile falls back to `[thinking].budget` would make pressing Enter to "accept the default"
     // produce a different number from typing the one on screen.
-    let effective_budget = global_budget.unwrap_or(crate::config::DEFAULT_THINKING_BUDGET_TOKENS);
+    let effective_budget =
+        global_budget.unwrap_or(meka_base::config::DEFAULT_THINKING_BUDGET_TOKENS);
     // `thinking` is an Anthropic Messages request field, so an OpenAI profile is neither asked
     // about it nor told what it defaults to: writing the key there would produce a setting that
     // reads plausibly and does nothing.
@@ -662,7 +664,7 @@ fn resolve_tuning(
     }
     if !prompt_yes_no("Configure advanced settings? [y/N]: ")? {
         if let Some(defaults) = unset_defaults_summary(&flags, takes_thinking, effective_window) {
-            crate::streams::write_stderr_line(format!(
+            meka_base::streams::write_stderr_line(format!(
                 "Using defaults: {defaults}; change one with `meka profile set {profile_name} \
                  <key> <value>`."
             ));
@@ -681,7 +683,7 @@ fn resolve_tuning(
                 // so this prompt accepts exactly what `--thinking` accepts.
                 other => Some(
                     other
-                        .parse::<crate::config::ThinkingMode>()
+                        .parse::<meka_base::config::ThinkingMode>()
                         .map_err(anyhow::Error::msg)?,
                 ),
             }

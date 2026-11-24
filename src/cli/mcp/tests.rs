@@ -236,14 +236,15 @@ fn build_server_table_emits_oauth_block() {
             t
         }),
     );
-    let parsed: crate::config::ConfigFile = toml::from_str(&doc.to_string()).expect("valid config");
+    let parsed: meka_base::config::ConfigFile =
+        toml::from_str(&doc.to_string()).expect("valid config");
     let servers = parsed.mcp.expect("mcp").servers.expect("servers");
     assert_eq!(servers.len(), 1);
     let server = &servers[0];
     assert_eq!(server.name, "notion");
     assert!(matches!(
         &server.auth,
-        Some(crate::config::McpAuthConfig::OAuth { redirect_port: Some(8400), scopes: Some(s), .. })
+        Some(meka_base::config::McpAuthConfig::OAuth { redirect_port: Some(8400), scopes: Some(s), .. })
         if s == &vec!["read".to_string(), "write".to_string()]
     ));
 }
@@ -270,7 +271,7 @@ fn build_server_table_persists_required_only_when_set() {
                 table
             }),
         );
-        let parsed: crate::config::ConfigFile =
+        let parsed: meka_base::config::ConfigFile =
             toml::from_str(&doc.to_string()).expect("valid config");
         parsed.mcp.expect("mcp").servers.expect("servers")[0].required
     };
@@ -283,7 +284,7 @@ fn build_server_table_persists_required_only_when_set() {
 /// keeps inheriting `[mcp].deferral`; a spelling outside the three is refused at the flag.
 #[test]
 fn build_server_table_persists_deferral_only_when_set() {
-    let round_trip = |deferral: Option<crate::config::Deferral>| {
+    let round_trip = |deferral: Option<meka_base::config::Deferral>| {
         let mut args = bare_add("bridge", Some("http://127.0.0.1:9100/mcp"));
         args.deferral = deferral;
         let resolved = resolve_add_args(args)?;
@@ -300,13 +301,13 @@ fn build_server_table_persists_deferral_only_when_set() {
                 table
             }),
         );
-        let parsed: crate::config::ConfigFile =
+        let parsed: meka_base::config::ConfigFile =
             toml::from_str(&doc.to_string()).expect("valid config");
         Ok::<_, anyhow::Error>(parsed.mcp.expect("mcp").servers.expect("servers")[0].deferral)
     };
     assert_eq!(
-        round_trip(Some(crate::config::Deferral::Eager)).expect("resolve"),
-        Some(crate::config::Deferral::Eager)
+        round_trip(Some(meka_base::config::Deferral::Eager)).expect("resolve"),
+        Some(meka_base::config::Deferral::Eager)
     );
     assert_eq!(round_trip(None).expect("resolve"), None);
     use clap::Parser as _;
@@ -432,11 +433,11 @@ async fn login_is_refused_for_a_server_that_has_a_stored_bearer() {
 
         let error = login_server(
             std::slice::from_ref(&server),
-            &crate::config::McpOverlay::default(),
+            &meka_base::config::McpOverlay::default(),
             &store,
             "api",
             Arc::new(TerminalLogin),
-            &crate::paths::Directories::new(None, None),
+            &meka_base::paths::Directories::new(None, None),
         )
         .await
         .expect_err("a stored bearer must stop the login");
@@ -506,11 +507,11 @@ async fn add_refuses_a_name_whose_credential_outlived_its_config_entry() {
         .await
         .expect("save the credential the deleted server left behind");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     // Loopback discard port: `run_add` must refuse before it can probe, so nothing dials out.
     let result = run_add(
         bare_add("api", Some("http://127.0.0.1:9/mcp")),
-        &crate::config::McpOverlay::default(),
+        &meka_base::config::McpOverlay::default(),
         &store,
         &directories,
     )

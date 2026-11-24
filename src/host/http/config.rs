@@ -3,14 +3,15 @@
 
 use std::time::Duration;
 
-use crate::config::{ServeConfig, ServeTokenConfig, WebhookConfig, substitute_env};
+use meka_base::config::{ServeConfig, ServeTokenConfig, WebhookConfig, substitute_env};
+
 pub(crate) use crate::host::session::{DEFAULT_GC_SCAN_INTERVAL, DEFAULT_IDLE_TIMEOUT};
 /// `[serve].shutdown_drain_timeout` when unset.
 const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// `[serve].stream_reattach_grace` when unset.
 const DEFAULT_STREAM_REATTACH_GRACE: Duration = Duration::from_secs(30);
 /// `[serve].max_body_bytes` when unset.
-const DEFAULT_MAX_BODY_BYTES: usize = 10 * crate::text::MIB;
+const DEFAULT_MAX_BODY_BYTES: usize = 10 * meka_base::text::MIB;
 /// `[[serve.webhooks]].timeout` when unset.
 const DEFAULT_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -117,7 +118,7 @@ impl ResolvedWebhook {
                 // endpoint whose only subscription is a typo is silently never called at all.
                 return Err(format!(
                     "[serve.webhooks] {}",
-                    crate::text::unknown_name(
+                    meka_base::text::unknown_name(
                         "event",
                         event,
                         crate::host::http::webhook::WebhookEvent::ALL
@@ -335,7 +336,7 @@ impl ResolvedServeConfig {
             return Err(format!(
                 "[serve] `max_body_bytes = 0` would refuse every request body; omit the field for \
                  the default ({})",
-                crate::text::format_size(DEFAULT_MAX_BODY_BYTES)
+                meka_base::text::format_size(DEFAULT_MAX_BODY_BYTES)
             ));
         }
         if raw.gc_scan_interval == Some(std::time::Duration::ZERO) {

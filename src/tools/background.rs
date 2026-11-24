@@ -13,6 +13,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use meka_base::{error::Result, permission::Permission, task::TaskStatus};
 
 use super::{
     Tool, ToolOutput,
@@ -20,11 +21,8 @@ use super::{
 };
 use crate::{
     background::{BackgroundTasks, TASK_INDEX_TOOL},
-    error::Result,
-    permission::Permission,
     provider::ToolDefinition,
     store::Store,
-    task::TaskStatus,
 };
 
 /// How much of a finished task's output `task_list` shows. Enough to recognize what happened, not
@@ -101,7 +99,7 @@ impl Tool for TaskListTool {
                         |subagent| {
                             subagent
                                 .to_string()
-                                .get(..crate::text::ID_PREFIX)
+                                .get(..meka_base::text::ID_PREFIX)
                                 .unwrap_or_default()
                                 .to_string()
                         },
@@ -129,7 +127,7 @@ impl Tool for TaskListTool {
             })
             .collect();
 
-        let mut rendered = crate::text::format_columns(
+        let mut rendered = meka_base::text::format_columns(
             &[
                 "ID",
                 "Status",

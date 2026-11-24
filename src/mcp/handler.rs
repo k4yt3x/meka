@@ -9,6 +9,11 @@
 
 use std::sync::Arc;
 
+use meka_base::{
+    error::{MekaError, Result},
+    frontend::{ElicitationResponse, Frontend},
+    permission::Permission,
+};
 use rmcp::{
     ClientLifecycleMode, ErrorData as McpError, Peer, RoleClient,
     handler::client::ClientHandler,
@@ -23,15 +28,16 @@ use rmcp::{
 };
 
 use super::{MAX_MCP_IMAGE_BYTES, McpClientContext, ServerEntry};
-use crate::{
-    error::{MekaError, Result},
-    frontend::{ElicitationResponse, Frontend},
-    permission::Permission,
-};
 
-impl ElicitationResponse {
+/// A trait rather than an inherent method because `ElicitationResponse` is `meka_base`'s and the
+/// result is rmcp's, which the base crate does not depend on.
+trait IntoElicitResult {
     /// The answer in the shape the server's `elicitation/create` request is completed with.
-    pub(crate) fn into_result(self) -> ElicitResult {
+    fn into_result(self) -> ElicitResult;
+}
+
+impl IntoElicitResult for ElicitationResponse {
+    fn into_result(self) -> ElicitResult {
         match self {
             ElicitationResponse::Accept {
                 content: Some(content),
@@ -308,7 +314,7 @@ pub(super) async fn elicit(
     request: ElicitRequestParams,
     call_deadline: Option<tokio::time::Instant>,
 ) -> ElicitResult {
-    use crate::frontend::{ElicitationKind, ElicitationPrompt};
+    use meka_base::frontend::{ElicitationKind, ElicitationPrompt};
 
     let (kind, message) = match &request {
         ElicitRequestParams::FormElicitationParams {
@@ -323,8 +329,8 @@ pub(super) async fn elicit(
         ElicitRequestParams::UrlElicitationParams { message, url, .. } => {
             let Some(url) = browser_url(url) else {
                 frontend
-                    .emit(crate::frontend::FrontendEvent::Notice(
-                        crate::frontend::Notice::elicitation_declined(
+                    .emit(meka_base::frontend::FrontendEvent::Notice(
+                        meka_base::frontend::Notice::elicitation_declined(
                             server,
                             "its URL is not an http or https URL",
                         ),
@@ -534,7 +540,7 @@ pub(crate) struct CallContext {
     /// The call's id while a live view is open on it, which its progress is drawn under; see
     /// [`crate::tools::ToolContext::live_call_id`].
     pub(crate) live_call_id: Option<String>,
-    pub(crate) frontend: Arc<dyn crate::frontend::Frontend>,
+    pub(crate) frontend: Arc<dyn meka_base::frontend::Frontend>,
     pub(crate) cancellation: tokio_util::sync::CancellationToken,
 }
 
@@ -546,7 +552,7 @@ impl McpTool {
 
     /// The server config that produced this adapter. Used to read per-server policy (eager-load,
     /// permission overrides, …) without rediscovering the manager.
-    pub(crate) fn server_config(&self) -> Arc<crate::config::McpServerConfig> {
+    pub(crate) fn server_config(&self) -> Arc<meka_base::config::McpServerConfig> {
         self.entry.config()
     }
 
@@ -777,7 +783,7 @@ impl McpTool {
                         );
                     }
                 }
-                return Err(failed(crate::text::redact_urls(&error.to_string())));
+                return Err(failed(meka_base::text::redact_urls(&error.to_string())));
             }
         };
 
@@ -808,8 +814,8 @@ enum Attempt<T> {
 /// links collapse to text placeholders, because no provider accepts them as tool-result blocks.
 pub(crate) fn convert_tool_result_content(
     items: &[rmcp::model::ContentBlock],
-) -> Vec<crate::conversation::ToolResultContent> {
-    use crate::conversation::ToolResultContent;
+) -> Vec<meka_base::conversation::ToolResultContent> {
+    use meka_base::conversation::ToolResultContent;
 
     // The one unbounded thing a server controls in a tool result: every byte of text goes into
     // the session and back to the provider on every later turn. Generous enough that no real
@@ -821,7 +827,7 @@ pub(crate) fn convert_tool_result_content(
     // `execute` returns, so it never sees what was cut. Threading the scratchpad through the
     // conversion is worth doing once a real server is observed hitting four megabytes. The loss
     // is disclosed either way, so the model never answers from a silent truncation.
-    const MAX_MCP_TEXT_BYTES: usize = 4 * crate::text::MIB;
+    const MAX_MCP_TEXT_BYTES: usize = 4 * meka_base::text::MIB;
 
     let mut blocks: Vec<ToolResultContent> = Vec::new();
     let mut text_buffer = String::new();
@@ -875,11 +881,11 @@ pub(crate) fn convert_tool_result_content(
                         image.data.len(),
                         MAX_MCP_IMAGE_BYTES
                     ))
-                } else if decoded_len > crate::image::MAX_IMAGE_RAW_BYTES {
+                } else if decoded_len > meka_base::image::MAX_IMAGE_RAW_BYTES {
                     Some(format!(
                         "~{} decoded bytes exceeds the {} byte ceiling providers accept",
                         decoded_len,
-                        crate::image::MAX_IMAGE_RAW_BYTES
+                        meka_base::image::MAX_IMAGE_RAW_BYTES
                     ))
                 } else {
                     None
@@ -890,7 +896,7 @@ pub(crate) fn convert_tool_result_content(
                 // take is converted to PNG, and one that does not decode is refused.
                 let prepared = match oversize {
                     Some(reason) => Err(reason),
-                    None => crate::image::decode_base64_image(&image.data, &image.mime_type)
+                    None => meka_base::image::decode_base64_image(&image.data, &image.mime_type)
                         .map_err(|error| format!("declared '{}': {error}", image.mime_type)),
                 };
                 match prepared {

@@ -52,20 +52,23 @@ fn signature_is_stable_for_the_same_inputs() {
 async fn a_batch_whose_announcement_cannot_be_recorded_is_held() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
-    let manager =
-        crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
-            .await
-            .expect("open");
+    let manager = crate::store::Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
     let session_id = manager
         .create_session(None, "p".to_string())
         .await
         .expect("session");
-    let task = crate::task::BackgroundTask {
+    let task = meka_base::task::BackgroundTask {
         id: uuid::Uuid::new_v4().to_string(),
         session_id,
         tool: "shell_execute".to_string(),
         label: "sleep 900".to_string(),
-        status: crate::task::TaskStatus::Canceled,
+        status: meka_base::task::TaskStatus::Canceled,
         outcome: None,
         scratchpad_entry: None,
         started_at: chrono::Utc::now(),
@@ -126,20 +129,23 @@ async fn a_batch_whose_announcement_cannot_be_recorded_is_held() {
 async fn a_claimed_outcome_is_announced_past_a_failed_stamp() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
-    let store =
-        crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
-            .await
-            .expect("open");
+    let store = crate::store::Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
     let session_id = store
         .create_session(None, "p".to_string())
         .await
         .expect("session");
-    let task = crate::task::BackgroundTask {
+    let task = meka_base::task::BackgroundTask {
         id: uuid::Uuid::new_v4().to_string(),
         session_id,
         tool: "shell_execute".to_string(),
         label: "cargo test".to_string(),
-        status: crate::task::TaskStatus::Completed,
+        status: meka_base::task::TaskStatus::Completed,
         outcome: Some("ok".to_string()),
         scratchpad_entry: None,
         started_at: chrono::Utc::now(),

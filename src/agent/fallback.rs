@@ -14,13 +14,15 @@
 
 use std::sync::Arc;
 
+use meka_base::{
+    error::{MekaError, Result},
+    frontend::{FrontendEvent, Notice},
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{Agent, recovery::should_retry_provider_error};
-use crate::{
-    error::{MekaError, Result},
-    frontend::{FrontendEvent, Notice},
-    provider::{CompletionRequest, ResolvedProfile, resolved_profile, retry::fallback_cooldown},
+use crate::provider::{
+    CompletionRequest, ResolvedProfile, resolved_profile, retry::fallback_cooldown,
 };
 
 impl Agent {
@@ -39,7 +41,7 @@ impl Agent {
     /// whatever a fallback served.
     pub(crate) fn restore_named_profile(&self) {
         self.cells.profile.restore();
-        crate::sync::lock(&self.profiles_tried).clear();
+        meka_base::sync::lock(&self.profiles_tried).clear();
     }
 
     /// The profile the session names, whether or not a fallback is serving in its place.
@@ -99,7 +101,7 @@ impl Agent {
             .position(|profile| *profile == failed)
             .unwrap_or(0);
         let untried: Vec<String> = {
-            let tried = crate::sync::lock(&self.profiles_tried);
+            let tried = meka_base::sync::lock(&self.profiles_tried);
             chain
                 .iter()
                 .skip(failed_at + 1)
@@ -145,7 +147,7 @@ impl Agent {
 
     /// Remember that this turn sent its request to `profile`, so it is not asked twice.
     fn note_tried(&self, profile: &str) {
-        let mut tried = crate::sync::lock(&self.profiles_tried);
+        let mut tried = meka_base::sync::lock(&self.profiles_tried);
         if !tried.iter().any(|tried| tried == profile) {
             tried.push(profile.to_string());
         }

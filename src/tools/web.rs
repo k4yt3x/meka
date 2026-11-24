@@ -6,6 +6,12 @@ use std::sync::LazyLock;
 use async_trait::async_trait;
 use futures::StreamExt;
 use html2md::rewrite_html_custom_with_url;
+use meka_base::{
+    config::{MinTlsVersion, WebClientConfig},
+    error::{MekaError, Result},
+    image::{ImageHandling, classify_content_type},
+    permission::Permission,
+};
 
 use super::{
     Tool, ToolOutput,
@@ -13,14 +19,7 @@ use super::{
         compile_user_regex, optional_object, optional_str, redirects_to_scratchpad, require_str,
     },
 };
-use crate::{
-    config::{MinTlsVersion, WebClientConfig},
-    error::{MekaError, Result},
-    image::{ImageHandling, classify_content_type},
-    permission::Permission,
-    provider::ToolDefinition,
-    tools::util::build_image_tool_output,
-};
+use crate::{provider::ToolDefinition, tools::util::build_image_tool_output};
 
 /// The two switches that keep a fetch from an address, and which of them refuses a given one.
 ///
@@ -217,15 +216,15 @@ fn is_private_destination(address: std::net::IpAddr) -> bool {
 /// no sandbox reaches, so the one way to keep a session off the network is to give it no tool
 /// that is on it. One predicate for the registry and for `meka tool list`, which shows the tool
 /// as disabled rather than dropping its row.
-pub(crate) fn web_fetch_registered(network: crate::config::Network) -> bool {
-    network != crate::config::Network::None
+pub(crate) fn web_fetch_registered(network: meka_base::config::Network) -> bool {
+    network != meka_base::config::Network::None
 }
 
 /// Whether `web_fetch` refuses this machine's own addresses under `network`: how the in-process
 /// tool holds `remote`, which keeps a session off this machine while other machines stay in
 /// reach. One predicate for the registry's tool and its client.
-pub(crate) fn web_fetch_refuses_own_addresses(network: crate::config::Network) -> bool {
-    network == crate::config::Network::Remote
+pub(crate) fn web_fetch_refuses_own_addresses(network: meka_base::config::Network) -> bool {
+    network == meka_base::config::Network::Remote
 }
 
 /// Build the `reqwest::Client` for `web_fetch` from the resolved
@@ -430,7 +429,7 @@ fn request_headers(
                 "'{name}' in 'headers' is not a header name"
             )));
         };
-        if crate::config::is_reserved_web_header(&header) {
+        if meka_base::config::is_reserved_web_header(&header) {
             return Err(refused(format!(
                 "`{name}` is set by Meka on every request; leave it out of 'headers'"
             )));
@@ -583,7 +582,7 @@ fn fetch_failure(url: &str, error: &reqwest::Error) -> MekaError {
         tool_name: "web_fetch".to_string(),
         message: format!(
             "failed to fetch '{url}': {}",
-            crate::error::format_reqwest_error(error)
+            meka_base::error::format_reqwest_error(error)
         ),
     }
 }
@@ -634,7 +633,7 @@ async fn fetch(
         classify_content_type(&content_type),
         ImageHandling::Unsupported
     ) {
-        let sniffed = crate::image::classify_bytes(&body_bytes);
+        let sniffed = meka_base::image::classify_bytes(&body_bytes);
         if !matches!(sniffed, ImageHandling::Unsupported) {
             let marker = format!("Image fetched from {url}");
             // Off the runtime, as `file_read` does it: decoding and re-encoding a
@@ -737,7 +736,7 @@ async fn unless_canceled<T>(
 }
 
 /// The most a single HTTP response body may occupy in memory, decompressed.
-const MAX_RESPONSE_BYTES: usize = 10 * crate::text::MIB;
+const MAX_RESPONSE_BYTES: usize = 10 * meka_base::text::MIB;
 
 /// Read a response body into memory, refusing to grow past [`MAX_RESPONSE_BYTES`].
 ///

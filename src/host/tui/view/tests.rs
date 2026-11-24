@@ -18,7 +18,7 @@ fn plain(lines: &[Line<'static>]) -> Vec<String> {
 fn settings() -> Settings {
     Settings {
         show_session_id_on_create: false,
-        turn_end_summary: crate::config::TurnEndFact::DEFAULT_SUMMARY.to_vec(),
+        turn_end_summary: meka_base::config::TurnEndFact::DEFAULT_SUMMARY.to_vec(),
         fold_steps: true,
         expand_streaming_thinking: false,
         prompt_padding: PromptPadding::Full,
@@ -142,14 +142,14 @@ fn every_item_keeps_its_glyph_in_the_gutter_and_its_text_at_the_edge() {
         ),
         (
             Item::Notice {
-                level: crate::frontend::NoticeLevel::Info,
+                level: meka_base::frontend::NoticeLevel::Info,
                 text: "slow today".into(),
             },
             "• Slow today",
         ),
         (
             Item::Notice {
-                level: crate::frontend::NoticeLevel::Warn,
+                level: meka_base::frontend::NoticeLevel::Warn,
                 text: "careful".into(),
             },
             "! Careful",
@@ -201,7 +201,7 @@ fn every_item_keeps_its_glyph_in_the_gutter_and_its_text_at_the_edge() {
     let warning = lines_at(
         &entry(
             Item::Notice {
-                level: crate::frontend::NoticeLevel::Warn,
+                level: meka_base::frontend::NoticeLevel::Warn,
                 text: "x".into(),
             },
             false,
@@ -250,7 +250,7 @@ fn no_item_lays_out_a_row_wider_than_its_width_or_holding_a_tab() {
     let command = serde_json::json!({ "command": format!("\trun --flag={token} {address}") });
     let edit =
         serde_json::json!({ "path": format!("{token}.rs"), "old_string": "a", "new_string": "b" });
-    let change = crate::conversation::Change::between(
+    let change = meka_base::conversation::Change::between(
         Some(&format!("old {token}\n")),
         Some(&format!("new {address}\n\tsecond {token}\n")),
     );
@@ -260,7 +260,7 @@ fn no_item_lays_out_a_row_wider_than_its_width_or_holding_a_tab() {
             class: Some(InboxClass::Steer),
             inbox_id: None,
             delivered: false,
-            ran_under: RanUnder::Level(crate::permission::Permission::Read),
+            ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
         },
         Item::Text {
             text: markdown.clone(),
@@ -302,28 +302,28 @@ fn no_item_lays_out_a_row_wider_than_its_width_or_holding_a_tab() {
         ),
         Item::Checklist {
             items: vec![
-                crate::checklist::ChecklistItem {
+                meka_base::checklist::ChecklistItem {
                     id: 1,
                     text: format!("{token}\tnow"),
-                    status: crate::checklist::ChecklistStatus::InProgress,
+                    status: meka_base::checklist::ChecklistStatus::InProgress,
                     reason: None,
                     task: None,
                 },
-                crate::checklist::ChecklistItem {
+                meka_base::checklist::ChecklistItem {
                     id: 2,
                     text: address.clone(),
-                    status: crate::checklist::ChecklistStatus::Deferred,
+                    status: meka_base::checklist::ChecklistStatus::Deferred,
                     reason: Some(token.clone()),
                     task: Some(address.clone()),
                 },
             ],
         },
         Item::Notice {
-            level: crate::frontend::NoticeLevel::Info,
+            level: meka_base::frontend::NoticeLevel::Info,
             text: address.clone(),
         },
         Item::Notice {
-            level: crate::frontend::NoticeLevel::Warn,
+            level: meka_base::frontend::NoticeLevel::Warn,
             text: format!("{token}\t!"),
         },
         Item::Error(format!("{token}\t{address}")),
@@ -732,7 +732,7 @@ fn a_file_edit_draws_its_diff_under_the_row() {
         result_images: 0,
         activity: String::new(),
         progress: None,
-        change: Some(crate::conversation::Change::between(
+        change: Some(meka_base::conversation::Change::between(
             Some("import sys\nprint(\"Hello, World!\")\nsys.exit(0)\n"),
             Some("import sys\nprint(\"Hello, world!\")\nsys.exit(0)\n"),
         )),
@@ -761,7 +761,7 @@ fn a_file_edit_draws_its_diff_under_the_row() {
         result_images: 0,
         activity: String::new(),
         progress: None,
-        change: Some(crate::conversation::Change::between(
+        change: Some(meka_base::conversation::Change::between(
             None,
             Some(&(1..=60).map(|n| format!("line {n}\n")).collect::<String>()),
         )),
@@ -808,7 +808,7 @@ fn a_delete_draws_every_line_removed() {
         result_images: 0,
         activity: String::new(),
         progress: None,
-        change: Some(crate::conversation::Change::between(
+        change: Some(meka_base::conversation::Change::between(
             Some("---\ndescription: Alice is in Lisbon\n---\n\nSince 2024.\n"),
             None,
         )),
@@ -834,7 +834,7 @@ fn a_delete_draws_every_line_removed() {
         result_images: 0,
         activity: String::new(),
         progress: None,
-        change: Some(crate::conversation::Change::between(
+        change: Some(meka_base::conversation::Change::between(
             Some("Since 2024.\n"),
             Some("Since 2025.\n"),
         )),
@@ -1017,7 +1017,7 @@ fn the_transcript_keeps_the_last_column_clear_of_words() {
         class: None,
         inbox_id: None,
         delivered: true,
-        ran_under: RanUnder::Level(crate::permission::Permission::Read),
+        ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
     });
     transcript.push(said(&"y".repeat(58)));
     let backend = ratatui::backend::TestBackend::new(60, 10);
@@ -1068,7 +1068,7 @@ fn a_finished_run_folds_into_one_row() {
     transcript.push(said("Now the change."));
     let mut edit = call_named("file_edit", ToolState::Done { is_error: false });
     if let Item::ToolCall { change, .. } = &mut edit {
-        *change = Some(crate::conversation::Change::between(
+        *change = Some(meka_base::conversation::Change::between(
             Some("a\n"),
             Some("b\n"),
         ));
@@ -1214,12 +1214,12 @@ fn a_run_stays_open_when_its_first_step_leaves_it() {
         is_error: false,
         content: Vec::new(),
         metadata: None,
-        display: Some(crate::conversation::ResultDisplay {
-            change: Some(crate::conversation::Change::between(
+        display: Some(meka_base::conversation::ResultDisplay {
+            change: Some(meka_base::conversation::Change::between(
                 Some("a\n"),
                 Some("b\n"),
             )),
-            ..crate::conversation::ResultDisplay::default()
+            ..meka_base::conversation::ResultDisplay::default()
         }),
     });
     let rows = frame_rows(&mut viewport, &transcript, 30);
@@ -1313,7 +1313,7 @@ fn the_stuck_prompt_s_bar_copies_as_nothing_and_needs_a_second_row() {
         class: None,
         inbox_id: None,
         delivered: true,
-        ran_under: RanUnder::Level(crate::permission::Permission::Read),
+        ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
     });
     for words in 0..30 {
         transcript.push(said(&format!("words {words}")));
@@ -1523,7 +1523,7 @@ fn a_folded_run_lays_out_only_its_row() {
 /// recorded nothing still opens, to what set it going.
 #[test]
 fn a_compaction_opens_to_its_checkpoint_and_summary() {
-    use crate::conversation::{
+    use meka_base::conversation::{
         Change, CompactionRecord, CompactionTrigger, ContentBlock, Message, ResultDisplay, Role,
         ToolResultContent,
     };
@@ -1537,7 +1537,7 @@ fn a_compaction_opens_to_its_checkpoint_and_summary() {
                 role: Role::Assistant,
                 content: vec![
                     ContentBlock::Thinking {
-                        parts: vec![crate::conversation::ReasoningPart::reasoning("Hmm.")],
+                        parts: vec![meka_base::conversation::ReasoningPart::reasoning("Hmm.")],
                         opaque: None,
                         provider_fields: None,
                     },
@@ -1585,7 +1585,7 @@ fn a_compaction_opens_to_its_checkpoint_and_summary() {
             },
         ]
         .into_iter()
-        .map(crate::conversation::RecordedMessage::unrecorded)
+        .map(meka_base::conversation::RecordedMessage::unrecorded)
         .collect(),
         written_summary: "**Done:** the release.".into(),
         ..CompactionRecord::for_test()
@@ -1965,7 +1965,7 @@ fn a_prompt_keeps_its_joiners() {
             class: None,
             inbox_id: None,
             delivered: true,
-            ran_under: RanUnder::Level(crate::permission::Permission::Read),
+            ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
         },
         false,
     );
@@ -1984,7 +1984,7 @@ fn a_steer_says_it_is_waiting_until_delivered() {
             class: Some(InboxClass::Steer),
             inbox_id: None,
             delivered: false,
-            ran_under: RanUnder::Level(crate::permission::Permission::Read),
+            ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
         },
         false,
     );
@@ -1996,7 +1996,7 @@ fn a_steer_says_it_is_waiting_until_delivered() {
         "▎ (steer, waiting)",
         "▎"
     ]);
-    let read = color(crate::permission::Permission::Read.indicator_color());
+    let read = color(meka_base::permission::Permission::Read.indicator_color());
     assert!(
         lines
             .iter()
@@ -2057,7 +2057,7 @@ fn a_prompt_without_padding_is_its_words_and_its_note() {
             class: Some(InboxClass::Steer),
             inbox_id: None,
             delivered: false,
-            ran_under: RanUnder::Level(crate::permission::Permission::Read),
+            ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
         },
         false,
     );
@@ -2088,7 +2088,7 @@ fn a_half_padded_prompt_is_gray_only_in_the_half_next_to_its_words() {
             class: None,
             inbox_id: None,
             delivered: true,
-            ran_under: RanUnder::Level(crate::permission::Permission::Read),
+            ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
         },
         false,
     );
@@ -2133,7 +2133,7 @@ fn a_selected_half_padding_row_lights_as_a_whole_one() {
             class: None,
             inbox_id: None,
             delivered: true,
-            ran_under: RanUnder::Level(crate::permission::Permission::Read),
+            ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
         },
         false,
     );
@@ -2170,7 +2170,7 @@ fn a_prompt_s_words_keep_a_column_clear_at_the_right_edge() {
             class: None,
             inbox_id: None,
             delivered: true,
-            ran_under: RanUnder::Level(crate::permission::Permission::Read),
+            ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
         },
         false,
     );
@@ -2624,15 +2624,15 @@ fn the_status_row_has_the_next_send_and_the_place_left_and_the_readings_right() 
     };
     let facts = |work: RunningWork| StatusFacts {
         shown: &[
-            crate::config::StatusFact::Profile,
-            crate::config::StatusFact::Model,
-            crate::config::StatusFact::Path,
-            crate::config::StatusFact::Project,
-            crate::config::StatusFact::Context,
-            crate::config::StatusFact::Tasks,
-            crate::config::StatusFact::Subagents,
+            meka_base::config::StatusFact::Profile,
+            meka_base::config::StatusFact::Model,
+            meka_base::config::StatusFact::Path,
+            meka_base::config::StatusFact::Project,
+            meka_base::config::StatusFact::Context,
+            meka_base::config::StatusFact::Tasks,
+            meka_base::config::StatusFact::Subagents,
         ],
-        permission: crate::permission::Permission::Workspace,
+        permission: meka_base::permission::Permission::Workspace,
         path: Some("~/projects".into()),
         project: Some("webdev".into()),
         profile: Some("work".into()),
@@ -2649,7 +2649,7 @@ fn the_status_row_has_the_next_send_and_the_place_left_and_the_readings_right() 
             " ".repeat(18)
         )
     );
-    let level = color(crate::permission::Permission::Workspace.indicator_color());
+    let level = color(meka_base::permission::Permission::Workspace.indicator_color());
     let style_of = |word: &str| {
         idle.spans
             .iter()
@@ -2735,8 +2735,8 @@ fn the_status_row_has_the_next_send_and_the_place_left_and_the_readings_right() 
         text(&status_line(
             &StatusFacts {
                 shown: &[
-                    crate::config::StatusFact::Profile,
-                    crate::config::StatusFact::Path,
+                    meka_base::config::StatusFact::Profile,
+                    meka_base::config::StatusFact::Path,
                 ],
                 path: Some(path.into()),
                 ..facts(RunningWork::default())
@@ -2795,7 +2795,7 @@ fn the_context_gauge_shows_from_the_first_frame() {
 /// composer is red.
 #[test]
 fn the_status_row_follows_the_list_and_says_the_shell_mode() {
-    use crate::config::StatusFact;
+    use meka_base::config::StatusFact;
     let text = |line: &Line<'static>| -> String {
         line.spans
             .iter()
@@ -2806,7 +2806,7 @@ fn the_status_row_follows_the_list_and_says_the_shell_mode() {
     };
     let facts = |shown: &'static [StatusFact], shell_mode: bool| StatusFacts {
         shown,
-        permission: crate::permission::Permission::Workspace,
+        permission: meka_base::permission::Permission::Workspace,
         path: Some("~/x".into()),
         project: None,
         profile: Some("work".into()),
@@ -2832,7 +2832,7 @@ fn the_status_row_follows_the_list_and_says_the_shell_mode() {
         "the facts after the level follow the list's order"
     );
     assert_eq!(text(&status_line(&facts(&[], false), 60)), "  workspace");
-    let level = color(crate::permission::Permission::Workspace.indicator_color());
+    let level = color(meka_base::permission::Permission::Workspace.indicator_color());
     assert_eq!(composer_bar_color(&facts(&[], false)), level);
     let shell = facts(&StatusFact::ALL, true);
     let line = status_line(&shell, 60);
@@ -2940,10 +2940,9 @@ fn a_collapsible_item_lights_up_under_the_mouse() {
 /// to the item at its top, not to a line number.
 #[test]
 fn a_page_loaded_above_leaves_the_view_where_it_was() {
-    use crate::{
-        conversation::{ContentBlock, Event, Message, Role},
-        store::{LogPage, LogRow},
-    };
+    use meka_base::conversation::{ContentBlock, Event, Message, Role};
+
+    use crate::store::{LogPage, LogRow};
     let page = |first: i64, words: &[&str], more: bool| LogPage {
         rows: words
             .iter()
@@ -3062,7 +3061,7 @@ fn the_last_prompt_above_the_view_sticks_and_a_jump_walks_back() {
         class: None,
         inbox_id: None,
         delivered: true,
-        ran_under: RanUnder::Level(crate::permission::Permission::Read),
+        ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
     };
     transcript.push(prompt("first"));
     transcript.push(Item::Text {

@@ -3,7 +3,7 @@
 
 use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
-use crate::{
+use meka_base::{
     config::ResolvedConfig,
     error::{MekaError, Result},
     skills,
@@ -39,7 +39,7 @@ pub(crate) fn list(
     paths: bool,
     format: crate::cli::OutputFormat,
     stream: crate::render::Stream,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let skills = skills::discover_skills_in_roots(roots);
     let native_root = directories.skills_dir();
@@ -77,7 +77,7 @@ fn print_list(
     stream: crate::render::Stream,
 ) -> Result<()> {
     if skills.is_empty() {
-        crate::streams::write_stderr_line("No skills.");
+        meka_base::streams::write_stderr_line("No skills.");
         return Ok(());
     }
     stream.write(render_list(skills, native_root, paths))?;
@@ -89,15 +89,15 @@ fn print_list(
 /// would be checking a copy of the layout rather than the layout.
 fn render_list(skills: &[skills::Skill], native_root: Option<&Path>, paths: bool) -> String {
     let mut columns = vec![
-        crate::text::Column::content("Name"),
-        crate::text::Column::capped("Author", AUTHOR_TRUNCATE),
-        crate::text::Column::content("Priority"),
-        crate::text::Column::content("External"),
+        meka_base::text::Column::content("Name"),
+        meka_base::text::Column::capped("Author", AUTHOR_TRUNCATE),
+        meka_base::text::Column::content("Priority"),
+        meka_base::text::Column::content("External"),
     ];
     if paths {
-        columns.push(crate::text::Column::capped("Path", PATH_TRUNCATE).elided());
+        columns.push(meka_base::text::Column::capped("Path", PATH_TRUNCATE).elided());
     }
-    columns.push(crate::text::Column::remainder("Description"));
+    columns.push(meka_base::text::Column::remainder("Description"));
 
     let rows: Vec<Vec<String>> = skills
         .iter()
@@ -112,14 +112,14 @@ fn render_list(skills: &[skills::Skill], native_root: Option<&Path>, paths: bool
             if paths {
                 row.push(display_path(&skill.source_dir));
             }
-            row.push(crate::text::prose_cell(
-                &crate::memory::render_description_for_model(&skill.description),
+            row.push(meka_base::text::prose_cell(
+                &meka_base::memory::render_description_for_model(&skill.description),
             ));
             row
         })
         .collect();
 
-    crate::text::format_table(&columns, &rows)
+    meka_base::text::format_table(&columns, &rows)
 }
 
 /// `meka skill get <name>`: the frontmatter as `key: value` lines.
@@ -139,7 +139,9 @@ pub(crate) fn run_get(
     let body_bytes = std::fs::metadata(&skill.body_path)
         .map(|m| m.len())
         .unwrap_or(0);
-    crate::render::write_stdout(crate::text::format_fields(&get_fields(&skill, body_bytes)))?;
+    crate::render::write_stdout(meka_base::text::format_fields(&get_fields(
+        &skill, body_bytes,
+    )))?;
     Ok(())
 }
 
@@ -154,7 +156,7 @@ fn get_fields(skill: &skills::Skill, body_bytes: u64) -> Vec<(Cow<'static, str>,
         ("body_path".into(), display_path(&skill.body_path)),
         (
             "description".into(),
-            crate::memory::render_description_for_model(&skill.description),
+            meka_base::memory::render_description_for_model(&skill.description),
         ),
         ("priority".into(), skill.priority.to_string()),
         ("license".into(), optional(skill.license.as_deref())),
@@ -170,7 +172,7 @@ fn get_fields(skill: &skills::Skill, body_bytes: u64) -> Vec<(Cow<'static, str>,
     // Both halves sanitized: a key is arbitrary YAML text from a file Meka may not have written,
     // and an escape or a newline in one reaches the terminal or fakes an extra output line.
     let sanitized = |value: &yaml_serde::Value| {
-        crate::entry::sanitize_stored_description(&skills::yaml_value_to_string(value))
+        meka_base::entry::sanitize_stored_description(&skills::yaml_value_to_string(value))
     };
     match skill.metadata_map() {
         Some(map) => {
@@ -199,7 +201,7 @@ fn get_fields(skill: &skills::Skill, body_bytes: u64) -> Vec<(Cow<'static, str>,
     }
     fields.push((
         "body".into(),
-        crate::text::format_size(usize::try_from(body_bytes).unwrap_or(usize::MAX)),
+        meka_base::text::format_size(usize::try_from(body_bytes).unwrap_or(usize::MAX)),
     ));
     fields
 }
@@ -210,7 +212,7 @@ pub(crate) async fn run_show(
     name: &str,
     roots: &[std::path::PathBuf],
     format: crate::cli::OutputFormat,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let skill = skills::require_skill(name, roots).map_err(MekaError::Usage)?;
     let body = skills::load_skill_body(&skill, directories.skills_dir().as_deref())
@@ -235,7 +237,7 @@ pub(crate) async fn run_show(
 fn prepare_add(
     args: &AddArgs<'_>,
     roots: &[std::path::PathBuf],
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<(std::path::PathBuf, String)> {
     skills::validate_skill_name(args.name).map_err(MekaError::Usage)?;
 
@@ -274,14 +276,18 @@ fn prepare_add(
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
             .collect();
-        crate::entry::check_case_collision(args.name, names.iter().map(String::as_str), "skill")
-            .map_err(MekaError::Usage)?;
+        meka_base::entry::check_case_collision(
+            args.name,
+            names.iter().map(String::as_str),
+            "skill",
+        )
+        .map_err(MekaError::Usage)?;
     }
 
     // `remove_dir_all` does not follow a link, so a symlinked entry would lose the link and keep
     // whatever it pointed at. `delete_skill` and `write_skill` refuse this too, so `--force` cannot
     // quietly destroy an artifact the user planted deliberately.
-    crate::fs::reject_symlinked_path(&dir, "skill").map_err(MekaError::Usage)?;
+    meka_base::fs::reject_symlinked_path(&dir, "skill").map_err(MekaError::Usage)?;
 
     let body = build_skill_body(args)?;
     let parsed =
@@ -327,7 +333,7 @@ fn prepare_add(
 pub(crate) async fn run_add(
     args: AddArgs<'_>,
     roots: &[std::path::PathBuf],
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let (dir, body) = prepare_add(&args, roots, directories)?;
 
@@ -336,7 +342,7 @@ pub(crate) async fn run_add(
     // The store lock `write_skill` takes, which this path does not go through: it renders its own
     // bytes and writes them directly, so it inherited none of that function's guards.
     let native_root = roots.first().cloned().unwrap_or_else(|| dir.clone());
-    let _store_lock = crate::fs::lock_store(&native_root)
+    let _store_lock = meka_base::fs::lock_store(&native_root)
         .map_err(|error| MekaError::io(format!("failed to lock the skill store: {error}")))?;
 
     let skill_md = dir.join("SKILL.md");
@@ -350,7 +356,7 @@ pub(crate) async fn run_add(
     //
     // `write_file_atomic` creates the parents, so no separate `create_dir_all` is needed; and
     // because it publishes by rename, the directory never holds a partial `SKILL.md`.
-    crate::fs::write_file_atomic(&skill_md, &body).map_err(|error| {
+    meka_base::fs::write_file_atomic(&skill_md, &body).map_err(|error| {
         MekaError::io(format!("failed to write {}: {}", skill_md.display(), error))
     })?;
 
@@ -403,7 +409,7 @@ pub(crate) async fn run_add(
         // Through the shared builder, which splits `$EDITOR` on whitespace: `code --wait` is an
         // ordinary setting, and passing the whole string as a program name looks for a binary
         // literally called that.
-        if let Some(mut command) = crate::entry::editor_command(&skill_md) {
+        if let Some(mut command) = meka_base::entry::editor_command(&skill_md) {
             let status = command
                 .status()
                 .map_err(|error| MekaError::io(format!("failed to launch your editor: {error}")))?;
@@ -447,12 +453,12 @@ fn build_skill_body(args: &AddArgs<'_>) -> Result<String> {
         let description = args.description.ok_or_else(|| {
             MekaError::Usage("`--description` is required without `--from-file`".to_string())
         })?;
-        let priority = args.priority.unwrap_or(crate::entry::DEFAULT_PRIORITY);
-        if priority > crate::entry::MAX_PRIORITY {
+        let priority = args.priority.unwrap_or(meka_base::entry::DEFAULT_PRIORITY);
+        if priority > meka_base::entry::MAX_PRIORITY {
             return Err(MekaError::Usage(format!(
                 "`--priority` must be between {} and {}",
-                crate::entry::MIN_PRIORITY,
-                crate::entry::MAX_PRIORITY
+                meka_base::entry::MIN_PRIORITY,
+                meka_base::entry::MAX_PRIORITY
             )));
         }
         Ok(skills::render_template(
@@ -469,7 +475,7 @@ fn build_skill_body(args: &AddArgs<'_>) -> Result<String> {
 pub(crate) async fn run_remove(
     name: &str,
     roots: &[std::path::PathBuf],
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     // Lookup rules, not write rules. A name the spec refuses is skipped rather than listed, but
     // the startup warning names it, and a remove that refused it would leave `rm -rf` as the only
@@ -497,7 +503,7 @@ pub(crate) async fn run_remove(
     // The refusal `delete_skill` gives: `remove_dir_all` does not follow the link, so removing it
     // loses the link and keeps whatever it pointed at, and reporting that as a deleted skill is a
     // lie about what happened.
-    crate::fs::reject_symlinked_path(&dir, "skill").map_err(MekaError::Usage)?;
+    meka_base::fs::reject_symlinked_path(&dir, "skill").map_err(MekaError::Usage)?;
     // The store lock, taken explicitly because this door does not go through `delete_skill`, the
     // way `run_add` takes it for not going through `write_skill`. Without it this could
     // `remove_dir_all` a skill directory while `skill_write` or `PUT /v1/skills` is composing and
@@ -505,7 +511,7 @@ pub(crate) async fn run_remove(
     let root = native_root.clone();
     let target = dir.clone();
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        let _store_lock = crate::fs::lock_store(&root)?;
+        let _store_lock = meka_base::fs::lock_store(&root)?;
         std::fs::remove_dir_all(&target)
     })
     .await
@@ -546,7 +552,7 @@ fn parse_metadata(pairs: &[String]) -> Result<BTreeMap<String, String>> {
 fn display_metadata(value: Option<&str>) -> String {
     value.map_or_else(
         || "-".to_string(),
-        crate::entry::sanitize_stored_description,
+        meka_base::entry::sanitize_stored_description,
     )
 }
 
@@ -556,22 +562,22 @@ fn display_metadata(value: Option<&str>) -> String {
 /// skill, so it can carry a newline, a terminal escape or a bidi override, and both callers write
 /// it straight to a terminal, one of them into a column table.
 fn display_path(path: &Path) -> String {
-    crate::entry::sanitize_stored_description(&path.display().to_string())
+    meka_base::entry::sanitize_stored_description(&path.display().to_string())
 }
 
 /// A `key: value` line's value, naming the absent case rather than printing an empty string.
 fn optional(value: Option<&str>) -> String {
     value.map_or_else(
         || "(unset)".to_string(),
-        crate::entry::sanitize_stored_description,
+        meka_base::entry::sanitize_stored_description,
     )
 }
 
 pub(crate) async fn run_skill_subcommand(
     action: &crate::cli::SkillAction,
     cli_args: &crate::cli::Cli,
-    environment: &crate::config::Environment,
-    directories: &crate::paths::Directories,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     // Resolved rather than defaulted: `[skills] additional_directories` decides which roots these
     // read, and a handler that ignored it would report a store the running agent does not have.

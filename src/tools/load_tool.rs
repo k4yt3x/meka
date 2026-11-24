@@ -12,6 +12,11 @@ use std::{
 };
 
 use async_trait::async_trait;
+use meka_base::{
+    conversation::{ContentBlock, Event, Message, ToolResultContent},
+    error::{MekaError, Result},
+    permission::{Permission, SharedPermission},
+};
 
 use super::{
     Admission, LOAD_TOOL_NAME, SEARCH_TOOL_NAME, TOOL_SEARCH_MAX_RESULTS, Tool, ToolOutput,
@@ -19,12 +24,7 @@ use super::{
     registry::{is_carried_by_wire, not_carried_refusal, wire_delivery},
     util::{require_str, string_or_list},
 };
-use crate::{
-    conversation::{ContentBlock, Event, Message, ToolResultContent},
-    error::{MekaError, Result},
-    permission::{Permission, SharedPermission},
-    provider::{DeferredToolDelivery, ToolDefinition, load_door, search_tool_parameters},
-};
+use crate::provider::{DeferredToolDelivery, ToolDefinition, load_door, search_tool_parameters};
 
 type ToolSet = Weak<RwLock<super::registry::Registered>>;
 type DeferredSet = Weak<RwLock<HashSet<String>>>;
@@ -89,7 +89,7 @@ impl LoadToolTool {
         &self,
         tools: &Arc<RwLock<super::registry::Registered>>,
     ) -> Vec<Arc<dyn Tool>> {
-        crate::sync::read(tools)
+        meka_base::sync::read(tools)
             .iter()
             .filter(|entry| is_carried_by_wire(&self.profile, &entry.definition.name))
             .map(|entry| Arc::clone(&entry.tool))
@@ -111,7 +111,7 @@ impl LoadToolTool {
         name: &str,
         tools: &std::sync::Arc<RwLock<super::registry::Registered>>,
     ) -> String {
-        let registered: Vec<String> = crate::sync::read(tools)
+        let registered: Vec<String> = meka_base::sync::read(tools)
             .names()
             .filter(|name| is_carried_by_wire(&self.profile, name))
             .map(str::to_string)
@@ -186,7 +186,7 @@ impl Tool for LoadToolTool {
         let mut resolved = 0usize;
         let mut unresolved = 0usize;
         for name in &names {
-            let tool = crate::sync::read(&tools)
+            let tool = meka_base::sync::read(&tools)
                 .get(name)
                 .map(|entry| Arc::clone(&entry.tool));
 
@@ -210,7 +210,7 @@ impl Tool for LoadToolTool {
             let is_deferred = self
                 .deferred
                 .upgrade()
-                .map(|d| crate::sync::read(&d).contains(name))
+                .map(|d| meka_base::sync::read(&d).contains(name))
                 .unwrap_or(false);
 
             resolved += 1;
@@ -397,7 +397,7 @@ impl Tool for ToolSearchTool {
 fn deferred_names(deferred: &DeferredSet) -> HashSet<String> {
     deferred
         .upgrade()
-        .map(|set| crate::sync::read(&set).clone())
+        .map(|set| meka_base::sync::read(&set).clone())
         .unwrap_or_default()
 }
 
@@ -567,7 +567,7 @@ fn render_search(
         }
         let required =
             crate::tools::effective_permission(overrides, name, found.tool.required_permission());
-        let summary = crate::text::short_description(&found.definition.description);
+        let summary = meka_base::text::short_description(&found.definition.description);
         let status = callability(
             name,
             required,

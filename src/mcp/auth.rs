@@ -4,6 +4,11 @@
 //! `AuthorizationManager`.
 
 use async_trait::async_trait;
+use meka_base::{
+    config::McpAuthConfig,
+    error::{MekaError, Result},
+    oauth::{Completion, LoginPrompt, Paste},
+};
 use rmcp::{
     ClientServiceExt,
     transport::{
@@ -13,12 +18,7 @@ use rmcp::{
 };
 
 use super::{McpRunningService, handler::MekaClientHandler};
-use crate::{
-    config::McpAuthConfig,
-    error::{MekaError, Result},
-    oauth::{Completion, LoginPrompt, Paste},
-    store::TokenStore,
-};
+use crate::store::TokenStore;
 
 /// The endpoint a stored MCP credential is bound to and a server is reached at: `url` in the
 /// canonical form RFC 8707 gives a resource, which the MCP authorization spec names a server by.
@@ -70,7 +70,7 @@ pub(crate) fn endpoint_origin(endpoint: &str) -> Option<String> {
 pub(crate) async fn presented_secret(
     token_store: &TokenStore,
     server_name: &str,
-    secret: crate::error::McpSecretKind,
+    secret: meka_base::error::McpSecretKind,
     url: &str,
 ) -> Result<Option<String>> {
     let kind = crate::store::McpCredentialKind::from(secret);
@@ -278,7 +278,7 @@ impl RevocationRequest {
         // which would let a MITM send the metadata fetch to an attacker host and the access
         // token after it, so redirects are off, the body is size-capped, and
         // `revocation_endpoint` is pinned to the issuer's origin.
-        const MAX_METADATA_BODY_BYTES: usize = 256 * crate::text::KIB;
+        const MAX_METADATA_BODY_BYTES: usize = 256 * meka_base::text::KIB;
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -337,7 +337,7 @@ impl RevocationRequest {
         let response = request.body(body).send().await.map_err(|error| {
             format!(
                 "failed to POST the revocation: {}",
-                crate::error::format_reqwest_error(&error)
+                meka_base::error::format_reqwest_error(&error)
             )
         })?;
         // RFC 7009: successful revocation is 200 OK with an empty body; unknown tokens also return
@@ -392,7 +392,7 @@ pub(crate) async fn probe_http_auth(url: &str) -> McpAuthProbe {
         Ok(response) => response,
         Err(error) => {
             return McpAuthProbe::Unreachable {
-                message: crate::error::format_reqwest_error(&error),
+                message: meka_base::error::format_reqwest_error(&error),
             };
         }
     };
@@ -524,7 +524,7 @@ pub(super) async fn connect_http_with_oauth(
             presented_secret(
                 store,
                 server_name,
-                crate::error::McpSecretKind::ClientSecret,
+                meka_base::error::McpSecretKind::ClientSecret,
                 url,
             )
             .await?
@@ -1062,7 +1062,8 @@ async fn accept_http_callback(
 
         // A browser may send favicon or preflight requests to the callback origin; a path other
         // than `/callback?...` gets a 404 so it stops retrying, and the wait continues.
-        let buffer = match crate::oauth::read_callback_request(&mut stream, overall_deadline).await
+        let buffer = match meka_base::oauth::read_callback_request(&mut stream, overall_deadline)
+            .await
         {
             None => {
                 return Err(format!(
@@ -1070,8 +1071,8 @@ async fn accept_http_callback(
                     OAUTH_CALLBACK_TIMEOUT.as_secs()
                 ));
             }
-            Some(crate::oauth::CallbackRequest::Abandoned) => continue,
-            Some(crate::oauth::CallbackRequest::Oversized) => {
+            Some(meka_base::oauth::CallbackRequest::Abandoned) => continue,
+            Some(meka_base::oauth::CallbackRequest::Oversized) => {
                 tracing::debug!("OAuth callback: dropped a request with oversized headers");
                 if let Err(error) = stream
                     .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -1080,7 +1081,7 @@ async fn accept_http_callback(
                 }
                 continue;
             }
-            Some(crate::oauth::CallbackRequest::Head(buffer)) => buffer,
+            Some(meka_base::oauth::CallbackRequest::Head(buffer)) => buffer,
         };
 
         let request = String::from_utf8_lossy(&buffer);
@@ -1145,7 +1146,7 @@ async fn accept_http_callback(
                 // Ends the login only when it is this login's answer: an error or a missing code
                 // under another state, or none, is anyone's to send.
                 if expected_state.is_some_and(|expected| {
-                    crate::oauth::callback_state(&request).as_deref() != Some(expected)
+                    meka_base::oauth::callback_state(&request).as_deref() != Some(expected)
                 }) {
                     tracing::warn!("OAuth callback without this login's state; still waiting");
                     continue;
@@ -1240,7 +1241,7 @@ pub(crate) fn parse_pasted_callback(input: &str) -> std::result::Result<OAuthCal
     if let Some(error) = error_param {
         return Err(format!(
             "authorization server returned error: {}",
-            crate::text::sanitize_text(&error)
+            meka_base::text::sanitize_text(&error)
         ));
     }
     let code = code.ok_or_else(|| "missing 'code' parameter in pasted URL".to_string())?;
@@ -1318,7 +1319,7 @@ fn parse_callback_query(request: &str) -> std::result::Result<OAuthCallback, Cal
         // through the error message.
         return Err(CallbackParseError::Malformed(format!(
             "authorization server returned error: {}",
-            crate::text::sanitize_text(&error)
+            meka_base::text::sanitize_text(&error)
         )));
     }
 
@@ -1376,7 +1377,7 @@ struct SqliteCredentialStore {
 /// A poisoned mutex is recovered from for the same reason [`SqliteCredentialStore::remember`]
 /// recovers: the cell holds one value that every writer replaces whole.
 fn forget_what_was_read(cell: &std::sync::Arc<std::sync::Mutex<LastRead>>) {
-    *crate::sync::lock(cell) = LastRead::Nothing;
+    *meka_base::sync::lock(cell) = LastRead::Nothing;
 }
 
 impl SqliteCredentialStore {
@@ -1386,11 +1387,11 @@ impl SqliteCredentialStore {
     /// every writer replaces whole, and refusing to track a read because an unrelated thread
     /// panicked would only make the next save unconditional.
     fn remember(&self, last: LastRead) {
-        *crate::sync::lock(&self.last_read) = last;
+        *meka_base::sync::lock(&self.last_read) = last;
     }
 
     fn last_read(&self) -> LastRead {
-        crate::sync::lock(&self.last_read).clone()
+        meka_base::sync::lock(&self.last_read).clone()
     }
 }
 

@@ -1,5 +1,5 @@
-//! Backoff policy for [`crate::error::MekaError::RetryableProvider`]. Pure, provider-agnostic: no
-//! knowledge of streaming vs. non-streaming, no I/O. Callers (`agent.rs`) own the retry loop and
+//! Backoff policy for [`meka_base::error::MekaError::RetryableProvider`]. Pure, provider-agnostic:
+//! no knowledge of streaming vs. non-streaming, no I/O. Callers (`agent.rs`) own the retry loop and
 //! the decision of *whether* a given failure is safe to retry (e.g. no user-visible content shown
 //! yet); this module only answers *how long to wait* before the next attempt.
 

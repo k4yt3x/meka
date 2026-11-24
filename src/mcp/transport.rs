@@ -1,12 +1,11 @@
 //! Transport construction helpers for MCP: building stdio child commands and the streamable-HTTP
 //! transport config (headers, auth tokens, dynamic header helpers).
 
-use tokio::process::Command;
-
-use crate::{
+use meka_base::{
     config::McpServerConfig,
     error::{MekaError, Result},
 };
+use tokio::process::Command;
 
 /// Build a [`Command`] for a stdio MCP server, wrapping shell shims in `cmd /c` on Windows so
 /// `npx`, `*.cmd`, and `*.bat` executables can be launched directly as a command string. Unix paths
@@ -109,7 +108,7 @@ async fn run_headers_helper(
 ) -> Result<std::collections::HashMap<String, String>> {
     use std::process::Stdio;
 
-    use crate::process::{Capture, Ended, Keep};
+    use meka_base::process::{Capture, Ended, Keep};
 
     let connection_error = |message: String| MekaError::McpConnection {
         server_name: server_name.to_string(),
@@ -146,7 +145,7 @@ async fn run_headers_helper(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = crate::process::spawn_tree(&mut command).map_err(|error| {
+    let child = meka_base::process::spawn_tree(&mut command).map_err(|error| {
         connection_error(format!(
             "failed to spawn `headers_helper` '{script}': {error}"
         ))
@@ -154,8 +153,8 @@ async fn run_headers_helper(
 
     // stdout is the header list, rarely more than a few KiB; stderr is repeated verbatim in the
     // error message, so it is kept tight.
-    const MAX_HELPER_STDOUT_BYTES: usize = 64 * crate::text::KIB;
-    const MAX_HELPER_STDERR_BYTES: usize = 4 * crate::text::KIB;
+    const MAX_HELPER_STDOUT_BYTES: usize = 64 * meka_base::text::KIB;
+    const MAX_HELPER_STDERR_BYTES: usize = 4 * meka_base::text::KIB;
     // How long the helper's output is waited for once it has exited: a process it started and
     // left behind can hold the pipe open, and the connect is not held for it.
     const HELPER_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -168,7 +167,7 @@ async fn run_headers_helper(
         stderr: Keep::Head(MAX_HELPER_STDERR_BYTES),
         sink: None,
     };
-    let finished = crate::process::run(
+    let finished = meka_base::process::run(
         child,
         capture,
         Some(std::time::Duration::from_secs(15)),

@@ -50,9 +50,9 @@ fn full(name: &str, priority: u8, description: &str, body: &str) -> WriteRequest
         body: Some(body.to_string()),
         priority: Some(priority),
         load: Some(if priority == 0 {
-            crate::memory::Load::Inline
+            meka_base::memory::Load::Inline
         } else {
-            crate::memory::Load::Index
+            meka_base::memory::Load::Index
         }),
         ..WriteRequest::default()
     }
@@ -562,8 +562,8 @@ async fn the_document_counts_come_from_one_snapshot() {
     let store = MemoryStore::new(
         Arc::new(connection),
         true,
-        crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
-        crate::clock::Clock::system(),
+        meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
+        meka_base::clock::Clock::system(),
     );
 
     let writer = tokio::spawn({
@@ -1077,7 +1077,7 @@ async fn the_index_is_ordered_and_carries_only_standing_bodies() {
 /// Sanitizing here makes `meka memory edit` a data-loss door: it reads a body, gives it to
 /// `$EDITOR` and writes back the result, so an edit to one unrelated word destroys every format
 /// character in the note. Neutralising now happens at each render boundary instead -- see
-/// `crate::memory::render_for_model` and the tests around it.
+/// `meka_base::memory::render_for_model` and the tests around it.
 #[tokio::test]
 async fn the_store_returns_stored_bytes_not_a_rendering() {
     let body = "ordinary\n\u{1b}[2Jcleared \u{200d} joined";
@@ -1090,7 +1090,7 @@ async fn the_store_returns_stored_bytes_not_a_rendering() {
             tags: None,
             body: Some(body.to_string()),
             priority: Some(0),
-            load: Some(crate::memory::Load::Inline),
+            load: Some(meka_base::memory::Load::Inline),
             ..WriteRequest::default()
         })
         .await
@@ -1133,8 +1133,8 @@ async fn the_store_returns_stored_bytes_not_a_rendering() {
     }
 
     // And the boundary helper is what makes it safe to render.
-    assert!(!crate::memory::render_for_model(body).contains('\u{1b}'));
-    assert!(!crate::memory::render_description_for_model(description).contains('\u{1b}'));
+    assert!(!meka_base::memory::render_for_model(body).contains('\u{1b}'));
+    assert!(!meka_base::memory::render_description_for_model(description).contains('\u{1b}'));
 }
 
 /// FTS5 returns a *negative* bm25, more negative being more relevant. Negating is what makes
@@ -1385,7 +1385,7 @@ async fn a_tag_written_past_the_write_door_is_still_safe_to_render() {
     );
     for tag in tags {
         assert!(
-            crate::memory::validate_tag(tag).is_ok(),
+            meka_base::memory::validate_tag(tag).is_ok(),
             "every rendered tag must be one a write door would have accepted: {tag:?}"
         );
     }
@@ -1722,7 +1722,7 @@ async fn omitting_a_new_field_keeps_it_and_the_explicit_empty_clears_it() {
         .write(WriteRequest {
             name: "note".to_string(),
             description: Some("a fact".to_string()),
-            load: Some(crate::memory::Load::Search),
+            load: Some(meka_base::memory::Load::Search),
             references: Some(vec!["alice-timezone".to_string(), "/srv/x".to_string()]),
             source: Some("alice, in chat".to_string()),
             expires_at: Some(Some(expires)),
@@ -1730,12 +1730,12 @@ async fn omitting_a_new_field_keeps_it_and_the_explicit_empty_clears_it() {
         })
         .await
         .expect("create");
-    assert_eq!(written.load, crate::memory::Load::Search);
+    assert_eq!(written.load, meka_base::memory::Load::Search);
     assert_eq!(written.references, ["alice-timezone", "/srv/x"]);
     assert_eq!(written.source, "alice, in chat");
     assert_eq!(
-        written.expires_at.map(crate::memory::render_stamp),
-        Some(crate::memory::render_stamp(expires))
+        written.expires_at.map(meka_base::memory::render_stamp),
+        Some(meka_base::memory::render_stamp(expires))
     );
     assert_eq!(written.verified_at, written.created_at);
 
@@ -1747,7 +1747,7 @@ async fn omitting_a_new_field_keeps_it_and_the_explicit_empty_clears_it() {
         })
         .await
         .expect("reword");
-    assert_eq!(reworded.load, crate::memory::Load::Search);
+    assert_eq!(reworded.load, meka_base::memory::Load::Search);
     assert_eq!(reworded.references, ["alice-timezone", "/srv/x"]);
     assert_eq!(reworded.source, "alice, in chat");
     assert_eq!(reworded.expires_at, written.expires_at);
@@ -1755,7 +1755,7 @@ async fn omitting_a_new_field_keeps_it_and_the_explicit_empty_clears_it() {
     let cleared = store
         .write(WriteRequest {
             name: "note".to_string(),
-            load: Some(crate::memory::Load::Index),
+            load: Some(meka_base::memory::Load::Index),
             references: Some(Vec::new()),
             source: Some(String::new()),
             expires_at: Some(None),
@@ -1763,7 +1763,7 @@ async fn omitting_a_new_field_keeps_it_and_the_explicit_empty_clears_it() {
         })
         .await
         .expect("clear");
-    assert_eq!(cleared.load, crate::memory::Load::Index);
+    assert_eq!(cleared.load, meka_base::memory::Load::Index);
     assert!(cleared.references.is_empty());
     assert!(cleared.source.is_empty());
     assert!(cleared.expires_at.is_none());
@@ -1971,9 +1971,9 @@ async fn a_filter_selects_by_reference_verification_and_expiry() {
 async fn the_index_inlines_by_load_not_priority() {
     let store = MemoryStore::for_test().await.expect("store");
     for (name, priority, load) in [
-        ("listed-rule", 0, crate::memory::Load::Index),
-        ("inlined-note", 5, crate::memory::Load::Inline),
-        ("searched", 0, crate::memory::Load::Search),
+        ("listed-rule", 0, meka_base::memory::Load::Index),
+        ("inlined-note", 5, meka_base::memory::Load::Inline),
+        ("searched", 0, meka_base::memory::Load::Search),
     ] {
         store
             .write(WriteRequest {
@@ -2081,7 +2081,7 @@ fn inline(name: &str, body: &str) -> WriteRequest {
         name: name.to_string(),
         description: Some(format!("About {name}")),
         body: Some(body.to_string()),
-        load: Some(crate::memory::Load::Inline),
+        load: Some(meka_base::memory::Load::Inline),
         ..WriteRequest::default()
     }
 }
@@ -2179,7 +2179,7 @@ async fn an_overfull_inline_tier_can_be_trimmed_but_not_grown() {
     store
         .write(WriteRequest {
             name: "c".to_string(),
-            load: Some(crate::memory::Load::Index),
+            load: Some(meka_base::memory::Load::Index),
             ..WriteRequest::default()
         })
         .await
@@ -2196,7 +2196,7 @@ async fn an_overfull_inline_tier_can_be_trimmed_but_not_grown() {
     store
         .write(WriteRequest {
             name: "c".to_string(),
-            load: Some(crate::memory::Load::Inline),
+            load: Some(meka_base::memory::Load::Inline),
             ..WriteRequest::default()
         })
         .await
@@ -2254,7 +2254,7 @@ async fn the_inline_budget_counts_in_force_inline_bodies_only() {
         .expect("an expired inline body spends nothing");
     store
         .write(WriteRequest {
-            load: Some(crate::memory::Load::Index),
+            load: Some(meka_base::memory::Load::Index),
             ..inline("handbook", &"h".repeat(5_000))
         })
         .await
@@ -2323,7 +2323,7 @@ fn in_project(project: &str, request: WriteRequest) -> WriteRequest {
     }
 }
 
-fn names_of(memories: &[crate::memory::Memory]) -> Vec<&str> {
+fn names_of(memories: &[meka_base::memory::Memory]) -> Vec<&str> {
     memories.iter().map(|memory| memory.name.as_str()).collect()
 }
 
@@ -2920,12 +2920,12 @@ async fn the_inline_budget_is_measured_per_tier() {
 /// `force` alone overwrites a name the tier holds.
 #[tokio::test]
 async fn an_import_restores_the_files_and_refuses_what_a_write_would() {
-    use crate::memory::{ImportedMemory, Load};
+    use meka_base::memory::{ImportedMemory, Load};
 
     let database = crate::store::Store::for_test().await;
     database.add_project("p").await.expect("a project");
-    let store = database.memory_store(true, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
-    let stamp = |raw: &str| crate::memory::parse_stamp(raw).expect("a stamp");
+    let store = database.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+    let stamp = |raw: &str| meka_base::memory::parse_stamp(raw).expect("a stamp");
     let entry = |name: &str, project: &str, description: &str| ImportedMemory {
         name: name.to_string(),
         project: project.to_string(),

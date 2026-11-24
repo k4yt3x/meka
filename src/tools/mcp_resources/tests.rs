@@ -114,8 +114,9 @@ fn format_resource_contents_under_cap_emits_all_chunks() {
 /// declared under `eager`, absent under `hidden`.
 #[tokio::test]
 async fn mcp_resource_tools_follow_the_install_s_deferral() {
+    use meka_base::config::{Deferral, McpServerConfig, McpTransport};
+
     use crate::{
-        config::{Deferral, McpServerConfig, McpTransport},
         mcp::{McpClientContext, McpClientManager},
         tools::ToolRegistry,
     };
@@ -126,15 +127,15 @@ async fn mcp_resource_tools_follow_the_install_s_deferral() {
         server_config.command = Some("/bin/false".to_string());
         let manager = McpClientManager::prepare_with_overlay(
             &[server_config],
-            crate::config::McpOverlay {
+            meka_base::config::McpOverlay {
                 deferral,
                 ..Default::default()
             },
             None,
             None,
             McpClientContext::new(),
-            crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
-            &crate::paths::Directories::new(None, None),
+            meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            &meka_base::paths::Directories::new(None, None),
         )
         .await
         .expect("prepare with one server should succeed");
@@ -157,8 +158,9 @@ async fn mcp_resource_tools_follow_the_install_s_deferral() {
 /// that ask the server can run in the background.
 #[tokio::test]
 async fn mcp_resource_tools_remain_deferred() {
+    use meka_base::config::{McpServerConfig, McpTransport};
+
     use crate::{
-        config::{McpServerConfig, McpTransport},
         mcp::{McpClientContext, McpClientManager},
         tools::ToolRegistry,
     };
@@ -189,7 +191,7 @@ async fn mcp_resource_tools_remain_deferred() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare with one server should succeed");

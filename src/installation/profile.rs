@@ -5,6 +5,8 @@
 //! A profile holds no secret and runs no login; that is the account's business, in `account.rs`,
 //! whose config-editing helpers this module shares.
 
+use meka_base::{config, paths::Directories};
+
 use super::{
     Patch, PatchState,
     account::{
@@ -12,7 +14,6 @@ use super::{
         table_names,
     },
 };
-use crate::{config, paths::Directories};
 
 /// The settings `profile add` can write beyond the account and model it always asks for. Each is
 /// `None` when the flag was absent and the user declined (or skipped) the advanced prompt, which
@@ -35,11 +36,11 @@ pub(crate) struct ProfileTuning {
     pub(crate) max_request_bytes: Option<u64>,
     pub(crate) effort: Option<String>,
     pub(crate) vision: Option<bool>,
-    pub(crate) deferred_tools: Option<crate::config::DeferredTools>,
+    pub(crate) deferred_tools: Option<meka_base::config::DeferredTools>,
     pub(crate) thinking: Option<config::ThinkingMode>,
     pub(crate) thinking_budget: Option<u64>,
     pub(crate) cache_control: Option<bool>,
-    pub(crate) thinking_display: Option<crate::config::ThinkingDisplay>,
+    pub(crate) thinking_display: Option<meka_base::config::ThinkingDisplay>,
     pub(crate) encrypted_reasoning: Option<bool>,
     pub(crate) reasoning_summary: Option<bool>,
     pub(crate) cyber_access_program: Option<String>,
@@ -87,7 +88,7 @@ pub(crate) async fn remove_profile(
     name: &str,
     store: &crate::store::Store,
     directories: &Directories,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     // `open_document` rather than the parsed config on purpose: `remove` must still run on a
     // config.toml that Meka can't deserialize, since it is one of the ways such a file gets
     // repaired. The guard is dropped before the `await` below, for the reason `account remove`
@@ -117,7 +118,7 @@ pub(crate) async fn remove_profile(
             .filter(|profile| profile != name)
             .collect();
         if was_default && exists && others.len() > 1 {
-            return Err(crate::error::MekaError::ProfileDefaultStillNeeded {
+            return Err(meka_base::error::MekaError::ProfileDefaultStillNeeded {
                 name: name.to_string(),
                 remaining: others,
             });
@@ -128,13 +129,13 @@ pub(crate) async fn remove_profile(
         if !removed && !was_default {
             // The document's own table names rather than `require_profile`: this command edits
             // through `toml_edit` so it works on a file the typed config no longer parses.
-            return Err(super::refusal(crate::text::unknown_name(
+            return Err(super::refusal(meka_base::text::unknown_name(
                 "profile",
                 name,
                 table_names(&document, "profiles"),
             )));
         }
-        crate::fs::write_file_atomic(&path, &document.to_string())?;
+        meka_base::fs::write_file_atomic(&path, &document.to_string())?;
         (was_default, removed)
     };
     if was_default {
@@ -171,7 +172,7 @@ pub(crate) async fn rename_profile(
     new_name: &str,
     store: &crate::store::Store,
     directories: &Directories,
-) -> crate::error::Result<Vec<uuid::Uuid>> {
+) -> meka_base::error::Result<Vec<uuid::Uuid>> {
     super::refuse_an_unusable_name("profile", new_name)?;
     // Probed under a short guard, dropped before the `await` below, for the reason `account
     // remove` gives about `ConfigFileLock`; the write asks again under its own.
@@ -186,13 +187,13 @@ pub(crate) async fn rename_profile(
     // pinned to it, which only removing its session does.
     let run_on = store.sessions_run_on_profile_name(new_name).await?;
     if run_on.roots > 0 {
-        return Err(crate::error::MekaError::ProfileRecordedBySessions {
+        return Err(meka_base::error::MekaError::ProfileRecordedBySessions {
             profile: new_name.to_string(),
             sessions: run_on.roots,
         });
     }
     if !run_on.pinned_under.is_empty() {
-        return Err(crate::error::MekaError::ProfilePinnedBySubagents {
+        return Err(meka_base::error::MekaError::ProfilePinnedBySubagents {
             profile: new_name.to_string(),
             under: run_on.pinned_under,
         });
@@ -230,10 +231,10 @@ fn refuse_an_unrenameable_profile(
     document: &toml_edit::DocumentMut,
     name: &str,
     new_name: &str,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let profiles = table_names(document, "profiles");
     if !profiles.iter().any(|profile| profile == name) {
-        return Err(super::refusal(crate::text::unknown_name(
+        return Err(super::refusal(meka_base::text::unknown_name(
             "profile", name, &profiles,
         )));
     }
@@ -252,7 +253,7 @@ fn rename_profile_under_lock(
     name: &str,
     new_name: &str,
     directories: &Directories,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let (_lock, path, mut document) = open_document(directories)?;
     refuse_an_unrenameable_profile(&document, name, new_name)?;
     rename_table_entry(&mut document, "profiles", name, new_name)?;
@@ -265,7 +266,7 @@ fn rename_profile_under_lock(
     {
         repoint_name(item, new_name);
     }
-    crate::fs::write_file_atomic(&path, &document.to_string())?;
+    meka_base::fs::write_file_atomic(&path, &document.to_string())?;
     Ok(())
 }
 
@@ -319,7 +320,7 @@ fn set_profile_field(
     // rather than only on the added key is what makes the order an invariant instead of a habit: a
     // profile written by hand, or by a Meka that ordered its keys differently, is normalized the
     // first time this command touches it.
-    crate::config::sort_profile_keys(item);
+    meka_base::config::sort_profile_keys(item);
     true
 }
 
@@ -421,7 +422,7 @@ fn refuse_an_inert_key(
     document: &toml_edit::DocumentMut,
     name: &str,
     key: &str,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let account = document
         .get("profiles")
         .and_then(|item| item.as_table_like())
@@ -466,11 +467,11 @@ pub(crate) struct ProfileChanges {
     pub(crate) max_request_bytes: Patch<u64>,
     pub(crate) effort: Patch<String>,
     pub(crate) vision: Patch<bool>,
-    pub(crate) deferred_tools: Patch<crate::config::DeferredTools>,
-    pub(crate) thinking: Patch<crate::config::ThinkingMode>,
+    pub(crate) deferred_tools: Patch<meka_base::config::DeferredTools>,
+    pub(crate) thinking: Patch<meka_base::config::ThinkingMode>,
     pub(crate) thinking_budget: Patch<u64>,
     pub(crate) cache_control: Patch<bool>,
-    pub(crate) thinking_display: Patch<crate::config::ThinkingDisplay>,
+    pub(crate) thinking_display: Patch<meka_base::config::ThinkingDisplay>,
     pub(crate) encrypted_reasoning: Patch<bool>,
     pub(crate) reasoning_summary: Patch<bool>,
     pub(crate) cyber_access_program: Patch<String>,
@@ -547,9 +548,9 @@ impl ProfileChanges {
     fn to_document(
         &self,
         name: &str,
-    ) -> crate::error::Result<Vec<(&'static str, Option<toml_edit::Value>)>> {
+    ) -> meka_base::error::Result<Vec<(&'static str, Option<toml_edit::Value>)>> {
         let mut changes: Vec<(&'static str, Option<toml_edit::Value>)> = Vec::new();
-        let integer = |key: &'static str, patch: &Patch<u64>| -> crate::error::Result<_> {
+        let integer = |key: &'static str, patch: &Patch<u64>| -> meka_base::error::Result<_> {
             Ok(match patch {
                 Patch::Keep => None,
                 Patch::Remove => Some((key, None)),
@@ -647,7 +648,7 @@ pub(crate) fn edit_profile(
     changes: &ProfileChanges,
     make_default: bool,
     directories: &Directories,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let parameters = &changes.parameters;
     let changes = changes.to_document(name)?;
     // `_lock` is held to the end of the function, so the read, the validation and the write are one
@@ -659,7 +660,7 @@ pub(crate) fn edit_profile(
         .iter()
         .any(|profile| profile == name)
     {
-        return Err(super::refusal(crate::text::unknown_name(
+        return Err(super::refusal(meka_base::text::unknown_name(
             "profile",
             name,
             table_names(&document, "profiles"),
@@ -691,7 +692,7 @@ pub(crate) fn edit_profile(
             .entry("default_profile")
             .or_insert(toml_edit::Item::None) = toml_edit::value(name);
     }
-    crate::fs::write_file_atomic(&path, &document.to_string())?;
+    meka_base::fs::write_file_atomic(&path, &document.to_string())?;
     Ok(())
 }
 
@@ -700,7 +701,7 @@ pub(crate) fn edit_profile(
 /// TOML has one integer type and it is signed 64-bit, so a `u64` past `i64::MAX` has no
 /// representation at all; `as i64` would wrap it silently into a file every later command refuses,
 /// the `profile set` that would repair it included.
-pub(crate) fn toml_integer(field: &str, value: u64) -> crate::error::Result<i64> {
+pub(crate) fn toml_integer(field: &str, value: u64) -> meka_base::error::Result<i64> {
     i64::try_from(value).map_err(|_| {
         super::refusal(format!(
             "{} must be at most {} (the largest TOML integer), got {}",
@@ -718,7 +719,7 @@ pub(crate) fn toml_integer(field: &str, value: u64) -> crate::error::Result<i64>
 pub(crate) fn parameter_from_literal(
     field: &str,
     literal: &str,
-) -> crate::error::Result<toml_edit::Value> {
+) -> meka_base::error::Result<toml_edit::Value> {
     let literal = literal.trim();
     literal.parse::<toml_edit::Value>().map_err(|_| {
         let quoted = format!("\"{literal}\"");
@@ -742,7 +743,7 @@ pub(crate) fn parameter_from_literal(
 pub(crate) fn refuse_unsendable_parameters(
     backend: config::Backend,
     fields: &[(String, toml_edit::Value)],
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     if fields.is_empty() {
         return Ok(());
     }
@@ -753,7 +754,7 @@ pub(crate) fn refuse_unsendable_parameters(
     // Every value here was parsed or built by `toml_edit`, so one that does not read back is Meka's
     // fault, never the user's.
     let table: toml::Table = toml::from_str(&document.to_string()).map_err(|error| {
-        crate::error::MekaError::Internal(format!("failed to read parameters back: {error}"))
+        meka_base::error::MekaError::Internal(format!("failed to read parameters back: {error}"))
     })?;
     config::request_parameters(backend, Some(&table))
         .map(|_| ())
@@ -764,8 +765,11 @@ pub(crate) fn refuse_unsendable_parameters(
 /// a `null`, which TOML has no word for, and an integer past the signed 64 bits TOML has.
 pub(crate) fn parameters_from_json(
     parameters: &serde_json::Map<String, serde_json::Value>,
-) -> crate::error::Result<Vec<(String, toml_edit::Value)>> {
-    fn convert(path: &str, value: &serde_json::Value) -> crate::error::Result<toml_edit::Value> {
+) -> meka_base::error::Result<Vec<(String, toml_edit::Value)>> {
+    fn convert(
+        path: &str,
+        value: &serde_json::Value,
+    ) -> meka_base::error::Result<toml_edit::Value> {
         Ok(match value {
             serde_json::Value::Null => {
                 return Err(super::refusal(format!(
@@ -789,7 +793,7 @@ pub(crate) fn parameters_from_json(
                     .iter()
                     .enumerate()
                     .map(|(index, item)| convert(&format!("{path}[{index}]"), item))
-                    .collect::<crate::error::Result<toml_edit::Array>>()?,
+                    .collect::<meka_base::error::Result<toml_edit::Array>>()?,
             ),
             serde_json::Value::Object(fields) => {
                 let mut table = toml_edit::InlineTable::new();
@@ -819,7 +823,7 @@ fn upsert_profile_document(
     account: &str,
     model: &str,
     tuning: &ProfileTuning,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let mut profile = toml_edit::Table::new();
     // Written in [`config::ProfileConfig`]'s canonical order, so a profile Meka authors reads the
     // way the reference documents it.
@@ -940,7 +944,7 @@ pub(crate) fn write_profile(
     tuning: &ProfileTuning,
     make_default: bool,
     directories: &Directories,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     super::refuse_an_unusable_name("profile", name)?;
     // `_lock` is held to the end of the function, so the read above and the write below are one
     // critical section.
@@ -964,7 +968,7 @@ pub(crate) fn write_profile(
         .iter()
         .any(|configured| configured == account)
     {
-        return Err(super::refusal(crate::text::unknown_name(
+        return Err(super::refusal(meka_base::text::unknown_name(
             "account",
             account,
             table_names(&document, "accounts"),
@@ -992,13 +996,13 @@ pub(crate) fn write_profile(
             .entry("default_profile")
             .or_insert(toml_edit::Item::None) = toml_edit::value(alone);
     }
-    crate::fs::write_file_atomic(&path, &document.to_string())?;
+    meka_base::fs::write_file_atomic(&path, &document.to_string())?;
     Ok(())
 }
 
 /// A `fallbacks` list as a door writes it, whichever door: each name trimmed and a blank one
 /// dropped, and a list that names nothing then refused, since a list stated is a list meant.
-fn fallback_names(names: &[String]) -> crate::error::Result<Vec<String>> {
+fn fallback_names(names: &[String]) -> meka_base::error::Result<Vec<String>> {
     let names: Vec<String> = names
         .iter()
         .map(|name| name.trim().to_string())
@@ -1078,7 +1082,7 @@ pub(crate) fn refuse_a_profile_that_cannot_run(
     before: &str,
     after: &str,
     name: &str,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let candidate = reparse_after_edit(before, after)?;
     if let Some(profile) = candidate.profiles.get(name) {
         // `--unset model` and `--model ""` both arrive here as a profile a run would refuse by

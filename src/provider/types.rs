@@ -41,7 +41,7 @@ pub(crate) fn resolve_effort_level(configured: Option<&str>) -> Option<String> {
 ///
 /// Called by each API-key backend's one body builder, so the request-size budget counts them and a
 /// streamed and a whole request both carry them. A field Meka writes was refused at load (see
-/// [`crate::config::Backend::reserved_request_fields`]); one that reached here anyway is a list
+/// [`meka_base::config::Backend::reserved_request_fields`]); one that reached here anyway is a list
 /// out of step with its builder, and Meka's own value stays, since the conversation depends on it.
 pub(crate) fn add_parameters(
     body: &mut serde_json::Map<String, serde_json::Value>,
@@ -70,7 +70,7 @@ pub(crate) fn parameters_for_test() -> serde_json::Map<String, serde_json::Value
 /// fields `backend` reserves and carries the parameters beside them as sent.
 #[cfg(test)]
 pub(crate) fn assert_writes_its_reserved_fields(
-    backend: crate::config::Backend,
+    backend: meka_base::config::Backend,
     body: &serde_json::Value,
 ) {
     let parameters = parameters_for_test();
@@ -297,7 +297,7 @@ pub(crate) enum StreamEvent {
     /// Responses message item), with every field the provider put on it beyond its text. The text
     /// since the last part is one block, so two parts never merge.
     TextEnd {
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     /// Words the model returned in the field its provider keeps for declining (OpenAI's
     /// `refusal`), streamed like text.
@@ -316,7 +316,7 @@ pub(crate) enum StreamEvent {
     /// parts of its kind where the wire numbers them (a Responses `summary_index` or
     /// `content_index`), by which the block orders them however they arrived.
     ThinkingPart {
-        kind: crate::conversation::ReasoningKind,
+        kind: meka_base::conversation::ReasoningKind,
         number: Option<u64>,
     },
     /// The model has entered a thinking block, carrying the server's running estimate of the
@@ -336,14 +336,14 @@ pub(crate) enum StreamEvent {
         /// through to [`ContentBlock::Thinking`] untouched.
         opaque: Option<OpaqueReasoning>,
         /// The part's fields nothing else holds.
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     /// A complete `redacted_thinking` block (the `redact-thinking` beta), when it ends: `data` is
     /// opaque and arrives whole when the block opens, and what streams inside it is progress.
     RedactedThinking {
         data: String,
         /// The part's fields nothing else holds.
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     ToolUseStart {
         id: String,
@@ -357,7 +357,7 @@ pub(crate) enum StreamEvent {
         name: String,
         input: serde_json::Value,
         /// Every field the provider put on the call beyond its id, name and arguments.
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     /// Emitted in lieu of `ToolUseEnd` when the accumulated tool-call arguments are not a JSON
     /// object. The agent layer must not execute the tool; it surfaces the error back to the model
@@ -365,8 +365,8 @@ pub(crate) enum StreamEvent {
     ToolCallRefused {
         id: String,
         name: String,
-        unparsed: crate::conversation::UnparsedArguments,
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        unparsed: meka_base::conversation::UnparsedArguments,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     MessageEnd {
         stop: Stop,
@@ -375,17 +375,17 @@ pub(crate) enum StreamEvent {
     Model(String),
     /// The message's own fields nothing else holds, as its protocol folds them; the latest
     /// statement stands.
-    MessageFields(crate::conversation::ProviderFields),
+    MessageFields(meka_base::conversation::ProviderFields),
     /// The response's own fields nothing else holds, as its protocol folds them; the latest
     /// statement stands, so a reply cut short keeps what was known when it was cut.
-    ResponseFields(crate::conversation::ProviderFields),
+    ResponseFields(meka_base::conversation::ProviderFields),
     /// The reply's usage as it stands, whole: a wire that states it in pieces (Claude's
     /// `message_start` and each `message_delta`) folds them as its protocol does before it tells
     /// it, so the latest statement stands.
     Usage(TokenUsage),
     /// User-visible advisory from the provider layer (e.g. "redacted N old images to fit the
     /// 32 MiB request limit"). The agent translates this into
-    /// [`crate::frontend::FrontendEvent::Notice`] so every frontend renders it consistently.
+    /// [`meka_base::frontend::FrontendEvent::Notice`] so every frontend renders it consistently.
     /// Distinct from `Error`: the request itself is proceeding successfully; the notice
     /// describes a side-effect the user should know about.
     Notice(Notice),

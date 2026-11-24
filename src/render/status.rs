@@ -1,8 +1,9 @@
 //! Session and account status as every host shows them, and the hint printed when a session has
 //! no usable provider.
 
+use meka_base::streams::write_stderr_line;
+
 use super::*;
-use crate::streams::write_stderr_line;
 
 pub(crate) fn render_session_id(label: &str, id: &str) {
     write_stderr_line(super::output::colored_for_stderr(
@@ -21,10 +22,10 @@ pub(crate) struct ModelStatus<'a> {
     /// The account the profile bills.
     pub(crate) account: Option<&'a str>,
     /// The backend the profile's account names.
-    pub(crate) backend: Option<crate::config::Backend>,
+    pub(crate) backend: Option<meka_base::config::Backend>,
     /// The reasoning effort sent on the wire, or `None` when the request sends none.
     pub(crate) effort: Option<&'a str>,
-    pub(crate) thinking: crate::config::ThinkingMode,
+    pub(crate) thinking: meka_base::config::ThinkingMode,
 }
 /// The body of the session-status block, without ANSI and without the header line.
 ///
@@ -33,7 +34,7 @@ pub(crate) struct ModelStatus<'a> {
 /// the hosts' `/status`, which print this under a colored header. The same shape as
 /// [`format_account_usage`], for the same reason.
 pub(crate) fn format_session_status(
-    snap: &crate::stats::SessionStatsSnapshot,
+    snap: &meka_base::stats::SessionStatsSnapshot,
     model: &ModelStatus,
     message_count: usize,
     context_tokens: u64,
@@ -91,7 +92,7 @@ pub(crate) fn format_session_status(
     // request has. Naming an encoding there would read as a setting that is in force.
     if model
         .backend
-        .is_some_and(crate::config::Backend::takes_thinking)
+        .is_some_and(meka_base::config::Backend::takes_thinking)
     {
         fields.push(("Thinking", model.thinking.name().to_string()));
     }
@@ -114,7 +115,7 @@ pub(crate) fn format_session_status(
                 snap.redactions,
                 snap.redacted_images,
                 if snap.redacted_images == 1 { "" } else { "s" },
-                crate::text::format_size(
+                meka_base::text::format_size(
                     usize::try_from(snap.redacted_bytes).unwrap_or(usize::MAX)
                 )
             )
@@ -124,7 +125,7 @@ pub(crate) fn format_session_status(
     ));
     fields.push(("Messages", message_count.to_string()));
     // Indented under the heading the caller prints, and aligned by the one field formatter.
-    crate::text::format_fields(&fields)
+    meka_base::text::format_fields(&fields)
         .lines()
         .map(|line| format!("  {line}\n"))
         .collect()
@@ -148,7 +149,7 @@ pub(crate) fn format_account_usage(usage: &crate::provider::AccountUsage) -> Str
         let label = format!(
             "{}{}",
             window.label,
-            " ".repeat(18usize.saturating_sub(crate::text::display_width(&window.label)))
+            " ".repeat(18usize.saturating_sub(meka_base::text::display_width(&window.label)))
         );
         out.push_str(&format!(
             "  {} {} {:>3}% used{}\n",
@@ -221,7 +222,7 @@ pub(crate) fn format_reset_time(epoch_seconds: i64) -> String {
     let Some(when) = chrono::DateTime::from_timestamp(epoch_seconds, 0) else {
         return "unknown".to_string();
     };
-    let clock = crate::text::format_timestamp(when, crate::text::Precision::Minutes);
+    let clock = meka_base::text::format_timestamp(when, meka_base::text::Precision::Minutes);
     let minutes = when.signed_duration_since(chrono::Utc::now()).num_minutes();
     if minutes <= 0 {
         return format!("now, {clock}");
@@ -272,8 +273,8 @@ pub(crate) fn render_profile_setup_hint(missing: MissingSessionProfile<'_>) {
 
 /// How a reply that did not end as an answer or ask for its calls stopped, in the words the row
 /// that closes a turn and the row of a reply inside it both say; `None` for any other.
-fn stop_words(stop_reason: crate::conversation::StopReason) -> Option<&'static str> {
-    use crate::conversation::StopReason;
+fn stop_words(stop_reason: meka_base::conversation::StopReason) -> Option<&'static str> {
+    use meka_base::conversation::StopReason;
     match stop_reason {
         StopReason::MaxTokens => Some("hit the output limit"),
         StopReason::ContextWindow => Some("hit the context window"),
@@ -296,7 +297,9 @@ fn capitalized(words: &str) -> String {
 /// The row a reply that made calls says when it stopped for a reason that is not a round's: its
 /// calls run, and the turn goes on, so the row that closes the turn does not say it. `None` for a
 /// round that stopped to have its calls run, or ended as an answer.
-pub(crate) fn reply_stop_direction(stop_reason: crate::conversation::StopReason) -> Option<String> {
+pub(crate) fn reply_stop_direction(
+    stop_reason: meka_base::conversation::StopReason,
+) -> Option<String> {
     stop_words(stop_reason).map(|words| format!("Reply {words}"))
 }
 
@@ -306,15 +309,15 @@ pub(crate) fn reply_stop_direction(stop_reason: crate::conversation::StopReason)
 /// stopped for a reason Meka has no class for says so, since its last answer would otherwise read
 /// as complete.
 pub(crate) fn turn_end_summary(
-    facts: &[crate::config::TurnEndFact],
-    status: crate::turn::TurnStatus,
-    stop_reason: Option<crate::conversation::StopReason>,
+    facts: &[meka_base::config::TurnEndFact],
+    status: meka_base::turn::TurnStatus,
+    stop_reason: Option<meka_base::conversation::StopReason>,
     ended_at: chrono::DateTime<chrono::Utc>,
     elapsed: Option<std::time::Duration>,
-    usage: &crate::turn::TurnUsage,
+    usage: &meka_base::turn::TurnUsage,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
-    use crate::{config::TurnEndFact, turn::TurnStatus};
+    use meka_base::{config::TurnEndFact, turn::TurnStatus};
     if facts.is_empty() {
         return None;
     }
@@ -342,7 +345,7 @@ pub(crate) fn turn_end_summary(
                 })
             }
             TurnEndFact::Duration => {
-                elapsed.map(|elapsed| format!("after {}", crate::text::format_elapsed(elapsed)))
+                elapsed.map(|elapsed| format!("after {}", meka_base::text::format_elapsed(elapsed)))
             }
             TurnEndFact::Usage => {
                 let total_in = usage

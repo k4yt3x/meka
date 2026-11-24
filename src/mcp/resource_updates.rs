@@ -31,7 +31,7 @@ impl ResourceUpdates {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut state = crate::sync::lock(&self.ledger);
+        let mut state = meka_base::sync::lock(&self.ledger);
         let key = (server_name.to_string(), uri.to_string());
         // Re-recording a URI already in the ledger is just a restamp and cannot grow it.
         if state.len() >= MAX_LEDGER_ENTRIES && !state.contains_key(&key) {
@@ -56,13 +56,13 @@ impl ResourceUpdates {
     /// Drop every update recorded for `server_name`: the server is out of the configuration, and
     /// a URI of its would send the agent to re-read what no tool can reach.
     pub(crate) fn forget(&self, server_name: &str) {
-        crate::sync::lock(&self.ledger).retain(|(server, _), _| server != server_name);
+        meka_base::sync::lock(&self.ledger).retain(|(server, _), _| server != server_name);
     }
 
     /// Snapshot every recorded update. Returned entries are sorted by server name then URI for
     /// stable output.
     pub(crate) fn snapshot(&self) -> Vec<(String, String, u64)> {
-        let state = crate::sync::lock(&self.ledger);
+        let state = meka_base::sync::lock(&self.ledger);
         let mut out: Vec<(String, String, u64)> = state
             .iter()
             .map(|((server, uri), stamp)| (server.clone(), uri.clone(), *stamp))

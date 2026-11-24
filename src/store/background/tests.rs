@@ -1,12 +1,16 @@
 use super::*;
 
-async fn task_fixture(store: &Store, session_id: Uuid, label: &str) -> crate::task::BackgroundTask {
-    let task = crate::task::BackgroundTask {
+async fn task_fixture(
+    store: &Store,
+    session_id: Uuid,
+    label: &str,
+) -> meka_base::task::BackgroundTask {
+    let task = meka_base::task::BackgroundTask {
         id: Uuid::new_v4().to_string(),
         session_id,
         tool: "shell_execute".to_string(),
         label: label.to_string(),
-        status: crate::task::TaskStatus::Running,
+        status: meka_base::task::TaskStatus::Running,
         outcome: None,
         scratchpad_entry: None,
         started_at: chrono::Utc::now(),
@@ -107,7 +111,7 @@ async fn background_task_round_trips_through_the_database() {
         .background_store()
         .finish_background_task(
             &written.id,
-            crate::task::TaskStatus::Completed,
+            meka_base::task::TaskStatus::Completed,
             Some("42 passed".to_string()),
             Some("task_log".to_string()),
         )
@@ -120,7 +124,10 @@ async fn background_task_round_trips_through_the_database() {
         .await
         .expect("list undelivered");
     assert_eq!(undelivered.len(), 1);
-    assert_eq!(undelivered[0].status, crate::task::TaskStatus::Completed);
+    assert_eq!(
+        undelivered[0].status,
+        meka_base::task::TaskStatus::Completed
+    );
     assert_eq!(undelivered[0].outcome.as_deref(), Some("42 passed"));
     assert_eq!(undelivered[0].scratchpad_entry.as_deref(), Some("task_log"));
     assert!(undelivered[0].finished_at.is_some());
@@ -146,7 +153,7 @@ async fn a_delivered_outcome_is_not_delivered_again() {
     let task = task_fixture(&store, session_id, "sleep 60").await;
     store
         .background_store()
-        .finish_background_task(&task.id, crate::task::TaskStatus::Completed, None, None)
+        .finish_background_task(&task.id, meka_base::task::TaskStatus::Completed, None, None)
         .await
         .expect("finish");
 
@@ -181,12 +188,20 @@ async fn a_delivered_outcome_is_not_delivered_again() {
 async fn only_one_of_two_racing_claimers_takes_each_outcome() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("meka.db");
-    let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("open");
-    let rival = Store::open(&path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("a second connection to the same file");
+    let store = Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
+    let rival = Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("a second connection to the same file");
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -196,7 +211,7 @@ async fn only_one_of_two_racing_claimers_takes_each_outcome() {
         let task = task_fixture(&store, session_id, &format!("job {index}")).await;
         store
             .background_store()
-            .finish_background_task(&task.id, crate::task::TaskStatus::Completed, None, None)
+            .finish_background_task(&task.id, meka_base::task::TaskStatus::Completed, None, None)
             .await
             .expect("finish");
     }
@@ -246,12 +261,20 @@ async fn only_one_of_two_racing_claimers_takes_each_outcome() {
 async fn only_one_of_two_racing_announcers_takes_each_outcome() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("meka.db");
-    let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("open");
-    let rival = Store::open(&path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("a second connection to the same file");
+    let store = Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open");
+    let rival = Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("a second connection to the same file");
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -262,7 +285,7 @@ async fn only_one_of_two_racing_announcers_takes_each_outcome() {
         let task = task_fixture(&store, session_id, &format!("job {index}")).await;
         store
             .background_store()
-            .finish_background_task(&task.id, crate::task::TaskStatus::Canceled, None, None)
+            .finish_background_task(&task.id, meka_base::task::TaskStatus::Canceled, None, None)
             .await
             .expect("finish");
         ids.push(task.id);
@@ -322,7 +345,7 @@ async fn a_second_attempt_on_a_stamped_row_wins_nothing() {
     let task = task_fixture(&store, session_id, "cargo build").await;
     store
         .background_store()
-        .finish_background_task(&task.id, crate::task::TaskStatus::Completed, None, None)
+        .finish_background_task(&task.id, meka_base::task::TaskStatus::Completed, None, None)
         .await
         .expect("finish");
     let ids = vec![task.id.clone()];
@@ -396,7 +419,7 @@ async fn a_task_finishing_between_the_two_queries_is_still_announced() {
     // It finishes in the gap, so the delivery pass is the first to see it.
     store
         .background_store()
-        .finish_background_task(&task.id, crate::task::TaskStatus::Completed, None, None)
+        .finish_background_task(&task.id, meka_base::task::TaskStatus::Completed, None, None)
         .await
         .expect("finish");
     let claimed = crate::background::claim_outcomes_now(&store, session_id).await;
@@ -444,7 +467,7 @@ async fn an_outcome_already_reported_is_not_announced_as_news() {
     for task in [&reported, &unreported] {
         store
             .background_store()
-            .finish_background_task(&task.id, crate::task::TaskStatus::Completed, None, None)
+            .finish_background_task(&task.id, meka_base::task::TaskStatus::Completed, None, None)
             .await
             .expect("finish");
     }
@@ -509,7 +532,7 @@ async fn the_sweep_retires_tasks_left_running_by_a_dead_process() {
     assert_eq!(undelivered.len(), 1);
     assert_eq!(
         undelivered[0].status,
-        crate::task::TaskStatus::Interrupted,
+        meka_base::task::TaskStatus::Interrupted,
         "the agent must be told the work stopped, not left waiting"
     );
 
@@ -550,7 +573,7 @@ async fn a_swept_outcome_is_pending_for_a_process_that_started_nothing() {
         .await
         .expect("list undelivered");
     assert_eq!(ready.len(), 1, "the report must be waiting to be collected");
-    assert_eq!(ready[0].status, crate::task::TaskStatus::Interrupted);
+    assert_eq!(ready[0].status, meka_base::task::TaskStatus::Interrupted);
 }
 
 /// A canceled task whose work happens to finish a moment later must not overwrite the
@@ -566,14 +589,14 @@ async fn the_first_terminal_write_wins() {
 
     store
         .background_store()
-        .finish_background_task(&task.id, crate::task::TaskStatus::Canceled, None, None)
+        .finish_background_task(&task.id, meka_base::task::TaskStatus::Canceled, None, None)
         .await
         .expect("cancel");
     store
         .background_store()
         .finish_background_task(
             &task.id,
-            crate::task::TaskStatus::Completed,
+            meka_base::task::TaskStatus::Completed,
             Some("finished anyway".to_string()),
             None,
         )
@@ -585,7 +608,7 @@ async fn the_first_terminal_write_wins() {
         .list_undelivered_background_tasks(session_id)
         .await
         .expect("list undelivered");
-    assert_eq!(undelivered[0].status, crate::task::TaskStatus::Canceled);
+    assert_eq!(undelivered[0].status, meka_base::task::TaskStatus::Canceled);
     assert!(undelivered[0].outcome.is_none());
 }
 

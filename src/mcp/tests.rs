@@ -405,7 +405,7 @@ fn warn_on_stale_tool_config_smoke() {
 /// A server that states nothing defers every tool; an empty eager list changes nothing.
 #[test]
 fn a_tool_no_setting_names_is_deferred() {
-    use crate::config::Deferral;
+    use meka_base::config::Deferral;
     let mut server = McpServerConfig::for_test("s");
     assert_eq!(tool_exposure(&server, "search"), Deferral::Deferred);
     server.eager_load_tools = Some(Vec::new());
@@ -417,7 +417,7 @@ fn a_tool_no_setting_names_is_deferred() {
 /// one entry would reach across servers.
 #[test]
 fn a_named_tool_is_eager_under_every_deferral_and_only_by_its_raw_name() {
-    use crate::config::Deferral;
+    use meka_base::config::Deferral;
     let mut server = McpServerConfig::for_test("notion");
     server.eager_load_tools = Some(vec!["search".into(), "fetch".into()]);
     for deferral in Deferral::ALL {
@@ -553,25 +553,25 @@ fn an_mcp_tool_reports_itself_as_running_outside_confinement() {
 /// change.
 #[tokio::test]
 async fn the_overlay_settles_onto_every_entry_the_manager_makes() {
-    let overlay = crate::config::McpOverlay {
+    let overlay = meka_base::config::McpOverlay {
         required: true,
-        deferral: crate::config::Deferral::Eager,
-        eager_load_tools: vec![crate::config::EagerLoadOverride {
+        deferral: meka_base::config::Deferral::Eager,
+        eager_load_tools: vec![meka_base::config::EagerLoadOverride {
             server: "follows".to_string(),
             tool: "search".to_string(),
         }],
     };
     let mut locked = McpServerConfig::for_test("locked");
     locked.required = Some(false);
-    locked.deferral = Some(crate::config::Deferral::Hidden);
+    locked.deferral = Some(meka_base::config::Deferral::Hidden);
     let manager = McpClientManager::prepare_with_overlay(
         &[McpServerConfig::for_test("follows"), locked],
         overlay,
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
-        &crate::paths::Directories::new(None, None),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        &meka_base::paths::Directories::new(None, None),
     )
     .await
     .expect("prepare");
@@ -591,7 +591,7 @@ async fn the_overlay_settles_onto_every_entry_the_manager_makes() {
         settled("follows"),
         (
             Some(true),
-            Some(crate::config::Deferral::Eager),
+            Some(meka_base::config::Deferral::Eager),
             eager.clone(),
             None,
             None,
@@ -603,10 +603,10 @@ async fn the_overlay_settles_onto_every_entry_the_manager_makes() {
         settled("locked"),
         (
             Some(false),
-            Some(crate::config::Deferral::Hidden),
+            Some(meka_base::config::Deferral::Hidden),
             None,
             Some(false),
-            Some(crate::config::Deferral::Hidden),
+            Some(meka_base::config::Deferral::Hidden),
             None
         ),
         "an entry's own word wins, and a tool named on another server does not reach it"
@@ -619,7 +619,7 @@ async fn the_overlay_settles_onto_every_entry_the_manager_makes() {
         settled("later"),
         (
             Some(true),
-            Some(crate::config::Deferral::Eager),
+            Some(meka_base::config::Deferral::Eager),
             None,
             None,
             None,
@@ -646,7 +646,7 @@ async fn the_overlay_settles_onto_every_entry_the_manager_makes() {
         None,
         "what the doors compare is the file's entry"
     );
-    assert_eq!(manager.deferral(), crate::config::Deferral::Eager);
+    assert_eq!(manager.deferral(), meka_base::config::Deferral::Eager);
 }
 
 fn pending_entry(name: &str, transport: McpTransport) -> Arc<ServerEntry> {
@@ -666,8 +666,8 @@ fn pending_entry_for(config: McpServerConfig) -> Arc<ServerEntry> {
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
         removed: CancellationToken::new(),
-        tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
-        directories: crate::paths::Directories::new(None, None),
+        tool_call_timeout: meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        directories: meka_base::paths::Directories::new(None, None),
         refused: None,
         instructions: std::sync::RwLock::new(None),
         request_timeout: OnceLock::new(),
@@ -719,7 +719,7 @@ async fn discovery_defers_every_tool_the_eager_allowlist_does_not_name() {
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -762,8 +762,8 @@ async fn discovery_defers_every_tool_the_eager_allowlist_does_not_name() {
 #[tokio::test]
 async fn discovery_follows_the_server_s_deferral_for_the_tools_it_does_not_name() {
     for deferral in [
-        crate::config::Deferral::Eager,
-        crate::config::Deferral::Hidden,
+        meka_base::config::Deferral::Eager,
+        meka_base::config::Deferral::Hidden,
     ] {
         let temp = tempfile::tempdir().expect("tempdir");
         let state = temp.path().join("stub.json");
@@ -788,7 +788,7 @@ async fn discovery_follows_the_server_s_deferral_for_the_tools_it_does_not_name(
             None,
             None,
             Arc::clone(&context),
-            crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
         )
         .await
         .expect("prepare");
@@ -810,16 +810,16 @@ async fn discovery_follows_the_server_s_deferral_for_the_tools_it_does_not_name(
             entry.state().await.label()
         );
         match deferral {
-            crate::config::Deferral::Eager => assert!(
+            meka_base::config::Deferral::Eager => assert!(
                 registry.get("mcp__notion__create_page").is_some()
                     && !registry.is_deferred("mcp__notion__create_page"),
                 "eager declares the unnamed tool too"
             ),
-            crate::config::Deferral::Hidden => assert!(
+            meka_base::config::Deferral::Hidden => assert!(
                 registry.get("mcp__notion__create_page").is_none(),
                 "hidden registers nothing it was not named"
             ),
-            crate::config::Deferral::Deferred => unreachable!("not in the loop"),
+            meka_base::config::Deferral::Deferred => unreachable!("not in the loop"),
         }
     }
 }
@@ -848,7 +848,7 @@ async fn a_server_removed_while_connecting_is_not_adopted() {
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -888,7 +888,7 @@ async fn the_entry_the_doors_read_keeps_its_references_unexpanded() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -944,7 +944,7 @@ async fn a_burst_of_refreshes_lists_the_server_once_more_than_were_running() {
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1045,7 +1045,7 @@ async fn a_call_whose_response_stream_was_cut_is_not_sent_again() {
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1183,7 +1183,7 @@ async fn a_rejected_helper_token_is_renewed_by_one_reconnect() {
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1266,7 +1266,7 @@ async fn a_token_the_server_keeps_rejecting_is_renewed_once_per_interval() {
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1305,7 +1305,7 @@ async fn a_token_the_server_keeps_rejecting_is_renewed_once_per_interval() {
     );
 
     let age_the_stamp = || {
-        if let Some(tried_at) = crate::sync::lock(&entry.renewal_tried_at).as_mut() {
+        if let Some(tried_at) = meka_base::sync::lock(&entry.renewal_tried_at).as_mut() {
             *tried_at = std::time::Instant::now()
                 .checked_sub(RENEWAL_INTERVAL)
                 .expect("the host has been up longer than the interval");
@@ -1375,7 +1375,7 @@ async fn connected_stub(
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1686,7 +1686,7 @@ async fn a_reconnect_re_lists_a_server_whose_tools_have_changed() {
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1783,7 +1783,7 @@ async fn shutdown_runs_while_the_manager_is_still_shared() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1818,7 +1818,7 @@ async fn unavailable_tool_reason_names_the_server_state() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1862,7 +1862,7 @@ async fn subagent_registry_also_explains_an_unconnected_server() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1906,7 +1906,7 @@ async fn load_tool_explains_an_unconnected_server() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1941,7 +1941,7 @@ async fn unavailable_tool_reason_ignores_non_mcp_and_unconfigured_names() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -1973,7 +1973,7 @@ async fn enabled_not_connected_reports_required() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -2031,7 +2031,7 @@ async fn a_call_to_a_server_still_connecting_is_refused_in_its_own_words() {
         session_id: None,
         tool_call_id: None,
         live_call_id: None,
-        frontend: Arc::new(crate::frontend::testing::RecordingFrontend::new()),
+        frontend: Arc::new(meka_base::frontend::testing::RecordingFrontend::new()),
         cancellation: tokio_util::sync::CancellationToken::new(),
     };
     let error = tool
@@ -2069,8 +2069,8 @@ fn silent_stdio_entry(name: &str) -> Arc<ServerEntry> {
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
         removed: CancellationToken::new(),
-        tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
-        directories: crate::paths::Directories::new(None, None),
+        tool_call_timeout: meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        directories: meka_base::paths::Directories::new(None, None),
         refused: None,
         instructions: std::sync::RwLock::new(None),
         request_timeout: OnceLock::new(),
@@ -2233,7 +2233,7 @@ async fn prepare_all_disabled_publishes_settled_immediately() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare should succeed with a disabled-only config");
@@ -2254,7 +2254,7 @@ async fn prepare_pending_entries_not_ready_until_connector_runs() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare should succeed");
@@ -2275,7 +2275,7 @@ async fn await_settled_returns_immediately_when_already_settled() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare with no servers should succeed");
@@ -2305,7 +2305,7 @@ async fn await_settled_unblocks_when_connector_finishes() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare should succeed");
@@ -2351,7 +2351,7 @@ async fn install_tools_on_registers_resource_meta_tools() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare should succeed for a disabled server");
@@ -2385,7 +2385,7 @@ async fn install_tools_on_noop_without_servers() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare with no servers should succeed");
@@ -2446,7 +2446,7 @@ async fn a_worker_registry_takes_the_listing_without_asking_the_server_again() {
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -2549,7 +2549,7 @@ async fn a_registry_attaching_after_discovery_still_learns_which_tools_are_defer
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -2606,7 +2606,7 @@ async fn attach_registry_races_with_update_without_losing_tools() {
         None,
         None,
         context,
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -2686,7 +2686,7 @@ async fn an_unresolved_secret_refuses_the_server_before_it_connects() {
         None,
         None,
         McpClientContext::new(),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
@@ -2706,21 +2706,21 @@ struct AcceptingFrontend(serde_json::Value);
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl crate::frontend::Frontend for AcceptingFrontend {
-    async fn emit(&self, _event: crate::frontend::FrontendEvent) {}
+impl meka_base::frontend::Frontend for AcceptingFrontend {
+    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
 
     async fn request_permission(
         &self,
-        _request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        crate::frontend::PermissionOutcome::Allow
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Allow
     }
 
     async fn handle_elicitation(
         &self,
-        _prompt: crate::frontend::ElicitationPrompt,
-    ) -> crate::frontend::ElicitationResponse {
-        crate::frontend::ElicitationResponse::Accept {
+        _prompt: meka_base::frontend::ElicitationPrompt,
+    ) -> meka_base::frontend::ElicitationResponse {
+        meka_base::frontend::ElicitationResponse::Accept {
             content: Some(self.0.clone()),
         }
     }
@@ -2744,7 +2744,7 @@ struct StubServer {
 #[cfg(unix)]
 impl StubServer {
     async fn prepare(state: serde_json::Value) -> Self {
-        Self::prepare_timed(state, crate::config::DEFAULT_MCP_TOOL_TIMEOUT).await
+        Self::prepare_timed(state, meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT).await
     }
 
     /// [`Self::prepare`] with the call deadline `tool_call_timeout`.
@@ -2862,7 +2862,7 @@ async fn eventually(wait: std::time::Duration, mut condition: impl AsyncFnMut() 
 }
 
 #[cfg(unix)]
-fn call_context(frontend: Arc<dyn crate::frontend::Frontend>) -> CallContext {
+fn call_context(frontend: Arc<dyn meka_base::frontend::Frontend>) -> CallContext {
     CallContext {
         session_id: None,
         tool_call_id: Some("tu-1".to_string()),
@@ -3013,7 +3013,7 @@ async fn a_failed_first_listing_fails_the_connect_until_a_retry_lists() {
     .await;
     let mut required = McpServerConfig::clone(&stub.entry.config());
     required.required = Some(true);
-    crate::sync::write(&stub.entry.configs).settled = Arc::new(required);
+    meka_base::sync::write(&stub.entry.configs).settled = Arc::new(required);
     stub.connect().await;
     match stub.entry.state().await {
         ServerState::Failed { error, .. } => {
@@ -3124,7 +3124,7 @@ async fn a_call_whose_answer_was_lost_is_not_sent_again() {
     }))
     .await;
     stub.connect().await;
-    let frontend: Arc<dyn crate::frontend::Frontend> =
+    let frontend: Arc<dyn meka_base::frontend::Frontend> =
         Arc::new(AcceptingFrontend(serde_json::json!({})));
 
     let error = stub
@@ -3172,20 +3172,20 @@ struct AnswersOnceClosed(Arc<ServerEntry>);
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl crate::frontend::Frontend for AnswersOnceClosed {
-    async fn emit(&self, _event: crate::frontend::FrontendEvent) {}
+impl meka_base::frontend::Frontend for AnswersOnceClosed {
+    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
 
     async fn request_permission(
         &self,
-        _request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        crate::frontend::PermissionOutcome::Allow
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Allow
     }
 
     async fn handle_elicitation(
         &self,
-        _prompt: crate::frontend::ElicitationPrompt,
-    ) -> crate::frontend::ElicitationResponse {
+        _prompt: meka_base::frontend::ElicitationPrompt,
+    ) -> meka_base::frontend::ElicitationResponse {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         while !self.0.needs_reconnect().await {
             assert!(
@@ -3194,7 +3194,7 @@ impl crate::frontend::Frontend for AnswersOnceClosed {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        crate::frontend::ElicitationResponse::Accept {
+        meka_base::frontend::ElicitationResponse::Accept {
             content: Some(serde_json::json!({})),
         }
     }
@@ -3459,20 +3459,20 @@ struct AbsentFrontend;
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl crate::frontend::Frontend for AbsentFrontend {
-    async fn emit(&self, _event: crate::frontend::FrontendEvent) {}
+impl meka_base::frontend::Frontend for AbsentFrontend {
+    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
 
     async fn request_permission(
         &self,
-        _request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        crate::frontend::PermissionOutcome::Allow
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Allow
     }
 
     async fn handle_elicitation(
         &self,
-        _prompt: crate::frontend::ElicitationPrompt,
-    ) -> crate::frontend::ElicitationResponse {
+        _prompt: meka_base::frontend::ElicitationPrompt,
+    ) -> meka_base::frontend::ElicitationResponse {
         std::future::pending().await
     }
 }
@@ -3822,7 +3822,7 @@ async fn an_input_required_answer_is_fulfilled_through_the_call_s_frontend() {
     );
     assert_eq!(stub.sent("tools/call"), 2);
 
-    let declining = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let declining = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let text = text_of(
         &tool
             .call(None, &call_context(declining))
@@ -3873,10 +3873,10 @@ async fn a_progress_notification_reaches_the_call_s_frontend() {
     .await;
     stub.connect().await;
     let tool = stub.tool("search").await;
-    let recorder = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let recorder = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     tool.call(
         None,
-        &call_context(Arc::clone(&recorder) as Arc<dyn crate::frontend::Frontend>),
+        &call_context(Arc::clone(&recorder) as Arc<dyn meka_base::frontend::Frontend>),
     )
     .await
     .expect("the call completes");
@@ -3886,7 +3886,7 @@ async fn a_progress_notification_reaches_the_call_s_frontend() {
             .iter()
             .any(|event| matches!(
                 event,
-                crate::frontend::FrontendEvent::McpProgress(update)
+                meka_base::frontend::FrontendEvent::McpProgress(update)
                     if update.message.as_deref() == Some("halfway")
                         && update.tool_use_id == "tu-1"
             )))
@@ -3903,17 +3903,17 @@ async fn a_progress_notification_reaches_the_call_s_frontend() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_call_with_no_live_view_shows_no_progress() {
-    let logs = crate::streams::capture::capture_logs(tracing::Level::INFO);
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
     let stub = StubServer::prepare(serde_json::json!({
         "tools": ["search"], "progress": true
     }))
     .await;
     stub.connect().await;
     let tool = stub.tool("search").await;
-    let recorder = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let recorder = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let context = CallContext {
         live_call_id: None,
-        ..call_context(Arc::clone(&recorder) as Arc<dyn crate::frontend::Frontend>)
+        ..call_context(Arc::clone(&recorder) as Arc<dyn meka_base::frontend::Frontend>)
     };
     tool.call(None, &context).await.expect("the call completes");
     assert!(
@@ -3928,7 +3928,7 @@ async fn a_call_with_no_live_view_shows_no_progress() {
         !recorder
             .events()
             .iter()
-            .any(|event| matches!(event, crate::frontend::FrontendEvent::McpProgress(_))),
+            .any(|event| matches!(event, meka_base::frontend::FrontendEvent::McpProgress(_))),
         "{:?}",
         recorder.events()
     );
@@ -4170,10 +4170,9 @@ async fn a_stop_waits_for_the_connects_in_flight_and_no_longer_than_its_grace() 
 #[cfg(unix)]
 #[tokio::test]
 async fn the_subscription_tools_reach_the_server_the_model_named() {
-    use crate::{
-        conversation::ToolResultContent,
-        tools::{Tool, ToolContext},
-    };
+    use meka_base::conversation::ToolResultContent;
+
+    use crate::tools::{Tool, ToolContext};
 
     fn text_of(output: &crate::tools::ToolOutput) -> String {
         output

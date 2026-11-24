@@ -11,6 +11,10 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
+use meka_base::{
+    permission::{EnabledPermissions, Permission, SharedPermission},
+    workspace::SharedCwd,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -26,10 +30,8 @@ use crate::{
         scope,
         state::{ServerState, SessionEntry},
     },
-    permission::{EnabledPermissions, Permission, SharedPermission},
     store::Store,
     view::SessionView,
-    workspace::SharedCwd,
 };
 
 /// RAII guard that deletes a freshly-created session DB row when an in-flight create handler
@@ -218,7 +220,7 @@ pub(crate) struct SessionResponse {
     /// in its conversation, which a record does not replay. `checklist.updated` on the feed
     /// carries the same list on every change.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) checklist: Option<Vec<crate::checklist::ChecklistItem>>,
+    pub(crate) checklist: Option<Vec<meka_base::checklist::ChecklistItem>>,
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -296,7 +298,7 @@ pub(crate) struct ListedSession {
 /// /v1/info` states is what a creation takes.
 pub(crate) fn default_working_directory() -> std::io::Result<std::path::PathBuf> {
     let directory = std::env::current_dir()?;
-    if !crate::workspace::is_unicode(&directory) {
+    if !meka_base::workspace::is_unicode(&directory) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "its path is not valid Unicode",
@@ -308,7 +310,7 @@ pub(crate) fn default_working_directory() -> std::io::Result<std::path::PathBuf>
 /// A caller's `cwd` through the one acceptor, refused as a 422 like every other field of the body.
 fn accepted_cwd(path: &std::path::Path) -> Result<std::path::PathBuf, ProblemDetail> {
     // A cwd refusal carries no provider text, so the relay flag has nothing to decide.
-    crate::workspace::accept_cwd(path).map_err(|error| ProblemDetail::for_error(&error, false))
+    meka_base::workspace::accept_cwd(path).map_err(|error| ProblemDetail::for_error(&error, false))
 }
 
 /// POST /v1/sessions: create a session.
@@ -375,7 +377,7 @@ pub(crate) async fn create_session(
 
     let capabilities: SessionCapabilities = body.capabilities.into();
     let http_frontend = Arc::new(HttpFrontend::with_capabilities(capabilities));
-    let frontend_dyn: Arc<dyn crate::frontend::Frontend> = http_frontend.clone();
+    let frontend_dyn: Arc<dyn meka_base::frontend::Frontend> = http_frontend.clone();
 
     // Persist `permission` and `capabilities` so a GC-evicted session re-attaches with the
     // same shape the client created it with.
@@ -399,7 +401,7 @@ pub(crate) async fn create_session(
         // body names one.
         None => state.shared.default_profile().map_err(|refusal| {
             ProblemDetail::for_error(
-                &crate::error::MekaError::ProfileUnselected(refusal),
+                &meka_base::error::MekaError::ProfileUnselected(refusal),
                 state.config.relay_provider_errors,
             )
         })?,
@@ -465,8 +467,8 @@ pub(crate) async fn create_session(
             permission: shared_permission.clone(),
             frontend: frontend_dyn,
             cwd: cwd.clone(),
-            roots: crate::workspace::SharedRoots::default(),
-            read_only_roots: crate::workspace::SharedRoots::default(),
+            roots: meka_base::workspace::SharedRoots::default(),
+            read_only_roots: meka_base::workspace::SharedRoots::default(),
             context_tokens: Arc::clone(&context_used),
             context_overhead: Arc::clone(&context_overhead),
             context_window: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -659,7 +661,7 @@ pub(crate) async fn fork_session(
             Ok(probed) => break (None, Some(probed)),
             // This process made it resident while the probe waited, and holds its lock through the
             // entry, so it is claimed as a resident source on the next pass.
-            Err(crate::error::MekaError::SessionLocked(_))
+            Err(meka_base::error::MekaError::SessionLocked(_))
                 if state.sessions.read().await.contains_key(&id) => {}
             Err(error) => return Err(agent_build_problem(id, "failed to fork session", error)),
         }
@@ -737,7 +739,7 @@ pub(crate) async fn fork_session(
             state
                 .shared
                 .store
-                .save_rewind(forked.id, &crate::conversation::Event::Repair {
+                .save_rewind(forked.id, &meka_base::conversation::Event::Repair {
                     replaced_count: count,
                     messages: Vec::new(),
                 })
@@ -842,13 +844,13 @@ pub(crate) async fn list_sessions(
         cwd: query
             .working_directory
             .as_deref()
-            .map(|given| crate::workspace::cwd_filter(std::path::Path::new(given))),
+            .map(|given| meka_base::workspace::cwd_filter(std::path::Path::new(given))),
         parent: query.parent,
         profile: query.profile,
         pinned: query.pinned,
         updated_since: query.updated_since,
     };
-    let words = query.q.filter(|words| !crate::text::is_blank(words));
+    let words = query.q.filter(|words| !meka_base::text::is_blank(words));
     if let Some(words) = words {
         if query.cursor.is_some() {
             return Err(ProblemDetail::new(
@@ -899,7 +901,7 @@ pub(crate) async fn list_sessions(
         .await
         .map_err(|error| match error {
             // A cursor this server did not issue is the caller's to fix, in the store's words.
-            crate::error::MekaError::Usage(_) => {
+            meka_base::error::MekaError::Usage(_) => {
                 ProblemDetail::for_error(&error, state.config.relay_provider_errors)
             }
             error => ProblemDetail::internal_sanitized("failed to list sessions", error),
@@ -949,13 +951,13 @@ pub(crate) fn announce_session(
     if let Some(entry) = resident {
         entry.frontend.push_sse(event_type, data.clone());
     }
-    crate::sync::lock(&state.server_feed).publish(event_type, data);
+    meka_base::sync::lock(&state.server_feed).publish(event_type, data);
 }
 
 /// Put a session's deletion on the server feed. A session's own feed ends instead, which is how
 /// its readers learn.
 pub(crate) fn announce_session_deleted(state: &ServerState, id: Uuid) {
-    crate::sync::lock(&state.server_feed).publish(
+    meka_base::sync::lock(&state.server_feed).publish(
         crate::host::http::sse::SseEventType::SessionDeleted,
         serde_json::json!({ "id": id.to_string(), "session_id": id.to_string() }),
     );
@@ -1162,7 +1164,7 @@ async fn patch_dormant_session(
     let _session = if profile.is_some() || project.is_some() {
         Some(state.shared.store.lock_session(id).map_err(|error| {
             match error {
-                crate::error::MekaError::SessionLocked(_) => ProblemDetail::new(
+                meka_base::error::MekaError::SessionLocked(_) => ProblemDetail::new(
                     ErrorKind::SessionLocked,
                     StatusCode::CONFLICT,
                     "another Meka process is running this session, so its profile or \
@@ -1282,7 +1284,7 @@ pub(crate) async fn resident_record(
     // entry whose row is gone is a session that is not there.
     match stored_record_parts(state, id).await {
         Ok((info, inbox_pending)) => Ok(resident_record_from(entry, info, inbox_pending)),
-        Err(crate::error::MekaError::SessionNotFound(_)) => Err(session_not_found(id)),
+        Err(meka_base::error::MekaError::SessionNotFound(_)) => Err(session_not_found(id)),
         Err(error) => Err(ProblemDetail::internal_sanitized(
             "failed to read the session's record",
             error,
@@ -1297,13 +1299,13 @@ pub(crate) async fn resident_record(
 async fn stored_record_parts(
     state: &ServerState,
     id: Uuid,
-) -> crate::error::Result<(crate::store::SessionSummary, u64)> {
+) -> meka_base::error::Result<(crate::store::SessionSummary, u64)> {
     let info = state
         .shared
         .store
         .session_info(id)
         .await?
-        .ok_or(crate::error::MekaError::SessionNotFound(id))?;
+        .ok_or(meka_base::error::MekaError::SessionNotFound(id))?;
     let inbox_pending = state.shared.store.inbox_store().pending_count(id).await?;
     Ok((info, inbox_pending))
 }
@@ -1775,7 +1777,7 @@ pub(crate) struct PatchSessionRequest {
 /// attached here. `relay_provider_errors` is `false` because there is no upstream body to decide
 /// about.
 pub(crate) fn turn_in_flight_conflict(id: Uuid, doing: &'static str) -> ProblemDetail {
-    ProblemDetail::for_error(&crate::error::MekaError::TurnInFlight { doing }, false)
+    ProblemDetail::for_error(&meka_base::error::MekaError::TurnInFlight { doing }, false)
         .with("session_id", id.to_string())
 }
 
@@ -1904,7 +1906,7 @@ pub(crate) async fn delete_session(
             .await;
         }
         return Err(match error {
-            locked @ crate::error::MekaError::SessionLocked(_) => {
+            locked @ meka_base::error::MekaError::SessionLocked(_) => {
                 ProblemDetail::for_error(&locked, false)
             }
             other => ProblemDetail::internal_sanitized("failed to delete session", other),

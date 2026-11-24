@@ -8,12 +8,17 @@ assuming the page is right.
 
 ## Layering
 
+Meka is a workspace: the `meka` binary at the root, over library crates under `crates/`, one per
+lower layer. `meka-base` is the first: the modules from `frontend` down in the list below. A crate
+cannot name one above it and may name anything in one below it, so between crates the compiler
+holds the direction and the ranks decide nothing.
+
 The tree reads top-down. Each module calls the ones below it and never the ones above or beside it,
-and `tests/layering.rs` scans every `crate::` path in production code to keep it that way. Every
-top-level module has a rank there; an edge may only point at a strictly greater rank. The tolerated
-list is empty, and no edge points up by design: a tool that needs the layer above it calls a port
-that layer implements, as `agent_spawn` and `agent_followup` call `tools::subagent::ChildSessions`,
-which `runtime` implements.
+and inside each crate `tests/layering.rs` scans every `crate::` path in production code to keep it
+that way. Every top-level module has a rank there; an edge may only point at a strictly greater
+rank. The tolerated list is empty, and no edge points up by design: a tool that needs the layer
+above it calls a port that layer implements, as `agent_spawn` and `agent_followup` call
+`tools::subagent::ChildSessions`, which `runtime` implements.
 
 ```text
 rank  module          holds
@@ -33,13 +38,13 @@ rank  module          holds
  9    background      tool calls the agent starts and does not wait for
 10    mcp             the MCP client: connections, published tools, progress, auth
 11    provider        the Provider trait, wire types, the registry, one backend per API
-12    frontend        the Frontend trait, its events, and the two generic frontends
-12    skills          skill discovery and loading
-12    instructions    the standing instructions file
-12    sandbox         read-only confinement for shell_execute
-13    workspace       cwd, roots, the write fence, private-directory refusals
-13    tokens          token estimates for the gauge between provider reports
-14    store           every SQL statement, behind one connection owner
+12    store           every SQL statement, behind one connection owner
+13    frontend        the Frontend trait, its events, and the two generic frontends
+13    skills          skill discovery and loading
+13    instructions    the standing instructions file
+13    sandbox         read-only confinement for shell_execute
+14    workspace       cwd, roots, the write fence, private-directory refusals
+14    tokens          token estimates for the gauge between provider reports
 15    schedule        what a schedule is: timing, gates, the scheduler's memory
 15    oauth           PKCE, the loopback callback, the person's side of a browser login, the refresh bound
 15    turn            what a turn is: its record, who opened it and how it ended
@@ -85,12 +90,12 @@ below, never in `host`. A new module fails the test until it is given a rank.
 | `src/tools.rs`, `src/tools/` | The `Tool` trait, `ToolContext`, `admit_arguments`, the registry and its builders, the gate toolset, the built-in tools, and `mcp_adapter.rs`: each remote MCP tool as a `Tool`, and the registry as a subscriber to the client's tool lists. A built-in reads the session it serves through one `ToolSite`. |
 | `src/mcp.rs`, `src/mcp/` | The MCP client: `ServerEntry` per server, the connector and its reconnects, the client handler, `policy.rs` (which of a server's tools register, load eagerly, and at what level, as pure config policy), `subscriptions.rs` (what the model subscribed to, applied to every connection the entry adopts: per-URI requests on a 2025-11-25 connection, one `subscriptions/listen` stream on a 2026-07-28 one), each server's tools published to whoever subscribes (held weakly, so a session that is dropped takes its registry with it), progress and resource-update routing on `McpClientContext`, and auth. It never names a registry and never talks to a terminal: an interactive login goes through the `oauth::LoginPrompt` installed on the client context, which only a login run with a person at hand provides. |
 | `src/store.rs`, `src/store/` | The store. `migrations.rs` is the append-only ledger; `locks.rs` the per-session file claim; `backup.rs` the copy taken before a migration; `export.rs` the archive format; `projects.rs` the `projects` table and the one transaction a rename or a removal is; `credentials.rs` the credential rows and the wait for another process's token refresh; `connection.rs` the store's SQLite connection, on a thread of its own that runs each closure handed to it in order; every other file owns the statements for one table family. |
-| `src/schedule.rs`, `src/schedule/` | Schedules as a domain: timing, gates, and `SchedulerMemory` (`schedule/memory.rs`), the per-process record of which refusals have been reported and of which gate probes keep failing. No SQL. `src/scheduler.rs`, above the store, is the sweep that fires them. |
-| `src/turn.rs`, `src/inbox.rs`, `src/task.rs` | The records the store keeps, defined below it so that every layer may hold one: `TurnRecord` with `TurnSource`, `TurnEnding` and `CancelReason`; `InboxItem` with `InboxOrigin`, `Fire` and `InboxState`; `BackgroundTask` with `TaskStatus`. The store's files of the same tables hold what reads and writes the rows. |
-| `src/config.rs`, `src/config/` | `ConfigFile`, loading, `expand_env_vars` (the one `${VAR}` grammar), `ResolvedConfig`, and the vocabulary every layer reads; `mcp.rs` and `serve.rs` hold the `[mcp]` and `[serve]` schemas. `profile.rs` is `Backend`, an account and a profile as written, a profile as resolved through its account, `select_profile` and `require_profile`. Live services and probes are resolved by the host, not here. |
+| `crates/meka-base/src/schedule.rs`, `crates/meka-base/src/schedule/` | Schedules as a domain: timing, gates, and `SchedulerMemory` (`schedule/memory.rs`), the per-process record of which refusals have been reported and of which gate probes keep failing. No SQL. `src/scheduler.rs`, above the store, is the sweep that fires them. |
+| `crates/meka-base/src/turn.rs`, `crates/meka-base/src/inbox.rs`, `crates/meka-base/src/task.rs` | The records the store keeps, defined below it so that every layer may hold one: `TurnRecord` with `TurnSource`, `TurnEnding` and `CancelReason`; `InboxItem` with `InboxOrigin`, `Fire` and `InboxState`; `BackgroundTask` with `TaskStatus`. The store's files of the same tables hold what reads and writes the rows. |
+| `crates/meka-base/src/config.rs`, `crates/meka-base/src/config/` | `ConfigFile`, loading, `expand_env_vars` (the one `${VAR}` grammar), `ResolvedConfig`, and the vocabulary every layer reads; `mcp.rs` and `serve.rs` hold the `[mcp]` and `[serve]` schemas. `profile.rs` is `Backend`, an account and a profile as written, a profile as resolved through its account, `select_profile` and `require_profile`. Live services and probes are resolved by the host, not here. |
 | `src/prompt.rs`, `src/prompt/world.rs` | The system prompt and `build_turn_context`, the block the model sees ahead of every user turn; `world.rs` renders the world state, whole or as the diff against what the model was last shown. |
-| `src/fs.rs`, `src/oauth.rs`, `src/sync.rs`, `src/text.rs` | Private directories and the file locks; PKCE, the refresh timeout and the loopback callback; the one place a poisoned lock is recovered; and every pure text rule the surfaces share. |
-| `src/clock.rs` | `Clock`, the current time as a value: every host runs on the system's, the store holds it and hands it to each handle it builds, and whatever decides or records by the time reads the store's (`store.clock().now()`), so one clock stamps a row and judges it. A test hands the store a clock that follows tokio's, and then pausing and advancing tokio's clock moves stamps, due times and timers together. |
+| `crates/meka-base/src/fs.rs`, `crates/meka-base/src/oauth.rs`, `crates/meka-base/src/sync.rs`, `crates/meka-base/src/text.rs` | Private directories and the file locks; PKCE, the refresh timeout and the loopback callback; the one place a poisoned lock is recovered; and every pure text rule the surfaces share. |
+| `crates/meka-base/src/clock.rs` | `Clock`, the current time as a value: every host runs on the system's, the store holds it and hands it to each handle it builds, and whatever decides or records by the time reads the store's (`store.clock().now()`), so one clock stamps a row and judges it. A test hands the store a clock that follows tokio's, and then pausing and advancing tokio's clock moves stamps, due times and timers together. |
 
 ## One turn
 
@@ -468,6 +473,10 @@ sub-agent rolls no activity into the card, both because `ToolContext::live_call_
 
 ## Building
 
+The root `Cargo.toml` is the workspace and the `meka` package; its default members are every
+crate, so a plain `cargo build`, `test`, `clippy` or `doc` at the root covers all of them, and the
+version, the dependencies' versions and the lints are stated there once.
+
 Two Cargo features shape a build. `serve`, on by default, is `meka serve`: the HTTP API and the
 dependencies only it needs, so `--no-default-features` builds a Meka without one; `src/host/http.rs`
 is behind `cfg(feature = "serve")`. `mock-provider` compiles in `provider/mock.rs`, the scripted
@@ -485,10 +494,12 @@ The integration crates are gated on the same fact: `tests/acp.rs` and `tests/cli
 `src/<module>/tests.rs`, which the module declares under `#[cfg(test)]`. They open the store with
 `Store::for_test()`, an in-memory database at the current schema, and a test that needs an
 installation builds a `paths::Directories` over a temporary directory; only `main` reads the real
-one from the environment. The integration crates share `tests/harness/support.rs`, whose `Install`
-is a temporary root with a config directory, a data directory and a work directory; `Install::env`
-points a `meka` command at it (`MEKA_CONFIG_DIR`, `MEKA_DATA_DIR`, `HOME`, `XDG_*`,
-`MEKA_MOCK_PROVIDER=1`, the script when one was written) and `Install::meka(args)` builds one.
+one from the environment. A test-only item that another crate's tests borrow is behind its crate's
+`testing` feature, which only a dev-dependency turns on. The integration crates share
+`tests/harness/support.rs`, whose `Install` is a temporary root with a config directory, a data
+directory and a work directory; `Install::env` points a `meka` command at it (`MEKA_CONFIG_DIR`,
+`MEKA_DATA_DIR`, `HOME`, `XDG_*`, `MEKA_MOCK_PROVIDER=1`, the script when one was written) and
+`Install::meka(args)` builds one.
 
 The exact gate CI runs is in `AGENTS.md` under "Build gate"; run it before declaring a change done,
 since clippy and rustdoc deny warnings there and not locally. The one-shot conversion for a 0.45

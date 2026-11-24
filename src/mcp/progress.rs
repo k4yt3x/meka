@@ -13,9 +13,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use meka_base::frontend::{Frontend, FrontendEvent, ProgressUpdate};
 use rmcp::model::{NumberOrString, ProgressNotificationParam, ProgressToken};
-
-use crate::frontend::{Frontend, FrontendEvent, ProgressUpdate};
 
 /// The in-flight calls of one MCP client context. Per-call entries are keyed by the server and
 /// its progress token; the entry also owns the per-session frontend so the dispatch path can route
@@ -65,7 +64,7 @@ impl ProgressRegistry {
             server_name,
             token: token_key(token),
         };
-        crate::sync::lock(&self.entries).insert(key.clone(), Entry {
+        meka_base::sync::lock(&self.entries).insert(key.clone(), Entry {
             tool_name,
             tool_use_id,
             frontend,
@@ -87,7 +86,7 @@ impl ProgressRegistry {
             token: token_key(&params.progress_token),
         };
         let snapshot = {
-            let entries = crate::sync::lock(&self.entries);
+            let entries = meka_base::sync::lock(&self.entries);
             entries.get(&key).map(|e| {
                 (
                     e.tool_name.clone(),
@@ -108,7 +107,7 @@ impl ProgressRegistry {
         // `-v` with whatever escapes the server put in it.
         let message = params
             .message
-            .map(|message| crate::text::sanitize_to_line(&message, usize::MAX));
+            .map(|message| meka_base::text::sanitize_to_line(&message, usize::MAX));
         tracing::info!(
             "MCP '{server_name}' {tool_name} progress: {progress}{total}{shown}",
             progress = params.progress,
@@ -150,7 +149,7 @@ impl ProgressRegistry {
     /// with its question by the server.
     pub(crate) fn elicitation_route(&self, server_name: &str) -> ElicitationRoute {
         let calls: Vec<(Arc<dyn Frontend>, tokio::time::Instant)> =
-            crate::sync::lock(&self.entries)
+            meka_base::sync::lock(&self.entries)
                 .iter()
                 .filter(|(key, _entry)| key.server_name == server_name)
                 .filter_map(|(_key, entry)| {
@@ -182,7 +181,7 @@ impl ProgressRegistry {
     /// Test helper: whether a request to `server_name` is registered under `token`.
     #[cfg(test)]
     pub(crate) fn is_registered(&self, server_name: &str, token: &ProgressToken) -> bool {
-        crate::sync::lock(&self.entries).contains_key(&Key {
+        meka_base::sync::lock(&self.entries).contains_key(&Key {
             server_name: server_name.to_string(),
             token: token_key(token),
         })
@@ -221,7 +220,7 @@ pub(crate) struct ProgressGuard {
 impl Drop for ProgressGuard {
     fn drop(&mut self) {
         if let Some(key) = self.key.take() {
-            crate::sync::lock(&self.entries).remove(&key);
+            meka_base::sync::lock(&self.entries).remove(&key);
         }
     }
 }

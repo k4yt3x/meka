@@ -214,11 +214,11 @@ pub(crate) const MCP_SUBCOMMANDS: [&str; 4] = ["list", "reconnect", "login", "lo
 
 /// Permission levels in canonical order, so the completions cannot drift from what the parser
 /// accepts.
-const PERMISSION_LEVELS: [crate::permission::Permission; 4] = [
-    crate::permission::Permission::None,
-    crate::permission::Permission::Read,
-    crate::permission::Permission::Workspace,
-    crate::permission::Permission::Unrestricted,
+const PERMISSION_LEVELS: [meka_base::permission::Permission; 4] = [
+    meka_base::permission::Permission::None,
+    meka_base::permission::Permission::Read,
+    meka_base::permission::Permission::Workspace,
+    meka_base::permission::Permission::Unrestricted,
 ];
 
 /// What Tab completes from. Snapshots rather than lookups, because completion runs on every
@@ -239,7 +239,7 @@ impl Completer {
         &self,
         line: &str,
         pos: usize,
-        cwd: &crate::workspace::SharedCwd,
+        cwd: &meka_base::workspace::SharedCwd,
     ) -> Vec<Suggestion> {
         let Some(after_slash) = line.strip_prefix('/') else {
             return Vec::new();
@@ -318,7 +318,7 @@ impl Completer {
                 }
             }
             "skill" if argument_index == 1 => {
-                let names = crate::sync::read(&self.skill_names).clone();
+                let names = meka_base::sync::read(&self.skill_names).clone();
                 terminal_suggestions(names, prefix, token_start, pos)
             }
             "mcp" if argument_index == 1 => terminal_suggestions(
@@ -374,7 +374,7 @@ fn terminal_suggestions(
 /// Complete a `/cd` argument to matching subdirectories. Only directories are offered, and each
 /// value ends in `/` so Tab can keep drilling into nested directories.
 fn complete_cd_path(
-    cwd: &crate::workspace::SharedCwd,
+    cwd: &meka_base::workspace::SharedCwd,
     token: &str,
     token_start: usize,
     pos: usize,
@@ -386,10 +386,10 @@ fn complete_cd_path(
     let scan_dir = if parent_portion.is_empty() {
         cwd.get()
     } else {
-        let Some(expanded) = crate::paths::expand_user_path(parent_portion) else {
+        let Some(expanded) = meka_base::paths::expand_user_path(parent_portion) else {
             return Vec::new();
         };
-        crate::workspace::resolve_against_cwd(cwd, expanded)
+        meka_base::workspace::resolve_against_cwd(cwd, expanded)
     };
     let Ok(entries) = std::fs::read_dir(&scan_dir) else {
         return Vec::new();
@@ -472,7 +472,7 @@ impl Chip {
 
 /// An image attached to the composer, sent with the next prompt.
 pub(crate) struct Attachment {
-    pub(crate) source: crate::image::ImageSource,
+    pub(crate) source: meka_base::image::ImageSource,
     /// What the chip says: the file's name, or the pixel size of a clipboard image.
     pub(crate) label: String,
     /// What the transcript draws of it once it is sent.
@@ -1152,7 +1152,7 @@ impl Composer {
     /// Open, narrow or close the list for the line as it now stands: there as soon as `/` is
     /// typed, gone when nothing fits. The pick follows its value, so narrowing keeps what the
     /// user moved to.
-    pub(crate) fn suggest(&mut self, completer: &Completer, cwd: &crate::workspace::SharedCwd) {
+    pub(crate) fn suggest(&mut self, completer: &Completer, cwd: &meka_base::workspace::SharedCwd) {
         let Some((line, pos)) = self.line_at_cursor() else {
             self.completion = None;
             return;
@@ -1178,7 +1178,11 @@ impl Composer {
 
     /// Tab: fill in the picked row and offer what comes next, or open the list again after Esc
     /// closed it.
-    pub(crate) fn complete(&mut self, completer: &Completer, cwd: &crate::workspace::SharedCwd) {
+    pub(crate) fn complete(
+        &mut self,
+        completer: &Completer,
+        cwd: &meka_base::workspace::SharedCwd,
+    ) {
         if self.completion.is_none() {
             self.dismissed = None;
             self.suggest(completer, cwd);
@@ -1268,7 +1272,7 @@ fn shorten_under_home(path: &std::path::Path, homes: Option<&HomeSpellings>) -> 
 }
 
 /// Resolve what a `/cd` argument names: the launch directory when it is empty, otherwise whatever
-/// [`crate::paths::expand_user_path`] makes of it. `None` only when a tilde needs the home
+/// [`meka_base::paths::expand_user_path`] makes of it. `None` only when a tilde needs the home
 /// directory and it cannot be determined.
 ///
 /// A bare `/cd` returns to the directory Meka was started in, where a shell's `cd` would go home.
@@ -1279,12 +1283,12 @@ fn expand_cd_target(launch_cwd: &std::path::Path, target: &str) -> Option<PathBu
     if target.is_empty() {
         return Some(launch_cwd.to_path_buf());
     }
-    crate::paths::expand_user_path(target)
+    meka_base::paths::expand_user_path(target)
 }
 
 /// Move the session's working directory, returning where it landed or the failure to report.
 pub(crate) fn handle_cd(
-    cwd: &crate::workspace::SharedCwd,
+    cwd: &meka_base::workspace::SharedCwd,
     launch_cwd: &std::path::Path,
     target: &str,
 ) -> Result<PathBuf, String> {
@@ -1294,8 +1298,8 @@ pub(crate) fn handle_cd(
     // Relative inputs resolve against the session's own directory, so `/cd subdir` lands inside
     // the agent's current view; the acceptor then puts the result in the one spelling every door
     // records.
-    let resolved = crate::workspace::resolve_against_cwd(cwd, &raw);
-    let canonical = crate::workspace::accept_cwd(&resolved)
+    let resolved = meka_base::workspace::resolve_against_cwd(cwd, &raw);
+    let canonical = meka_base::workspace::accept_cwd(&resolved)
         .map_err(|error| format!("Cannot change the working directory: {error}"))?;
     cwd.set(canonical.clone());
     Ok(canonical)
@@ -1311,7 +1315,7 @@ fn wrapped_rows(line: &str, width: usize) -> usize {
     let mut row_open = false;
     let mut row_width = 0;
     for word in line.split_word_bounds() {
-        let word_width = crate::text::display_width(word);
+        let word_width = meka_base::text::display_width(word);
         if row_open && row_width + word_width > width {
             rows += 1;
             row_open = false;
@@ -1324,7 +1328,7 @@ fn wrapped_rows(line: &str, width: usize) -> usize {
         }
         let mut used = 0;
         for grapheme in word.graphemes(true) {
-            let grapheme_width = crate::text::display_width(grapheme);
+            let grapheme_width = meka_base::text::display_width(grapheme);
             if used > 0 && used + grapheme_width > width {
                 rows += 1;
                 used = 0;

@@ -1,11 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
+use meka_base::conversation::{Conversation, StopReason};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::{
     agent::{TurnCancellation, TurnInput, TurnOutcome, tests::build_test_agent_on},
-    conversation::{Conversation, StopReason},
     provider::{
         ProviderRegistry,
         mock::{MockEvent, MockProvider, MockStopReason},
@@ -19,7 +19,7 @@ struct Family {
     store: Store,
     session: uuid::Uuid,
     providers: Arc<ProviderRegistry>,
-    frontend: Arc<crate::frontend::testing::RecordingFrontend>,
+    frontend: Arc<meka_base::frontend::testing::RecordingFrontend>,
     main: Arc<MockProvider>,
     backup: Arc<MockProvider>,
 }
@@ -33,24 +33,24 @@ async fn family(main_rounds: Vec<Vec<MockEvent>>, backup_rounds: Vec<Vec<MockEve
 }
 
 async fn family_over(main: MockProvider, backup: MockProvider) -> Family {
-    family_over_with(main, backup, crate::config::ProfileConfig::default()).await
+    family_over_with(main, backup, meka_base::config::ProfileConfig::default()).await
 }
 
 /// [`family_over`] with `backup` stating the window and the output cap `stated` does.
 async fn family_over_with(
     main: MockProvider,
     backup: MockProvider,
-    stated: crate::config::ProfileConfig,
+    stated: meka_base::config::ProfileConfig,
 ) -> Family {
     let store = Store::for_test().await;
     let account = |name: &str| {
-        (name.to_string(), crate::config::AccountConfig {
+        (name.to_string(), meka_base::config::AccountConfig {
             backend: "anthropic-messages".to_string(),
             ..Default::default()
         })
     };
     let profile = |name: &str, fallbacks: Vec<&str>| {
-        (name.to_string(), crate::config::ProfileConfig {
+        (name.to_string(), meka_base::config::ProfileConfig {
             account: name.to_string(),
             model: Some("m".to_string()),
             fallbacks: fallbacks.into_iter().map(str::to_string).collect(),
@@ -58,7 +58,7 @@ async fn family_over_with(
         })
     };
     let (name, backup_profile) = profile("backup", vec![]);
-    let backup_profile = (name, crate::config::ProfileConfig {
+    let backup_profile = (name, meka_base::config::ProfileConfig {
         context_window: stated.context_window,
         max_output_tokens: stated.max_output_tokens,
         ..backup_profile
@@ -83,7 +83,7 @@ async fn family_over_with(
     let resolved = resolved_profile(&providers, "main".to_string())
         .await
         .expect("main resolves");
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let agent = build_test_agent_on(
         crate::session::SessionMaterials {
             providers: Arc::clone(&providers),
@@ -211,7 +211,7 @@ async fn a_fallback_s_output_cap_is_judged_against_its_own_window() {
         MockProvider::from_rounds(vec![vec![MockEvent::FailContextOverflow {
             message: "maximum context length is 200000 tokens".to_string(),
         }]]),
-        crate::config::ProfileConfig {
+        meka_base::config::ProfileConfig {
             context_window: Some(200_000),
             max_output_tokens: Some(200_000),
             ..Default::default()
@@ -246,7 +246,7 @@ async fn ask(
     agent: &Agent,
     messages: &mut Conversation,
     words: &str,
-    images: Vec<crate::image::ImageSource>,
+    images: Vec<meka_base::image::ImageSource>,
 ) -> Result<TurnOutcome> {
     agent
         .run_turn(
@@ -408,8 +408,8 @@ impl crate::tools::Tool for Probe {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(
@@ -660,7 +660,7 @@ impl crate::provider::Provider for StreamingRecorder {
         request: CompletionRequest<'_>,
         _cancellation: CancellationToken,
     ) -> Result<crate::provider::Completion> {
-        crate::sync::lock(&self.0).push(request.streaming);
+        meka_base::sync::lock(&self.0).push(request.streaming);
         Ok(crate::provider::MessageAccumulator::new().finish())
     }
 
@@ -697,7 +697,7 @@ async fn a_completion_asks_as_the_session_s_turns_do() {
             .await
             .expect("the recorder answers");
     }
-    assert_eq!(*crate::sync::lock(&recorder.0), [true, false]);
+    assert_eq!(*meka_base::sync::lock(&recorder.0), [true, false]);
 }
 
 /// The door of a request nobody watches falls back too, and the end of the turn it served, a
@@ -716,7 +716,7 @@ async fn a_completion_falls_back_and_the_end_of_its_turn_restores() {
     assert_eq!(family.main.completions().len(), 1);
     assert_eq!(family.backup.completions().len(), 1);
 
-    *crate::sync::lock(&family.agent.current_turn) = Some(uuid::Uuid::new_v4());
+    *meka_base::sync::lock(&family.agent.current_turn) = Some(uuid::Uuid::new_v4());
     drop(super::super::turn::TurnScope {
         agent: &family.agent,
     });

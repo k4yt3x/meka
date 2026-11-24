@@ -10,10 +10,10 @@ async fn memory_token_store() -> TokenStore {
 fn the_same_connection_sets_the_tool_policy_aside_and_nothing_else() {
     let entry = McpServerConfig::for_test("x");
     let mut policy = entry.clone();
-    policy.permission = Some(crate::permission::Permission::Read);
+    policy.permission = Some(meka_base::permission::Permission::Read);
     policy.disabled_tools = Some(vec!["t".to_string()]);
     policy.required = Some(true);
-    policy.deferral = Some(crate::config::Deferral::Eager);
+    policy.deferral = Some(meka_base::config::Deferral::Eager);
     assert!(!same_entry(&entry, &policy));
     assert!(same_connection(&entry, &policy));
     for change in [
@@ -61,7 +61,7 @@ async fn an_edit_that_moves_the_endpoint_clears_the_tokens_issued_for_the_old_on
         ..ServerChanges::default()
     };
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let same_resource =
         edit_server("x", &moved_to("https://A.test/mcp/"), &store, &directories).await;
     let moved = edit_server("x", &moved_to("https://b.test/mcp"), &store, &directories).await;
@@ -125,7 +125,7 @@ async fn an_edit_revokes_the_old_grant_with_the_old_client_s_secret() {
         .await
         .expect("seed");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let edited = edit_server(
         "x",
         &ServerChanges {
@@ -183,7 +183,7 @@ async fn a_secret_is_never_bound_to_a_url_the_environment_leaves_unresolved() {
     .expect_err("a bearer for an unresolved url is refused");
     assert!(!store.has_mcp_credentials("x").await.expect("probe"));
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let edited = edit_server(
         "x",
         &ServerChanges {
@@ -223,7 +223,7 @@ async fn the_entry_a_login_commits_against_is_read_alone() {
     )
     .expect("write config");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let entry = entry_as_written("x", &directories);
     let absent = entry_as_written("y", &directories);
 
@@ -246,7 +246,7 @@ async fn an_edit_tolerates_an_unknown_key_elsewhere_in_the_file() {
     .expect("write config");
     let store = memory_token_store().await;
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = edit_server(
         "x",
         &ServerChanges {
@@ -490,7 +490,7 @@ async fn remove_clears_credentials_for_a_server_no_longer_in_config() {
         .await
         .expect("save");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_server("retired", &store, &directories).await;
     let revocation = result.expect("removing an orphaned credential succeeds");
     assert!(!revocation.is_owed(), "no grant was stored to clear");
@@ -513,7 +513,7 @@ async fn remove_still_refuses_a_name_that_exists_nowhere() {
     std::fs::write(dir.path().join("config.toml"), "[mcp]\nstrict = true\n").expect("write config");
     let store = memory_token_store().await;
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_server("typo", &store, &directories).await;
 
     let error = match result {

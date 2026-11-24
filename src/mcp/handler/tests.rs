@@ -46,7 +46,7 @@ fn convert_tool_result_content_text_only() {
     let blocks = convert_tool_result_content(&items);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        crate::conversation::ToolResultContent::Text { text } => {
+        meka_base::conversation::ToolResultContent::Text { text } => {
             assert_eq!(text, "hello\nworld");
         }
         other => panic!("expected Text, got {other:?}"),
@@ -61,7 +61,7 @@ fn convert_tool_result_content_image_passthrough() {
     let blocks = convert_tool_result_content(&items);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        crate::conversation::ToolResultContent::Image { source } => {
+        meka_base::conversation::ToolResultContent::Image { source } => {
             assert_eq!(source.media_type(), "image/png");
             assert_eq!(source.base64_data(), Some(data.as_str()));
         }
@@ -80,7 +80,7 @@ fn convert_tool_result_content_image_media_type_comes_from_bytes() {
     )];
     let blocks = convert_tool_result_content(&items);
     match &blocks[0] {
-        crate::conversation::ToolResultContent::Image { source } => {
+        meka_base::conversation::ToolResultContent::Image { source } => {
             assert_eq!(source.media_type(), "image/jpeg");
         }
         other => panic!("expected Image, got {other:?}"),
@@ -99,7 +99,7 @@ fn convert_tool_result_content_image_converts_a_format_providers_do_not_take() {
     let blocks = convert_tool_result_content(&items);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        crate::conversation::ToolResultContent::Image { source } => {
+        meka_base::conversation::ToolResultContent::Image { source } => {
             assert_eq!(source.media_type(), "image/png");
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(source.base64_data().expect("base64"))
@@ -125,7 +125,7 @@ fn convert_tool_result_content_image_that_does_not_decode_is_suppressed() {
     let blocks = convert_tool_result_content(&[ContentBlock::image(cut, "image/png")]);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        crate::conversation::ToolResultContent::Text { text } => {
+        meka_base::conversation::ToolResultContent::Text { text } => {
             assert!(text.contains("image suppressed"), "{}", text);
         }
         other => panic!("expected Text placeholder, got {other:?}"),
@@ -139,7 +139,7 @@ fn convert_tool_result_content_image_rejects_non_image_bytes() {
     let blocks = convert_tool_result_content(&items);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        crate::conversation::ToolResultContent::Text { text } => {
+        meka_base::conversation::ToolResultContent::Text { text } => {
             assert!(text.contains("image suppressed"));
             assert!(text.contains("image/svg+xml"));
         }
@@ -155,7 +155,7 @@ fn convert_tool_result_content_image_rejects_oversize() {
     let blocks = convert_tool_result_content(&items);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        crate::conversation::ToolResultContent::Text { text } => {
+        meka_base::conversation::ToolResultContent::Text { text } => {
             assert!(text.contains("image suppressed"));
             assert!(text.contains("exceeds"));
         }
@@ -169,13 +169,13 @@ fn convert_tool_result_content_image_rejects_oversize() {
 fn convert_tool_result_content_image_rejects_over_the_provider_ceiling() {
     use rmcp::model::ContentBlock;
     // Comfortably over the provider ceiling, comfortably under Meka's own cap.
-    let base64_len = crate::image::MAX_IMAGE_RAW_BYTES / 3 * 4 + 4096;
+    let base64_len = meka_base::image::MAX_IMAGE_RAW_BYTES / 3 * 4 + 4096;
     assert!(base64_len < MAX_MCP_IMAGE_BYTES, "must sit between the two");
     let items = vec![ContentBlock::image("A".repeat(base64_len), "image/png")];
     let blocks = convert_tool_result_content(&items);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
-        crate::conversation::ToolResultContent::Text { text } => {
+        meka_base::conversation::ToolResultContent::Text { text } => {
             assert!(text.contains("image suppressed"), "{}", text);
             assert!(text.contains("providers accept"), "{}", text);
         }
@@ -195,15 +195,15 @@ fn convert_tool_result_content_mixed_keeps_ordering() {
     assert_eq!(blocks.len(), 3);
     assert!(matches!(
         blocks[0],
-        crate::conversation::ToolResultContent::Text { .. }
+        meka_base::conversation::ToolResultContent::Text { .. }
     ));
     assert!(matches!(
         blocks[1],
-        crate::conversation::ToolResultContent::Image { .. }
+        meka_base::conversation::ToolResultContent::Image { .. }
     ));
     assert!(matches!(
         blocks[2],
-        crate::conversation::ToolResultContent::Text { .. }
+        meka_base::conversation::ToolResultContent::Text { .. }
     ));
 }
 
@@ -307,11 +307,11 @@ fn far_deadline() -> tokio::time::Instant {
 
 /// A frontend that keeps the last prompt it was shown and accepts it.
 #[derive(Default)]
-struct CapturingFrontend(std::sync::Mutex<Option<crate::frontend::ElicitationPrompt>>);
+struct CapturingFrontend(std::sync::Mutex<Option<meka_base::frontend::ElicitationPrompt>>);
 
 impl CapturingFrontend {
-    fn shown(&self) -> crate::frontend::ElicitationPrompt {
-        crate::sync::lock(&self.0)
+    fn shown(&self) -> meka_base::frontend::ElicitationPrompt {
+        meka_base::sync::lock(&self.0)
             .take()
             .expect("a prompt was put to the frontend")
     }
@@ -319,20 +319,20 @@ impl CapturingFrontend {
 
 #[async_trait::async_trait]
 impl Frontend for CapturingFrontend {
-    async fn emit(&self, _event: crate::frontend::FrontendEvent) {}
+    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
 
     async fn request_permission(
         &self,
-        _request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        crate::frontend::PermissionOutcome::Allow
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Allow
     }
 
     async fn handle_elicitation(
         &self,
-        prompt: crate::frontend::ElicitationPrompt,
+        prompt: meka_base::frontend::ElicitationPrompt,
     ) -> ElicitationResponse {
-        *crate::sync::lock(&self.0) = Some(prompt);
+        *meka_base::sync::lock(&self.0) = Some(prompt);
         ElicitationResponse::Accept { content: None }
     }
 }
@@ -345,13 +345,13 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
 
     #[async_trait::async_trait]
     impl Frontend for Impatient {
-        async fn emit(&self, _event: crate::frontend::FrontendEvent) {}
+        async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
 
         async fn request_permission(
             &self,
-            _request: crate::frontend::PermissionRequest,
-        ) -> crate::frontend::PermissionOutcome {
-            crate::frontend::PermissionOutcome::Allow
+            _request: meka_base::frontend::PermissionRequest,
+        ) -> meka_base::frontend::PermissionOutcome {
+            meka_base::frontend::PermissionOutcome::Allow
         }
 
         fn elicitation_timeout(&self) -> std::time::Duration {
@@ -360,7 +360,7 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
 
         async fn handle_elicitation(
             &self,
-            _prompt: crate::frontend::ElicitationPrompt,
+            _prompt: meka_base::frontend::ElicitationPrompt,
         ) -> ElicitationResponse {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             ElicitationResponse::Accept { content: None }
@@ -407,7 +407,7 @@ async fn an_elicitation_never_outlives_the_call_that_asked() {
 /// a URL one as the URL to open; neither as the placeholder an unknown kind gets.
 #[tokio::test]
 async fn an_elicitation_reaches_the_frontend_as_the_kind_it_is() {
-    use crate::frontend::ElicitationKind;
+    use meka_base::frontend::ElicitationKind;
 
     let frontend = CapturingFrontend::default();
     let form: ElicitRequestParams = serde_json::from_value(serde_json::json!({
@@ -481,27 +481,27 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
     #[derive(Default)]
     struct Recording {
         asked: std::sync::atomic::AtomicBool,
-        notices: std::sync::Mutex<Vec<crate::frontend::Notice>>,
+        notices: std::sync::Mutex<Vec<meka_base::frontend::Notice>>,
     }
 
     #[async_trait::async_trait]
     impl Frontend for Recording {
-        async fn emit(&self, event: crate::frontend::FrontendEvent) {
-            if let crate::frontend::FrontendEvent::Notice(notice) = event {
-                crate::sync::lock(&self.notices).push(notice);
+        async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
+            if let meka_base::frontend::FrontendEvent::Notice(notice) = event {
+                meka_base::sync::lock(&self.notices).push(notice);
             }
         }
 
         async fn request_permission(
             &self,
-            _request: crate::frontend::PermissionRequest,
-        ) -> crate::frontend::PermissionOutcome {
-            crate::frontend::PermissionOutcome::Allow
+            _request: meka_base::frontend::PermissionRequest,
+        ) -> meka_base::frontend::PermissionOutcome {
+            meka_base::frontend::PermissionOutcome::Allow
         }
 
         async fn handle_elicitation(
             &self,
-            _prompt: crate::frontend::ElicitationPrompt,
+            _prompt: meka_base::frontend::ElicitationPrompt,
         ) -> ElicitationResponse {
             self.asked.store(true, std::sync::atomic::Ordering::Relaxed);
             ElicitationResponse::Accept { content: None }
@@ -528,11 +528,11 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
             !frontend.asked.load(std::sync::atomic::Ordering::Relaxed),
             "{url}: nothing is put to the person"
         );
-        let notices = crate::sync::lock(&frontend.notices);
+        let notices = meka_base::sync::lock(&frontend.notices);
         assert!(
             matches!(
                 notices.as_slice(),
-                [notice] if notice.level == crate::frontend::NoticeLevel::Warn
+                [notice] if notice.level == meka_base::frontend::NoticeLevel::Warn
                     && notice.text.contains("'srv'")
             ),
             "{url}: {notices:?}"
@@ -548,18 +548,18 @@ async fn a_url_acceptance_carries_no_content_to_the_server() {
 
     #[async_trait::async_trait]
     impl Frontend for Filling {
-        async fn emit(&self, _event: crate::frontend::FrontendEvent) {}
+        async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
 
         async fn request_permission(
             &self,
-            _request: crate::frontend::PermissionRequest,
-        ) -> crate::frontend::PermissionOutcome {
-            crate::frontend::PermissionOutcome::Allow
+            _request: meka_base::frontend::PermissionRequest,
+        ) -> meka_base::frontend::PermissionOutcome {
+            meka_base::frontend::PermissionOutcome::Allow
         }
 
         async fn handle_elicitation(
             &self,
-            _prompt: crate::frontend::ElicitationPrompt,
+            _prompt: meka_base::frontend::ElicitationPrompt,
         ) -> ElicitationResponse {
             ElicitationResponse::Accept {
                 content: Some(serde_json::json!({"name": "Ada"})),

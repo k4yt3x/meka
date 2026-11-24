@@ -13,8 +13,8 @@
 //! Any number of sessions coexist in one process, each with its own cwd, permission cell,
 //! conversation, cancellation token, `Agent` and `AcpFrontend`, over process-wide dependencies held
 //! by `Arc`. Nothing serializes turns, so two `session/prompt` calls run in parallel. A sub-agent
-//! reaches the parent's client through [`crate::frontend::PermissionForwardingFrontend`], so its
-//! approval prompts and fs delegates surface in the parent session's editor UI.
+//! reaches the parent's client through [`meka_base::frontend::PermissionForwardingFrontend`], so
+//! its approval prompts and fs delegates surface in the parent session's editor UI.
 
 mod elicitation;
 pub(crate) mod frontend;
@@ -59,13 +59,7 @@ use agent_client_protocol::{
 };
 use async_trait::async_trait;
 use futures::io::AsyncRead;
-use tokio_util::{
-    compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt},
-    sync::CancellationToken,
-};
-
-use self::{frontend::*, prompt::*, session::*};
-use crate::{
+use meka_base::{
     checklist::{ChecklistItem, ChecklistStatus},
     config::ResolvedConfig,
     conversation::{ContentBlock as MekaContentBlock, Role, ToolResultContent},
@@ -74,12 +68,17 @@ use crate::{
         Frontend, FrontendError, FrontendEvent, PermissionOutcome, PermissionRequest,
         ToolOutputMetadata,
     },
-    mcp,
     permission::{Permission, SharedPermission},
     skills::SkillCache,
-    store::Store,
     workspace::{SharedCwd, SharedRoots, resolve_against_cwd},
 };
+use tokio_util::{
+    compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt},
+    sync::CancellationToken,
+};
+
+use self::{frontend::*, prompt::*, session::*};
+use crate::{mcp, store::Store};
 
 /// An internal error (`-32603`) whose data is `message`.
 pub(super) fn internal_error(message: impl ToString) -> agent_client_protocol::Error {
@@ -111,8 +110,8 @@ fn invalid_params_error(message: impl ToString) -> agent_client_protocol::Error 
 /// - An upstream's own response body, and the `format_reqwest_error` chain that stands in for one
 ///   when nothing answered, travel only when the operator said so. That text can name the
 ///   *operator's* account with the provider and its rate-limit posture, and an editor is a client
-///   like any other. Bounded by [`crate::error::bounded_upstream_body`], the same bound the HTTP
-///   host applies, since a misconfigured `base_url` can answer with megabytes.
+///   like any other. Bounded by [`meka_base::error::bounded_upstream_body`], the same bound the
+///   HTTP host applies, since a misconfigured `base_url` can answer with megabytes.
 /// - An MCP connector's reason never travels. It is Meka's own subprocess text and has carried a
 ///   spawn failure complete with its command line and path; the server *names* do travel, which is
 ///   the part an operator acts on.
@@ -129,7 +128,7 @@ fn acp_error_for(error: &MekaError, relay_provider_errors: bool) -> agent_client
         if relay_provider_errors {
             format!(
                 "{sentence}: {}",
-                crate::error::bounded_upstream_body(upstream)
+                meka_base::error::bounded_upstream_body(upstream)
             )
         } else {
             sentence.to_string()
@@ -142,24 +141,24 @@ fn acp_error_for(error: &MekaError, relay_provider_errors: bool) -> agent_client
     // Classified by the kind every surface reads, so a refusal added to `MekaError` lands where
     // its kind says rather than in a catch-all here.
     match error.kind() {
-        crate::error::ErrorKind::InvalidBody
-        | crate::error::ErrorKind::RequestTooLarge
-        | crate::error::ErrorKind::SessionNotDrivable
-        | crate::error::ErrorKind::SessionLocked
-        | crate::error::ErrorKind::SessionNotFound
-        | crate::error::ErrorKind::TurnInFlight
-        | crate::error::ErrorKind::AccountInUse => invalid_params_error(error),
-        crate::error::ErrorKind::Provider
-        | crate::error::ErrorKind::ProviderUnavailable
-        | crate::error::ErrorKind::ProviderExhausted
-        | crate::error::ErrorKind::ContextOverflow
-        | crate::error::ErrorKind::OutputCapTooLarge => internal_error(withhold_or_relay(
+        meka_base::error::ErrorKind::InvalidBody
+        | meka_base::error::ErrorKind::RequestTooLarge
+        | meka_base::error::ErrorKind::SessionNotDrivable
+        | meka_base::error::ErrorKind::SessionLocked
+        | meka_base::error::ErrorKind::SessionNotFound
+        | meka_base::error::ErrorKind::TurnInFlight
+        | meka_base::error::ErrorKind::AccountInUse => invalid_params_error(error),
+        meka_base::error::ErrorKind::Provider
+        | meka_base::error::ErrorKind::ProviderUnavailable
+        | meka_base::error::ErrorKind::ProviderExhausted
+        | meka_base::error::ErrorKind::ContextOverflow
+        | meka_base::error::ErrorKind::OutputCapTooLarge => internal_error(withhold_or_relay(
             &error.sentence(),
             error.upstream_body().unwrap_or_default(),
         )),
         // The names travel and the reasons do not: a connector's reason has carried a spawn
         // failure complete with the command line and its path.
-        crate::error::ErrorKind::McpUnavailable => {
+        meka_base::error::ErrorKind::McpUnavailable => {
             tracing::warn!("an MCP server kept the request from running: {error}");
             internal_error(error.sentence())
         }
@@ -339,7 +338,7 @@ pub(crate) async fn run_acp(
             {
                 let state = Arc::clone(&state);
                 async move |request: NewSessionRequest, responder, cx: ConnectionTo<Client>| {
-                    let cwd = match crate::workspace::accept_cwd(&request.cwd) {
+                    let cwd = match meka_base::workspace::accept_cwd(&request.cwd) {
                         Ok(cwd) => cwd,
                         Err(error) => {
                             return responder.respond_with_error(acp_error_for(&error, false));
@@ -621,7 +620,7 @@ pub(crate) async fn run_acp(
                         sessions.get(notif.session_id.0.as_ref()).cloned()
                     };
                     if let Some(entry) = entry {
-                        entry.cancel.cancel(crate::turn::CancelReason::Client);
+                        entry.cancel.cancel(meka_base::turn::CancelReason::Client);
                     }
                     Ok(())
                 }

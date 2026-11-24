@@ -219,8 +219,8 @@ fn completer() -> Completer {
 }
 
 /// The directory a test's completions are made in when none of them is a `/cd`.
-fn cwd() -> crate::workspace::SharedCwd {
-    crate::workspace::SharedCwd::new(std::env::temp_dir())
+fn cwd() -> meka_base::workspace::SharedCwd {
+    meka_base::workspace::SharedCwd::new(std::env::temp_dir())
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn cd_completes_directories_only_and_hides_dotfiles() {
     std::fs::create_dir(temp.path().join(".git")).expect("dir");
     std::fs::write(temp.path().join("notes.txt"), b"x").expect("file");
     let completer = completer();
-    let cwd = crate::workspace::SharedCwd::new(temp.path().to_path_buf());
+    let cwd = meka_base::workspace::SharedCwd::new(temp.path().to_path_buf());
     let rows: Vec<String> = completer
         .suggestions("/cd ", 4, &cwd)
         .into_iter()
@@ -323,7 +323,7 @@ fn the_list_follows_the_line_and_esc_closes_it_until_the_line_changes() {
 
 fn attachment(label: &str) -> Attachment {
     Attachment {
-        source: crate::image::ImageSource::Base64 {
+        source: meka_base::image::ImageSource::Base64 {
             media_type: "image/png".into(),
             data: String::new(),
         },
@@ -427,10 +427,14 @@ fn accepting_a_completion_replaces_the_token_it_completes() {
 /// be opened on it.
 async fn recall_in(temp: &tempfile::TempDir) -> RecallStore {
     let path = temp.path().join("meka.db");
-    crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("a migrated store");
-    RecallStore::open(&path, 100, crate::clock::Clock::system()).expect("recall")
+    crate::store::Store::open(
+        &path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("a migrated store");
+    RecallStore::open(&path, 100, meka_base::clock::Clock::system()).expect("recall")
 }
 
 /// The editing keys are Emacs's: Ctrl+U kills to the start of the line, Ctrl+K to its end,
@@ -774,9 +778,9 @@ async fn the_search_finds_by_substring_newest_first() {
 #[test]
 fn cd_moves_the_session_directory_and_not_the_process() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let target = crate::workspace::canonical_for_test(temp.path());
+    let target = meka_base::workspace::canonical_for_test(temp.path());
     let process_cwd = std::env::current_dir().expect("cwd");
-    let cwd = crate::workspace::SharedCwd::new(PathBuf::from("/this/path/does/not/exist"));
+    let cwd = meka_base::workspace::SharedCwd::new(PathBuf::from("/this/path/does/not/exist"));
     let landed = handle_cd(&cwd, &process_cwd, target.to_str().expect("utf-8"));
     assert_eq!(landed.as_deref(), Ok(target.as_path()));
     assert_eq!(cwd.get(), target);

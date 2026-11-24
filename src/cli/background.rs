@@ -4,11 +4,12 @@
 //! session for the result to be reported into, and the decision to detach belongs to the agent
 //! making the call.
 
-use crate::{
+use meka_base::{
     error::{MekaError, Result},
-    store::Store,
     task::TaskStatus,
 };
+
+use crate::store::Store;
 
 /// `/task show <id>`: one task, with the id in full.
 ///
@@ -38,27 +39,30 @@ pub(crate) async fn show(
 /// One `name: value` line per field, separated from printing so the alignment and the sanitizing
 /// can be asserted. Five of the values are model-authored or server-chosen, and this is the one
 /// surface that prints them untruncated.
-fn show_lines(task: &crate::task::BackgroundTask, now: chrono::DateTime<chrono::Utc>) -> String {
+fn show_lines(
+    task: &meka_base::task::BackgroundTask,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
     let mut fields = vec![
         ("id", task.id.clone()),
         ("session", task.session_id.to_string()),
         ("status", task.status.name().to_string()),
         (
             "tool",
-            crate::text::sanitize_to_line(&task.tool, usize::MAX),
+            meka_base::text::sanitize_to_line(&task.tool, usize::MAX),
         ),
         ("elapsed", crate::background::format_elapsed(task, now)),
         (
             "started",
-            crate::text::format_timestamp(task.started_at, crate::text::Precision::Seconds),
+            meka_base::text::format_timestamp(task.started_at, meka_base::text::Precision::Seconds),
         ),
         ("finished", match task.finished_at {
-            Some(at) => crate::text::format_timestamp(at, crate::text::Precision::Seconds),
+            Some(at) => meka_base::text::format_timestamp(at, meka_base::text::Precision::Seconds),
             None => "-".to_string(),
         }),
         (
             "what",
-            crate::text::sanitize_to_line(&task.label, usize::MAX),
+            meka_base::text::sanitize_to_line(&task.label, usize::MAX),
         ),
     ];
     // Named before the result is printed, because the result below is then only the part that fit.
@@ -70,14 +74,14 @@ fn show_lines(task: &crate::task::BackgroundTask, now: chrono::DateTime<chrono::
             "full output",
             format!(
                 "scratchpad entry {}",
-                crate::text::sanitize_to_line(scratchpad, usize::MAX)
+                meka_base::text::sanitize_to_line(scratchpad, usize::MAX)
             ),
         ));
     }
     if task.outcome.is_some() {
         fields.push(("result", String::new()));
     }
-    let mut out = crate::text::format_fields(&fields);
+    let mut out = meka_base::text::format_fields(&fields);
     if let Some(outcome) = &task.outcome {
         // Sanitized per line rather than collapsed to one: an outcome is program output and its
         // line structure is most of what makes it readable. Indented, because it is not: a program
@@ -85,7 +89,7 @@ fn show_lines(task: &crate::task::BackgroundTask, now: chrono::DateTime<chrono::
         // fields above it, and this command exists to be believed about what a task did.
         for line in outcome.lines() {
             out.push_str("  ");
-            out.push_str(&crate::text::sanitize_to_line(line, usize::MAX));
+            out.push_str(&meka_base::text::sanitize_to_line(line, usize::MAX));
             out.push('\n');
         }
     }

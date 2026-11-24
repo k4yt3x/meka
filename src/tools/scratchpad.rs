@@ -6,6 +6,12 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
+use meka_base::{
+    conversation::{ContentBlock, MAX_INLINE_RESULT_BYTES, Message, ToolResultContent},
+    error::{MekaError, Result},
+    permission::Permission,
+    text::format_size,
+};
 use uuid::Uuid;
 
 use super::{
@@ -18,12 +24,8 @@ use super::{
     },
 };
 use crate::{
-    conversation::{ContentBlock, MAX_INLINE_RESULT_BYTES, Message, ToolResultContent},
-    error::{MekaError, Result},
-    permission::Permission,
     provider::ToolDefinition,
     store::{ScratchpadEntry, Store},
-    text::format_size,
 };
 
 /// Number of bytes included in the inline preview.
@@ -228,8 +230,8 @@ pub(crate) async fn save_images(
             continue;
         };
         let data = match source {
-            crate::image::ImageSource::Base64 { data, .. } => data.clone(),
-            crate::image::ImageSource::Blob { hash, .. } => {
+            meka_base::image::ImageSource::Base64 { data, .. } => data.clone(),
+            meka_base::image::ImageSource::Blob { hash, .. } => {
                 use base64::Engine;
                 let stored = store.load_blobs(vec![hash.clone()]).await?;
                 match stored.first() {
@@ -255,7 +257,7 @@ pub(crate) fn requested_entry(input: &serde_json::Value) -> Option<&str> {
     input
         .get(crate::tools::SCRATCHPAD_PARAMETER)
         .and_then(|value| value.as_str())
-        .filter(|name| !crate::text::is_blank(name))
+        .filter(|name| !meka_base::text::is_blank(name))
 }
 
 /// Check each text block in tool results. If oversized, persist to DB and replace with a preview +
@@ -322,7 +324,7 @@ async fn free_scratchpad_name(
     store: &Store,
     session_id: Uuid,
     wanted: String,
-) -> crate::error::Result<String> {
+) -> meka_base::error::Result<String> {
     let mut name = wanted.clone();
     let mut attempt = 1;
     while store
@@ -892,7 +894,7 @@ impl Tool for ScratchpadListTool {
             })
             .collect();
         let mut output =
-            crate::text::format_columns(&["Name", "Size", "Created", "Origin"], &table_rows);
+            meka_base::text::format_columns(&["Name", "Size", "Created", "Origin"], &table_rows);
         output.push_str(&format!("\n{} entries total", rows.len()));
 
         Ok(ToolOutput::text(output, false))
@@ -1353,7 +1355,7 @@ impl Tool for ScratchpadLoadFileTool {
 pub(super) struct ScratchpadSaveFileTool {
     /// The write boundary, shared with `file_write`. This tool reads as the scratchpad's
     /// `file_write` and lands bytes at a path the user named, so it is fenced the same way.
-    pub(crate) scope: crate::workspace::WriteScope,
+    pub(crate) scope: meka_base::workspace::WriteScope,
     pub(crate) store: Store,
     pub(crate) site: crate::session::ToolSite,
     /// See [`ScratchpadReadTool::parent_session_id`].

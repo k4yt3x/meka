@@ -207,7 +207,7 @@ pub(crate) fn unknown_scopes(scopes: &[String]) -> Vec<String> {
     scopes
         .iter()
         .filter(|scope| !KNOWN_SCOPES.contains(&scope.as_str()))
-        .map(|scope| crate::text::unknown_name("scope", scope, KNOWN_SCOPES))
+        .map(|scope| meka_base::text::unknown_name("scope", scope, KNOWN_SCOPES))
         .collect()
 }
 

@@ -16,8 +16,7 @@ use agent_client_protocol::v1::schema::{
     IntegerPropertySchema, MultiSelectPropertySchema, NumberPropertySchema, SessionId,
     StringPropertySchema,
 };
-
-use crate::frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse};
+use meka_base::frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse};
 
 /// Build the ACP request for an MCP elicitation, or `None` when the server's schema uses something
 /// ACP has no property kind for (a nested object, a tuple array, an untyped field).

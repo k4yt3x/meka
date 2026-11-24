@@ -61,7 +61,7 @@ impl Relay {
     /// Register the sending half of the screen's log channel, so subsequent log lines are shown
     /// on the screen instead of written over it.
     fn install(&self, sender: SyncSender<LogLine>) {
-        *crate::sync::write(&self.sender) = Some(sender);
+        *meka_base::sync::write(&self.sender) = Some(sender);
     }
 
     /// Start queuing every event for a screen, up to `capacity` lines at a time, and hand back
@@ -124,7 +124,7 @@ impl ScreenLogs {
     pub(crate) fn release(&self) {
         RELAY.set_screen_attached(false);
         for line in self.drain_shown() {
-            crate::streams::write_stderr_line(line);
+            meka_base::streams::write_stderr_line(line);
         }
     }
 
@@ -136,7 +136,7 @@ impl ScreenLogs {
             .map(|line| {
                 format!(
                     "{} {:>5} {}: {}",
-                    crate::text::format_timestamp(line.at, crate::text::Precision::Seconds),
+                    meka_base::text::format_timestamp(line.at, meka_base::text::Precision::Seconds),
                     line.level,
                     line.target,
                     line.message

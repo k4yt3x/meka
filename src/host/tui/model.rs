@@ -7,17 +7,17 @@
 //! a click share one place to read and write.
 
 use chrono::{DateTime, Utc};
-use uuid::Uuid;
-
-use crate::{
+use meka_base::{
     checklist::ChecklistItem,
     config::{PromptPadding, TurnEndFact},
     conversation::{Change, ContentBlock, ResultDisplay, Role, ToolResultContent},
     frontend::{FrontendEvent, NoticeLevel},
-    store::{LogRow, inbox::InboxClass},
     text::sanitize_stream_text,
     turn::{TurnRecord, TurnStatus},
 };
+use uuid::Uuid;
+
+use crate::store::{LogRow, inbox::InboxClass};
 
 /// Bytes of a tool's output or result kept for display. Shell output can run to the 64 MiB bound
 /// the tool itself imposes, and a transcript holding every byte of it would be as slow to draw as
@@ -190,7 +190,7 @@ impl Item {
     /// ends the turn short, and a dim note is missed where the warning color is not.
     pub(crate) fn interrupted() -> Self {
         Item::Notice {
-            level: crate::frontend::NoticeLevel::Warn,
+            level: meka_base::frontend::NoticeLevel::Warn,
             text: "Interrupted".to_string(),
         }
     }
@@ -200,7 +200,7 @@ impl Item {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RanUnder {
     /// A turn at this permission level.
-    Level(crate::permission::Permission),
+    Level(meka_base::permission::Permission),
     /// The shell, as a `!command` beside the session.
     Shell,
     /// A turn the log has no record of, as in a log written before turns were recorded.
@@ -299,12 +299,12 @@ pub(crate) struct Transcript {
     settings: Settings,
     /// The session's task rows, for the direction a replayed report says; see
     /// [`Self::remember_background_tasks`].
-    background_tasks: Vec<crate::task::BackgroundTask>,
+    background_tasks: Vec<meka_base::task::BackgroundTask>,
     /// The recorded turns of the session, by id, for the row that closes each turn on a replay.
     turn_records: std::collections::HashMap<Uuid, TurnRecord>,
     /// The permission level the running turn opened under, from its opening until its end:
     /// what a prompt that joins it runs under.
-    turn_level: Option<crate::permission::Permission>,
+    turn_level: Option<meka_base::permission::Permission>,
     /// Whether a checklist nudge was the last thing said, so the stage direction that follows
     /// stands for a nudge the log records.
     nudged: bool,
@@ -482,7 +482,10 @@ impl Transcript {
 
     /// A compaction's row and its contents: the checkpoint's steps, as the transcript draws a
     /// turn's, then `summary` unless it is blank.
-    fn compaction_entries(&mut self, record: &crate::conversation::CompactionRecord) -> Vec<Entry> {
+    fn compaction_entries(
+        &mut self,
+        record: &meka_base::conversation::CompactionRecord,
+    ) -> Vec<Entry> {
         let mut contents = compaction_steps(record);
         let summary = record.written_summary.trim();
         if !summary.is_empty() {
@@ -566,14 +569,14 @@ impl Transcript {
 
     /// The picture of `source`: decoded from its bytes when they are here, else the one read for
     /// the page it is on.
-    fn picture_of(&self, source: &crate::image::ImageSource) -> crate::render::tui::Picture {
+    fn picture_of(&self, source: &meka_base::image::ImageSource) -> crate::render::tui::Picture {
         match source {
-            crate::image::ImageSource::Blob { hash, .. } => self
+            meka_base::image::ImageSource::Blob { hash, .. } => self
                 .pictures
                 .get(hash)
                 .cloned()
                 .unwrap_or_else(crate::render::tui::Picture::unread),
-            crate::image::ImageSource::Base64 { .. } => {
+            meka_base::image::ImageSource::Base64 { .. } => {
                 crate::render::tui::Picture::from_source(source)
             }
         }
@@ -674,7 +677,7 @@ impl Transcript {
             .turn_records
             .get(&turn)
             // A compaction's turn is said by its divider, as the live screen says it.
-            .filter(|record| record.source != crate::turn::TurnSource::Compaction)?;
+            .filter(|record| record.source != meka_base::turn::TurnSource::Compaction)?;
         let status = record.status?;
         let ended_at = DateTime::parse_from_rfc3339(record.ended_at.as_deref()?)
             .ok()?
@@ -1554,7 +1557,7 @@ impl Transcript {
             // nudge is what the person sees of it, counted live, where a replay of the log says it
             // in the words the log can carry.
             FrontendEvent::Nudged { kind, .. } => {
-                self.nudged = kind == crate::conversation::NudgeKind::Checklist;
+                self.nudged = kind == meka_base::conversation::NudgeKind::Checklist;
             }
             // What reported is said as a stage direction; the words are the model's to read.
             FrontendEvent::BackgroundReported { tasks, .. } => {
@@ -1615,7 +1618,7 @@ impl Transcript {
                         } => {
                             self.close_streams();
                             self.push_left_to_replay(Item::note(kind.direction(name)));
-                            if crate::text::is_blank(directive) {
+                            if meka_base::text::is_blank(directive) {
                                 continue;
                             }
                             Item::Prompt {
@@ -1690,14 +1693,14 @@ impl Transcript {
                         ..
                     }) = self.tail.get_mut(index)
                     {
-                        *text = crate::conversation::REDACTED_THINKING.to_string();
+                        *text = meka_base::conversation::REDACTED_THINKING.to_string();
                     }
                     self.end_thinking(index);
                 }
                 None => {
                     self.close_streams();
                     self.push(Item::Thinking {
-                        text: crate::conversation::REDACTED_THINKING.to_string(),
+                        text: meka_base::conversation::REDACTED_THINKING.to_string(),
                         estimate: None,
                         ended: true,
                     });
@@ -1836,7 +1839,7 @@ impl Transcript {
                                 .any(|part| matches!(part, ToolResultContent::LargeOutput { .. }))
                         {
                             let (reason, closing) = match &metadata {
-                                Some(crate::frontend::ToolOutputMetadata::CommandExit {
+                                Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
                                     reason,
                                     closing,
                                     ..
@@ -1891,7 +1894,7 @@ impl Transcript {
                 // A nudge's direction stands for a nudge the log records, which a replay draws
                 // in its own words; another notice between the two leaves the nudge waiting for
                 // it.
-                if notice.kind == crate::frontend::NoticeKind::StageDirection
+                if notice.kind == meka_base::frontend::NoticeKind::StageDirection
                     && std::mem::take(&mut self.nudged)
                 {
                     self.push_left_to_replay(item);
@@ -1900,7 +1903,7 @@ impl Transcript {
                 }
             }
             FrontendEvent::McpProgress(update) => {
-                let line = crate::text::sanitize_to_line(
+                let line = meka_base::text::sanitize_to_line(
                     &format!(
                         "{}/{} {}{}",
                         update.server_name,
@@ -1979,7 +1982,10 @@ impl Transcript {
     /// Keep the session's task rows, so a replayed report can say which tasks reported and how
     /// they ended: the block names them by id, and the rows hold the facts. Replaces by id, so a
     /// row read again with a later page or finished live supersedes the one held.
-    pub(crate) fn remember_background_tasks(&mut self, tasks: Vec<crate::task::BackgroundTask>) {
+    pub(crate) fn remember_background_tasks(
+        &mut self,
+        tasks: Vec<meka_base::task::BackgroundTask>,
+    ) {
         for task in tasks {
             match self
                 .background_tasks
@@ -2081,7 +2087,7 @@ impl Transcript {
                     .iter()
                     .any(|block| matches!(block, ContentBlock::Resource { .. }))
             {
-                with_mentions = crate::conversation::mentions_inline(&message.content);
+                with_mentions = meka_base::conversation::mentions_inline(&message.content);
                 with_mentions.as_slice()
             } else {
                 shown = message.shown_content();
@@ -2149,7 +2155,7 @@ impl Transcript {
                     } => {
                         let entry = self.entry(Item::note(kind.direction(name)));
                         out.push(entry);
-                        if !crate::text::is_blank(directive) {
+                        if !meka_base::text::is_blank(directive) {
                             let entry = self.entry(Item::Prompt {
                                 text: directive.trim().to_string(),
                                 class: None,
@@ -2191,7 +2197,7 @@ impl Transcript {
                     }
                     // A block with no words is none: the live run let its counter go as it ended.
                     ContentBlock::Thinking { parts, .. } => {
-                        let thinking = crate::conversation::reasoning_text(parts);
+                        let thinking = meka_base::conversation::reasoning_text(parts);
                         if !thinking.trim().is_empty() {
                             let entry = self.entry(Item::Thinking {
                                 text: sanitize_stream_text(&thinking),
@@ -2203,7 +2209,7 @@ impl Transcript {
                     }
                     ContentBlock::RedactedThinking { .. } => {
                         let entry = self.entry(Item::Thinking {
-                            text: crate::conversation::REDACTED_THINKING.to_string(),
+                            text: meka_base::conversation::REDACTED_THINKING.to_string(),
                             estimate: None,
                             ended: true,
                         });
@@ -2414,7 +2420,7 @@ fn result_text(content: &[ToolResultContent]) -> (String, usize) {
                 std::borrow::Cow::Borrowed(preview.as_str())
             }
             ToolResultContent::ImageCaption { .. } if images == 0 => match part.wire_part() {
-                crate::conversation::ResultPart::Text(caption) => caption,
+                meka_base::conversation::ResultPart::Text(caption) => caption,
                 _ => continue,
             },
             ToolResultContent::ImageCaption { .. }
@@ -2478,14 +2484,14 @@ fn settle_call(
 
 /// What a call that went to the background shows in place of the answer it was given: the task it
 /// runs as, and the sub-agent the task drives.
-fn background_row(started: &crate::conversation::BackgroundStart) -> String {
+fn background_row(started: &meka_base::conversation::BackgroundStart) -> String {
     match started.subagent {
         Some(subagent) => format!(
             "Background task {} running sub-agent {}",
             started.short_task(),
             subagent
                 .to_string()
-                .get(..crate::text::ID_PREFIX)
+                .get(..meka_base::text::ID_PREFIX)
                 .unwrap_or_default()
         ),
         None => format!("Background task {}", started.short_task()),
@@ -2495,9 +2501,9 @@ fn background_row(started: &crate::conversation::BackgroundStart) -> String {
 /// How late the fire whose block is at `position` among its announcement's blocks ran, when the
 /// announcement says so.
 fn lateness_of(
-    late: &[crate::frontend::LateFire],
+    late: &[meka_base::frontend::LateFire],
     position: usize,
-) -> Option<crate::frontend::FireLateness> {
+) -> Option<meka_base::frontend::FireLateness> {
     late.iter()
         .find(|fire| fire.block == position)
         .map(|fire| fire.lateness)
@@ -2506,7 +2512,7 @@ fn lateness_of(
 /// What a compaction's row shows it did: the checkpoint's rounds, or, on a boundary that recorded
 /// none, the memories its record names, each as the call that wrote it, since a memory is the one
 /// durable thing a checkpoint leaves and those names were observed from its calls.
-fn compaction_steps(record: &crate::conversation::CompactionRecord) -> Vec<Item> {
+fn compaction_steps(record: &meka_base::conversation::CompactionRecord) -> Vec<Item> {
     if !record.checkpoint.is_empty() {
         return checkpoint_items(&record.checkpoint);
     }
@@ -2533,7 +2539,7 @@ fn compaction_steps(record: &crate::conversation::CompactionRecord) -> Vec<Item>
 /// The items a compaction's checkpoint rounds show, as a replay shows a turn's: its reasoning, its
 /// words, and its calls with their results. The `context_replace` that handed in the summary is
 /// left out, since the summary is shown under them whole.
-fn checkpoint_items(rounds: &[crate::conversation::RecordedMessage]) -> Vec<Item> {
+fn checkpoint_items(rounds: &[meka_base::conversation::RecordedMessage]) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     // The items of the last round's calls, by place, `None` for the call that handed the summary
     // in: a round's results answer its calls in the order they were made, whatever ids a
@@ -2547,7 +2553,7 @@ fn checkpoint_items(rounds: &[crate::conversation::RecordedMessage]) -> Vec<Item
         for block in &message.content {
             match block {
                 ContentBlock::Thinking { parts, .. } => {
-                    let thinking = crate::conversation::reasoning_text(parts);
+                    let thinking = meka_base::conversation::reasoning_text(parts);
                     if !thinking.trim().is_empty() {
                         items.push(Item::Thinking {
                             text: sanitize_stream_text(&thinking),

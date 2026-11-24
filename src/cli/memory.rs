@@ -4,13 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{
+use meka_base::{
     error::{MekaError, Result},
     memory,
-    store::{
-        Store,
-        memory::{MemoryFilter, MemoryStore, MemoryView, WriteRequest},
-    },
+};
+
+use crate::store::{
+    Store,
+    memory::{MemoryFilter, MemoryStore, MemoryView, WriteRequest},
 };
 
 /// Ceiling on the tags column, shown for information; `get` lists them all.
@@ -20,20 +21,20 @@ const TAGS_TRUNCATE: usize = 24;
 /// has one, three facts, and the description spending the rest. The project column is withheld
 /// until a project exists, since a column of dashes says nothing on an installation that never
 /// defined one.
-fn memory_columns(with_project: bool) -> Vec<crate::text::Column> {
-    let mut columns = vec![crate::text::Column::content("Name")];
+fn memory_columns(with_project: bool) -> Vec<meka_base::text::Column> {
+    let mut columns = vec![meka_base::text::Column::content("Name")];
     if with_project {
-        columns.push(crate::text::Column::capped(
+        columns.push(meka_base::text::Column::capped(
             "Project",
-            crate::text::NAME_WIDTH,
+            meka_base::text::NAME_WIDTH,
         ));
     }
     columns.extend([
-        crate::text::Column::content("Priority"),
-        crate::text::Column::content("Load"),
-        crate::text::Column::content("Recorded"),
-        crate::text::Column::capped("Tags", TAGS_TRUNCATE),
-        crate::text::Column::remainder("Description"),
+        meka_base::text::Column::content("Priority"),
+        meka_base::text::Column::content("Load"),
+        meka_base::text::Column::content("Recorded"),
+        meka_base::text::Column::capped("Tags", TAGS_TRUNCATE),
+        meka_base::text::Column::remainder("Description"),
     ]);
     columns
 }
@@ -79,7 +80,7 @@ pub(crate) async fn list(
         return Ok(());
     }
     if index.is_empty() {
-        crate::streams::write_stderr_line("No memories.");
+        meka_base::streams::write_stderr_line("No memories.");
         return Ok(());
     }
 
@@ -100,13 +101,15 @@ pub(crate) async fn list(
                 entry.load.to_string(),
                 memory::render_age(entry.created_at, now),
                 entry.tags.join(","),
-                crate::text::prose_cell(&memory::render_description_for_model(&entry.description)),
+                meka_base::text::prose_cell(&memory::render_description_for_model(
+                    &entry.description,
+                )),
             ]);
             row
         })
         .collect();
 
-    stream.write(crate::text::format_table(
+    stream.write(meka_base::text::format_table(
         &memory_columns(with_project),
         &rows,
     ))?;
@@ -195,9 +198,9 @@ pub(crate) async fn run_get(
     }
     fields.push((
         "body",
-        crate::text::format_size(entry.body.as_deref().unwrap_or_default().len()),
+        meka_base::text::format_size(entry.body.as_deref().unwrap_or_default().len()),
     ));
-    crate::render::write_stdout(crate::text::format_fields(&fields))?;
+    crate::render::write_stdout(meka_base::text::format_fields(&fields))?;
     Ok(())
 }
 
@@ -554,7 +557,7 @@ fn reason_of(error: MekaError) -> String {
 /// Split out so [`run_edit`] decides what happens to the scratch directory, which depends on
 /// whether the text in it made it to the store.
 fn edit_in(scratch: &Path, original: &str) -> Result<String> {
-    let mut command = crate::entry::editor_command(scratch)
+    let mut command = meka_base::entry::editor_command(scratch)
         .ok_or_else(|| MekaError::Usage("no editor: set `$VISUAL` or `$EDITOR`".to_string()))?;
     // 0600, and `create_new` so an existing path is never written through. See the directory mode
     // in `run_edit`: this is somebody's note landing in a world-readable `/tmp`.
@@ -619,7 +622,7 @@ pub(crate) async fn run_export(
 ) -> Result<()> {
     let memories = store.export_all(&MemoryView::for_operator(project)).await?;
     if memories.is_empty() {
-        crate::streams::write_stderr_line("No memories to export.");
+        meka_base::streams::write_stderr_line("No memories to export.");
         return Ok(());
     }
 
@@ -657,7 +660,8 @@ pub(crate) async fn run_export(
             // every door that files a row under a project checks the name, but the column is a
             // column.
             if !memory.project.is_empty()
-                && let Err(reason) = crate::entry::validate_entry_name(&memory.project, "project")
+                && let Err(reason) =
+                    meka_base::entry::validate_entry_name(&memory.project, "project")
             {
                 return Some(format!("{} ({})", memory.name, reason));
             }
@@ -695,7 +699,9 @@ pub(crate) async fn run_export(
     // The manifest first, so a directory the files below are still landing in already says what
     // it is; it is removed with them if one of them fails.
     let manifest = directory.join(memory::MEMORY_EXPORT_MANIFEST);
-    if let Err(error) = crate::fs::write_file_atomic(&manifest, &memory::render_export_manifest()) {
+    if let Err(error) =
+        meka_base::fs::write_file_atomic(&manifest, &memory::render_export_manifest())
+    {
         remove_partial_export(&[], &[], directory, created_directory);
         return Err(MekaError::io(format!(
             "failed to write {}: {error}; nothing was exported",
@@ -743,7 +749,8 @@ pub(crate) async fn run_export(
             project_directories.push(parent.clone());
         }
         let path = memory::memory_file_in(&parent, &memory.name);
-        if let Err(error) = crate::fs::write_file_atomic(&path, &memory::export_memory(memory)) {
+        if let Err(error) = meka_base::fs::write_file_atomic(&path, &memory::export_memory(memory))
+        {
             // A truncated export is worse than none: it is a valid store that restores a fraction
             // of the memories and reports success, and the retry answers "is not empty" rather
             // than naming the cause.

@@ -4,8 +4,8 @@
 //!
 //! The conversation tools read a session's history as every surface shows it
 //! ([`crate::store::Said`]), including turns that compaction summarized away and removed from the
-//! model's context. Compaction never deletes (it appends a boundary, [`crate::conversation`]), so
-//! every turn is still on disk in the `messages` table; these tools give the model a way back to
+//! model's context. Compaction never deletes (it appends a boundary, [`meka_base::conversation`]),
+//! so every turn is still on disk in the `messages` table; these tools give the model a way back to
 //! detail the summary may have dropped. Which sessions a call may
 //! reach is one rule, [`readable_sessions`]: the caller's own and its direct children, or every
 //! session at `unrestricted`.
@@ -15,6 +15,11 @@
 //! defeat it. Those turns remain on disk and in `meka session export`.
 
 use async_trait::async_trait;
+use meka_base::{
+    conversation::{ContentBlock, Message},
+    error::{MekaError, Result},
+    permission::Permission,
+};
 use uuid::Uuid;
 
 use super::{
@@ -25,9 +30,6 @@ use super::{
     },
 };
 use crate::{
-    conversation::{ContentBlock, Message},
-    error::{MekaError, Result},
-    permission::Permission,
     provider::ToolDefinition,
     store::{SessionFilter, SessionReach, Store},
 };
@@ -108,8 +110,8 @@ async fn resolve_readable_session(
             .into_iter()
             .filter(|candidate| *candidate == id)
             .collect()
-    } else if crate::text::is_usable_id_prefix(wanted) {
-        let prefix = crate::text::id_prefix_for_matching(wanted);
+    } else if meka_base::text::is_usable_id_prefix(wanted) {
+        let prefix = meka_base::text::id_prefix_for_matching(wanted);
         candidates
             .into_iter()
             .filter(|candidate| candidate.to_string().starts_with(&prefix))
@@ -158,7 +160,7 @@ fn render_message_full(message: &Message) -> String {
         match block {
             // Labeled when another part comes first, so the words read apart from the reasoning
             // or call ahead of them.
-            ContentBlock::Text { text, .. } if crate::text::is_blank(text) => {}
+            ContentBlock::Text { text, .. } if meka_base::text::is_blank(text) => {}
             ContentBlock::Text { text, .. } if segments.is_empty() => segments.push(text.clone()),
             ContentBlock::Text { text, .. } => segments.push(format!("[text]\n{text}")),
             // Meka's own per-turn preamble, restated every turn; not part of the conversation.
@@ -180,8 +182,8 @@ fn render_message_full(message: &Message) -> String {
                 serde_json::Value::Array(parts.clone())
             )),
             ContentBlock::Thinking { parts, .. } => {
-                let reasoning = crate::conversation::reasoning_text(parts);
-                if !crate::text::is_blank(&reasoning) {
+                let reasoning = meka_base::conversation::reasoning_text(parts);
+                if !meka_base::text::is_blank(&reasoning) {
                     segments.push(format!("[thinking]\n{reasoning}"));
                 }
             }
@@ -461,7 +463,7 @@ fn read_messages(
         output.push_str(&render_message_full(message));
         if let Some(stopped) = reply
             .as_deref()
-            .and_then(crate::conversation::ReplyRecord::unfinished_label)
+            .and_then(meka_base::conversation::ReplyRecord::unfinished_label)
         {
             output.push('\n');
             output.push_str(&stopped);
@@ -737,7 +739,7 @@ impl Tool for SessionListTool {
                     session.updated_at.clone(),
                     parent_cell(session),
                     truncate_chars(
-                        &crate::text::prose_cell(&session.title),
+                        &meka_base::text::prose_cell(&session.title),
                         TITLE_EXCERPT_CHARS,
                     ),
                 ]
@@ -746,7 +748,7 @@ impl Tool for SessionListTool {
         let mut rendered = if rows.is_empty() {
             "No sessions.".to_string()
         } else {
-            crate::text::format_columns(&["ID", "Updated", "Parent", "Title"], &rows)
+            meka_base::text::format_columns(&["ID", "Updated", "Parent", "Title"], &rows)
         };
         if more.is_some() {
             rendered.push_str(&format!(
@@ -833,8 +835,8 @@ impl Tool for SessionSearchTool {
                     found.session.id.to_string(),
                     found.session.updated_at.clone(),
                     truncate_chars(
-                        &crate::text::prose_cell(&found.session.title),
-                        crate::text::NAME_WIDTH,
+                        &meka_base::text::prose_cell(&found.session.title),
+                        meka_base::text::NAME_WIDTH,
                     ),
                     found
                         .excerpt
@@ -844,7 +846,7 @@ impl Tool for SessionSearchTool {
             })
             .collect();
         Ok(ToolOutput::text(
-            crate::text::format_columns(&["ID", "Updated", "Title", "Match"], &rows),
+            meka_base::text::format_columns(&["ID", "Updated", "Title", "Match"], &rows),
             false,
         ))
     }

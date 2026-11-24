@@ -48,7 +48,7 @@
 //! together, and `VACUUM INTO` copies it. SQLite's own `PRAGMA schema_version` is an unrelated
 //! internal DDL counter: not usable for this, and must not be written.
 
-use crate::error::{MekaError, Result};
+use meka_base::error::{MekaError, Result};
 
 /// One step in the ledger. Append only: see the module docs on freezing.
 struct Migration {

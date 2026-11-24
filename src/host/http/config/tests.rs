@@ -1,3 +1,5 @@
+use meka_base::config::{McpAuthConfig, testing::fixture_server};
+
 use super::*;
 
 /// Resolving `[serve]` says nothing, since serving the file asks it again on every write; what
@@ -21,7 +23,7 @@ fn resolving_serve_says_nothing_and_answers_its_advisories() {
         path = token_file.to_string_lossy()
     ))
     .expect("a [serve] table");
-    let logs = crate::streams::capture::capture_logs(tracing::Level::WARN);
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::WARN);
     let resolved = ResolvedServeConfig::resolve(Some(raw)).expect("resolves");
     assert_eq!(logs.logged(), "", "resolving logs nothing");
     let advisories = resolved.advisories();
@@ -167,4 +169,89 @@ fn webhook_host_keeps_only_the_origin() {
             );
         }
     }
+}
+
+/// The redacting `Debug` impls exist to keep a secret out of a log; without this, each could be
+/// deleted and the suite would stay green while `{:?}` started printing secrets again.
+///
+/// `McpAuthConfig` is not among them and needs no redaction: its secret lives in
+/// `mcp_credentials`, so every field it carries is public configuration.
+// The serve half needs the resolved token type, which exists only with the feature.
+#[cfg(feature = "serve")]
+#[test]
+fn a_secret_never_reaches_a_debug_rendering() {
+    use crate::host::http::config::{ResolvedServeToken, TokenSource};
+    let mut server = fixture_server("s");
+    server.headers = Some(std::collections::HashMap::from([(
+        "Authorization".to_string(),
+        "Bearer HEADERSECRET".to_string(),
+    )]));
+    server.env = Some(std::collections::HashMap::from([(
+        "API_KEY".to_string(),
+        "ENVSECRET".to_string(),
+    )]));
+    server.auth = Some(McpAuthConfig::ClientCredentials {
+        client_id: "public-client-id".to_string(),
+        scopes: None,
+    });
+
+    let rendered = format!("{server:?}");
+    for secret in ["HEADERSECRET", "ENVSECRET"] {
+        assert!(
+            !rendered.contains(secret),
+            "'{secret}' leaked into {rendered}"
+        );
+    }
+    // The names around the secrets are the diagnostic, and must survive.
+    assert!(rendered.contains("Authorization"), "{rendered}");
+    assert!(rendered.contains("API_KEY"), "{rendered}");
+    assert!(rendered.contains("public-client-id"), "{rendered}");
+    assert!(rendered.contains("REDACTED"), "{rendered}");
+
+    let serve_token = ResolvedServeToken {
+        token: "SERVETOKEN".to_string(),
+        description: None,
+        scopes: Default::default(),
+        source: TokenSource::Inline,
+    };
+    let rendered = format!("{serve_token:?}");
+    assert!(!rendered.contains("SERVETOKEN"), "{rendered}");
+
+    // The *raw* config form too, and by the route that actually reaches a log: `ResolvedConfig`
+    // derives `Debug` and owns the whole `[serve]` table, so redacting only the resolved token
+    // left every configured bearer token one `{:?}` away. Asserting on the raw struct alone
+    // would not have caught that; this walks the containment chain.
+    let raw_token = ServeTokenConfig {
+        token: Some("RAWSERVETOKEN".to_string()),
+        token_file: None,
+        description: Some("ci".to_string()),
+        scopes: vec!["sessions:r".to_string()],
+    };
+    let rendered = format!("{raw_token:?}");
+    assert!(!rendered.contains("RAWSERVETOKEN"), "{rendered}");
+    assert!(
+        rendered.contains("ci"),
+        "the label must survive: {rendered}"
+    );
+
+    let serve = ServeConfig {
+        tokens: Some(vec![raw_token]),
+        ..Default::default()
+    };
+    let rendered = format!("{serve:?}");
+    assert!(
+        !rendered.contains("RAWSERVETOKEN"),
+        "a token must not reach a log through the enclosing [serve] table: {rendered}"
+    );
+
+    let webhook = WebhookConfig {
+        url: "https://example/hook".to_string(),
+        secret: Some("WEBHOOKSECRET".to_string()),
+        secret_file: None,
+        events: Vec::new(),
+        timeout: None,
+        max_retries: None,
+    };
+    let rendered = format!("{webhook:?}");
+    assert!(!rendered.contains("WEBHOOKSECRET"), "{rendered}");
 }

@@ -3,10 +3,13 @@
 //! Every top-level module has a rank in [`RANKS`], and a `crate::<module>` path in production code
 //! is an edge that may only point at a module of strictly greater rank: further down the tree.
 //! Siblings may not name each other, so the tree is a DAG by construction rather than by a list of
-//! forbidden pairs, and a module added without a rank fails the test until it is placed.
+//! forbidden pairs, and a module added without a rank fails the test until it is placed. Between
+//! the workspace's crates the compiler decides, since a crate cannot name one above it, so the
+//! edges read are each crate's own.
 //!
 //! Test code is stripped before edges are read: a `#[cfg(test)]` module or item may reach anywhere,
-//! because it ships nowhere. Doc comments are ignored for the same reason.
+//! because it ships nowhere, and so may a fixture the `testing` feature opens to the tests of the
+//! crates above. Doc comments are ignored for the same reason.
 //!
 //! Edges that exist today and are scheduled to go are listed in [`TOLERATED`], so the test fails in
 //! both directions: a new upward or sideways edge fails, and removing a tolerated one without
@@ -55,13 +58,15 @@ const RANKS: &[(&str, u32)] = &[
     ("background", 9),
     ("mcp", 10),
     ("provider", 11),
-    ("frontend", 12),
-    ("skills", 12),
-    ("instructions", 12),
-    ("sandbox", 12),
-    ("workspace", 13),
-    ("tokens", 13),
-    ("store", 14),
+    // Above every module of `meka-base`, the crate below it: between crates the compiler decides,
+    // and it lets the store name any of them.
+    ("store", 12),
+    ("frontend", 13),
+    ("skills", 13),
+    ("instructions", 13),
+    ("sandbox", 13),
+    ("workspace", 14),
+    ("tokens", 14),
     ("schedule", 15),
     ("oauth", 15),
     // Records the store keeps, defined below it: turns, inbox items, background tasks.
@@ -95,6 +100,55 @@ const RANKS: &[(&str, u32)] = &[
 /// its own rank.
 const TOLERATED: &[(&str, &str)] = &[];
 
+/// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
+/// tests borrow, whose feature only a dev-dependency turns on.
+const TEST_GATES: &[&str] = &["#[cfg(test)]", "#[cfg(any(test, feature = \"testing\"))]"];
+
+/// Every directory of Rust source in the workspace: the binary's `src/` and each member's
+/// `crates/<name>/src/`.
+fn source_directories(root: &Path) -> Vec<PathBuf> {
+    let mut directories = vec![root.join("src")];
+    let members = fs::read_dir(root.join("crates")).expect("read the members' directory");
+    for member in members {
+        let source = member.expect("read a directory entry").path().join("src");
+        if source.is_dir() {
+            directories.push(source);
+        }
+    }
+    directories.sort();
+    directories
+}
+
+/// The root file of the crate whose sources are `directory`, and whether the crate is a library:
+/// the `[lib] path` its manifest names, or the binary's `main.rs`.
+fn crate_root(directory: &Path) -> (PathBuf, bool) {
+    let crate_directory = directory
+        .parent()
+        .expect("a source directory sits in its crate's");
+    let manifest: toml::Table = fs::read_to_string(crate_directory.join("Cargo.toml"))
+        .expect("read a crate's manifest")
+        .parse()
+        .expect("a crate's manifest parses");
+    match manifest
+        .get("lib")
+        .and_then(|lib| lib.get("path"))
+        .and_then(toml::Value::as_str)
+    {
+        Some(path) => (crate_directory.join(path), true),
+        None => (directory.join("main.rs"), false),
+    }
+}
+
+/// Every production `.rs` file of every crate, sorted.
+fn workspace_production_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for directory in source_directories(root) {
+        production_files(&directory, &mut files);
+    }
+    files.sort();
+    files
+}
+
 fn source_files(directory: &Path, into: &mut Vec<PathBuf>) {
     let entries = fs::read_dir(directory).expect("read a source directory");
     for entry in entries {
@@ -125,18 +179,21 @@ fn is_test_module(path: &Path) -> bool {
     ) else {
         return false;
     };
-    // `src/a/b/tests.rs` is declared by `src/a/b.rs`, and `src/tests.rs` by `src/main.rs`.
+    // `src/a/b/tests.rs` is declared by `src/a/b.rs`, and a file directly in a crate's `src/` by
+    // the crate's root: `src/tests.rs` by `src/main.rs`, a library's by its `[lib] path`.
     let beside = directory.with_extension("rs");
     let parent = if beside.is_file() {
         beside
+    } else if directory.file_name().is_some_and(|name| name == "src") {
+        crate_root(directory).0
     } else {
-        directory.join("main.rs")
+        return false;
     };
     fs::read_to_string(parent).is_ok_and(|source| declares_test_module(&source, name))
 }
 
-/// Whether `source` declares `mod <name>;` once, and under `#[cfg(test)]`, with or without further
-/// attributes and a doc comment between the two.
+/// Whether `source` declares `mod <name>;` once, and under one of the [`TEST_GATES`], with or
+/// without further attributes and a doc comment between the two.
 ///
 /// Read line by line, each line whole: an attribute quoted inside a comment declares nothing. A
 /// module declared twice is product code, since the second declaration is the build's own file
@@ -159,18 +216,22 @@ fn declares_test_module(source: &str, name: &str) -> bool {
         .iter()
         .rev()
         .take_while(|line| line.starts_with("#[") || line.starts_with("///"))
-        .any(|line| *line == "#[cfg(test)]")
+        .any(|line| TEST_GATES.contains(line))
 }
 
-/// The source with every `#[cfg(test)]` item removed: a module, a function, an `impl` block, a
-/// `use`, whatever the attribute is on. The item runs to its closing brace, or to the `;` when it
-/// has no body.
+/// The source with every item under one of the [`TEST_GATES`] removed: a module, a function, an
+/// `impl` block, a `use`, whatever the attribute is on. The item runs to its closing brace, or to
+/// the `;` when it has no body.
 fn strip_test_code(source: &str) -> String {
     let mut kept = String::with_capacity(source.len());
     let mut rest = source;
-    while let Some(at) = rest.find("#[cfg(test)]") {
+    while let Some((at, gate)) = TEST_GATES
+        .iter()
+        .filter_map(|gate| rest.find(gate).map(|at| (at, *gate)))
+        .min()
+    {
         kept.push_str(&rest[..at]);
-        let after_attribute = &rest[at + "#[cfg(test)]".len()..];
+        let after_attribute = &rest[at + gate.len()..];
         let after_item = skip_item(after_attribute);
         // The item's lines stay as blank lines, so a line counted in what is kept is the line
         // in the file.
@@ -422,33 +483,77 @@ fn leading_module(text: &str) -> Option<String> {
     (!module.is_empty()).then_some(module)
 }
 
-/// `src/store.rs` and `src/store/sessions.rs` both belong to `store`; `src/main.rs` is `main`.
-fn top_module(relative: &str) -> &str {
-    let inside = relative.strip_prefix("src/").expect("a path under src/");
+/// The module a production file belongs to, from its path inside its crate's `src/` (`inside`),
+/// the stem of the crate's root file and whether the crate is a library. In the binary and in a
+/// library whose root only declares modules, the first component names it: `src/store.rs` and
+/// `src/store/sessions.rs` both belong to `store`, `crates/meka-base/src/config/profile.rs` to
+/// `config`, and a crate's root file is its `main`. A library whose root is a ranked module is
+/// that module throughout, but for another ranked module it holds beside it.
+fn top_module<'a>(
+    inside: &'a str,
+    root: &'a str,
+    library: bool,
+    ranks: &BTreeMap<&str, u32>,
+) -> &'a str {
     let first = inside.split('/').next().expect("a non-empty path");
-    first.strip_suffix(".rs").unwrap_or(first)
+    let module = first.strip_suffix(".rs").unwrap_or(first);
+    if !library {
+        module
+    } else if ranks.contains_key(root) {
+        if ranks.contains_key(module) {
+            module
+        } else {
+            root
+        }
+    } else if module == root {
+        "main"
+    } else {
+        module
+    }
 }
 
 #[test]
 fn no_module_reaches_a_layer_above_or_beside_it() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ranks: BTreeMap<&str, u32> = RANKS.iter().copied().collect();
+    // Each production file with its module, and the module its crate's root is when the crate is
+    // a library whose root is a ranked module, where an unranked `crate::<name>` is that module's.
     let mut files = Vec::new();
-    production_files(&root.join("src"), &mut files);
+    for directory in source_directories(root) {
+        let (crate_root, library) = crate_root(&directory);
+        let root_module = crate_root
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("a crate root's name")
+            .to_string();
+        let owner =
+            (library && ranks.contains_key(root_module.as_str())).then(|| root_module.clone());
+        let mut crate_files = Vec::new();
+        production_files(&directory, &mut crate_files);
+        for path in crate_files {
+            let inside = path
+                .strip_prefix(&directory)
+                .expect("a path under its crate's src/")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let module = top_module(&inside, &root_module, library, &ranks).to_string();
+            files.push((path, module, owner.clone()));
+        }
+    }
     files.sort();
 
-    let ranks: BTreeMap<&str, u32> = RANKS.iter().copied().collect();
     let allowed: BTreeSet<(&str, &str)> = TOLERATED.iter().copied().collect();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     let mut violations = Vec::new();
 
-    for path in &files {
+    for (path, module, owner) in &files {
         let relative = path
             .strip_prefix(root)
             .expect("a path under the manifest directory")
             .to_string_lossy()
             .replace('\\', "/");
         let source = fs::read_to_string(path).expect("read a source file");
-        let module = top_module(&relative);
+        let module = module.as_str();
         let Some(&rank) = ranks.get(module) else {
             violations.push(format!(
                 "{relative}: module `{module}` has no rank; place it"
@@ -456,6 +561,10 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
             continue;
         };
         for edge in edges_of(&strip_test_code(&source)) {
+            let edge = match owner {
+                Some(owner) if !ranks.contains_key(edge.as_str()) => owner.clone(),
+                _ => edge,
+            };
             if edge == module {
                 continue;
             }
@@ -518,9 +627,7 @@ const TEMP_DIRECTORY_USERS: &[(&str, &str)] = &[
 #[test]
 fn production_code_names_the_temp_directory_only_where_the_ledger_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    production_files(&root.join("src"), &mut files);
-    files.sort();
+    let files = workspace_production_files(root);
 
     let allowed: BTreeSet<&str> = TEMP_DIRECTORY_USERS.iter().map(|(file, _)| *file).collect();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -569,12 +676,12 @@ fn production_code_names_the_temp_directory_only_where_the_ledger_says() {
 /// of ledger as [`TEMP_DIRECTORY_USERS`]: an entry that stops being true fails the test too.
 const ENVIRONMENT_READERS: &[(&str, &str)] = &[
     (
-        "src/config.rs",
+        "crates/meka-base/src/config.rs",
         "`Environment::from_process` reads the operational variables, once, for `main` to hand \
          to `ResolvedConfig::resolve`, where the precedence is written",
     ),
     (
-        "src/paths.rs",
+        "crates/meka-base/src/paths.rs",
         "`MEKA_CONFIG_DIR` and `MEKA_DATA_DIR` locate the config file itself, so they are read \
          before it",
     ),
@@ -587,9 +694,7 @@ const ENVIRONMENT_READERS: &[(&str, &str)] = &[
 #[test]
 fn production_code_reads_meka_variables_only_where_the_ledger_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    production_files(&root.join("src"), &mut files);
-    files.sort();
+    let files = workspace_production_files(root);
 
     let allowed: BTreeSet<&str> = ENVIRONMENT_READERS.iter().map(|(file, _)| *file).collect();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -650,10 +755,13 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "src/cli/schedule.rs",
         "display: how far off a schedule's next fire is",
     ),
-    ("src/clock.rs", "the system clock itself"),
-    ("src/config.rs", "record: when `config.toml` was read"),
+    ("crates/meka-base/src/clock.rs", "the system clock itself"),
     (
-        "src/error.rs",
+        "crates/meka-base/src/config.rs",
+        "record: when `config.toml` was read",
+    ),
+    (
+        "crates/meka-base/src/error.rs",
         "a provider's reset time turned into a wait; the provider layer holds no clock",
     ),
     (
@@ -702,7 +810,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "record: when a resource changed",
     ),
     (
-        "src/memory.rs",
+        "crates/meka-base/src/memory.rs",
         "record: the `created` an imported memory lacks",
     ),
     (
@@ -723,7 +831,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: how long until a quota resets",
     ),
     (
-        "src/schedule.rs",
+        "crates/meka-base/src/schedule.rs",
         "validation: whether a timing ever fires again",
     ),
     (
@@ -748,9 +856,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
 #[test]
 fn production_code_reads_the_wall_clock_only_where_the_ledger_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    production_files(&root.join("src"), &mut files);
-    files.sort();
+    let files = workspace_production_files(root);
 
     let allowed: BTreeSet<&str> = WALL_CLOCK_READERS.iter().map(|(file, _)| *file).collect();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -801,9 +907,12 @@ fn production_code_reads_the_wall_clock_only_where_the_ledger_says() {
 /// through frozen copies of its own and is not listed. An entry that stops being true fails the
 /// test too.
 const LABELS: &[(&str, &str)] = &[
-    ("[Meka harness]", "src/conversation.rs"),
+    ("[Meka harness]", "crates/meka-base/src/conversation.rs"),
     // With its attribute: a tool's description names the tag to the model as `<large-output>`.
-    ("<large-output name=", "src/conversation.rs"),
+    (
+        "<large-output name=",
+        "crates/meka-base/src/conversation.rs",
+    ),
     (
         "[Conversation summary from session compaction]",
         "src/agent/compaction.rs",
@@ -830,9 +939,7 @@ const LABELS: &[(&str, &str)] = &[
 #[test]
 fn a_label_is_spelled_only_where_it_is_rendered() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    production_files(&root.join("src"), &mut files);
-    files.sort();
+    let files = workspace_production_files(root);
 
     let mut seen: BTreeSet<(&str, String)> = BTreeSet::new();
     let mut violations = Vec::new();
@@ -989,9 +1096,9 @@ fn tool_arguments_are_read_through_the_shared_readers() {
     );
 }
 
-/// Every file that starts a process, with how the door in `src/process.rs` reaches what it
-/// starts. The door is what puts a child behind Meka in the line for memory, so a spawn it does
-/// not reach is a command that can take Meka down with it.
+/// Every file that starts a process, with how the door in `crates/meka-base/src/process.rs` reaches
+/// what it starts. The door is what puts a child behind Meka in the line for memory, so a spawn it
+/// does not reach is a command that can take Meka down with it.
 const PROCESS_STARTERS: &[(&str, &str)] = &[
     (
         "src/tools/shell.rs",
@@ -1014,21 +1121,21 @@ const PROCESS_STARTERS: &[(&str, &str)] = &[
          the connector, and the `headers_helper`, through `process::spawn_tree`",
     ),
     (
-        "src/sandbox/bubblewrap.rs",
+        "crates/meka-base/src/sandbox/bubblewrap.rs",
         "the Bubblewrap smoke test, through `process::spawn_with_pre_exec`",
     ),
     (
-        "src/sandbox/windows.rs",
+        "crates/meka-base/src/sandbox/windows.rs",
         "a confined Windows command, created suspended and assigned to the job \
          `process::open_job` makes before it runs",
     ),
     (
-        "src/sandbox/landlock.rs",
+        "crates/meka-base/src/sandbox/landlock.rs",
         "`meka confine` becomes the command by `exec` inside the sandbox and inherits what the \
          door set on Bubblewrap",
     ),
     (
-        "src/entry.rs",
+        "crates/meka-base/src/entry.rs",
         "the user's own editor, opened for the user at a prompt and never under `meka serve`: not \
          a command run on the model's behalf, and on Windows a job would take an editor that \
          forks a window down when the file closes",
@@ -1046,9 +1153,7 @@ const PROCESS_STARTERS: &[(&str, &str)] = &[
 #[test]
 fn production_code_starts_a_process_only_where_the_ledger_says() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    production_files(&root.join("src"), &mut files);
-    files.sort();
+    let files = workspace_production_files(root);
 
     let allowed: BTreeSet<&str> = PROCESS_STARTERS.iter().map(|(file, _)| *file).collect();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -1124,7 +1229,9 @@ fn only_main_reads_the_installation_and_the_environment() {
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    source_files(&root.join("src"), &mut files);
+    for directory in source_directories(root) {
+        source_files(&directory, &mut files);
+    }
     source_files(&root.join("tests"), &mut files);
     files.sort();
     let mut violations = Vec::new();

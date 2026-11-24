@@ -1,5 +1,6 @@
+use meka_base::{conversation::ToolResultContent, error::MekaError};
+
 use super::*;
-use crate::{conversation::ToolResultContent, error::MekaError};
 
 /// The origin every sealed block these tests write records, as ChatGPT's would.
 const CHATGPT_ORIGIN: &str = "https://chatgpt.com";
@@ -312,10 +313,11 @@ fn the_shared_body_asks_for_reasoning_but_never_for_an_openai_extension() {
 
 #[test]
 fn request_body_user_image_emits_input_image() {
-    let message = Message::user_with_images("describe", vec![crate::image::ImageSource::Base64 {
-        media_type: "image/png".to_string(),
-        data: "QUJD".to_string(),
-    }]);
+    let message =
+        Message::user_with_images("describe", vec![meka_base::image::ImageSource::Base64 {
+            media_type: "image/png".to_string(),
+            data: "QUJD".to_string(),
+        }]);
     let body = build_request_body("gpt-5", "", &[message], &[], None, None, true);
     let input = body["input"].as_array().expect("input array");
     let content = input[0]["content"].as_array().expect("content array");
@@ -576,7 +578,10 @@ fn reasoning_and_a_message_that_stream_at_once_keep_their_own_words() {
     else {
         panic!("{:?}", message.content);
     };
-    assert_eq!(crate::conversation::reasoning_text(parts), "Plan first.");
+    assert_eq!(
+        meka_base::conversation::reasoning_text(parts),
+        "Plan first."
+    );
     assert_eq!(text, "The answer.");
 }
 
@@ -689,13 +694,13 @@ fn a_summary_and_raw_reasoning_that_stream_at_once_keep_their_own_words() {
     let [ContentBlock::Thinking { parts, .. }] = message.content.as_slice() else {
         panic!("{:?}", message.content);
     };
-    let parts: Vec<(crate::conversation::ReasoningKind, &str)> = parts
+    let parts: Vec<(meka_base::conversation::ReasoningKind, &str)> = parts
         .iter()
         .map(|part| (part.kind, part.text.as_str()))
         .collect();
     assert_eq!(parts, [
-        (crate::conversation::ReasoningKind::Summary, "summary"),
-        (crate::conversation::ReasoningKind::Reasoning, "raw"),
+        (meka_base::conversation::ReasoningKind::Summary, "summary"),
+        (meka_base::conversation::ReasoningKind::Reasoning, "raw"),
     ]);
 }
 
@@ -777,7 +782,7 @@ fn an_item_that_arrives_whole_in_its_done_keeps_its_words() {
     else {
         panic!("{:?}", message.content);
     };
-    assert_eq!(crate::conversation::reasoning_text(parts), "Plan.");
+    assert_eq!(meka_base::conversation::reasoning_text(parts), "Plan.");
     assert_eq!(text, "Whole.");
     assert_eq!(refusal, "Not that.");
 }
@@ -939,7 +944,7 @@ fn process_event_reasoning_delta_emits_thinking() {
             events.as_slice(),
             [
                 StreamEvent::ThinkingPart {
-                    kind: crate::conversation::ReasoningKind::Reasoning,
+                    kind: meka_base::conversation::ReasoningKind::Reasoning,
                     number: Some(0),
                 },
                 StreamEvent::ThinkingDelta(text),
@@ -1217,7 +1222,7 @@ async fn a_part_that_streamed_no_words_takes_them_from_its_done() {
     else {
         panic!("{content:?}");
     };
-    assert_eq!(parts, &[crate::conversation::ReasoningPart::summary(
+    assert_eq!(parts, &[meka_base::conversation::ReasoningPart::summary(
         "Whole summary"
     )]);
     assert_eq!((first.as_str(), second.as_str()), ("Alpha.", "Beta."));
@@ -1312,7 +1317,7 @@ async fn a_stream_that_sent_no_item_takes_the_terminal_output_as_its_reply() {
         .content
         .iter()
         .map(|block| match block {
-            ContentBlock::Thinking { parts, .. } => crate::conversation::reasoning_text(parts),
+            ContentBlock::Thinking { parts, .. } => meka_base::conversation::reasoning_text(parts),
             ContentBlock::Text { text, .. } => text.clone(),
             ContentBlock::Unrecognized { parts } => parts
                 .iter()
@@ -1467,7 +1472,7 @@ async fn the_terminal_output_records_each_streamed_item_once() {
     else {
         panic!("{content:?}");
     };
-    assert_eq!(parts, &[crate::conversation::ReasoningPart::summary(
+    assert_eq!(parts, &[meka_base::conversation::ReasoningPart::summary(
         "Plan."
     )]);
     assert_eq!(text, "Hello.");
@@ -1825,8 +1830,8 @@ async fn parts_arriving_whole_keep_their_order_and_their_words() {
         panic!("{content:?}");
     };
     assert_eq!(parts, &[
-        crate::conversation::ReasoningPart::summary("First."),
-        crate::conversation::ReasoningPart::summary("Second."),
+        meka_base::conversation::ReasoningPart::summary("First."),
+        meka_base::conversation::ReasoningPart::summary("Second."),
     ]);
     assert_eq!((first.as_str(), second.as_str()), ("Alpha.", "Beta."));
 }
@@ -2140,8 +2145,8 @@ async fn parts_keep_the_order_of_their_numbers_however_they_arrive() {
         panic!("{content:?}");
     };
     assert_eq!(parts, &[
-        crate::conversation::ReasoningPart::summary("First."),
-        crate::conversation::ReasoningPart::summary("Second."),
+        meka_base::conversation::ReasoningPart::summary("First."),
+        meka_base::conversation::ReasoningPart::summary("Second."),
     ]);
     assert_eq!((first.as_str(), second.as_str()), ("A.", "B."));
     let input = input_of(&[Message::user("hi"), assistant(content.clone())]);
@@ -2331,10 +2336,10 @@ async fn a_thinking_block_is_shown_in_the_order_it_is_recorded() {
         panic!("{content:?}");
     };
     assert_eq!(parts, &[
-        crate::conversation::ReasoningPart::summary("First."),
-        crate::conversation::ReasoningPart::summary("Second."),
+        meka_base::conversation::ReasoningPart::summary("First."),
+        meka_base::conversation::ReasoningPart::summary("Second."),
     ]);
-    assert_eq!(shown, Some(crate::conversation::reasoning_text(parts)));
+    assert_eq!(shown, Some(meka_base::conversation::reasoning_text(parts)));
 }
 
 /// A refusal goes back with the `phase` its message item carried, as text does.
@@ -2618,8 +2623,8 @@ fn process_event_failed_yields_error_and_propagates() {
 /// as the cut says.
 #[test]
 fn a_failed_response_s_error_goes_to_the_log_whole() {
-    let logs = crate::streams::capture::capture_logs(tracing::Level::DEBUG);
-    let cause = "c".repeat(crate::error::RELAYED_BODY_BYTES);
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::DEBUG);
+    let cause = "c".repeat(meka_base::error::RELAYED_BODY_BYTES);
     let result = process_event(
         "response.failed",
         &serde_json::json!({"response": {"error": {"message": cause}}}),
@@ -2627,7 +2632,7 @@ fn a_failed_response_s_error_goes_to_the_log_whole() {
     );
     assert!(
         matches!(&result, Err(MekaError::Provider(message))
-            if message.ends_with(crate::error::TRUNCATION_MARKER)),
+            if message.ends_with(meka_base::error::TRUNCATION_MARKER)),
         "{result:?}"
     );
     assert!(
@@ -2718,7 +2723,7 @@ fn a_stated_ceiling_redacts_old_images_on_responses() {
         crate::provider::openai::responses::OpenAiResponsesProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiResponses,
+                meka_base::config::Backend::OpenAiResponses,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-5".to_string(),
             )
@@ -2736,7 +2741,7 @@ fn a_stated_ceiling_redacts_old_images_on_responses() {
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "call-1".to_string(),
                 content: vec![ToolResultContent::Image {
-                    source: crate::image::ImageSource::Base64 {
+                    source: meka_base::image::ImageSource::Base64 {
                         media_type: "image/png".to_string(),
                         data: image.clone(),
                     },
@@ -2759,7 +2764,7 @@ fn a_stated_ceiling_redacts_old_images_on_responses() {
     )
     .expect("fits after redaction");
     assert!(
-        body.contains(crate::conversation::BUDGET_REDACTION_NOTE),
+        body.contains(meka_base::conversation::BUDGET_REDACTION_NOTE),
         "the old image is redacted: {body}"
     );
     assert!(notice.is_some(), "the redaction is announced");
@@ -3336,7 +3341,7 @@ fn a_finished_call_s_arguments_are_read_as_the_spec_defines_them() {
 fn a_text_part_s_annotations_go_back_on_it() {
     let annotations = serde_json::json!([{"type": "url_citation", "url": "u"}]);
     let input = input_of(&[Message::user("hi"), Message {
-        role: crate::conversation::Role::Assistant,
+        role: meka_base::conversation::Role::Assistant,
         content: vec![ContentBlock::Text {
             text: "Done.".to_string(),
             provider_fields: serde_json::json!({"id": "msg_1",
@@ -3357,8 +3362,8 @@ fn a_text_part_s_annotations_go_back_on_it() {
 /// whether it holds no part or a `message` item that streamed no words.
 #[test]
 fn an_empty_reply_puts_no_item_on_the_wire() {
-    let reply = |content| crate::conversation::Message {
-        role: crate::conversation::Role::Assistant,
+    let reply = |content| meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
         content,
         provider_fields: None,
     };
@@ -3475,9 +3480,9 @@ fn reasoning_parts_are_kept_as_returned_and_go_back_as_returned() {
         panic!("{:?}", message.content);
     };
     assert_eq!(parts, &[
-        crate::conversation::ReasoningPart::summary("**First**\nthinking"),
-        crate::conversation::ReasoningPart::summary("**Second**"),
-        crate::conversation::ReasoningPart::reasoning("raw"),
+        meka_base::conversation::ReasoningPart::summary("**First**\nthinking"),
+        meka_base::conversation::ReasoningPart::summary("**Second**"),
+        meka_base::conversation::ReasoningPart::reasoning("raw"),
     ]);
     // Through the encoder, as the next request sends it: the block was sealed by no endpoint
     // this request reaches, so its readable parts go back without the seal.
@@ -3508,7 +3513,7 @@ fn reasoning_parts_are_kept_as_returned_and_go_back_as_returned() {
 
 fn image_content(media_type: &str, data: &str) -> ToolResultContent {
     ToolResultContent::Image {
-        source: crate::image::ImageSource::Base64 {
+        source: meka_base::image::ImageSource::Base64 {
             media_type: media_type.to_string(),
             data: data.to_string(),
         },
@@ -3600,7 +3605,7 @@ fn function_call_output_carries_image_array_in_request_body() {
 fn thinking(summary: &str, encrypted: Option<&str>, id: Option<&str>) -> ContentBlock {
     ContentBlock::Thinking {
         parts: (!summary.is_empty())
-            .then(|| crate::conversation::ReasoningPart::summary(summary))
+            .then(|| meka_base::conversation::ReasoningPart::summary(summary))
             .into_iter()
             .collect(),
         opaque: encrypted.map(|encrypted_content| OpaqueReasoning::Sealed {
@@ -3997,7 +4002,7 @@ fn another_wires_reasoning_goes_back_as_it_reads_without_its_seal() {
     ] {
         let foreign_turn = assistant(vec![
             ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning(
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning(
                     "the full reasoning",
                 )],
                 opaque: Some(opaque.clone()),

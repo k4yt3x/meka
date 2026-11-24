@@ -1,0 +1,951 @@
+//! Agent memory: durable notes the agent writes for itself, surviving compaction and outliving any
+//! one session.
+//!
+//! Memories are rows in the `memories` table of the store (`MEKA_DATA_DIR`), one per note,
+//! carrying a required one-line `description` and an optional body, priority, tag set, load
+//! policy, references, source, verification stamp and expiry. A memory is in one of two tiers:
+//! the global tier, which every session sees, or a project's, which the sessions on that project
+//! see beside the global ones. Neither tier is bound to a session or a directory: a project is a
+//! row the operator adds with `meka project add` and a session opens by name, and the motivating
+//! deployment is still a single always-on session reachable over chat, where the agent is closer
+//! to a person than to a checkout.
+//!
+//! This module owns the vocabulary: what a [`Memory`] is, what names and tags are legal, how an
+//! age is rendered, and how a memory is written out for `meka memory export`. Storage and retrieval
+//! are `meka_store::memory`, which is the source of truth.
+//!
+//! One row is the whole of a memory: there is no second copy to keep in step, and a transaction is
+//! what makes a write atomic rather than a lock. `meka memory export` is the answer for anyone who
+//! wants `$EDITOR`, `grep` or a git-able directory over the same content.
+//!
+//! [`crate::skills`] is deliberately not built this way. A `SKILL.md` is a shared spec format other
+//! clients read, and a skill directory carries bundled scripts and assets, so files are right
+//! there.
+//!
+//! Why this survives compaction: the index rides `meka_agent::prompt::WorldSnapshot`, which
+//! `Agent::last_rendered_world` re-states in full at session start, after every compaction, and
+//! whenever the previous render scrolls out of the context window.
+
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+pub(crate) use crate::entry::DEFAULT_PRIORITY;
+// Re-exported rather than referenced through `crate::entry` at each use site: priority is part
+// of the memory store's public vocabulary (`meka memory add --priority`, the `memory_write`
+// schema), and its default lives there only so `skills` can share the same scale.
+pub use crate::entry::normalize_description;
+use crate::entry::validate_entry_name;
+
+/// A single durable note, as one row of the `memories` table.
+///
+/// `description` is what the agent sees every turn; `body` is fetched on demand through the
+/// `memory_read` tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Memory {
+    pub name: String,
+    /// The project whose tier the memory is in; empty for the global tier.
+    pub project: String,
+    pub description: String,
+    /// How important the note is: where it sorts in the index and how heavily search weighs it.
+    /// Not whether it is in context; that is [`Self::load`].
+    pub priority: u8,
+    /// How the memory reaches the model's context.
+    pub load: Load,
+    /// What the memory depends on: other memories by name, paths, URLs, external ids, each one
+    /// line and validated by [`validate_reference`]. A name that matches no memory is allowed, as
+    /// a pointer to something worth writing later; the backlink query is what makes a changed
+    /// fact findable everywhere it is cited.
+    pub references: Vec<String>,
+    /// Where the fact came from, one line; empty when not recorded.
+    pub source: String,
+    /// When the fact was last verified to hold. Stamped at creation and moved only by an
+    /// explicit verification, never as a side effect of a write: a stamp that moved on any edit
+    /// would answer the same question [`Self::updated_at`] does, and the question this one is
+    /// for is whether anyone has checked the note since it was written.
+    pub verified_at: SystemTime,
+    /// When the memory stops applying, if a date was given. Past it the memory leaves the index
+    /// and the inline band and is reached by search alone; nothing deletes it.
+    pub expires_at: Option<SystemTime>,
+    /// Free-form labels, validated to [`validate_tag`]'s character class.
+    ///
+    /// What makes a store of thousands navigable rather than merely searchable: the index can only
+    /// show a couple of hundred entries, and "4,910 more memories not shown" is not a usable
+    /// signal, where "most common tags infra, people, decisions" is a query the model can act on.
+    pub tags: Vec<String>,
+    /// When the memory was *created*: stamped once, at create, and carried across every later
+    /// write by the upsert itself (see `meka_store::memory::MemoryStore::write`).
+    ///
+    /// Distinct from [`Self::updated_at`] because the two answer different questions and only one
+    /// of them is the one being asked. With one timestamp, a `memory_write` that merely rewords a
+    /// description makes a years-old note render as "today", sort to the top of its priority band,
+    /// and arrive through `memory_read` under the caption "Saved today. This is what you recorded
+    /// then".
+    pub created_at: SystemTime,
+    /// When the row was last written. Reported by `meka memory get` and the HTTP API; it takes no
+    /// part in ordering, ranking or the rendered age.
+    pub updated_at: SystemTime,
+    /// How many times `memory_read` has opened this memory. Feeds the usage weight in
+    /// `meka_store::memory::Ranking`, which is the counterweight to a priority the agent
+    /// guessed once and never revised.
+    pub read_count: u32,
+    /// The body text, present when the query that produced this loaded it.
+    ///
+    /// `meka_store::memory::MemoryStore::get` always loads it;
+    /// `meka_store::memory::MemoryStore::index` loads it only for the band the `[Memory]`
+    /// section renders in full ([`Load::Inline`]), because carrying every body would put the
+    /// whole store in resident memory for the sake of a handful of entries.
+    pub body: Option<String>,
+}
+
+impl Memory {
+    /// Whether the memory's expiry has passed as of `now`.
+    pub fn is_expired(&self, now: SystemTime) -> bool {
+        self.expires_at.is_some_and(|expires| expires <= now)
+    }
+}
+
+/// How a memory reaches the model's context.
+///
+/// Separate from priority because the two answer different questions: a reference note can be
+/// worth keeping without earning a line in every turn's index, and a rule can need to be in front
+/// of the model without being its most important note. One spelling per value, on the
+/// `memory_write` schema, `meka memory add --load`, the HTTP views and the export frontmatter.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
+pub enum Load {
+    /// The body is rendered into the per-turn context within the inline band's budget. For a
+    /// standing rule the body *is* the rule, and leaving it behind a tool call the model may never
+    /// make is a rule it is held to and cannot read.
+    Inline,
+    /// The description is listed in the per-turn index within its budget.
+    #[default]
+    Index,
+    /// Reached by `memory_search` alone: neither listed nor inlined.
+    Search,
+}
+
+impl Load {
+    /// Every policy, in the order the names sort.
+    pub const ALL: [Load; 3] = [Self::Index, Self::Inline, Self::Search];
+
+    /// The one spelling of this policy.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Index => "index",
+            Self::Search => "search",
+        }
+    }
+
+    /// The names, joined for a refusal that lists what would have been accepted.
+    pub(crate) fn supported() -> String {
+        Self::ALL
+            .iter()
+            .map(|load| load.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl std::fmt::Display for Load {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+impl std::str::FromStr for Load {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|load| load.name() == raw)
+            .ok_or_else(|| {
+                format!(
+                    "unknown load '{raw}'; expected one of {}",
+                    Self::supported()
+                )
+            })
+    }
+}
+
+impl TryFrom<String> for Load {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl From<Load> for String {
+    fn from(load: Load) -> Self {
+        load.name().to_string()
+    }
+}
+
+/// Which tier a memory is in, as the `memory_write` and `memory_search` schemas and the listings
+/// name it.
+///
+/// Two tiers and no third: a session's own notes are its scratchpad, and a memory that holds in
+/// every project is global. One spelling per value, like [`Load`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Tier {
+    /// Seen by every session.
+    Global,
+    /// Seen by the sessions on the project the memory belongs to.
+    Project,
+}
+
+impl Tier {
+    /// Every tier, in the order the names sort.
+    pub(crate) const ALL: [Tier; 2] = [Self::Global, Self::Project];
+
+    /// The one spelling of this tier.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Project => "project",
+        }
+    }
+
+    /// The names, joined for a refusal that lists what would have been accepted.
+    pub(crate) fn supported() -> String {
+        Self::ALL
+            .iter()
+            .map(|tier| tier.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl std::fmt::Display for Tier {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+impl std::str::FromStr for Tier {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|tier| tier.name() == raw)
+            .ok_or_else(|| {
+                format!(
+                    "unknown tier '{raw}'; expected one of {}",
+                    Self::supported()
+                )
+            })
+    }
+}
+
+impl TryFrom<String> for Tier {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl From<Tier> for String {
+    fn from(tier: Tier) -> Self {
+        tier.name().to_string()
+    }
+}
+
+/// Most references one memory may carry. Past a score of dependencies the note is an index of
+/// its own and belongs in a body.
+pub(crate) const MAX_REFERENCES: usize = 20;
+/// Longest a single reference may be, sized for a URL with a query string.
+pub(crate) const MAX_REFERENCE_CHARS: usize = 512;
+/// Longest a source line may be: the length past which the index elides a description, since a
+/// source is one line the reader takes in at a glance and a read shows it whole.
+pub(crate) const MAX_SOURCE_CHARS: usize = 500;
+
+/// How many inline memories a budget refusal names, largest first. Enough to point at what to
+/// shorten; the listing has the rest.
+pub const INLINE_REFUSAL_NAMES: usize = 3;
+
+/// The refusal every write door gives when a write would leave the inline tier over its budget.
+///
+/// `largest` holds the in-force inline memories by body size as they would stand after the write,
+/// the one being written among them, so the reader is told what to shorten rather than only that
+/// something is too big. `project` names the band the total was measured in when it is not the
+/// global tier alone.
+pub fn render_inline_budget_refusal(
+    total_bytes: usize,
+    max_bytes: usize,
+    largest: &[(String, usize)],
+    project: Option<&str>,
+) -> String {
+    // Names come from the table, not from the request: a row written past Meka's doors can carry
+    // a newline, and a refusal is text the model reads.
+    let named: Vec<String> = largest
+        .iter()
+        .map(|(name, bytes)| {
+            format!(
+                "'{}' ({})",
+                render_description_for_model(name),
+                crate::text::format_size(*bytes)
+            )
+        })
+        .collect();
+    let named = match named.split_last() {
+        None => "an inline memory".to_string(),
+        Some((only, [])) => only.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    };
+    let band = match project {
+        Some(project) => format!(" (global and project '{project}')"),
+        None => String::new(),
+    };
+    format!(
+        "inline memories{band} would total {} against the {} inline budget (`[memory] \
+         inline_max_bytes`); shorten {named}, or set `load: index` on one that is not a standing \
+         rule",
+        crate::text::format_size(total_bytes),
+        crate::text::format_size(max_bytes)
+    )
+}
+
+/// Validate one reference: non-empty, one line, no control characters, within
+/// [`MAX_REFERENCE_CHARS`].
+///
+/// Nothing stricter, because a reference is any of four kinds of pointer (a memory name, a path,
+/// a URL, an external id) and a grammar for one refuses the others. One line is load-bearing: the
+/// export writes each as a YAML scalar, and the backlink query matches the stored string whole.
+pub fn validate_reference(reference: &str) -> Result<(), String> {
+    if reference.is_empty() {
+        return Err("a reference cannot be empty".to_string());
+    }
+    if reference.chars().count() > MAX_REFERENCE_CHARS {
+        return Err(format!(
+            "reference '{}' exceeds {MAX_REFERENCE_CHARS} characters",
+            crate::text::sanitize_text(reference)
+        ));
+    }
+    if reference.chars().any(char::is_control) {
+        return Err(format!(
+            "reference '{}' contains a control character",
+            crate::text::sanitize_text(reference)
+        ));
+    }
+    Ok(())
+}
+
+/// Trim, deduplicate and validate a reference list on its way to the store.
+///
+/// Deduplicated without regard to case, keeping the first spelling, because the backlink query
+/// matches without regard to case: two spellings of one name would otherwise count as two
+/// dependencies on one memory. Order is kept as given, since a list of dependencies has no
+/// natural order and the agent's is as good as any.
+pub fn normalize_references(references: &[String]) -> Result<Vec<String>, String> {
+    let mut kept: Vec<String> = Vec::with_capacity(references.len());
+    for reference in references {
+        let reference = reference.trim();
+        validate_reference(reference)?;
+        if !kept
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(reference))
+        {
+            kept.push(reference.to_string());
+        }
+    }
+    if kept.len() > MAX_REFERENCES {
+        return Err(format!(
+            "{} references given; at most {MAX_REFERENCES} are allowed",
+            kept.len()
+        ));
+    }
+    Ok(kept)
+}
+
+/// Collapse a source to the one line it is, and bound it.
+pub fn normalize_source(source: &str) -> Result<String, String> {
+    let source = normalize_description(source);
+    if source.chars().count() > MAX_SOURCE_CHARS {
+        return Err(format!("source exceeds {MAX_SOURCE_CHARS} characters"));
+    }
+    Ok(source)
+}
+
+/// Parse the instant a memory stops applying: an RFC 3339 timestamp, or a `YYYY-MM-DD` date
+/// meaning the whole of that day in local time.
+///
+/// A date rather than a timestamp is what a model writes when it means "until the freeze ends on
+/// the 25th", and the day is taken whole, so the memory expires when the 26th begins. Local time
+/// because that is the clock every `Date:` line in the context states, so the model's "today" and
+/// this function's agree.
+pub fn parse_expiry(raw: &str) -> Result<SystemTime, String> {
+    let raw = raw.trim();
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return system_time(parsed.with_timezone(&chrono::Utc), raw);
+    }
+    let date = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .map_err(|_| format!("'{raw}' is not an RFC 3339 timestamp or a YYYY-MM-DD date"))?;
+    let next_day = date
+        .succ_opt()
+        .ok_or_else(|| format!("'{raw}' is past the last representable date"))?;
+    let midnight = next_day
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| format!("'{raw}' has no midnight"))?;
+    // `earliest` rather than `single`: a midnight that a clock change skips or repeats is still
+    // a moment the day begins, and refusing the date for it would be refusing one day a year.
+    let local = midnight
+        .and_local_timezone(chrono::Local)
+        .earliest()
+        .ok_or_else(|| format!("'{raw}' has no midnight in this time zone"))?;
+    system_time(local.with_timezone(&chrono::Utc), raw)
+}
+
+/// Parse the window an `unverified` filter takes, `"90d"` or `"6months"`: the grammar every other
+/// duration Meka reads uses, and one parser for the tool, the CLI and the HTTP route.
+pub fn parse_unverified_window(raw: &str) -> Result<std::time::Duration, String> {
+    humantime_serde::re::humantime::parse_duration(raw.trim())
+        .map_err(|error| format!("'{raw}' is not a duration like '90d': {error}"))
+}
+
+/// How far off an expiry is, e.g. "expires in 3 days", "expires today", "expired 2 days ago".
+pub fn render_expiry(expires_at: SystemTime, now: SystemTime) -> String {
+    match now.duration_since(expires_at) {
+        Ok(elapsed) => match elapsed.as_secs() / 86_400 {
+            0 => "expired today".to_string(),
+            1 => "expired yesterday".to_string(),
+            days => format!("expired {days} days ago"),
+        },
+        Err(ahead) => match ahead.duration().as_secs() / 86_400 {
+            0 => "expires today".to_string(),
+            1 => "expires tomorrow".to_string(),
+            days => format!("expires in {days} days"),
+        },
+    }
+}
+
+/// When the note was recorded and when it was last verified, as one sentence for the agent and
+/// the operator: "Recorded 47 days ago, verified yesterday." or "Recorded 47 days ago, not
+/// verified since." A note recorded today has nothing to verify yet and says only that.
+pub fn render_record_caption(memory: &Memory, now: SystemTime) -> String {
+    let recorded = render_age(memory.created_at, now);
+    if memory.verified_at != memory.created_at {
+        return format!(
+            "Recorded {recorded}, verified {}.",
+            render_age(memory.verified_at, now)
+        );
+    }
+    if recorded == "today" {
+        return "Recorded today.".to_string();
+    }
+    format!("Recorded {recorded}, not verified since.")
+}
+
+/// Most tags one memory may carry. A tag set is a handful of labels; past this it is a body.
+pub(crate) const MAX_TAGS: usize = 10;
+/// Longest a single tag may be. Bounded so the histogram in the `[Memory]` index stays readable.
+pub(crate) const MAX_TAG_CHARS: usize = 32;
+
+/// Validate one tag: lowercase alphanumerics and hyphens, starting with an alphanumeric.
+///
+/// Strict deliberately, and load-bearing rather than cosmetic: tags are stored space-joined in one
+/// column, so a tag containing a space would come back as two, and the tag histogram in the
+/// `[Memory]` index renders each one into text the model reads.
+pub fn validate_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty() {
+        return Err("a tag cannot be empty".to_string());
+    }
+    if tag.chars().count() > MAX_TAG_CHARS {
+        return Err(format!("tag '{tag}' exceeds {MAX_TAG_CHARS} characters"));
+    }
+    let mut chars = tag.chars();
+    #[allow(
+        clippy::expect_used,
+        reason = "the empty tag was refused above, so the first char is always `Some`"
+    )]
+    let first = chars.next().expect("non-empty checked above");
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(format!(
+            "tag '{tag}' must start with a lowercase letter or digit"
+        ));
+    }
+    for character in chars {
+        if !(character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-') {
+            return Err(format!(
+                "tag '{tag}' contains invalid character '{character}'; only [a-z0-9-] are allowed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a whole tag list for a write, rejecting the set rather than silently dropping members.
+pub(crate) fn validate_tags(tags: &[String]) -> Result<(), String> {
+    if tags.len() > MAX_TAGS {
+        return Err(format!(
+            "{} tags given; at most {} are allowed",
+            tags.len(),
+            MAX_TAGS
+        ));
+    }
+    for tag in tags {
+        validate_tag(tag)?;
+    }
+    Ok(())
+}
+
+/// Lowercase, sort, deduplicate and validate a tag list on its way to the store.
+///
+/// Lowercased *before* validating, so the doors agree: search normalizes case anyway, and refusing
+/// `Infra` here would mean a label Meka itself renders is one Meka itself will not take back.
+/// Sorted before the dedup because `dedup` only removes *consecutive* duplicates, so the other
+/// order leaves `[a, b, a]` intact and the row ends up declaring `a` twice.
+pub fn normalize_tags(tags: &[String]) -> Result<Vec<String>, String> {
+    let mut tags: Vec<String> = tags.iter().map(|tag| tag.trim().to_lowercase()).collect();
+    tags.sort();
+    tags.dedup();
+    validate_tags(&tags)?;
+    Ok(tags)
+}
+
+/// Parse an RFC 3339 timestamp column, or `None` if it is not one. A stamp the platform's clock
+/// cannot hold is one from before the clock starts (Windows counts from 1601, and RFC 3339 spells
+/// no year past the clock's end), so it reads as the epoch, long past either way: an expiry that
+/// old has expired.
+pub fn parse_stamp(raw: &str) -> Option<SystemTime> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    Some(system_time(parsed.with_timezone(&chrono::Utc), raw).unwrap_or(SystemTime::UNIX_EPOCH))
+}
+
+/// Parse an RFC 3339 timestamp, saying why one is refused.
+pub(crate) fn parse_rfc3339(raw: &str) -> Result<SystemTime, String> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw)
+        .map_err(|_| format!("'{raw}' is not an RFC 3339 timestamp"))?;
+    system_time(parsed.with_timezone(&chrono::Utc), raw)
+}
+
+/// `moment` as a [`SystemTime`], refused past the range the platform's clock holds. Windows counts
+/// from 1601, so a year RFC 3339 accepts can have no `SystemTime` there, and chrono's `From`
+/// conversion panics on one.
+fn system_time(moment: chrono::DateTime<chrono::Utc>, raw: &str) -> Result<SystemTime, String> {
+    let whole = std::time::Duration::from_secs(moment.timestamp().unsigned_abs());
+    let base = if moment.timestamp() >= 0 {
+        SystemTime::UNIX_EPOCH.checked_add(whole)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(whole)
+    };
+    base.and_then(|base| {
+        base.checked_add(std::time::Duration::from_nanos(u64::from(
+            moment.timestamp_subsec_nanos(),
+        )))
+    })
+    .ok_or_else(|| format!("'{raw}' is outside the dates this system can represent"))
+}
+
+/// Render a [`SystemTime`] as the RFC 3339 string the timestamp columns carry. A time before the
+/// range a stamp spells, as a cutoff a window of a million years reaches, is rendered as the
+/// range's start, which sorts before every stamp written, as the time itself would; one past its
+/// end, which nothing reaches, as its end. chrono's `From` conversion panics on either.
+pub fn render_stamp(time: SystemTime) -> String {
+    let moment = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs())
+            .ok()
+            .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, after.subsec_nanos()))
+            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+        Err(before) => {
+            let before = before.duration();
+            let (seconds, nanos) = match before.subsec_nanos() {
+                0 => (Some(before.as_secs()), 0),
+                nanos => (before.as_secs().checked_add(1), 1_000_000_000 - nanos),
+            };
+            seconds
+                .and_then(|seconds| i64::try_from(seconds).ok())
+                .and_then(|seconds| chrono::DateTime::from_timestamp(-seconds, nanos))
+                .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC)
+        }
+    };
+    moment.to_rfc3339()
+}
+
+/// The file name one exported memory lands under. The sole owner of the `<name>.md` layout
+/// convention, so changing it is a one-line edit rather than a grep.
+fn memory_file_name(name: &str) -> String {
+    format!("{name}.md")
+}
+
+/// Resolve one exported memory's path inside `root`. Performs no I/O and does not validate the
+/// name; callers pair it with [`validate_memory_name`].
+pub fn memory_file_in(root: &Path, name: &str) -> PathBuf {
+    root.join(memory_file_name(name))
+}
+
+/// Validate that `name` is a safe prompt-embeddable memory identifier. See [`validate_entry_name`]
+/// for the rules.
+///
+/// Load-bearing for two reasons: a name is what `meka memory export` turns into a file name, and
+/// it is text the model reads in every turn's index.
+pub fn validate_memory_name(name: &str) -> Result<(), String> {
+    validate_entry_name(name, "memory")
+}
+
+/// Bound a name being *looked up*, without demanding it be one this store would write.
+///
+/// The lookup half of [`validate_memory_name`]; see [`crate::entry::validate_lookup_name`] for why
+/// a store that applies its write rule to reads and deletes cannot get rid of a row it should never
+/// have accepted.
+pub fn validate_memory_lookup(name: &str) -> Result<(), String> {
+    crate::entry::validate_lookup_name(name, "memory")
+}
+
+/// Clamp a caller-supplied `priority` for a memory. Thin wrapper over
+/// [`crate::entry::parse_priority`] that supplies this store's noun, mirroring
+/// [`validate_memory_name`].
+pub fn parse_priority(raw: Option<i64>, name: &str) -> u8 {
+    crate::entry::parse_priority(raw, "memory", name)
+}
+
+/// The header an exported memory file carries.
+///
+/// A struct rather than four positional arguments, as `render_skill_file` takes:
+/// `render_memory("x", 5, None, &[], body)` is unreadable at the call site and silently accepts a
+/// swapped pair.
+#[derive(Debug, Clone)]
+pub(crate) struct MemoryFrontmatter {
+    pub(crate) description: String,
+    /// The project the memory belongs to, emitted only for a project memory, so a file without the
+    /// key is a global memory and an export that never carried the key reads back unchanged.
+    pub(crate) project: Option<String>,
+    pub(crate) priority: u8,
+    pub(crate) load: Load,
+    /// The `created:` value as it will appear in the file, RFC 3339.
+    pub(crate) created: Option<String>,
+    /// The `verified:` value, RFC 3339, given only when it differs from `created`: equal stamps
+    /// say nothing the file does not already, and leaving them out keeps the common header short.
+    pub(crate) verified: Option<String>,
+    /// The `expires:` value, RFC 3339, when an expiry was set.
+    pub(crate) expires: Option<String>,
+    /// One line, emitted only when non-empty.
+    pub(crate) source: String,
+    pub(crate) references: Vec<String>,
+    pub(crate) tags: Vec<String>,
+    /// How many times the memory has been read, emitted only when non-zero.
+    ///
+    /// Not content but usage: what the agent has *done* with the note. It rides along in an export
+    /// because it is the one value the rest of the file cannot reconstruct: descriptions, bodies
+    /// and dates are all there, but a store restored with every counter at zero has silently lost
+    /// each memory's accumulated ranking weight. A reader that does not model the key ignores it,
+    /// as it ignores any other it does not model.
+    pub(crate) read_count: u32,
+}
+
+/// Render one memory as a Markdown file: frontmatter followed by the body.
+///
+/// The export format, and the only place Meka writes YAML for this store. Frontmatter rather than
+/// JSON because the point of an export is to be read and edited by a person, and to be greppable
+/// in a directory the way the rest of a notes tree is.
+///
+/// `project` is emitted only for a project memory, `priority` only when it differs from
+/// [`DEFAULT_PRIORITY`], `load` only when it is not the default, `created` only when known,
+/// `verified` only when it differs from `created`, `expires`, `source`, `references` and `tags`
+/// only when set, so the common case stays a two-line header. The same text is what a write or a
+/// delete draws as a diff, so each field, and each entry of a list, is its own line and a change to
+/// one shows as that line.
+pub(crate) fn render_memory(frontmatter: &MemoryFrontmatter, body: &str) -> String {
+    use yaml_serde::{Mapping, Value};
+
+    let mut front = Mapping::new();
+    // As stored, on the one line every write door makes of it: the serializer escapes what YAML
+    // cannot hold raw, a control character among it, so nothing is dropped here. Sanitizing would
+    // be a read that rewrites a persistent store: a Persian description would come back a
+    // different word after a backup.
+    front.insert(
+        "description".into(),
+        normalize_description(&frontmatter.description).into(),
+    );
+    if let Some(project) = &frontmatter.project {
+        front.insert("project".into(), project.as_str().into());
+    }
+    if frontmatter.priority != DEFAULT_PRIORITY {
+        front.insert("priority".into(), u64::from(frontmatter.priority).into());
+    }
+    if frontmatter.load != Load::default() {
+        front.insert("load".into(), frontmatter.load.name().into());
+    }
+    for (key, stamp) in [
+        ("created", &frontmatter.created),
+        ("verified", &frontmatter.verified),
+        ("expires", &frontmatter.expires),
+    ] {
+        if let Some(stamp) = stamp {
+            front.insert(key.into(), stamp.as_str().into());
+        }
+    }
+    if !frontmatter.source.is_empty() {
+        front.insert(
+            "source".into(),
+            normalize_description(&frontmatter.source).into(),
+        );
+    }
+    if frontmatter.read_count > 0 {
+        front.insert(
+            "read_count".into(),
+            u64::from(frontmatter.read_count).into(),
+        );
+    }
+    if !frontmatter.references.is_empty() {
+        front.insert(
+            "references".into(),
+            Value::Sequence(
+                frontmatter
+                    .references
+                    .iter()
+                    .map(|reference| reference.as_str().into())
+                    .collect(),
+            ),
+        );
+    }
+    if !frontmatter.tags.is_empty() {
+        front.insert(
+            "tags".into(),
+            Value::Sequence(
+                frontmatter
+                    .tags
+                    .iter()
+                    .map(|tag| tag.as_str().into())
+                    .collect(),
+            ),
+        );
+    }
+
+    let mut out = String::from("---\n");
+    // A map of strings, integers and lists of strings always serializes, so the failure arm is
+    // not expected to run; it is logged rather than dropped because the file it leaves has no
+    // header, which `meka memory import` refuses.
+    match yaml_serde::to_string(&Value::Mapping(front)) {
+        Ok(header) => out.push_str(&header),
+        Err(error) => tracing::error!("failed to serialize a memory's frontmatter: {error}"),
+    }
+    // The body verbatim between one separator newline and one terminator newline, both added
+    // unconditionally. Trimming leading newlines and appending a terminator only when one is
+    // missing makes the framing ambiguous, so a reader cannot tell padding from content: a body
+    // of `b` comes back `\nb`, and one ending `\r` comes back ending `\r\n`. Adding exactly one
+    // of each, always, is what makes the round trip exact for every body including an empty one.
+    out.push_str("---\n\n");
+    out.push_str(body);
+    out.push('\n');
+    out
+}
+
+/// Whether a description will still say something by the time the model reads it.
+///
+/// `trim().is_empty()` is a question about whitespace. Format characters (zero-width spaces,
+/// joiners, bidi controls) are not whitespace, so three of them pass as a description and then
+/// render as nothing: a blank cell in `meka memory list`, a blank line in `memory_search`, and
+/// `- **name** (p5, today): ` in the index the model reads every turn.
+/// [`render_description_for_model`] strips exactly that class at the render boundary, so asking
+/// it is asking the question the store actually has.
+///
+/// Every write door asks it, and so do both ends of an export: [`memory_from_export`] refuses a
+/// file whose description fails it, so `meka memory export` refuses a stored one before it writes
+/// anything, rather than write a snapshot that would not read back.
+pub fn description_says_something(description: &str) -> bool {
+    !render_description_for_model(description).trim().is_empty()
+}
+
+/// Render one [`Memory`] as an export file, body included.
+pub fn export_memory(memory: &Memory) -> String {
+    render_memory(
+        &MemoryFrontmatter {
+            description: memory.description.clone(),
+            project: (!memory.project.is_empty()).then(|| memory.project.clone()),
+            priority: memory.priority,
+            load: memory.load,
+            created: Some(render_stamp(memory.created_at)),
+            verified: (memory.verified_at != memory.created_at)
+                .then(|| render_stamp(memory.verified_at)),
+            expires: memory.expires_at.map(render_stamp),
+            source: memory.source.clone(),
+            references: memory.references.clone(),
+            tags: memory.tags.clone(),
+            read_count: memory.read_count,
+        },
+        memory.body.as_deref().unwrap_or_default(),
+    )
+}
+
+/// The file `meka memory export` writes beside the memory files, carrying the snapshot's
+/// `format_version`; `meka memory import` reads it before any memory file.
+pub const MEMORY_EXPORT_MANIFEST: &str = "export.toml";
+
+/// The shape of an export directory this build writes and reads as it is. Bumped when a field
+/// changes name or meaning; a snapshot at an older version is brought forward by the migration
+/// module, the one place that may know what an older Meka wrote.
+pub const MEMORY_EXPORT_FORMAT_VERSION: u32 = 1;
+
+/// The manifest's text.
+pub fn render_export_manifest() -> String {
+    format!("format_version = {MEMORY_EXPORT_FORMAT_VERSION}\n")
+}
+
+/// The format version a manifest states.
+pub fn parse_export_manifest(text: &str) -> Result<u32, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Manifest {
+        format_version: u32,
+    }
+    toml::from_str::<Manifest>(text)
+        .map(|manifest| manifest.format_version)
+        .map_err(|error| format!("{MEMORY_EXPORT_MANIFEST} does not parse: {error}"))
+}
+
+/// A memory as an export file states it, checked as the write doors check a write: what
+/// `meka memory import` hands the store. The three fields a write door sets itself, `created_at`,
+/// `verified_at` and `read_count`, come from the file, which is what makes an import a restore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedMemory {
+    pub name: String,
+    /// Empty for the global tier.
+    pub project: String,
+    pub description: String,
+    pub priority: u8,
+    pub load: Load,
+    pub created_at: SystemTime,
+    pub verified_at: SystemTime,
+    pub expires_at: Option<SystemTime>,
+    pub source: String,
+    pub references: Vec<String>,
+    pub tags: Vec<String>,
+    pub read_count: u32,
+    pub body: String,
+}
+
+/// Split an export file into its frontmatter text and its body, undoing the framing
+/// [`render_memory`] adds: one newline after the closing fence and one at the end, so a body
+/// comes back byte for byte, an empty one included.
+pub fn split_memory_file(text: &str) -> Result<(&str, &str), String> {
+    let (frontmatter, rest) =
+        crate::entry::split_frontmatter(text).ok_or("missing YAML frontmatter")?;
+    let body = rest
+        .strip_prefix('\n')
+        .and_then(|body| body.strip_suffix('\n'))
+        .ok_or("the body is not framed as `meka memory export` writes it")?;
+    Ok((frontmatter, body))
+}
+
+/// One export file's memory at the current format: `name` is the file's stem, `frontmatter` its
+/// header as YAML, `body` what [`split_memory_file`] returned. Every field goes through the check
+/// its write door applies, so a file edited by hand is held to what `meka memory add` is.
+pub fn memory_from_export(
+    name: &str,
+    frontmatter: yaml_serde::Value,
+    body: &str,
+) -> Result<ImportedMemory, String> {
+    /// The header as [`render_memory`] writes it. Every field it leaves out at its default is
+    /// optional here, which is the format's own definition rather than a tolerance.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Frontmatter {
+        description: String,
+        project: Option<String>,
+        priority: Option<u8>,
+        load: Option<Load>,
+        created: Option<String>,
+        verified: Option<String>,
+        expires: Option<String>,
+        source: Option<String>,
+        read_count: Option<u32>,
+        references: Option<Vec<String>>,
+        tags: Option<Vec<String>>,
+    }
+    validate_memory_name(name)?;
+    let header: Frontmatter = yaml_serde::from_value(frontmatter)
+        .map_err(|error| format!("the frontmatter does not parse: {error}"))?;
+    let description = normalize_description(&header.description);
+    if !description_says_something(&description) {
+        return Err("the description is empty".to_string());
+    }
+    let project = match header.project {
+        Some(project) => {
+            crate::entry::validate_entry_name(&project, "project")?;
+            project
+        }
+        None => String::new(),
+    };
+    let stamp = |field: &str, raw: Option<String>| -> Result<Option<SystemTime>, String> {
+        raw.map(|raw| parse_rfc3339(&raw).map_err(|reason| format!("{field} {reason}")))
+            .transpose()
+    };
+    let created_at = stamp("created", header.created)?.unwrap_or_else(SystemTime::now);
+    let verified_at = stamp("verified", header.verified)?.unwrap_or(created_at);
+    let expires_at = stamp("expires", header.expires)?;
+    Ok(ImportedMemory {
+        name: name.to_string(),
+        project,
+        description,
+        priority: parse_priority(header.priority.map(i64::from), name),
+        load: header.load.unwrap_or_default(),
+        created_at,
+        verified_at,
+        expires_at,
+        source: normalize_source(header.source.as_deref().unwrap_or_default())?,
+        references: normalize_references(&header.references.unwrap_or_default())?,
+        tags: normalize_tags(&header.tags.unwrap_or_default())?,
+        read_count: header.read_count.unwrap_or_default(),
+        body: body.to_string(),
+    })
+}
+
+/// Make stored memory text safe to render into a model's context or a terminal.
+///
+/// The store returns bytes (see `meka_store::memory::row_to_memory`), because `meka memory edit`
+/// round-trips a body through `$EDITOR` and a read that stripped characters would destroy them
+/// permanently. Neutralizing therefore happens here, at each boundary where the text is *displayed*
+/// rather than carried: the `[Memory]` index and its standing band, `memory_read`, both search
+/// renderers, a sub-agent's index, and the `meka memory` listing.
+///
+/// The two doors that deliberately do **not** call this are `meka memory export` and
+/// `meka memory edit`, which exist to hand back exactly what is stored.
+pub fn render_for_model(text: &str) -> String {
+    crate::text::sanitize_text(text)
+}
+
+/// The same for a description, which is additionally contracted to be one line.
+///
+/// A memory whose description carries a newline would otherwise open what looks like a new section
+/// in the per-turn index the model reads every turn.
+pub fn render_description_for_model(description: &str) -> String {
+    crate::entry::sanitize_stored_description(description)
+}
+
+/// Human-readable age, e.g. "today", "yesterday", "47 days ago".
+///
+/// Deliberately not an ISO timestamp: models are poor at date arithmetic, and a rendered age
+/// prompts staleness reasoning in a way a raw date does not. A memory is a point-in-time
+/// observation, and the agent needs to weigh an old one accordingly.
+///
+/// Callers pass [`Memory::created_at`] or [`Memory::verified_at`], never [`Memory::updated_at`].
+/// The number is only worth rendering if it answers "how old is what this says" or "when was it
+/// last checked"; an edit date dressed up as either is worse than no date, because it reads as a
+/// fact the model can rely on.
+pub fn render_age(created: SystemTime, now: SystemTime) -> String {
+    // A stamp in the future is its own answer, not "today". `duration_since` fails for one, and
+    // folding that to zero tells the model a note dated next year was written this morning, while
+    // the same row sorts to the top of its priority band, so the memory most likely to be wrong is
+    // also the most prominent. Reachable through clock skew between two machines sharing a data
+    // directory, or a hand-written date. Saying so is what lets the model discount it.
+    let Ok(elapsed) = now.duration_since(created) else {
+        return "at a future date".to_string();
+    };
+    match elapsed.as_secs() / 86_400 {
+        0 => "today".to_string(),
+        1 => "yesterday".to_string(),
+        n => format!("{n} days ago"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -107,7 +107,7 @@ async fn a_search_in_the_history_goes_out_under_the_cut_names() {
     ]]));
     let provider = cap_tool_names(mock.clone(), 64);
     let history = [Message::user("go"), Message {
-        role: crate::conversation::Role::Assistant,
+        role: meka_base::conversation::Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             id: "call-1".to_string(),
             name: SEARCH_TOOL_NAME.to_string(),
@@ -155,7 +155,7 @@ async fn a_request_carries_cut_names_and_the_reply_comes_back_whole() {
     let provider = cap_tool_names(mock.clone(), 64);
     let tools = [tool(&long)];
     let history = [Message::user("go"), Message {
-        role: crate::conversation::Role::Assistant,
+        role: meka_base::conversation::Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             id: "call-1".to_string(),
             name: long.clone(),

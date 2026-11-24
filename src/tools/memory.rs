@@ -1,17 +1,17 @@
 //! The `memory_*` tools: the agent's read/write access to its own durable notes
-//! ([`crate::memory`]).
+//! ([`meka_base::memory`]).
 //!
 //! All of them gate at [`Permission::Read`], matching `scratchpad_*` and `checklist_*`: these write
 //! to a store Meka owns in its own database, not to the user's tree, and the motivating deployment
 //! runs at read permission permanently. Gating them at `workspace` would mean an agent that can
 //! never remember anything, which defeats the feature.
 //!
-//! [`crate::memory::validate_memory_name`] is checked at every door that *writes* a name. The name
-//! is not a path, so it is not a file-write primitive, but it is what `meka memory export` turns
-//! into a file name and it is text the model reads in every turn's index.
+//! [`meka_base::memory::validate_memory_name`] is checked at every door that *writes* a name. The
+//! name is not a path, so it is not a file-write primitive, but it is what `meka memory export`
+//! turns into a file name and it is text the model reads in every turn's index.
 //!
 //! The doors that only look a name up (`memory_read` and `memory_delete`) check
-//! [`crate::memory::validate_memory_lookup`] instead, which requires only that the name is not
+//! [`meka_base::memory::validate_memory_lookup`] instead, which requires only that the name is not
 //! empty: applying the write rule to them would leave a row that reached the column past the tools
 //! listed to the model in the `[Memory]` index and refused by every door that could open or remove
 //! it. The cost a length bound would have capped is bounded in `did_you_mean_hint` instead.
@@ -19,15 +19,17 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use meka_base::{
+    error::{MekaError, Result},
+    memory,
+    permission::Permission,
+};
 
 use super::{
     Tool, ToolOutput,
     util::{optional_str, optional_str_allowing_empty, require_str, string_or_list},
 };
 use crate::{
-    error::{MekaError, Result},
-    memory,
-    permission::Permission,
     provider::ToolDefinition,
     store::memory::{MemoryStore, MemoryView, SearchResults, Terms, WriteRequest},
 };
@@ -75,7 +77,7 @@ impl Tool for MemoryWriteTool {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 9,
-                        "default": crate::entry::DEFAULT_PRIORITY,
+                        "default": meka_base::entry::DEFAULT_PRIORITY,
                         "description": "Importance, 0 (highest) to 9: decides index order and search weight, not what loads. 0-1 standing directives, 2-4 durable facts, 6-9 situational. Default: 5."
                     },
                     "tags": {
@@ -100,7 +102,7 @@ impl Tool for MemoryWriteTool {
                              turn, for a rule you must follow without looking it up, within the {} \
                              all inline bodies share; `index` lists the description every turn; \
                              `search` leaves it to memory_search alone. Default: index. Omit to keep.",
-                            crate::text::format_size(self.memories.inline_max_bytes())
+                            meka_base::text::format_size(self.memories.inline_max_bytes())
                         )
                     },
                     "references": {
@@ -227,7 +229,7 @@ impl Tool for MemoryWriteTool {
         // moment the parser has to accept.
         let expires_at = match optional_str_allowing_empty(&input, "expires", "memory_write")? {
             None => None,
-            Some(raw) if crate::text::is_blank(raw) => Some(None),
+            Some(raw) if meka_base::text::is_blank(raw) => Some(None),
             Some(raw) => Some(Some(
                 memory::parse_expiry(raw).map_err(|message| tool_error("memory_write", message))?,
             )),
@@ -310,7 +312,7 @@ impl Tool for MemoryWriteTool {
                 // byte-exact.
                 description: description
                     .as_deref()
-                    .map(crate::entry::normalize_description),
+                    .map(meka_base::entry::normalize_description),
                 tags,
                 body,
                 priority,
@@ -327,7 +329,7 @@ impl Tool for MemoryWriteTool {
         tracing::info!("saved memory '{name}'");
         // Both sides rendered as the export writes them, so a reworded description or a moved
         // priority shows as one changed frontmatter line and a rewritten body as the body.
-        let change = crate::frontend::ToolOutputMetadata::Diff {
+        let change = meka_base::frontend::ToolOutputMetadata::Diff {
             path: None,
             old_text: existing.as_ref().map(memory::export_memory),
             new_text: Some(memory::export_memory(&written)),
@@ -522,7 +524,7 @@ impl Tool for MemoryEditTool {
                 "memory_edit",
                 format!(
                     "{}.{}",
-                    crate::text::no_entry_named("memory", name),
+                    meka_base::text::no_entry_named("memory", name),
                     crate::tools::did_you_mean_hint(
                         name,
                         index.iter().map(|entry| entry.name.as_str())
@@ -612,7 +614,7 @@ impl Tool for MemoryEditTool {
             ),
             false,
         )
-        .with_metadata(crate::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
             path: None,
             old_text: Some(memory::export_memory(&existing)),
             new_text: Some(memory::export_memory(&written)),
@@ -693,7 +695,7 @@ impl Tool for MemoryReadTool {
                     "memory_read",
                     format!(
                         "{}.{}",
-                        crate::text::no_entry_named("memory", name),
+                        meka_base::text::no_entry_named("memory", name),
                         crate::tools::did_you_mean_hint(
                             name,
                             index.iter().map(|entry| entry.name.as_str())
@@ -765,7 +767,7 @@ impl Tool for MemoryReadTool {
                 {
                     Some(target) => rendered.push(format!(
                         "{shown} ({})",
-                        crate::entry::elide_description_for_index(
+                        meka_base::entry::elide_description_for_index(
                             &memory::render_description_for_model(&target.description)
                         )
                     )),
@@ -1238,7 +1240,7 @@ fn describe_filter(filter: &crate::store::memory::MemoryFilter) -> String {
     if let Some(window) = filter.unverified_for {
         parts.push(format!(
             "not verified in {}",
-            crate::text::format_duration_words(window)
+            meka_base::text::format_duration_words(window)
         ));
     }
     if filter.expired {
@@ -1257,9 +1259,9 @@ fn render_backlinks(name: &str, backlinks: &[(String, String)]) -> String {
             format!(
                 "{} ({})",
                 memory::render_description_for_model(name),
-                crate::entry::elide_description_for_index(&memory::render_description_for_model(
-                    description
-                ))
+                meka_base::entry::elide_description_for_index(
+                    &memory::render_description_for_model(description)
+                )
             )
         })
         .collect();
@@ -1367,7 +1369,7 @@ fn render_hits(
         // whole turn's budget on its description alone.
         entry.push_str(&format!(
             "  {}\n",
-            crate::entry::elide_description_for_index(&memory::render_description_for_model(
+            meka_base::entry::elide_description_for_index(&memory::render_description_for_model(
                 &hit.description
             ))
         ));
@@ -1385,7 +1387,7 @@ fn render_hits(
             } else {
                 format!(
                     "… {} …",
-                    memory::render_for_model(&crate::text::clip_chars(
+                    memory::render_for_model(&meka_base::text::clip_chars(
                         &hit.excerpt,
                         INLINE_BODY_MAX_CHARS
                     ))
@@ -1457,7 +1459,7 @@ fn render_fuzzy(
             entry.priority,
             memory::render_age(entry.created_at, now),
             entry.read_count,
-            crate::entry::elide_description_for_index(&memory::render_description_for_model(
+            meka_base::entry::elide_description_for_index(&memory::render_description_for_model(
                 &entry.description
             ))
         );
@@ -1545,7 +1547,7 @@ impl Tool for MemoryDeleteTool {
         else {
             return Err(tool_error(
                 "memory_delete",
-                crate::text::no_entry_named("memory", name),
+                meka_base::text::no_entry_named("memory", name),
             ));
         };
 
@@ -1559,15 +1561,13 @@ impl Tool for MemoryDeleteTool {
         }
         // The frontend's one chance to show what the note said: the row is gone and no history
         // table holds it.
-        Ok(
-            ToolOutput::text(text, false).with_metadata(
-                crate::frontend::ToolOutputMetadata::Diff {
-                    path: None,
-                    old_text: Some(memory::export_memory(&removed)),
-                    new_text: None,
-                },
-            ),
-        )
+        Ok(ToolOutput::text(text, false).with_metadata(
+            meka_base::frontend::ToolOutputMetadata::Diff {
+                path: None,
+                old_text: Some(memory::export_memory(&removed)),
+                new_text: None,
+            },
+        ))
     }
 }
 

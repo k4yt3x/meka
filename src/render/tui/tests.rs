@@ -553,7 +553,7 @@ fn nesting_without_bound_is_laid_out_on_a_worker_s_stack() {
     for marker in [">", "- "] {
         let source = format!("{}deep\n", marker.repeat(50_000));
         let rows = std::thread::Builder::new()
-            .stack_size(2 * crate::text::MIB)
+            .stack_size(2 * meka_base::text::MIB)
             .spawn(move || plain(&markdown_lines(&source, 80)))
             .expect("a thread")
             .join()
@@ -616,7 +616,7 @@ fn a_tab_is_four_columns_on_every_surface() {
     ]);
     assert_eq!(plain(&command_rows("\tmake", "bash", 60)), vec!["    make"]);
     let diff = plain(&change_rows(
-        &crate::conversation::Change::between(None, Some("\tnew\n")),
+        &meka_base::conversation::Change::between(None, Some("\tnew\n")),
         60,
     ));
     assert!(
@@ -772,7 +772,7 @@ fn no_gutter_glyph_is_an_emoji() {
     for glyph in [BULLET, QUOTE_BAR, RULE, TABLE_RULE] {
         assert!(!is_emoji_range(glyph), "{glyph:?} would draw as a picture");
     }
-    use crate::checklist::{ChecklistItem, ChecklistStatus};
+    use meka_base::checklist::{ChecklistItem, ChecklistStatus};
     let items: Vec<ChecklistItem> = [
         ChecklistStatus::InProgress,
         ChecklistStatus::Pending,
@@ -1314,7 +1314,7 @@ fn a_collapsed_change_counts_lines_not_marks() {
     let new = old
         .replace("line 2\n", "LINE 2\n")
         .replace("line 19\n", "LINE 19\n");
-    let change = crate::conversation::Change::between(Some(&old), Some(&new));
+    let change = meka_base::conversation::Change::between(Some(&old), Some(&new));
     assert_eq!(change.hunks.len(), 2);
     let rows = plain(&change_preview(&change, 40, 4));
     assert_eq!(rows.len(), 5, "{rows:?}");
@@ -1345,7 +1345,7 @@ fn a_collapsed_change_counts_lines_not_marks() {
 /// additions alone.
 #[test]
 fn a_change_draws_as_a_numbered_diff() {
-    use crate::conversation::Change;
+    use meka_base::conversation::Change;
     let old = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
     let new = "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nTEN\nELEVEN\n";
     let change = Change::between(Some(old), Some(new));
@@ -1407,7 +1407,7 @@ fn a_change_draws_as_a_numbered_diff() {
 /// marked out from the rest.
 #[test]
 fn the_checklist_rows_mark_the_item_in_progress() {
-    use crate::checklist::{ChecklistItem, ChecklistStatus};
+    use meka_base::checklist::{ChecklistItem, ChecklistStatus};
     let items = vec![
         ChecklistItem {
             id: 1,

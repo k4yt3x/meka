@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use meka_base::frontend::{Frontend, FrontendEvent, testing::RecordingFrontend};
+
 use super::*;
-use crate::frontend::{Frontend, FrontendEvent, testing::RecordingFrontend};
 
 /// A token as rmcp mints it for a request: a number.
 /// A call bound no test reaches.
@@ -277,7 +278,7 @@ async fn an_elicitation_routes_to_the_frontend_with_a_call_in_flight() {
         panic!("one frontend with a call in flight is the route");
     };
     found
-        .emit(FrontendEvent::Notice(crate::frontend::Notice::info(
+        .emit(FrontendEvent::Notice(meka_base::frontend::Notice::info(
             "probe",
         )))
         .await;

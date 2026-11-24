@@ -10,6 +10,13 @@ use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use base64::Engine;
+use meka_base::{
+    conversation::ToolResultContent,
+    error::{MekaError, Result},
+    frontend::Delegation,
+    image::{ImageHandling, ImageSource, classify_extension, prepare_image_payload},
+    permission::Permission,
+};
 use tokio::io::AsyncReadExt;
 
 use super::{
@@ -20,14 +27,7 @@ use super::{
         truncate_string,
     },
 };
-use crate::{
-    conversation::ToolResultContent,
-    error::{MekaError, Result},
-    frontend::Delegation,
-    image::{ImageHandling, ImageSource, classify_extension, prepare_image_payload},
-    permission::Permission,
-    provider::ToolDefinition,
-};
+use crate::provider::ToolDefinition;
 
 /// Record `canonical` as read, stamped with what the file looks like right now.
 ///
@@ -159,8 +159,10 @@ async fn open_read_nofollow(path: &Path) -> std::io::Result<tokio::fs::File> {
 /// would pass and create that entire directory chain at the real `/home/you/...` before the
 /// canonical `admit` refused the file. After this, the existing prefix contains no unresolved
 /// symlink, and the components that do not exist yet cannot contain one either.
-fn resolve_for_fence(cwd: &crate::workspace::SharedCwd, path: &str) -> std::path::PathBuf {
-    crate::workspace::resolve_existing_prefix(&crate::workspace::resolve_against_cwd(cwd, path))
+fn resolve_for_fence(cwd: &meka_base::workspace::SharedCwd, path: &str) -> std::path::PathBuf {
+    meka_base::workspace::resolve_existing_prefix(&meka_base::workspace::resolve_against_cwd(
+        cwd, path,
+    ))
 }
 
 /// The refusal the write fence would give a create-or-overwrite of `input["path"]` at `level`,
@@ -173,8 +175,8 @@ fn resolve_for_fence(cwd: &crate::workspace::SharedCwd, path: &str) -> std::path
 /// `unrestricted` the fence confines it to the workspace roots.
 pub(super) fn write_fence_refusal(
     tool_name: &str,
-    cwd: &crate::workspace::SharedCwd,
-    scope: &crate::workspace::WriteScope,
+    cwd: &meka_base::workspace::SharedCwd,
+    scope: &meka_base::workspace::WriteScope,
     level: Permission,
     input: &serde_json::Value,
 ) -> Option<ToolOutput> {
@@ -182,7 +184,7 @@ pub(super) fn write_fence_refusal(
         return None;
     };
     let file_path = resolve_for_fence(cwd, path);
-    let spelled = crate::workspace::resolve_against_cwd(cwd, path);
+    let spelled = meka_base::workspace::resolve_against_cwd(cwd, path);
     let refusal = scope
         .admit_shown_at(level, cwd, &spelled, &file_path)
         .err()?;
@@ -208,14 +210,14 @@ pub(super) fn write_fence_refusal(
 /// rather than followed, since writing through it would mean creating the file it names.
 pub(super) async fn resolve_write_target(
     tool_name: &str,
-    cwd: &crate::workspace::SharedCwd,
-    scope: &crate::workspace::WriteScope,
+    cwd: &meka_base::workspace::SharedCwd,
+    scope: &meka_base::workspace::WriteScope,
     path: &str,
 ) -> Result<(std::path::PathBuf, tokio::sync::OwnedMutexGuard<()>)> {
     let file_path = resolve_for_fence(cwd, path);
     // Every refusal is worded with the path as the model spelled it: one that named where a link
     // leads would give away a name the boundary keeps.
-    let spelled = crate::workspace::resolve_against_cwd(cwd, path);
+    let spelled = meka_base::workspace::resolve_against_cwd(cwd, path);
 
     // Judged before `create_dir_all` below. Left until after canonicalization, a refused write to
     // `/etc/foo/bar/baz.txt` would already have created `/etc/foo/bar` on its way to being refused.
@@ -256,7 +258,7 @@ pub(super) async fn resolve_write_target(
         // verbatim: `joined` is built from an already-stripped `canonical_parent`. Otherwise the
         // path a write is keyed on would depend on whether the file already existed, and on Windows
         // an overwrite would take a different per-path lock and freshness stamp than a create.
-        Ok(resolved) => crate::workspace::strip_verbatim(resolved),
+        Ok(resolved) => meka_base::workspace::strip_verbatim(resolved),
         Err(_not_yet_a_file) => joined,
     };
 
@@ -298,7 +300,7 @@ pub(super) async fn resolve_write_target(
 /// and is kept whole, while a file is read in one call and the text ends up in the conversation,
 /// where the window is the real limit long before this is. Any file this large is one the model
 /// wants a slice of rather than the whole of, and the file stays on disk to be sliced.
-pub(super) const MAX_READ_FILE_BYTES: usize = 16 * crate::text::MIB;
+pub(super) const MAX_READ_FILE_BYTES: usize = 16 * meka_base::text::MIB;
 
 /// Lines a `file_read` returns from `start` when the caller names no `end`. Single source of truth
 /// for the description and the runtime default.
@@ -319,7 +321,7 @@ pub(super) async fn read_file_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     if buffer.len() > MAX_READ_FILE_BYTES {
         return Err(std::io::Error::other(format!(
             "file is larger than the {} read ceiling",
-            crate::text::format_size(MAX_READ_FILE_BYTES)
+            meka_base::text::format_size(MAX_READ_FILE_BYTES)
         )));
     }
     Ok(buffer)
@@ -344,7 +346,7 @@ async fn read_file_to_string(path: &Path) -> std::io::Result<String> {
             "file is larger than the {} file_read ceiling; pass start and end to read it a \
              window at a time, or use shell_execute with a tool that streams (head, tail, grep, \
              sed)",
-            crate::text::format_size(MAX_READ_FILE_BYTES),
+            meka_base::text::format_size(MAX_READ_FILE_BYTES),
         )));
     }
     Ok(buffer)
@@ -374,7 +376,7 @@ fn render_windowed_read(
                  head -c or cut)",
                 start,
                 path,
-                crate::text::format_size(MAX_READ_FILE_BYTES),
+                meka_base::text::format_size(MAX_READ_FILE_BYTES),
             );
         }
         return no_lines_notice(start, &format!("'{path}'"), total_lines);
@@ -385,7 +387,7 @@ fn render_windowed_read(
     if cut_by_ceiling {
         let ceiling = format!(
             "the window stopped at the {} file_read ceiling",
-            crate::text::format_size(MAX_READ_FILE_BYTES)
+            meka_base::text::format_size(MAX_READ_FILE_BYTES)
         );
         rendered.push_str("\n\n... ");
         rendered.push_str(&lines_shown_notice(
@@ -565,7 +567,7 @@ pub(super) async fn write_file_bytes(path: &Path, bytes: &[u8]) -> std::io::Resu
 
     // Carry the target's mode across the rename: `rename(2)` replaces the inode, so the new file
     // would otherwise keep the temp file's permissions, `0o666 & ~umask`, and `file_edit` on a 0600
-    // secret would return it world-readable. `crate::fs::write_file_atomic` sets its temp mode
+    // secret would return it world-readable. `meka_base::fs::write_file_atomic` sets its temp mode
     // explicitly for the same reason.
     //
     // Read before the write so a concurrent chmod loses the race rather than being half-applied.
@@ -688,12 +690,12 @@ pub(super) async fn write_file_bytes(path: &Path, bytes: &[u8]) -> std::io::Resu
         return Err(error);
     }
 
-    // The same step `crate::fs::write_file_atomic` takes, for the same reason: the data was synced
-    // before the rename, the directory entry naming it was not, and a power loss between the two
-    // is the window this function exists to close.
+    // The same step `meka_base::fs::write_file_atomic` takes, for the same reason: the data was
+    // synced before the rename, the directory entry naming it was not, and a power loss between the
+    // two is the window this function exists to close.
     let synced = tokio::task::spawn_blocking({
         let path = path.to_path_buf();
-        move || crate::fs::sync_parent_directory(&path)
+        move || meka_base::fs::sync_parent_directory(&path)
     })
     .await;
     if let Err(error) = synced {
@@ -908,7 +910,7 @@ async fn read_local_text(canonical: &Path, tool_name: &str, path: &str) -> Resul
 /// rather than from what was planned, or that case reports nothing while being the one where the
 /// client holds a buffer the write has just diverged from.
 async fn apply_write(
-    frontend: &Arc<dyn crate::frontend::Frontend>,
+    frontend: &Arc<dyn meka_base::frontend::Frontend>,
     route: FileRoute,
     target: &Path,
     path: &str,
@@ -1046,7 +1048,7 @@ impl Tool for ReadFileTool {
             // media type and whether this is an image at all. A `.png` holding something else
             // falls through to the text read below instead of shipping a block the provider will
             // reject, and a `.png` holding a JPEG is labeled `image/jpeg`.
-            let sniffed = crate::image::classify_bytes(&data);
+            let sniffed = meka_base::image::classify_bytes(&data);
             if !matches!(sniffed, ImageHandling::Unsupported) {
                 // Decoding and re-encoding a multi-megapixel image is tens of milliseconds of pure
                 // CPU, and on the runtime it blocks every other task on that worker: a `serve`
@@ -1276,7 +1278,7 @@ pub(super) struct EditFileTool {
     pub(crate) site: crate::session::ToolSite,
     /// The write boundary. Live rather than snapshotted, so a mid-turn `/permission` change
     /// reaches the next edit.
-    pub(crate) scope: crate::workspace::WriteScope,
+    pub(crate) scope: meka_base::workspace::WriteScope,
 }
 
 #[async_trait]
@@ -1344,14 +1346,14 @@ impl Tool for EditFileTool {
         let Ok(Some(path)) = optional_str(input, "path", "file_edit") else {
             return None;
         };
-        let resolved = crate::workspace::resolve_against_cwd(&self.site.cwd, path);
+        let resolved = meka_base::workspace::resolve_against_cwd(&self.site.cwd, path);
         let refusal = self
             .scope
             .admit_shown_at(
                 level,
                 &self.site.cwd,
                 &resolved,
-                &crate::workspace::resolve_existing_prefix(&resolved),
+                &meka_base::workspace::resolve_existing_prefix(&resolved),
             )
             .err()?;
         Some(ToolOutput::text(refusal, true))
@@ -1411,11 +1413,11 @@ impl Tool for EditFileTool {
         // canonicalization that fails on a missing file: a target outside the workspace is then
         // refused the same way whether or not it exists, and the refusal names the spelling the
         // model used rather than where a link leads.
-        let resolved = crate::workspace::resolve_against_cwd(&self.site.cwd, &path);
+        let resolved = meka_base::workspace::resolve_against_cwd(&self.site.cwd, &path);
         if let Err(refusal) = self.scope.admit_shown(
             &self.site.cwd,
             &resolved,
-            &crate::workspace::resolve_existing_prefix(&resolved),
+            &meka_base::workspace::resolve_existing_prefix(&resolved),
         ) {
             return Ok(ToolOutput::text(refusal, true));
         }
@@ -1610,7 +1612,7 @@ impl Tool for EditFileTool {
             ),
             false,
         )
-        .with_metadata(crate::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
             path: Some(canonical.clone()),
             old_text: Some(content),
             new_text: Some(new_content),
@@ -1655,7 +1657,7 @@ pub(super) struct WriteFileTool {
     pub(crate) read_tracker: ReadTracker,
     pub(crate) site: crate::session::ToolSite,
     /// The write boundary. See [`EditFileTool::scope`].
-    pub(crate) scope: crate::workspace::WriteScope,
+    pub(crate) scope: meka_base::workspace::WriteScope,
 }
 
 #[async_trait]
@@ -1863,7 +1865,7 @@ impl Tool for WriteFileTool {
             ),
             false,
         )
-        .with_metadata(crate::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
             path: Some(target),
             old_text,
             new_text: Some(content.to_string()),

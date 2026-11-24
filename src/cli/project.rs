@@ -4,13 +4,15 @@
 //! lives: `add` writes the row, `rename` moves it with every session and memory on it in one
 //! transaction, and `remove` refuses while any row still names it.
 
-use crate::{cli::ProjectAction, store::Store, text::Precision};
+use meka_base::text::Precision;
 
-const PROJECT_COLUMNS: [crate::text::Column; 4] = [
-    crate::text::Column::capped("Name", crate::text::NAME_WIDTH),
-    crate::text::Column::content("Created"),
-    crate::text::Column::content("Memories"),
-    crate::text::Column::content("Sessions"),
+use crate::{cli::ProjectAction, store::Store};
+
+const PROJECT_COLUMNS: [meka_base::text::Column; 4] = [
+    meka_base::text::Column::capped("Name", meka_base::text::NAME_WIDTH),
+    meka_base::text::Column::content("Created"),
+    meka_base::text::Column::content("Memories"),
+    meka_base::text::Column::content("Sessions"),
 ];
 
 pub(crate) async fn run(action: &ProjectAction, store: &Store) -> anyhow::Result<()> {
@@ -47,7 +49,7 @@ async fn run_list(store: &Store, format: crate::cli::OutputFormat) -> anyhow::Re
     match format {
         crate::cli::OutputFormat::Json => crate::cli::write_json_listing("projects", &views)?,
         crate::cli::OutputFormat::Plain if views.is_empty() => {
-            crate::streams::write_stderr_line("No projects.");
+            meka_base::streams::write_stderr_line("No projects.");
         }
         crate::cli::OutputFormat::Plain => {
             let rows: Vec<Vec<String>> = views
@@ -64,7 +66,7 @@ async fn run_list(store: &Store, format: crate::cli::OutputFormat) -> anyhow::Re
                     ]
                 })
                 .collect();
-            crate::render::write_stdout(crate::text::format_table(&PROJECT_COLUMNS, &rows))?;
+            crate::render::write_stdout(meka_base::text::format_table(&PROJECT_COLUMNS, &rows))?;
         }
     }
     Ok(())

@@ -1,21 +1,21 @@
 //! `shell_execute` tool. Spawns a shell process, optionally constrained by the platform sandbox
 //! when permissions are read-only, and streams stdout/stderr back to the agent as it arrives.
 //!
-//! The sandbox is Landlock or Bubblewrap on Linux (see [`crate::sandbox`] for which is preferred),
-//! `sandbox-exec` on macOS, and a low-integrity token on Windows, which is spawned through
-//! `CreateProcessAsUserW` rather than `tokio::process` because the standard library offers no hook
-//! for injecting one.
+//! The sandbox is Landlock or Bubblewrap on Linux (see [`meka_base::sandbox`] for which is
+//! preferred), `sandbox-exec` on macOS, and a low-integrity token on Windows, which is spawned
+//! through `CreateProcessAsUserW` rather than `tokio::process` because the standard library offers
+//! no hook for injecting one.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-
-use super::{Tool, ToolOutput, util::require_str};
-use crate::{
+use meka_base::{
     error::{MekaError, Result},
     permission::Permission,
-    provider::ToolDefinition,
 };
+
+use super::{Tool, ToolOutput, util::require_str};
+use crate::provider::ToolDefinition;
 
 /// `timeout_ms` when the caller passes none. Single source of truth for both the parameter unwrap
 /// and the description shown to the agent.
@@ -64,7 +64,7 @@ fn bwrap_args(
     readable: Option<&[std::path::PathBuf]>,
     cwd: &std::path::Path,
     private: &[std::path::PathBuf],
-    network: crate::config::Network,
+    network: meka_base::config::Network,
 ) -> Vec<std::ffi::OsString> {
     // Reading everywhere, `--ro-bind /` enforces "no writes". Reading within a boundary, the root
     // is an empty tmpfs instead and only the readable paths are bound into it, read-only: what is
@@ -96,7 +96,7 @@ fn bwrap_args(
         .collect();
     // Against `host` rather than `none`: a setting the namespace cannot express, `remote`, is cut
     // off whole here whatever the caller passed, never let through.
-    if network != crate::config::Network::Host {
+    if network != meka_base::config::Network::Host {
         args.push("--unshare-net".into());
     }
 
@@ -138,7 +138,7 @@ fn bwrap_args(
     // still exists inside the sandbox as the empty tmpfs, so the child lands there and sees what
     // the mask intends rather than being relocated to `$HOME`. A path merely under a mask
     // (`/tmp/work`) is not a masked root, so it still gets its bind and still works.
-    if !crate::workspace::is_masked_root(cwd, private) {
+    if !meka_base::workspace::is_masked_root(cwd, private) {
         args.push("--ro-bind-try".into());
         args.push(cwd.into());
         args.push(cwd.into());
@@ -159,7 +159,7 @@ fn bwrap_args(
     // so it is a mount point, which cannot be renamed or removed. The masks below are anchored to
     // paths: a command that renamed `~/.local` would carry the credential store out from under the
     // path the next command's mask names, and that command would read it at the new one.
-    for directory in crate::workspace::pinned_ancestors(writable, private) {
+    for directory in meka_base::workspace::pinned_ancestors(writable, private) {
         args.push("--bind-try".into());
         args.push(directory.clone().into());
         args.push(directory.into());
@@ -255,22 +255,22 @@ pub(crate) struct ExecuteCommandTool {
     /// field because that is how the tool reaches it, and the distinction matters: an ACE is
     /// machine state, so a per-registry ledger had a sub-agent's teardown revoke the ACEs its
     /// parent was still writing through. Released by `release_process_grants` at process exit
-    /// rather than by `Drop`; see [`crate::sandbox::windows::WindowsGrants`] for what
+    /// rather than by `Drop`; see [`meka_base::sandbox::windows::WindowsGrants`] for what
     /// that does and does not cover.
     #[cfg(windows)]
-    pub(crate) windows_grants: std::sync::Arc<crate::sandbox::windows::WindowsGrants>,
+    pub(crate) windows_grants: std::sync::Arc<meka_base::sandbox::windows::WindowsGrants>,
     /// The write boundary, shared with `file_write`. The shell derives its sandbox allow-list from
-    /// the same [`crate::workspace::WriteScope`] the file tools fence against, so the two cannot
-    /// disagree about where a write may land.
-    pub(crate) scope: crate::workspace::WriteScope,
-    pub(crate) sandbox_capability: crate::sandbox::SandboxCapability,
+    /// the same [`meka_base::workspace::WriteScope`] the file tools fence against, so the two
+    /// cannot disagree about where a write may land.
+    pub(crate) scope: meka_base::workspace::WriteScope,
+    pub(crate) sandbox_capability: meka_base::sandbox::SandboxCapability,
     /// Backend chosen in config (or auto-resolved), named by the hard-error message in
     /// [`Tool::execute`].
-    pub(crate) sandbox_backend: crate::config::SandboxBackend,
+    pub(crate) sandbox_backend: meka_base::config::SandboxBackend,
     /// Probe outcome for [`Self::sandbox_backend`]. Drives the hard-error path at `read` when
     /// the backend isn't usable (bwrap missing, user namespaces denied, etc.). When `Ok(_)`,
     /// [`Self::sandbox_capability`] mirrors the inner capability and the spawn path runs normally.
-    pub(crate) backend_probe: crate::sandbox::BackendProbe,
+    pub(crate) backend_probe: meka_base::sandbox::BackendProbe,
     pub(crate) sandbox_enabled: bool,
     pub(crate) site: crate::session::ToolSite,
 }
@@ -311,13 +311,14 @@ impl ExecuteCommandTool {
         // Configured backend isn't usable on this host. Hard-error with the specific reason so the
         // model can surface it via `render::render_error` rather than treat the failure as a tool
         // result it could try to recover from.
-        let Some(reason) = crate::sandbox::backend_unavailable_reason(&self.backend_probe) else {
+        let Some(reason) = meka_base::sandbox::backend_unavailable_reason(&self.backend_probe)
+        else {
             return Ok(());
         };
-        let named = crate::sandbox::backend_label(self.sandbox_backend, &self.backend_probe)
+        let named = meka_base::sandbox::backend_label(self.sandbox_backend, &self.backend_probe)
             .map(|label| format!(" ({label})"))
             .unwrap_or_default();
-        let remedy = crate::sandbox::backend_remedy(&self.backend_probe)
+        let remedy = meka_base::sandbox::backend_remedy(&self.backend_probe)
             .map(|remedy| format!("; {remedy}"))
             .unwrap_or_default();
         Err(MekaError::ToolExecution {
@@ -348,7 +349,7 @@ impl Tool for ExecuteCommandTool {
                 } else {
                     "Run a POSIX shell command via `sh -c`. Use POSIX quoting."
                 },
-                crate::text::format_size(MAX_OUTPUT_BYTES),
+                meka_base::text::format_size(MAX_OUTPUT_BYTES),
             ),
             parameters: serde_json::json!({
                 "type": "object",
@@ -381,7 +382,7 @@ impl Tool for ExecuteCommandTool {
         if self.sandbox_enabled
             && !matches!(
                 self.sandbox_capability,
-                crate::sandbox::SandboxCapability::Unavailable
+                meka_base::sandbox::SandboxCapability::Unavailable
             )
         {
             Permission::Read
@@ -397,7 +398,7 @@ impl Tool for ExecuteCommandTool {
         level: Permission,
         _input: &serde_json::Value,
     ) -> Option<ToolOutput> {
-        let confinement = crate::sandbox::Confinement::resolve(
+        let confinement = meka_base::sandbox::Confinement::resolve(
             self.sandbox_enabled,
             level,
             &self.scope,
@@ -440,7 +441,7 @@ impl crate::tools::Detachable for ExecuteCommandTool {
         // Three states, resolved once: the run asks the `Confinement` rather than re-deriving "is
         // it sandboxed" from the level, which is how the read-only and workspace-writable cases
         // would drift apart.
-        let confinement = crate::sandbox::Confinement::resolve(
+        let confinement = meka_base::sandbox::Confinement::resolve(
             self.sandbox_enabled,
             permission,
             &self.scope,
@@ -463,7 +464,7 @@ impl ExecuteCommandTool {
         &self,
         command: String,
         timeout: std::time::Duration,
-        confinement: crate::sandbox::Confinement,
+        confinement: meka_base::sandbox::Confinement,
         context: crate::tools::ToolContext,
     ) -> Result<ToolOutput> {
         let cancellation = context.cancellation.clone();
@@ -473,15 +474,15 @@ impl ExecuteCommandTool {
         // command, and the OS enforces it; no ACE is written and no token derived.
         #[cfg(windows)]
         if sandboxed
-            && let crate::sandbox::SandboxCapability::AppContainer { minor, .. } =
+            && let meka_base::sandbox::SandboxCapability::AppContainer { minor, .. } =
                 self.sandbox_capability
         {
-            use crate::sandbox::appcontainer;
+            use meka_base::sandbox::appcontainer;
             let drive_roots = appcontainer::drive_roots();
-            let private = crate::workspace::private_directories(self.scope.directories());
+            let private = meka_base::workspace::private_directories(self.scope.directories());
             let policy = appcontainer::policy_for(&appcontainer::PolicyInputs {
                 version: (appcontainer::SCHEMA_MAJOR, minor),
-                network: crate::sandbox::held_network(
+                network: meka_base::sandbox::held_network(
                     &self.sandbox_capability,
                     confinement.network(),
                 ),
@@ -494,7 +495,7 @@ impl ExecuteCommandTool {
             let relay = OutputRelay::for_call(&context);
             return run_windows_sandboxed(
                 &command,
-                &crate::sandbox::windows::WindowsConfinement::AppContainer(policy),
+                &meka_base::sandbox::windows::WindowsConfinement::AppContainer(policy),
                 self.site.cwd.get(),
                 timeout,
                 cancellation,
@@ -510,14 +511,14 @@ impl ExecuteCommandTool {
         if sandboxed
             && matches!(
                 self.sandbox_capability,
-                crate::sandbox::SandboxCapability::RestrictedToken
+                meka_base::sandbox::SandboxCapability::RestrictedToken
             )
         {
             // Two different mechanisms, picked by what the level promises. A workspace confinement
             // needs the ACEs in place *before* the token names them, so the grant happens here
             // rather than inside the spawn.
             let windows_confinement = match confinement.writable() {
-                [] => crate::sandbox::windows::WindowsConfinement::LowIntegrity,
+                [] => meka_base::sandbox::windows::WindowsConfinement::LowIntegrity,
                 roots => {
                     // Off the async executor. `ensure` calls `SetNamedSecurityInfoW`, which
                     // propagates the inheritable ACE over the *entire* existing tree -- seconds to
@@ -552,7 +553,7 @@ impl ExecuteCommandTool {
                             ),
                         });
                     }
-                    crate::sandbox::windows::WindowsConfinement::WriteRestricted(roots.to_vec())
+                    meka_base::sandbox::windows::WindowsConfinement::WriteRestricted(roots.to_vec())
                 }
             };
             let relay = OutputRelay::for_call(&context);
@@ -580,7 +581,7 @@ impl ExecuteCommandTool {
             // produces; both on Rust's side this is decoded as UTF-8. Without the wrap, PowerShell
             // 5.1 defaults to the legacy console code page and mangles non-ASCII characters into
             // `?`.
-            let wrapped = crate::sandbox::wrap_command_with_utf8_output(&command);
+            let wrapped = meka_base::sandbox::wrap_command_with_utf8_output(&command);
             let mut cmd = tokio::process::Command::new("powershell.exe");
             cmd.arg("-NoProfile")
                 .arg("-NonInteractive")
@@ -593,15 +594,16 @@ impl ExecuteCommandTool {
         let mut command_builder = if sandboxed
             && matches!(
                 self.sandbox_capability,
-                crate::sandbox::SandboxCapability::SandboxExec
+                meka_base::sandbox::SandboxCapability::SandboxExec
             ) {
-            let (profile, params) = crate::sandbox::seatbelt::sandbox_profile_for(
+            let (profile, params) = meka_base::sandbox::seatbelt::sandbox_profile_for(
                 confinement.writable(),
                 confinement.readable(),
-                &crate::workspace::private_directories(self.scope.directories()),
-                crate::sandbox::held_network(&self.sandbox_capability, confinement.network()),
+                &meka_base::workspace::private_directories(self.scope.directories()),
+                meka_base::sandbox::held_network(&self.sandbox_capability, confinement.network()),
             );
-            let mut cmd = tokio::process::Command::new(crate::sandbox::seatbelt::SANDBOX_EXEC_PATH);
+            let mut cmd =
+                tokio::process::Command::new(meka_base::sandbox::seatbelt::SANDBOX_EXEC_PATH);
             cmd.arg("-p").arg(&profile);
             // `-D KEY=value` pairs, so a path never has to survive SBPL string quoting.
             cmd.args(&params);
@@ -624,7 +626,7 @@ impl ExecuteCommandTool {
         let inner_executable: Option<std::fs::File> = match (sandboxed, &self.sandbox_capability) {
             (
                 true,
-                crate::sandbox::SandboxCapability::Bubblewrap {
+                meka_base::sandbox::SandboxCapability::Bubblewrap {
                     landlock_abi: Some(_),
                     ..
                 },
@@ -634,7 +636,7 @@ impl ExecuteCommandTool {
 
         #[cfg(target_os = "linux")]
         let mut command_builder = if sandboxed
-            && let crate::sandbox::SandboxCapability::Bubblewrap { bwrap_path, .. } =
+            && let meka_base::sandbox::SandboxCapability::Bubblewrap { bwrap_path, .. } =
                 &self.sandbox_capability
         {
             // Bubblewrap path: `--ro-bind /` enforces "no writes", `--unshare-*` cuts off PID /
@@ -649,8 +651,8 @@ impl ExecuteCommandTool {
                 confinement.writable(),
                 confinement.readable(),
                 &self.site.cwd.get(),
-                &crate::workspace::private_directories(self.scope.directories()),
-                crate::sandbox::held_network(&self.sandbox_capability, confinement.network()),
+                &meka_base::workspace::private_directories(self.scope.directories()),
+                meka_base::sandbox::held_network(&self.sandbox_capability, confinement.network()),
             ));
             cmd.arg("--");
             if let Some(executable) = &inner_executable {
@@ -669,7 +671,7 @@ impl ExecuteCommandTool {
         } else if sandboxed
             && !matches!(
                 self.sandbox_capability,
-                crate::sandbox::SandboxCapability::Landlock { .. }
+                meka_base::sandbox::SandboxCapability::Landlock { .. }
             )
         {
             // Admitted as sandboxed on the probe, spawned on the capability: the two agree today,
@@ -684,7 +686,7 @@ impl ExecuteCommandTool {
         // The Landlock dialect's ABI, when this command runs under it.
         #[cfg(target_os = "linux")]
         let landlock_abi: Option<i32> = match (sandboxed, &self.sandbox_capability) {
-            (true, crate::sandbox::SandboxCapability::Landlock { abi_version }) => {
+            (true, meka_base::sandbox::SandboxCapability::Landlock { abi_version }) => {
                 Some(*abi_version)
             }
             _ => None,
@@ -705,19 +707,19 @@ impl ExecuteCommandTool {
             // `unrestricted` Meka writes to nothing but its store. Bubblewrap's tmpfs is the
             // answer for a tool that needs one.
             #[cfg(target_os = "linux")]
-            let grants: Vec<crate::sandbox::LandlockGrant> = match landlock_abi {
-                Some(abi) => crate::sandbox::landlock_grants(
+            let grants: Vec<meka_base::sandbox::LandlockGrant> = match landlock_abi {
+                Some(abi) => meka_base::sandbox::landlock_grants(
                     abi,
                     confinement.writable(),
                     confinement.readable(),
                     &[],
-                    &crate::workspace::private_directories(self.scope.directories()),
+                    &meka_base::workspace::private_directories(self.scope.directories()),
                 ),
                 None => Vec::new(),
             };
             #[cfg(target_os = "linux")]
             let network =
-                crate::sandbox::held_network(&self.sandbox_capability, confinement.network());
+                meka_base::sandbox::held_network(&self.sandbox_capability, confinement.network());
 
             move || {
                 // The layer's executable rides into Bubblewrap on its descriptor, which stays
@@ -739,7 +741,7 @@ impl ExecuteCommandTool {
                 if let Some(abi) = landlock_abi {
                     // SAFETY: called between `fork` and `exec` with the grants planned above, which
                     // is the contract `apply_landlock` states.
-                    unsafe { crate::sandbox::apply_landlock(abi, &grants, network) }
+                    unsafe { meka_base::sandbox::apply_landlock(abi, &grants, network) }
                         .map_err(std::io::Error::from_raw_os_error)?;
                 }
                 Ok(())
@@ -756,7 +758,7 @@ impl ExecuteCommandTool {
         #[cfg(unix)]
         if sandboxed {
             command_builder.env_clear();
-            command_builder.envs(crate::sandbox::sandbox_child_env());
+            command_builder.envs(meka_base::sandbox::sandbox_child_env());
         }
 
         // Resolve commands against the agent's per-session cwd, not the process cwd. `/cd` mutates
@@ -771,35 +773,37 @@ impl ExecuteCommandTool {
         // and allocates nothing.
         #[cfg(unix)]
         let spawned =
-            unsafe { crate::process::spawn_tree_with_pre_exec(&mut command_builder, in_child) };
+            unsafe { meka_base::process::spawn_tree_with_pre_exec(&mut command_builder, in_child) };
         #[cfg(windows)]
-        let spawned = crate::process::spawn_tree(&mut command_builder);
+        let spawned = meka_base::process::spawn_tree(&mut command_builder);
         let child = spawned.map_err(|error| MekaError::ToolExecution {
             tool_name: "shell_execute".to_string(),
             message: format!("failed to spawn command: {error}"),
         })?;
 
-        let budget = Arc::new(crate::process::OutputBudget::new(MAX_OUTPUT_BYTES));
-        let finished = crate::process::run(
+        let budget = Arc::new(meka_base::process::OutputBudget::new(MAX_OUTPUT_BYTES));
+        let finished = meka_base::process::run(
             child,
             command_capture(&budget, OutputRelay::for_call(&context)),
             Some(timeout),
-            Some(crate::process::Stop::Graceful(&cancellation)),
+            Some(meka_base::process::Stop::Graceful(&cancellation)),
             DRAIN_TIMEOUT,
         )
         .await
         .map_err(wait_failed)?;
         let drained = DrainedOutput::from(finished.drained);
         match finished.ended {
-            crate::process::Ended::Stopped => Err(MekaError::Interrupted),
-            crate::process::Ended::OutputBound => {
+            meka_base::process::Ended::Stopped => Err(MekaError::Interrupted),
+            meka_base::process::Ended::OutputBound => {
                 Ok(killed_command_output(&drained, &output_bound_reason()))
             }
-            crate::process::Ended::TimedOut => Ok(killed_command_output(
+            meka_base::process::Ended::TimedOut => Ok(killed_command_output(
                 &drained,
                 &timed_out_reason(timeout, &budget),
             )),
-            crate::process::Ended::Exited(status) => Ok(finish_command(&status, &drained, &budget)),
+            meka_base::process::Ended::Exited(status) => {
+                Ok(finish_command(&status, &drained, &budget))
+            }
         }
     }
 }
@@ -814,7 +818,7 @@ impl ExecuteCommandTool {
 fn finish_command(
     status: &std::process::ExitStatus,
     drained: &DrainedOutput,
-    budget: &crate::process::OutputBudget,
+    budget: &meka_base::process::OutputBudget,
 ) -> ToolOutput {
     if drained.stopped_early {
         tracing::warn!(
@@ -850,13 +854,13 @@ fn finish_command(
 /// What a command's drains keep: every byte of both streams, within `budget`, relayed to the
 /// call's live view when one is open.
 fn command_capture(
-    budget: &Arc<crate::process::OutputBudget>,
+    budget: &Arc<meka_base::process::OutputBudget>,
     relay: Option<OutputRelay>,
-) -> crate::process::Capture {
-    crate::process::Capture {
-        stdout: crate::process::Keep::Budgeted(Arc::clone(budget)),
-        stderr: crate::process::Keep::Budgeted(Arc::clone(budget)),
-        sink: relay.map(|relay| Arc::new(relay) as Arc<dyn crate::process::Sink>),
+) -> meka_base::process::Capture {
+    meka_base::process::Capture {
+        stdout: meka_base::process::Keep::Budgeted(Arc::clone(budget)),
+        stderr: meka_base::process::Keep::Budgeted(Arc::clone(budget)),
+        sink: relay.map(|relay| Arc::new(relay) as Arc<dyn meka_base::process::Sink>),
     }
 }
 
@@ -900,7 +904,10 @@ fn led_by_reason(drained: &DrainedOutput, reason: &str) -> ToolOutput {
 /// Why a command was killed at its timeout, in the words the model and every test read. When the
 /// drains also reached the bound while the command died, the result says that too, since the
 /// transcript is then cut as well as ended.
-fn timed_out_reason(timeout: std::time::Duration, budget: &crate::process::OutputBudget) -> String {
+fn timed_out_reason(
+    timeout: std::time::Duration,
+    budget: &meka_base::process::OutputBudget,
+) -> String {
     let mut reason = format!("Command timed out after {}ms", timeout.as_millis());
     if budget.is_exhausted() {
         reason.push('\n');
@@ -914,7 +921,7 @@ fn timed_out_reason(timeout: std::time::Duration, budget: &crate::process::Outpu
 fn output_bound_reason() -> String {
     format!(
         "Command stopped: its output exceeded {}",
-        crate::text::format_size(MAX_OUTPUT_BYTES)
+        meka_base::text::format_size(MAX_OUTPUT_BYTES)
     )
 }
 
@@ -923,7 +930,7 @@ fn output_bound_reason() -> String {
 fn output_cut_note() -> String {
     format!(
         "Output exceeded {}; what the command printed past that point is not included",
-        crate::text::format_size(MAX_OUTPUT_BYTES)
+        meka_base::text::format_size(MAX_OUTPUT_BYTES)
     )
 }
 
@@ -953,7 +960,7 @@ const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 ///
 /// `None` when no live view is open on the call, in which case the output is only collected.
 struct OutputRelay {
-    frontend: Arc<dyn crate::frontend::Frontend>,
+    frontend: Arc<dyn meka_base::frontend::Frontend>,
     tool_call_id: String,
     stdout_pending: std::sync::Mutex<Vec<u8>>,
     stderr_pending: std::sync::Mutex<Vec<u8>>,
@@ -973,7 +980,7 @@ impl OutputRelay {
 
     async fn send(&self, chunk: String) {
         self.frontend
-            .emit(crate::frontend::FrontendEvent::ToolCallOutputDelta {
+            .emit(meka_base::frontend::FrontendEvent::ToolCallOutputDelta {
                 id: self.tool_call_id.clone(),
                 chunk,
             })
@@ -982,14 +989,14 @@ impl OutputRelay {
 }
 
 #[async_trait]
-impl crate::process::Sink for OutputRelay {
-    async fn receive(&self, stream: crate::process::Stream, chunk: &[u8]) {
+impl meka_base::process::Sink for OutputRelay {
+    async fn receive(&self, stream: meka_base::process::Stream, chunk: &[u8]) {
         let pending = match stream {
-            crate::process::Stream::Stdout => &self.stdout_pending,
-            crate::process::Stream::Stderr => &self.stderr_pending,
+            meka_base::process::Stream::Stdout => &self.stdout_pending,
+            meka_base::process::Stream::Stderr => &self.stderr_pending,
         };
         let text = {
-            let mut pending = crate::sync::lock(pending);
+            let mut pending = meka_base::sync::lock(pending);
             pending.extend_from_slice(chunk);
             let (text, taken) = relayable(&pending);
             pending.drain(..taken);
@@ -1012,7 +1019,7 @@ impl crate::process::Sink for OutputRelay {
 ///
 /// Above the largest legitimate outputs measured (a whole `git log -p`, an `ls -lR /usr`, both in
 /// the tens of MiB) and well below the runaway cases.
-const MAX_OUTPUT_BYTES: usize = 64 * crate::text::MIB;
+const MAX_OUTPUT_BYTES: usize = 64 * meka_base::text::MIB;
 
 /// The text of `pending` that can be relayed now and the bytes it covers: every complete
 /// character, and U+FFFD for each sequence that can never become one, as a lossy decode of the
@@ -1056,11 +1063,11 @@ struct DrainedOutput {
     stopped_early: bool,
 }
 
-impl From<crate::process::Drained> for DrainedOutput {
+impl From<meka_base::process::Drained> for DrainedOutput {
     /// Lossy rather than a hard error: a command that emits a stray non-UTF-8 byte (a progress bar
     /// in a foreign encoding, a binary blob on stderr) should still hand the model everything else
     /// it printed.
-    fn from(drained: crate::process::Drained) -> Self {
+    fn from(drained: meka_base::process::Drained) -> Self {
         Self {
             stdout: String::from_utf8_lossy(&drained.stdout.bytes).into_owned(),
             stderr: String::from_utf8_lossy(&drained.stderr.bytes).into_owned(),
@@ -1078,7 +1085,7 @@ fn command_exit_metadata(
     status: &std::process::ExitStatus,
     reason: Option<&str>,
     closing: Option<String>,
-) -> crate::frontend::ToolOutputMetadata {
+) -> meka_base::frontend::ToolOutputMetadata {
     #[cfg(unix)]
     let signal = {
         use std::os::unix::process::ExitStatusExt;
@@ -1086,7 +1093,7 @@ fn command_exit_metadata(
     };
     #[cfg(not(unix))]
     let signal = None;
-    crate::frontend::ToolOutputMetadata::CommandExit {
+    meka_base::frontend::ToolOutputMetadata::CommandExit {
         exit_code: status.code(),
         signal,
         reason: reason.map(str::to_string),
@@ -1114,15 +1121,15 @@ fn signal_name(number: i32) -> String {
 
 /// Exit status for a command Meka killed, at its timeout or at the output bound. The child is torn
 /// down without its status being reaped, so there is nothing to read it from. On Unix the kill
-/// really is a signal (to the tree, by [`crate::process::run`]); Windows has no signals, and
+/// really is a signal (to the tree, by [`meka_base::process::run`]); Windows has no signals, and
 /// claiming one there would put a name in the client's terminal that never existed on that
 /// platform. `reason` is why Meka killed it, as the result's text opens, and `closing` what the
 /// text adds after the output.
 fn killed_exit_metadata(
     reason: &str,
     closing: Option<String>,
-) -> crate::frontend::ToolOutputMetadata {
-    crate::frontend::ToolOutputMetadata::CommandExit {
+) -> meka_base::frontend::ToolOutputMetadata {
+    meka_base::frontend::ToolOutputMetadata::CommandExit {
         exit_code: None,
         #[cfg(unix)]
         signal: Some("SIGKILL".to_string()),
@@ -1209,7 +1216,7 @@ fn assemble_command_output(stdout: &str, stderr: &str, exit_code: i32) -> ToolOu
 #[cfg(windows)]
 async fn run_windows_sandboxed(
     command: &str,
-    confinement: &crate::sandbox::windows::WindowsConfinement,
+    confinement: &meka_base::sandbox::windows::WindowsConfinement,
     cwd: std::path::PathBuf,
     timeout: std::time::Duration,
     cancellation: tokio_util::sync::CancellationToken,
@@ -1222,7 +1229,7 @@ async fn run_windows_sandboxed(
     const POST_KILL_TIMEOUT: Duration = Duration::from_secs(2);
 
     let mut sandboxed =
-        crate::sandbox::windows::spawn_sandboxed_command(command, confinement, &cwd).map_err(
+        meka_base::sandbox::windows::spawn_sandboxed_command(command, confinement, &cwd).map_err(
             |error| MekaError::ToolExecution {
                 tool_name: "shell_execute".to_string(),
                 message: format!("failed to spawn sandboxed command: {error}"),
@@ -1233,8 +1240,8 @@ async fn run_windows_sandboxed(
     let stderr = sandboxed.take_stderr().map(tokio::fs::File::from_std);
 
     let child = Arc::new(sandboxed);
-    let budget = Arc::new(crate::process::OutputBudget::new(MAX_OUTPUT_BYTES));
-    let drains = crate::process::Drains::start(stdout, stderr, command_capture(&budget, relay));
+    let budget = Arc::new(meka_base::process::OutputBudget::new(MAX_OUTPUT_BYTES));
+    let drains = meka_base::process::Drains::start(stdout, stderr, command_capture(&budget, relay));
 
     let wait_child = Arc::clone(&child);
     // `tokio::select!` requires the future passed to the happy-path branch (`join = ...`) to be
@@ -1301,7 +1308,9 @@ async fn abort_after_timeout<T: 'static>(
 /// Tell the model that the drains were stopped with a pipe still open, so output printed after
 /// that point by whatever held it is not in the result.
 fn append_drain_stopped_note(output: &mut ToolOutput) {
-    if let Some(crate::conversation::ToolResultContent::Text { text }) = output.content.last_mut() {
+    if let Some(meka_base::conversation::ToolResultContent::Text { text }) =
+        output.content.last_mut()
+    {
         text.push_str(&drain_stopped_note());
     }
 }

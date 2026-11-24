@@ -1,11 +1,12 @@
+use meka_base::conversation::Event;
+
 use super::*;
-use crate::conversation::Event;
 
 fn boundary(replaced: usize) -> Event {
     Event::CompactBoundary {
         summary: Message::user("[summary]"),
         replaced_count: replaced,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     }
@@ -49,7 +50,7 @@ fn search_no_match_reports_zero() {
 /// is no message of it, and the call stays where it was said.
 #[tokio::test]
 async fn a_dropped_call_right_after_a_summary_moves_no_message() {
-    use crate::conversation::Role;
+    use meka_base::conversation::Role;
     let store = Store::for_test().await;
     let session = store
         .create_session(None, "test-profile")
@@ -126,7 +127,7 @@ fn read_messages_returns_full_turns_by_index() {
 /// one cut short with what cut it; any other with nothing added.
 #[test]
 fn a_reply_is_read_with_how_it_stopped_when_it_did_not_end_as_an_answer() {
-    use crate::conversation::{ReplyCut, ReplyRecord, Stop, StopReason};
+    use meka_base::conversation::{ReplyCut, ReplyRecord, Stop, StopReason};
     let record = |stop: Option<StopReason>, cut: Option<ReplyCut>| {
         Some(Box::new(ReplyRecord {
             stop: stop.map(Stop::of),
@@ -167,7 +168,7 @@ fn a_reply_is_read_with_how_it_stopped_when_it_did_not_end_as_an_answer() {
 /// with no summary) reads as nothing rather than claiming the words after it.
 #[test]
 fn a_reply_s_words_read_apart_from_its_reasoning() {
-    use crate::conversation::{ContentBlock, OpaqueReasoning, ReasoningPart, Role};
+    use meka_base::conversation::{ContentBlock, OpaqueReasoning, ReasoningPart, Role};
     let reply = |thinking: &str| Message {
         role: Role::Assistant,
         content: vec![
@@ -267,9 +268,9 @@ static UUID_LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|
 
 fn site(permission: Permission, session: Uuid) -> crate::session::ToolSite {
     crate::session::ToolSite::for_test()
-        .with_permission(crate::permission::SharedPermission::new(
+        .with_permission(meka_base::permission::SharedPermission::new(
             permission,
-            crate::permission::EnabledPermissions::ALL,
+            meka_base::permission::EnabledPermissions::ALL,
         ))
         .with_session_id(crate::session::SharedSessionId::new(Some(session)))
 }
@@ -285,7 +286,7 @@ async fn run(tool: &dyn Tool, input: serde_json::Value) -> Result<String> {
         .content
         .iter()
         .filter_map(|block| match block {
-            crate::conversation::ToolResultContent::Text { text } => Some(text.as_str()),
+            meka_base::conversation::ToolResultContent::Text { text } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()

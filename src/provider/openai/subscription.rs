@@ -14,6 +14,10 @@
 mod auth;
 
 use async_trait::async_trait;
+use meka_base::{
+    conversation::Message,
+    error::{MekaError, Result},
+};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -24,8 +28,6 @@ use super::responses_wire::{
     request_reasoning_summary,
 };
 use crate::{
-    conversation::Message,
-    error::{MekaError, Result},
     provider::{
         AccountIdentity, AccountUsage, CompletionRequest, DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID,
         DailyUsage, ExtraUsage, Provider, StreamEvent, ToolDefinition, UsageStats, UsageWindow,
@@ -93,11 +95,11 @@ pub(crate) struct ChatGptSubscriptionProvider {
     resolved_effort: Option<String>,
     /// Per-request output token cap from the profile; `None` leaves the Responses API default.
     max_output_tokens: Option<u64>,
-    /// See [`crate::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
+    /// See [`meka_base::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
     max_request_bytes: Option<usize>,
     /// See `ProfileConfig::deferred_tools`: whether deferred tools are declared with
     /// `defer_loading` and loaded through the endpoint's own `tool_search`.
-    deferred_tools: crate::config::DeferredTools,
+    deferred_tools: meka_base::config::DeferredTools,
     /// See `ProfileConfig::cyber_access_program`; `None` sends no `access_programs`.
     cyber_access_program: Option<String>,
 }
@@ -283,9 +285,9 @@ impl ChatGptSubscriptionProvider {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let response = crate::provider::credential::send_with_one_refresh(
             self,
-            crate::error::ProviderRequest::Auxiliary,
+            meka_base::error::ProviderRequest::Auxiliary,
             |error| {
-                crate::error::provider_transport_error(
+                meka_base::error::provider_transport_error(
                     &format!("Codex {what} request failed"),
                     error,
                     None,
@@ -297,7 +299,7 @@ impl ChatGptSubscriptionProvider {
                     .client
                     .get(&url)
                     .timeout(crate::provider::credential::ACCOUNT_READ_TIMEOUT)
-                    .header("Authorization", crate::text::bearer(&access_token))
+                    .header("Authorization", meka_base::text::bearer(&access_token))
                     .header("originator", ORIGINATOR)
                     .header("User-Agent", CODEX_USER_AGENT.as_str())
                     .header("Accept", "application/json");
@@ -309,15 +311,15 @@ impl ChatGptSubscriptionProvider {
             &cancellation,
         )
         .await?;
-        let retry_after = crate::error::parse_retry_after(response.headers());
+        let retry_after = meka_base::error::parse_retry_after(response.headers());
         let response = crate::provider::succeeded(
             response,
             what,
-            crate::error::ProviderRequest::Auxiliary,
+            meka_base::error::ProviderRequest::Auxiliary,
             &cancellation,
         )
         .await?;
-        crate::error::read_whole_reply(response, retry_after, &cancellation).await
+        meka_base::error::read_whole_reply(response, retry_after, &cancellation).await
     }
 
     /// The `(bearer_token, account_id)` to send, refreshed first when the token is due or was
@@ -412,7 +414,7 @@ impl ChatGptSubscriptionProvider {
         account_id: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let mut request = request
-            .header("Authorization", crate::text::bearer(access_token))
+            .header("Authorization", meka_base::text::bearer(access_token))
             .header("originator", ORIGINATOR)
             .header("User-Agent", CODEX_USER_AGENT.as_str())
             .header("Accept", "text/event-stream");
@@ -490,8 +492,12 @@ impl Provider for ChatGptSubscriptionProvider {
 
     fn deferred_tool_delivery(&self) -> crate::provider::DeferredToolDelivery {
         match self.deferred_tools {
-            crate::config::DeferredTools::Native => crate::provider::DeferredToolDelivery::Searched,
-            crate::config::DeferredTools::Append => crate::provider::DeferredToolDelivery::Appended,
+            meka_base::config::DeferredTools::Native => {
+                crate::provider::DeferredToolDelivery::Searched
+            }
+            meka_base::config::DeferredTools::Append => {
+                crate::provider::DeferredToolDelivery::Appended
+            }
         }
     }
 

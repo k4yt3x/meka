@@ -1,9 +1,10 @@
-use super::*;
-use crate::{
+use meka_base::{
     conversation::{Event, Message},
     frontend::Notice,
-    store::{LogPage, LogRow},
 };
+
+use super::*;
+use crate::store::{LogPage, LogRow};
 
 /// A replayed image draws the picture its page's loader read from the store, by the hash it
 /// rests under; one whose bytes were not read stands as its label.
@@ -21,7 +22,7 @@ fn a_replayed_image_draws_the_picture_read_for_its_page() {
     let message = Message {
         role: Role::User,
         content: vec![ContentBlock::Image {
-            source: crate::image::ImageSource::Blob {
+            source: meka_base::image::ImageSource::Blob {
                 hash: "h1".into(),
                 media_type: "image/png".into(),
                 size: 10,
@@ -56,7 +57,7 @@ fn a_replayed_image_draws_the_picture_read_for_its_page() {
 /// and one that joins a running turn, delivered or arriving, takes the running turn's.
 #[test]
 fn a_prompt_runs_under_the_level_its_turn_recorded() {
-    use crate::permission::Permission;
+    use meka_base::permission::Permission;
     let recorded = Uuid::new_v4();
     let mut replayed = transcript();
     let mut record = closed_turn(recorded, TurnStatus::Succeeded);
@@ -137,9 +138,9 @@ fn a_prompt_runs_under_the_level_its_turn_recorded() {
     );
     live.apply(FrontendEvent::TurnEnded {
         turn_id: Uuid::new_v4(),
-        ending: crate::turn::TurnEnding::succeeded(
-            crate::conversation::StopReason::EndTurn,
-            crate::turn::TurnUsage::default(),
+        ending: meka_base::turn::TurnEnding::succeeded(
+            meka_base::conversation::StopReason::EndTurn,
+            meka_base::turn::TurnUsage::default(),
         ),
     });
     let followup = live.push(pending("a followup", None));
@@ -334,7 +335,7 @@ fn a_large_output_s_row_is_led_by_why_meka_ended_the_command() {
             size_bytes: 200_000,
             preview: "Command timed out after 1500ms\n1\n2\n".into(),
         }],
-        metadata: Some(crate::frontend::ToolOutputMetadata::CommandExit {
+        metadata: Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
             exit_code: None,
             signal: None,
             reason: Some("Command timed out after 1500ms".into()),
@@ -418,7 +419,7 @@ fn a_call_in_the_background_is_drawn_from_its_record() {
         }],
         metadata: None,
         display: Some(ResultDisplay {
-            background: Some(crate::conversation::BackgroundStart {
+            background: Some(meka_base::conversation::BackgroundStart {
                 task: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
                 subagent: Some(
                     uuid::Uuid::parse_str("3e9b51d0-0000-4000-8000-000000000000").expect("a uuid"),
@@ -486,7 +487,7 @@ fn a_steer_is_pending_until_the_loop_reads_it() {
         class: Some(InboxClass::Steer),
         inbox_id: Some(id),
         delivered: false,
-        ran_under: RanUnder::Level(crate::permission::Permission::Read),
+        ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
     });
     transcript.apply(FrontendEvent::InboxDelivered {
         item_ids: vec![Uuid::new_v4()],
@@ -512,7 +513,7 @@ fn a_steer_the_inbox_lets_go_of_no_longer_says_it_waits() {
         class: Some(InboxClass::Steer),
         inbox_id: Some(id),
         delivered: false,
-        ran_under: RanUnder::Level(crate::permission::Permission::Read),
+        ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
     };
     let given_up = Uuid::new_v4();
     let still_waiting = Uuid::new_v4();
@@ -541,7 +542,7 @@ fn a_checklist_update_replaces_the_one_it_follows() {
     let item = |text: &str| ChecklistItem {
         id: 1,
         text: text.into(),
-        status: crate::checklist::ChecklistStatus::Pending,
+        status: meka_base::checklist::ChecklistStatus::Pending,
         reason: None,
         task: None,
     };
@@ -573,7 +574,7 @@ fn a_compaction_is_a_row_in_the_words_its_boundary_replays() {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning(
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning(
                         "saving the notes first",
                     )],
                     opaque: None,
@@ -613,9 +614,9 @@ fn a_compaction_is_a_row_in_the_words_its_boundary_replays() {
             provider_fields: None,
         },
     ];
-    let record = crate::conversation::CompactionRecord {
-        trigger: crate::conversation::CompactionTrigger::Manual,
-        source: crate::conversation::CompactionSource::Checkpoint,
+    let record = meka_base::conversation::CompactionRecord {
+        trigger: meka_base::conversation::CompactionTrigger::Manual,
+        source: meka_base::conversation::CompactionSource::Checkpoint,
         memories_written: vec!["notes".to_string()],
         kept_recent: true,
         person_keeps_recent: None,
@@ -624,7 +625,7 @@ fn a_compaction_is_a_row_in_the_words_its_boundary_replays() {
         written_summary: "a summary\n\n[Checklist]\n\n1. carried over\n".to_string(),
         checkpoint: rounds
             .into_iter()
-            .map(crate::conversation::RecordedMessage::unrecorded)
+            .map(meka_base::conversation::RecordedMessage::unrecorded)
             .collect(),
         summarizer: Vec::new(),
     };
@@ -636,7 +637,7 @@ fn a_compaction_is_a_row_in_the_words_its_boundary_replays() {
     live.apply(FrontendEvent::CompactionFailed {
         id: "c0".to_string(),
         trigger: record.trigger,
-        error: crate::error::RecordedFailure::Sentence("the summarizer failed".to_string()),
+        error: meka_base::error::RecordedFailure::Sentence("the summarizer failed".to_string()),
         interrupted: false,
     });
     live.apply(FrontendEvent::CompactionStarted {
@@ -846,7 +847,7 @@ fn a_replayed_edit_derives_its_change_from_the_call() {
 /// checklist a batch left, because the log records with each result what the screen draws.
 #[test]
 fn a_resumed_call_reads_as_the_live_one() {
-    use crate::frontend::ToolOutputMetadata;
+    use meka_base::frontend::ToolOutputMetadata;
     let calls: Vec<(&str, serde_json::Value, bool, Option<ToolOutputMetadata>)> = vec![
         (
             "file_edit",
@@ -892,10 +893,10 @@ fn a_resumed_call_reads_as_the_live_one() {
             None,
         ),
     ];
-    let listed = vec![crate::checklist::ChecklistItem {
+    let listed = vec![meka_base::checklist::ChecklistItem {
         id: 1,
         text: "first thing".into(),
-        status: crate::checklist::ChecklistStatus::Pending,
+        status: meka_base::checklist::ChecklistStatus::Pending,
         reason: None,
         task: None,
     }];
@@ -1031,7 +1032,7 @@ fn a_resumed_call_reads_as_the_live_one() {
 /// changed, and an emptied list draws nothing.
 #[test]
 fn a_replayed_checklist_shows_the_list_each_batch_left() {
-    use crate::checklist::{ChecklistItem, ChecklistStatus};
+    use meka_base::checklist::{ChecklistItem, ChecklistStatus};
     let item = |status| ChecklistItem {
         id: 1,
         text: "first thing".into(),
@@ -1095,7 +1096,7 @@ fn a_replayed_checklist_shows_the_list_each_batch_left() {
 #[test]
 fn a_result_is_shown_without_the_directions_written_for_the_model() {
     let image = ToolResultContent::Image {
-        source: crate::image::ImageSource::Base64 {
+        source: meka_base::image::ImageSource::Base64 {
             media_type: "image/png".into(),
             data: String::new(),
         },
@@ -1126,7 +1127,7 @@ fn a_result_is_shown_without_the_directions_written_for_the_model() {
         }]),
         (String::new(), 0)
     );
-    let started = |subagent| crate::conversation::BackgroundStart {
+    let started = |subagent| meka_base::conversation::BackgroundStart {
         task: "7f3a1c22-0000-4000-8000-000000000000".to_string(),
         subagent,
     };
@@ -1138,7 +1139,7 @@ fn a_result_is_shown_without_the_directions_written_for_the_model() {
         "Background task 7f3a1c22 running sub-agent 3e9b51d0"
     );
     assert_eq!(
-        background_row(&crate::conversation::BackgroundStart {
+        background_row(&meka_base::conversation::BackgroundStart {
             task: "7f3a1c22".to_string(),
             subagent: None,
         }),
@@ -1176,7 +1177,9 @@ fn a_stored_conversation_replays_as_items() {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning("ls will do")],
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning(
+                        "ls will do",
+                    )],
                     opaque: None,
                     provider_fields: None,
                 },
@@ -1236,13 +1239,13 @@ fn an_invocation_reads_alike_live_and_replayed() {
                 text: "[context]".into(),
             },
             ContentBlock::Invocation {
-                kind: crate::conversation::InvocationKind::Skill,
+                kind: meka_base::conversation::InvocationKind::Skill,
                 name: "review".into(),
                 directive: "the parser".into(),
                 text: "the parser\n\nBase directory for this skill: /skills/review".into(),
             },
             ContentBlock::Image {
-                source: crate::image::ImageSource::Blob {
+                source: meka_base::image::ImageSource::Blob {
                     hash: "0".repeat(64),
                     media_type: "image/png".into(),
                     size: 3,
@@ -1446,7 +1449,7 @@ fn a_boundary_and_a_rewind_are_rows_and_a_repair_is_not() {
             Event::CompactBoundary {
                 summary: Message::user("summary"),
                 replaced_count: 4,
-                record: crate::conversation::CompactionRecord::for_test(),
+                record: meka_base::conversation::CompactionRecord::for_test(),
                 loaded_tools_snapshot: Default::default(),
                 checklist_snapshot: Default::default(),
             },
@@ -1488,9 +1491,9 @@ fn a_boundary_and_a_rewind_are_rows_and_a_repair_is_not() {
         vec![Event::CompactBoundary {
             summary: Message::user("summary"),
             replaced_count: 4,
-            record: crate::conversation::CompactionRecord {
+            record: meka_base::conversation::CompactionRecord {
                 memories_written: vec!["release-notes".to_string()],
-                ..crate::conversation::CompactionRecord::for_test()
+                ..meka_base::conversation::CompactionRecord::for_test()
             },
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
@@ -1539,7 +1542,7 @@ fn the_banner_goes_when_the_conversation_starts() {
         class: None,
         inbox_id: None,
         delivered: true,
-        ran_under: RanUnder::Level(crate::permission::Permission::Read),
+        ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
     });
     let shown = items(&transcript);
     assert_eq!(shown.len(), 3, "{shown:#?}");
@@ -1603,7 +1606,7 @@ fn in_turns(rows: Vec<(Uuid, Event)>, ids: &[i64], more: bool) -> LogPage {
 fn closed_turn(id: Uuid, status: TurnStatus) -> TurnRecord {
     TurnRecord {
         id,
-        source: crate::turn::TurnSource::Client,
+        source: meka_base::turn::TurnSource::Client,
         started_at: "2026-10-12T12:00:00+00:00".to_string(),
         ended_at: Some("2026-10-12T12:19:19+00:00".to_string()),
         status: Some(status),
@@ -1611,8 +1614,8 @@ fn closed_turn(id: Uuid, status: TurnStatus) -> TurnRecord {
         error: None,
         reason: None,
         profile: None,
-        permission: crate::permission::Permission::Read,
-        usage: crate::turn::TurnUsage::default(),
+        permission: meka_base::permission::Permission::Read,
+        usage: meka_base::turn::TurnUsage::default(),
     }
 }
 
@@ -1649,9 +1652,9 @@ fn a_turn_closes_with_the_row_its_summary_lists() {
     transcript.apply(FrontendEvent::TurnFinished);
     transcript.apply(FrontendEvent::TurnEnded {
         turn_id: turn,
-        ending: crate::turn::TurnEnding::succeeded(
-            crate::conversation::StopReason::EndTurn,
-            crate::turn::TurnUsage {
+        ending: meka_base::turn::TurnEnding::succeeded(
+            meka_base::conversation::StopReason::EndTurn,
+            meka_base::turn::TurnUsage {
                 input_tokens: 1000,
                 output_tokens: 200,
                 cache_creation_input_tokens: 0,
@@ -1676,9 +1679,9 @@ fn an_interrupted_turn_s_row_follows_the_one_that_says_so() {
     transcript.apply(FrontendEvent::AssistantTextDelta("Half an".into()));
     transcript.apply(FrontendEvent::TurnEnded {
         turn_id: turn,
-        ending: crate::turn::TurnEnding::canceled(
-            crate::turn::TurnUsage::default(),
-            crate::turn::CancelReason::Client,
+        ending: meka_base::turn::TurnEnding::canceled(
+            meka_base::turn::TurnUsage::default(),
+            meka_base::turn::CancelReason::Client,
         ),
     });
     assert_eq!(
@@ -1698,9 +1701,9 @@ fn an_interrupted_turn_s_row_follows_the_one_that_says_so() {
     quiet.apply(FrontendEvent::TurnStarted { turn_id: turn });
     quiet.apply(FrontendEvent::TurnEnded {
         turn_id: turn,
-        ending: crate::turn::TurnEnding::failed(
-            &crate::error::MekaError::Interrupted,
-            crate::turn::TurnUsage::default(),
+        ending: meka_base::turn::TurnEnding::failed(
+            &meka_base::error::MekaError::Interrupted,
+            meka_base::turn::TurnUsage::default(),
         ),
     });
     quiet.flush_turn_end();
@@ -1718,9 +1721,9 @@ fn no_summary_listed_is_no_row() {
     transcript.apply(FrontendEvent::AssistantTextDelta("Done.".into()));
     transcript.apply(FrontendEvent::TurnEnded {
         turn_id: turn,
-        ending: crate::turn::TurnEnding::succeeded(
-            crate::conversation::StopReason::EndTurn,
-            crate::turn::TurnUsage::default(),
+        ending: meka_base::turn::TurnEnding::succeeded(
+            meka_base::conversation::StopReason::EndTurn,
+            meka_base::turn::TurnUsage::default(),
         ),
     });
     assert_eq!(kinds(&transcript), vec!["text"]);
@@ -1732,7 +1735,7 @@ fn no_summary_listed_is_no_row() {
 /// with, or saying only that one reported when the store no longer holds them.
 #[test]
 fn a_replay_shows_what_meka_relayed_as_the_live_screen_did() {
-    use crate::{
+    use meka_base::{
         conversation::InboxClass,
         task::{BackgroundTask, TaskStatus},
     };
@@ -1968,7 +1971,7 @@ fn a_replay_leaves_out_what_a_rewind_took() {
 /// whose compaction wrote the copy.
 #[test]
 fn a_kept_prompt_standing_alone_shows_the_level_it_was_said_under() {
-    use crate::permission::Permission;
+    use meka_base::permission::Permission;
     let (said_in, compacting) = (Uuid::new_v4(), Uuid::new_v4());
     let mut transcript = with_summary(TurnEndFact::DEFAULT_SUMMARY.to_vec());
     let mut said_record = closed_turn(said_in, TurnStatus::Succeeded);
@@ -2035,9 +2038,9 @@ fn a_call_that_never_ran_is_gone_live_and_on_a_replay() {
     });
     live.apply(FrontendEvent::TurnEnded {
         turn_id: turn,
-        ending: crate::turn::TurnEnding::canceled(
-            crate::turn::TurnUsage::default(),
-            crate::turn::CancelReason::Client,
+        ending: meka_base::turn::TurnEnding::canceled(
+            meka_base::turn::TurnUsage::default(),
+            meka_base::turn::CancelReason::Client,
         ),
     });
     assert!(calls(&live).is_empty(), "{:?}", calls(&live));
@@ -2088,7 +2091,7 @@ fn a_call_that_never_ran_is_gone_live_and_on_a_replay() {
 /// the other read below it on the way back down.
 #[test]
 fn a_call_that_never_ran_is_gone_across_pages_and_when_cut() {
-    use crate::conversation::{ReplyCut, ReplyRecord};
+    use meka_base::conversation::{ReplyCut, ReplyRecord};
     let calls = |transcript: &Transcript| -> Vec<String> {
         items(transcript)
             .into_iter()
@@ -2331,7 +2334,7 @@ fn a_page_read_back_below_the_window_does_not_close_a_turn_twice() {
 /// anything here.
 #[test]
 fn a_turn_s_opening_says_its_report_and_its_fire_as_directions() {
-    use crate::{
+    use meka_base::{
         conversation::{ContentBlock, Role},
         task::{BackgroundTask, TaskStatus},
     };
@@ -2375,9 +2378,9 @@ fn a_turn_s_opening_says_its_report_and_its_fire_as_directions() {
             provider_fields: None,
         },
         outcomes: vec![task],
-        late: vec![crate::frontend::LateFire {
+        late: vec![meka_base::frontend::LateFire {
             block: 2,
-            lateness: crate::frontend::FireLateness {
+            lateness: meka_base::frontend::FireLateness {
                 late_by: chrono::Duration::hours(2),
                 coalesced: 0,
             },
@@ -2407,7 +2410,7 @@ fn a_turn_s_opening_says_its_report_and_its_fire_as_directions() {
 /// screen's own; one the screen enqueued itself is not drawn a second time.
 #[test]
 fn an_inbox_item_from_elsewhere_is_drawn_when_the_opening_carries_it() {
-    use crate::conversation::{ContentBlock, InboxClass, Role};
+    use meka_base::conversation::{ContentBlock, InboxClass, Role};
     let mut transcript = transcript();
     let own = Uuid::new_v4();
     transcript.push(Item::Prompt {
@@ -2415,7 +2418,7 @@ fn an_inbox_item_from_elsewhere_is_drawn_when_the_opening_carries_it() {
         class: Some(InboxClass::Steer),
         inbox_id: Some(own),
         delivered: false,
-        ran_under: RanUnder::Level(crate::permission::Permission::Read),
+        ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
     });
     let foreign = Uuid::new_v4();
     let inbox = |id: Uuid, body: &str| ContentBlock::Inbox {
@@ -2475,7 +2478,7 @@ fn a_resumed_session_shows_its_checklist_once() {
     let listed = vec![ChecklistItem {
         id: 1,
         text: "first thing".into(),
-        status: crate::checklist::ChecklistStatus::Pending,
+        status: meka_base::checklist::ChecklistStatus::Pending,
         reason: None,
         task: None,
     }];
@@ -2528,7 +2531,7 @@ fn a_resumed_session_shows_its_checklist_once() {
     });
     assert_eq!(lists(&transcript), 1, "{:?}", items(&transcript));
     let mut moved = listed;
-    moved[0].status = crate::checklist::ChecklistStatus::InProgress;
+    moved[0].status = meka_base::checklist::ChecklistStatus::InProgress;
     transcript.apply(FrontendEvent::ChecklistUpdated { items: moved });
     assert_eq!(lists(&transcript), 2);
 }
@@ -2540,7 +2543,7 @@ fn a_resumed_session_shows_its_checklist_once() {
 fn a_reset_keeps_what_the_log_does_not_say() {
     let mut transcript = transcript();
     transcript.apply(FrontendEvent::Nudged {
-        kind: crate::conversation::NudgeKind::Checklist,
+        kind: meka_base::conversation::NudgeKind::Checklist,
         text: "[Checklist: items are still open.]".into(),
     });
     transcript.apply(FrontendEvent::Notice(Notice::checklist_nudged(2, 1, 3)));
@@ -2578,11 +2581,11 @@ fn a_reset_keeps_what_the_log_does_not_say() {
 /// reply whose calls never ran.
 #[test]
 fn a_round_cut_short_is_said_live_and_on_a_replay() {
-    use crate::conversation::{ReplyRecord, Stop, StopReason};
+    use meka_base::conversation::{ReplyRecord, Stop, StopReason};
     let listed = vec![ChecklistItem {
         id: 1,
         text: "first thing".into(),
-        status: crate::checklist::ChecklistStatus::Pending,
+        status: meka_base::checklist::ChecklistStatus::Pending,
         reason: None,
         task: None,
     }];
@@ -2728,7 +2731,7 @@ fn a_thinking_block_with_no_words_is_no_step() {
         vec![Event::Append(Message {
             role: Role::Assistant,
             content: vec![ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning("")],
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning("")],
                 opaque: None,
                 provider_fields: None,
             }],
@@ -2744,7 +2747,7 @@ fn a_thinking_block_with_no_words_is_no_step() {
 /// it, as the live screen said nothing: its turn's row says what cut it.
 #[test]
 fn a_reply_cut_before_it_answered_is_not_said_to_have_answered_nothing() {
-    use crate::conversation::{ReplyCut, ReplyRecord};
+    use meka_base::conversation::{ReplyCut, ReplyRecord};
     let mut replayed = transcript();
     replayed.load_page_above(LogPage {
         rows: vec![LogRow {
@@ -2755,7 +2758,7 @@ fn a_reply_cut_before_it_answered_is_not_said_to_have_answered_nothing() {
             event: Event::Append(Message {
                 role: Role::Assistant,
                 content: vec![ContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning("Working")],
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning("Working")],
                     opaque: None,
                     provider_fields: None,
                 }],
@@ -2796,9 +2799,9 @@ fn what_the_log_never_holds_is_not_left_drawn() {
     );
     transcript.apply(FrontendEvent::TurnEnded {
         turn_id: Uuid::new_v4(),
-        ending: crate::turn::TurnEnding::succeeded(
-            crate::conversation::StopReason::EndTurn,
-            crate::turn::TurnUsage::default(),
+        ending: meka_base::turn::TurnEnding::succeeded(
+            meka_base::conversation::StopReason::EndTurn,
+            meka_base::turn::TurnUsage::default(),
         ),
     });
     assert!(
@@ -2899,7 +2902,7 @@ fn what_comes_before_a_turn_s_words_stands_above_its_prompt() {
     });
     compacted.apply(FrontendEvent::Compacted {
         id: "c1".into(),
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         generation: 1,
     });
     assert_eq!(shape(&compacted), vec!["compaction", "prompt"]);
@@ -2909,7 +2912,7 @@ fn what_comes_before_a_turn_s_words_stands_above_its_prompt() {
         turn_id: Uuid::new_v4(),
     });
     reported.apply(FrontendEvent::TurnOpened {
-        permission: crate::permission::Permission::Read,
+        permission: meka_base::permission::Permission::Read,
     });
     reported.apply(FrontendEvent::MessageAppended {
         message: Message {
@@ -2945,9 +2948,9 @@ fn letting_a_half_written_call_go_keeps_the_answer_open_where_it_is() {
     transcript.apply(FrontendEvent::AssistantTextDelta("- one\n  two".into()));
     transcript.apply(FrontendEvent::TurnEnded {
         turn_id: Uuid::new_v4(),
-        ending: crate::turn::TurnEnding::failed(
-            &crate::error::MekaError::Interrupted,
-            crate::turn::TurnUsage::default(),
+        ending: meka_base::turn::TurnEnding::failed(
+            &meka_base::error::MekaError::Interrupted,
+            meka_base::turn::TurnUsage::default(),
         ),
     });
     transcript.push(Item::Error("Stopped".into()));
@@ -2977,7 +2980,7 @@ fn only_a_checklist_nudge_s_direction_is_the_log_s() {
     };
     let mut nudged = transcript();
     nudged.apply(FrontendEvent::Nudged {
-        kind: crate::conversation::NudgeKind::Checklist,
+        kind: meka_base::conversation::NudgeKind::Checklist,
         text: "[Checklist]".into(),
     });
     nudged.apply(FrontendEvent::Notice(Notice::checklist_nudged(2, 1, 3)));
@@ -2988,7 +2991,7 @@ fn only_a_checklist_nudge_s_direction_is_the_log_s() {
     assert!(notes(&nudged).is_empty(), "the log says it");
     let mut quiet = transcript();
     quiet.apply(FrontendEvent::Nudged {
-        kind: crate::conversation::NudgeKind::VisibleReply,
+        kind: meka_base::conversation::NudgeKind::VisibleReply,
         text: "[Answer]".into(),
     });
     quiet.apply(FrontendEvent::Notice(Notice::checklist_left_open(
@@ -3015,7 +3018,7 @@ fn a_refused_prompt_takes_no_later_turn_s_level() {
     });
     transcript.settle_unopened_prompts();
     transcript.apply(FrontendEvent::TurnOpened {
-        permission: crate::permission::Permission::Workspace,
+        permission: meka_base::permission::Permission::Workspace,
     });
     assert!(
         matches!(items(&transcript)[0], Item::Prompt {
@@ -3093,7 +3096,7 @@ fn a_fire_read_behind_a_round_is_said_where_it_lands_and_replayed_there() {
             })
             .collect()
     };
-    let live = |late: Vec<crate::frontend::LateFire>| {
+    let live = |late: Vec<meka_base::frontend::LateFire>| {
         let mut transcript = transcript();
         transcript.apply(FrontendEvent::ToolCallStarted {
             id: "c1".into(),
@@ -3117,9 +3120,9 @@ fn a_fire_read_behind_a_round_is_said_where_it_lands_and_replayed_there() {
         shown(&transcript)
     };
     assert_eq!(
-        live(vec![crate::frontend::LateFire {
+        live(vec![meka_base::frontend::LateFire {
             block: 0,
-            lateness: crate::frontend::FireLateness {
+            lateness: meka_base::frontend::FireLateness {
                 late_by: chrono::Duration::hours(2),
                 coalesced: 2,
             },
@@ -3178,9 +3181,9 @@ fn two_fires_of_one_schedule_read_together_each_say_their_own_lateness() {
         prompt: "check the deploy".into(),
         text: "[Schedule 1a2b3c4d fired]\n\ncheck the deploy".into(),
     };
-    let late = |block, hours, coalesced| crate::frontend::LateFire {
+    let late = |block, hours, coalesced| meka_base::frontend::LateFire {
         block,
-        lateness: crate::frontend::FireLateness {
+        lateness: meka_base::frontend::FireLateness {
             late_by: chrono::Duration::hours(hours),
             coalesced,
         },
@@ -3207,9 +3210,9 @@ fn two_fires_of_one_schedule_read_together_each_say_their_own_lateness() {
 fn succeeded() -> FrontendEvent {
     FrontendEvent::TurnEnded {
         turn_id: Uuid::new_v4(),
-        ending: crate::turn::TurnEnding::succeeded(
-            crate::conversation::StopReason::EndTurn,
-            crate::turn::TurnUsage::default(),
+        ending: meka_base::turn::TurnEnding::succeeded(
+            meka_base::conversation::StopReason::EndTurn,
+            meka_base::turn::TurnUsage::default(),
         ),
     }
 }
@@ -3219,7 +3222,7 @@ fn succeeded() -> FrontendEvent {
 /// after the list.
 #[test]
 fn a_replayed_batch_s_checklist_comes_before_what_arrived_behind_it() {
-    use crate::checklist::{ChecklistItem, ChecklistStatus};
+    use meka_base::checklist::{ChecklistItem, ChecklistStatus};
     let list = vec![ChecklistItem {
         id: 1,
         text: "first thing".into(),
@@ -3464,7 +3467,7 @@ fn a_reset_lets_go_of_what_a_turn_said_and_keeps_what_was_said_between_turns() {
 /// turn ends before the provider read it, as a replay of the log draws it.
 #[test]
 fn a_drawn_steer_its_turn_took_is_delivered_when_the_turn_ends() {
-    use crate::permission::Permission;
+    use meka_base::permission::Permission;
     let mine = Uuid::new_v4();
     let mut transcript = transcript();
     transcript.apply(FrontendEvent::TurnOpened {
@@ -3489,9 +3492,9 @@ fn a_drawn_steer_its_turn_took_is_delivered_when_the_turn_ends() {
     });
     transcript.apply(FrontendEvent::TurnEnded {
         turn_id: Uuid::new_v4(),
-        ending: crate::turn::TurnEnding::failed(
-            &crate::error::MekaError::Usage("down".into()),
-            crate::turn::TurnUsage::default(),
+        ending: meka_base::turn::TurnEnding::failed(
+            &meka_base::error::MekaError::Usage("down".into()),
+            meka_base::turn::TurnUsage::default(),
         ),
     });
     assert!(
@@ -3510,7 +3513,7 @@ fn a_drawn_steer_its_turn_took_is_delivered_when_the_turn_ends() {
 /// inside a turn that streams meanwhile; one the page draws last is not drawn again.
 #[test]
 fn a_resumed_session_s_checklist_waits_for_its_first_page() {
-    use crate::checklist::{ChecklistItem, ChecklistStatus};
+    use meka_base::checklist::{ChecklistItem, ChecklistStatus};
     let list = vec![ChecklistItem {
         id: 1,
         text: "first thing".into(),
@@ -3548,7 +3551,7 @@ fn a_resumed_session_s_checklist_waits_for_its_first_page() {
 fn a_notice_between_a_nudge_and_its_direction_leaves_the_nudge_waiting() {
     let mut transcript = transcript();
     transcript.apply(FrontendEvent::Nudged {
-        kind: crate::conversation::NudgeKind::Checklist,
+        kind: meka_base::conversation::NudgeKind::Checklist,
         text: "items are open".into(),
     });
     transcript.apply(FrontendEvent::Notice(Notice::info("Connected to 'exa'")));
@@ -3565,7 +3568,7 @@ fn a_notice_between_a_nudge_and_its_direction_leaves_the_nudge_waiting() {
 /// draws the message.
 #[test]
 fn a_report_riding_an_image_prompt_stands_ahead_of_it() {
-    use crate::permission::Permission;
+    use meka_base::permission::Permission;
     let mut transcript = transcript();
     transcript.push(Item::Image(crate::render::tui::Picture::unread()));
     transcript.apply(FrontendEvent::TurnStarted {
@@ -3583,7 +3586,7 @@ fn a_report_riding_an_image_prompt_stands_ahead_of_it() {
                     text: "[Background task reporting]".into(),
                 },
                 ContentBlock::Image {
-                    source: crate::image::ImageSource::Base64 {
+                    source: meka_base::image::ImageSource::Base64 {
                         media_type: "image/png".into(),
                         data: String::new(),
                     },

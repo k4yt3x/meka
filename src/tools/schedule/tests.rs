@@ -14,9 +14,9 @@ async fn harness() -> (ScheduleCreateTool, crate::session::SharedSessionId, Stor
         config: ResolvedScheduleConfig::default(),
         gate_tools: None,
         site: crate::session::ToolSite::for_test()
-            .with_permission(crate::permission::SharedPermission::new(
+            .with_permission(meka_base::permission::SharedPermission::new(
                 Permission::Unrestricted,
-                crate::permission::EnabledPermissions::ALL,
+                meka_base::permission::EnabledPermissions::ALL,
             ))
             .with_session_id(session_id.clone()),
     };
@@ -75,8 +75,10 @@ async fn a_gate_is_refused_below_write_but_the_reminder_is_not() {
 
 async fn refuses_a_gate_at(level: Permission) {
     let (mut tool, _session_id, _manager) = harness().await;
-    tool.site.permission =
-        crate::permission::SharedPermission::new(level, crate::permission::EnabledPermissions::ALL);
+    tool.site.permission = meka_base::permission::SharedPermission::new(
+        level,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
 
     let refused = tool
         .execute(
@@ -207,9 +209,9 @@ async fn list_shows_a_tool_gate_s_arguments_to_the_model_that_wrote_them() {
             store: manager.clone(),
             site: crate::session::ToolSite::for_test()
                 .with_session_id(session_id.clone())
-                .with_permission(crate::permission::SharedPermission::new(
+                .with_permission(meka_base::permission::SharedPermission::new(
                     Permission::Unrestricted,
-                    crate::permission::EnabledPermissions::DEFAULT,
+                    meka_base::permission::EnabledPermissions::DEFAULT,
                 )),
         },
         gate_tools: None,
@@ -252,9 +254,9 @@ async fn list_reports_a_gate_that_cannot_currently_fire() {
             store: manager.clone(),
             site: crate::session::ToolSite::for_test()
                 .with_session_id(session_id.clone())
-                .with_permission(crate::permission::SharedPermission::new(
+                .with_permission(meka_base::permission::SharedPermission::new(
                     Permission::Read,
-                    crate::permission::EnabledPermissions::DEFAULT,
+                    meka_base::permission::EnabledPermissions::DEFAULT,
                 )),
         },
         gate_tools: None,
@@ -292,9 +294,9 @@ async fn list_and_cancel_round_trip() {
             store: manager.clone(),
             site: crate::session::ToolSite::for_test()
                 .with_session_id(session_id.clone())
-                .with_permission(crate::permission::SharedPermission::new(
+                .with_permission(meka_base::permission::SharedPermission::new(
                     Permission::Unrestricted,
-                    crate::permission::EnabledPermissions::DEFAULT,
+                    meka_base::permission::EnabledPermissions::DEFAULT,
                 )),
         },
         gate_tools: None,
@@ -404,7 +406,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
             "test",
             Some(next_fire_at + chrono::Duration::hours(1)),
             None,
-            crate::inbox::Fire {
+            meka_base::inbox::Fire {
                 schedule_id: schedule.id.clone(),
                 gate_output: None,
                 occurrences: 1,
@@ -418,7 +420,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
         panic!("the fire is queued");
     };
 
-    let frontend = Arc::new(crate::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let cancel = ScheduleCancelTool {
         context: ScheduleContext {
             store: manager,
@@ -441,7 +443,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            crate::frontend::FrontendEvent::InboxWithdrawn { item_id } => Some(item_id),
+            meka_base::frontend::FrontendEvent::InboxWithdrawn { item_id } => Some(item_id),
             _ => None,
         })
         .collect();

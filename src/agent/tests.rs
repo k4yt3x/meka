@@ -1,7 +1,7 @@
+use meka_base::{conversation::ToolResultContent, permission::SharedPermission};
+
 use super::*;
-use crate::{
-    conversation::ToolResultContent, permission::SharedPermission, provider::PublishedProfile,
-};
+use crate::provider::PublishedProfile;
 
 /// The switch has to reach the collaborators that outlive a turn, not just the agent's own
 /// fields: `agent_spawn` and `context_check` hold the published cell, and a provider cloned
@@ -46,7 +46,7 @@ pub(super) async fn agent_at_for_test(
     provider: Arc<dyn Provider>,
     path: &std::path::Path,
 ) -> (Agent, Store) {
-    let store = Store::open(path, &Default::default(), crate::clock::Clock::system())
+    let store = Store::open(path, &Default::default(), meka_base::clock::Clock::system())
         .await
         .expect("open");
     (
@@ -63,7 +63,7 @@ pub(super) async fn agent_for_test(provider: Arc<dyn Provider>) -> (Agent, Store
 /// view, the conversation is brought back to the store's, so the count cuts both in one place.
 #[tokio::test]
 async fn a_conversation_ahead_of_the_store_is_brought_back_to_it() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
     let provider: Arc<dyn Provider> =
         Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
     let (agent, store) = agent_for_test(provider).await;
@@ -126,7 +126,7 @@ async fn a_conversation_ahead_of_the_store_is_brought_back_to_it() {
 /// counted: memory is matched to the store first, and the cut is saved.
 #[tokio::test]
 async fn a_rewind_of_a_conversation_ahead_of_its_store_cuts_both_in_one_place() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
     let provider: Arc<dyn Provider> =
         Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
     let (agent, store) = agent_for_test(provider).await;
@@ -172,7 +172,7 @@ async fn a_rewind_of_a_conversation_ahead_of_its_store_cuts_both_in_one_place() 
 /// would bring back the turns the model was no longer shown.
 #[tokio::test]
 async fn a_rewind_the_store_cannot_take_is_undone_in_memory() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
     let provider: Arc<dyn Provider> =
@@ -213,7 +213,7 @@ async fn a_rewind_the_store_cannot_take_is_undone_in_memory() {
 /// reply keeps them.
 #[tokio::test]
 async fn a_rewind_that_takes_every_reply_forgets_the_previous_ids() {
-    use crate::conversation::{Conversation, Event, Message};
+    use meka_base::conversation::{Conversation, Event, Message};
     let provider: Arc<dyn Provider> =
         Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
     let (agent, store) = agent_for_test(provider).await;
@@ -236,8 +236,8 @@ async fn a_rewind_that_takes_every_reply_forgets_the_previous_ids() {
         }
         let mut conversation =
             Conversation::from_events(saved.iter().cloned().map(Event::Append).collect());
-        *crate::sync::lock(&agent.previous_message) = Some("msg_01last".to_string());
-        *crate::sync::lock(&agent.previous_request) = Some("req_011last".to_string());
+        *meka_base::sync::lock(&agent.previous_message) = Some("msg_01last".to_string());
+        *meka_base::sync::lock(&agent.previous_request) = Some("req_011last".to_string());
         let rewind = agent
             .rewind_resident(id, &mut conversation, RewindCut::Turns(turns))
             .await
@@ -245,12 +245,12 @@ async fn a_rewind_that_takes_every_reply_forgets_the_previous_ids() {
         assert!(rewind.event.is_some(), "{turns} turn(s)");
         let expected = |id: &str| kept.then(|| id.to_string());
         assert_eq!(
-            *crate::sync::lock(&agent.previous_message),
+            *meka_base::sync::lock(&agent.previous_message),
             expected("msg_01last"),
             "{turns} turn(s)"
         );
         assert_eq!(
-            *crate::sync::lock(&agent.previous_request),
+            *meka_base::sync::lock(&agent.previous_request),
             expected("req_011last"),
             "{turns} turn(s)"
         );
@@ -339,7 +339,7 @@ pub(super) fn build_test_agent(
             vision: true,
             max_output_tokens: None,
         },
-        Arc::new(crate::frontend::SilentFrontend),
+        Arc::new(meka_base::frontend::SilentFrontend),
         registry,
     )
 }
@@ -349,7 +349,7 @@ pub(super) fn build_test_agent(
 pub(super) fn build_test_agent_on(
     materials: crate::session::SessionMaterials,
     resolved: ResolvedProfile,
-    frontend: Arc<dyn crate::frontend::Frontend>,
+    frontend: Arc<dyn meka_base::frontend::Frontend>,
     registry: crate::tools::ToolRegistry,
 ) -> Agent {
     let options = AgentOptions {
@@ -370,20 +370,20 @@ pub(super) fn build_test_agent_on(
     };
     Agent::new(
         &crate::session::SessionMaterials {
-            skills: crate::skills::SkillCache::disabled(),
+            skills: meka_base::skills::SkillCache::disabled(),
             memories: crate::store::memory::MemoryStore::disabled(),
             ..materials
         },
         crate::session::SessionCells::new(
             SharedPermission::new(
-                crate::permission::Permission::Read,
-                crate::permission::EnabledPermissions::ALL,
+                meka_base::permission::Permission::Read,
+                meka_base::permission::EnabledPermissions::ALL,
             ),
-            crate::workspace::SharedCwd::new(std::env::temp_dir()),
-            crate::workspace::SharedRoots::default(),
+            meka_base::workspace::SharedCwd::new(std::env::temp_dir()),
+            meka_base::workspace::SharedRoots::default(),
             PublishedProfile::detached(&resolved),
             frontend,
-            &crate::paths::Directories::new(None, None),
+            &meka_base::paths::Directories::new(None, None),
         ),
         registry,
         options,
@@ -428,8 +428,8 @@ impl crate::tools::Tool for SendFileFixture {
         }
     }
 
-    fn required_permission(&self) -> crate::permission::Permission {
-        crate::permission::Permission::Read
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
     }
 
     async fn execute(

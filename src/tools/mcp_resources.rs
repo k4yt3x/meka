@@ -5,29 +5,31 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use meka_base::{
+    error::{MekaError, Result},
+    permission::Permission,
+    text::sanitize_text,
+};
 
 use super::{
     Tool, ToolOutput, ToolScope,
     util::{optional_object, optional_str, require_str},
 };
 use crate::{
-    error::{MekaError, Result},
     mcp::{MAX_MCP_DESCRIPTION_CHARS, McpClientManager, truncate},
-    permission::Permission,
     provider::ToolDefinition,
-    text::sanitize_text,
 };
 
 /// Cap on total bytes returned by `mcp_resource_read` across all content chunks from a single
 /// server response. Mirrors `MAX_MCP_IMAGE_BYTES`: servers can return large blob or text resources
 /// that would otherwise be cloned verbatim into the provider request and blown through the user's
 /// API quota (or OOM the agent).
-pub(crate) const MAX_MCP_RESOURCE_BYTES: usize = 10 * crate::text::MIB;
+pub(crate) const MAX_MCP_RESOURCE_BYTES: usize = 10 * meka_base::text::MIB;
 
 fn no_such_server(tool_name: &str, server: &str, available: &[String]) -> MekaError {
     MekaError::ToolExecution {
         tool_name: tool_name.to_string(),
-        message: crate::text::unknown_name("MCP server", server, available),
+        message: meka_base::text::unknown_name("MCP server", server, available),
     }
 }
 
@@ -580,7 +582,7 @@ async fn rendered_prompt(
         .description
         .map(|description| {
             truncate(
-                &crate::text::sanitize_text(&description),
+                &meka_base::text::sanitize_text(&description),
                 MAX_MCP_DESCRIPTION_CHARS,
             )
         })
@@ -646,7 +648,7 @@ pub(crate) fn register_all(registry: &super::ToolRegistry, manager: Arc<McpClien
     // a server's unnamed tools take the server's: deferred by default, declared under `eager`, and
     // under `hidden` not registered at all.
     let deferral = manager.deferral();
-    if deferral == crate::config::Deferral::Hidden {
+    if deferral == meka_base::config::Deferral::Hidden {
         return;
     }
     // These seven are registered directly rather than through `register_builtin`, so they honor
@@ -668,7 +670,7 @@ pub(crate) fn register_all(registry: &super::ToolRegistry, manager: Arc<McpClien
                     $name,
                     " tool name collision"
                 ));
-                if deferral == crate::config::Deferral::Deferred {
+                if deferral == meka_base::config::Deferral::Deferred {
                     registry.mark_deferred($name);
                 }
             }

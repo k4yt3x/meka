@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use crate::config::{Expansion, McpServerConfig, expand_env_vars};
+use meka_base::config::{Expansion, McpServerConfig, expand_env_vars};
 
 /// What `${VAR}` expansion could not resolve in a server's config.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -17,7 +17,7 @@ pub(crate) struct Unresolved {
     /// Every name left literal, in first-seen order.
     pub(crate) names: Vec<String>,
     /// Every reference the grammar does not accept, as written and in first-seen order; see
-    /// [`crate::config::Expansion::malformed`].
+    /// [`meka_base::config::Expansion::malformed`].
     pub(crate) malformed: Vec<String>,
     /// Whether any of them sat in `args`, `env`, `url` or `headers`, the fields that reach the
     /// other side. A literal `Bearer ${TOKEN}` sent to a third party is a request that cannot

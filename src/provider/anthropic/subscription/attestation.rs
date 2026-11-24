@@ -11,13 +11,12 @@
 //! Claude Code ships minified, so nothing here cites a line in its source. What it cites instead is
 //! the minified symbol a reader can actually grep the binary for.
 
-use sha2::{Digest, Sha256};
-use uuid::Uuid;
-
-use crate::{
+use meka_base::{
     conversation::{ContentBlock, Message, Role},
     error::{MekaError, Result},
 };
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 /// Claude Code version whose wire this module mirrors. A bump is verified against a capture of
 /// the real client first, because the server rejects a version too old for a new model.
@@ -154,8 +153,8 @@ pub(super) fn generate_billing_header(
 
 /// Who opened a turn, in the word `cc_turn_origin` carries. Claude Code stamps one of four on a
 /// user message and none on a compaction's or a sub-agent's.
-const fn cc_turn_origin(source: crate::turn::TurnSource) -> Option<&'static str> {
-    use crate::turn::TurnSource;
+const fn cc_turn_origin(source: meka_base::turn::TurnSource) -> Option<&'static str> {
+    use meka_base::turn::TurnSource;
     match source {
         TurnSource::Client => Some("human"),
         TurnSource::Schedule => Some("scheduled"),
@@ -231,7 +230,7 @@ const UNREADABLE_TOOL_NAME: &str = "unreadable-tools-used-before-summary";
 /// list passes either cap, that name leads it, whether or not it is among them already, and as
 /// many entries as fit follow. Claude Code moves its own built-in tools' names to the end, which
 /// no name of Meka's is. A name the endpoint rejects as a tool is left out.
-fn render_tools_used(tools: &[crate::stats::ToolUsed]) -> String {
+fn render_tools_used(tools: &[meka_base::stats::ToolUsed]) -> String {
     let mut entries: Vec<String> = Vec::with_capacity(tools.len());
     let mut names: Vec<&str> = Vec::with_capacity(tools.len());
     // A tool this endpoint rejects when declared is not named here either, so a session that

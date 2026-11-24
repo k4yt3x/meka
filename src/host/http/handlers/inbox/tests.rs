@@ -26,7 +26,7 @@ fn a_fire_is_shown_by_its_schedule_and_a_message_by_its_sender() {
         ))
         .expect("json")
     };
-    let fire = view(InboxOrigin::Fire(crate::inbox::Fire {
+    let fire = view(InboxOrigin::Fire(meka_base::inbox::Fire {
         schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
         gate_output: Some("state: failed".to_string()),
         occurrences: 3,

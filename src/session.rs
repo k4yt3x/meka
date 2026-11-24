@@ -11,36 +11,36 @@ use crate::store::Store;
 /// Every registry gets these, including a gate probe's, which has no session behind it.
 #[derive(Clone)]
 pub(crate) struct CoreMaterials {
-    pub(crate) web_client: crate::config::WebClientConfig,
+    pub(crate) web_client: meka_base::config::WebClientConfig,
     pub(crate) sandbox_enabled: bool,
-    pub(crate) sandbox_capability: crate::sandbox::SandboxCapability,
-    pub(crate) sandbox_backend: crate::config::SandboxBackend,
-    pub(crate) backend_probe: crate::sandbox::BackendProbe,
+    pub(crate) sandbox_capability: meka_base::sandbox::SandboxCapability,
+    pub(crate) sandbox_backend: meka_base::config::SandboxBackend,
+    pub(crate) backend_probe: meka_base::sandbox::BackendProbe,
     /// The `[tools]` filter; sub-agents inherit it.
-    pub(crate) builtin_filter: crate::config::BuiltinToolFilter,
+    pub(crate) builtin_filter: meka_base::config::BuiltinToolFilter,
     /// The per-path write locks every registry built from these materials takes.
-    pub(crate) write_locks: crate::workspace::WriteLocks,
+    pub(crate) write_locks: meka_base::workspace::WriteLocks,
     /// Shared by every session this process builds, so a host can tell which sub-agents are in a
     /// turn.
     pub(crate) running_subagents: RunningSubagents,
     /// Where the installation keeps its config and its data.
-    pub(crate) directories: crate::paths::Directories,
+    pub(crate) directories: meka_base::paths::Directories,
 }
 
 impl CoreMaterials {
     pub(crate) fn from_config(
-        config: &crate::config::ResolvedConfig,
-        builtin_filter: crate::config::BuiltinToolFilter,
-        sandbox: &crate::sandbox::SandboxResolution,
+        config: &meka_base::config::ResolvedConfig,
+        builtin_filter: meka_base::config::BuiltinToolFilter,
+        sandbox: &meka_base::sandbox::SandboxResolution,
     ) -> Self {
         Self {
             web_client: config.web_client.clone(),
             sandbox_enabled: config.sandbox,
-            sandbox_capability: crate::sandbox::capability_from_probe(&sandbox.probe),
+            sandbox_capability: meka_base::sandbox::capability_from_probe(&sandbox.probe),
             sandbox_backend: sandbox.backend,
             backend_probe: sandbox.probe.clone(),
             builtin_filter,
-            write_locks: crate::workspace::WriteLocks::default(),
+            write_locks: meka_base::workspace::WriteLocks::default(),
             running_subagents: RunningSubagents::default(),
             directories: config.directories.clone(),
         }
@@ -50,17 +50,17 @@ impl CoreMaterials {
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
         Self {
-            web_client: crate::config::WebClientConfig::default(),
+            web_client: meka_base::config::WebClientConfig::default(),
             sandbox_enabled: false,
-            sandbox_capability: crate::sandbox::SandboxCapability::Unavailable,
-            sandbox_backend: crate::config::SandboxBackend::Landlock,
-            backend_probe: crate::sandbox::BackendProbe::Missing {
+            sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+            sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+            backend_probe: meka_base::sandbox::BackendProbe::Missing {
                 reason: "test fixture".to_string(),
             },
-            builtin_filter: crate::config::BuiltinToolFilter::default(),
-            write_locks: crate::workspace::WriteLocks::default(),
+            builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+            write_locks: meka_base::workspace::WriteLocks::default(),
             running_subagents: RunningSubagents::default(),
-            directories: crate::paths::Directories::new(None, None),
+            directories: meka_base::paths::Directories::new(None, None),
         }
     }
 }
@@ -116,7 +116,7 @@ impl RunningSubagents {
         start: SubagentRun,
         profile: &crate::provider::PublishedProfile,
     ) -> RunningGuard {
-        crate::sync::lock(&self.running).insert(child, profile.clone());
+        meka_base::sync::lock(&self.running).insert(child, profile.clone());
         self.announce(SubagentChange { child, run: start });
         RunningGuard {
             registry: self.clone(),
@@ -126,19 +126,22 @@ impl RunningSubagents {
 
     /// Whether this process is running `id` as a sub-agent right now.
     pub(crate) fn is_running(&self, id: Uuid) -> bool {
-        crate::sync::lock(&self.running).contains_key(&id)
+        meka_base::sync::lock(&self.running).contains_key(&id)
     }
 
     /// Every sub-agent running now, for a listener that missed some changes.
     pub(crate) fn running_ids(&self) -> Vec<Uuid> {
-        crate::sync::lock(&self.running).keys().copied().collect()
+        meka_base::sync::lock(&self.running)
+            .keys()
+            .copied()
+            .collect()
     }
 
     /// Call profile `from` by its new name `to` in every running sub-agent's cell, for a rename:
     /// a worker it spawns, and the row its run records when it ends, name the profile the file
     /// now calls it.
     pub(crate) fn rename_profile(&self, from: &str, to: &str) {
-        for profile in crate::sync::lock(&self.running).values() {
+        for profile in meka_base::sync::lock(&self.running).values() {
             profile.rename_profile(from, to);
         }
     }
@@ -164,7 +167,7 @@ pub(crate) struct RunningGuard {
 
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        crate::sync::lock(&self.registry.running).remove(&self.child);
+        meka_base::sync::lock(&self.registry.running).remove(&self.child);
         self.registry.announce(SubagentChange {
             child: self.child,
             run: SubagentRun::Ended,
@@ -178,7 +181,7 @@ impl Drop for RunningGuard {
 #[derive(Clone)]
 pub(crate) struct SessionMaterials {
     pub(crate) core: CoreMaterials,
-    pub(crate) skills: Arc<crate::skills::SkillCache>,
+    pub(crate) skills: Arc<meka_base::skills::SkillCache>,
     /// Whether the root agent gets `skill_write`, `skill_edit` and `skill_delete`. Never a
     /// sub-agent.
     pub(crate) skills_agent_managed: bool,
@@ -191,10 +194,10 @@ pub(crate) struct SessionMaterials {
     /// hold this, and a strong reference would keep a closed session alive until exit.
     pub(crate) mcp_manager: Option<std::sync::Weak<crate::mcp::McpClientManager>>,
     /// The session's counters. Sub-agents share them, so `/status` shows the whole cost.
-    pub(crate) session_stats: Arc<crate::stats::SessionStats>,
-    pub(crate) schedule: crate::config::ResolvedScheduleConfig,
-    pub(crate) background: crate::config::ResolvedBackgroundConfig,
-    pub(crate) subagents: crate::config::ResolvedSubagentsConfig,
+    pub(crate) session_stats: Arc<meka_base::stats::SessionStats>,
+    pub(crate) schedule: meka_base::config::ResolvedScheduleConfig,
+    pub(crate) background: meka_base::config::ResolvedBackgroundConfig,
+    pub(crate) subagents: meka_base::config::ResolvedSubagentsConfig,
 }
 
 /// The id of the session the cells belong to, shared by handle between the agent, every tool that
@@ -203,7 +206,7 @@ pub(crate) struct SessionMaterials {
 ///
 /// A `std` lock rather than a `tokio` one: a read copies one `Uuid` and is never held across an
 /// `.await`, so no reader needs an executor to take it. Poisoning is recovered through
-/// [`crate::sync`] like every other `std` lock in the tree.
+/// [`meka_base::sync`] like every other `std` lock in the tree.
 #[derive(Clone, Default)]
 pub(crate) struct SharedSessionId(Arc<std::sync::RwLock<Option<Uuid>>>);
 
@@ -213,11 +216,11 @@ impl SharedSessionId {
     }
 
     pub(crate) fn get(&self) -> Option<Uuid> {
-        *crate::sync::read(&self.0)
+        *meka_base::sync::read(&self.0)
     }
 
     pub(crate) fn set(&self, id: Uuid) {
-        *crate::sync::write(&self.0) = Some(id);
+        *meka_base::sync::write(&self.0) = Some(id);
     }
 }
 
@@ -234,11 +237,11 @@ impl SharedProject {
     }
 
     pub(crate) fn get(&self) -> Option<String> {
-        crate::sync::read(&self.0).clone()
+        meka_base::sync::read(&self.0).clone()
     }
 
     pub(crate) fn set(&self, project: Option<String>) {
-        *crate::sync::write(&self.0) = project;
+        *meka_base::sync::write(&self.0) = project;
     }
 }
 
@@ -246,27 +249,27 @@ impl SharedProject {
 /// agent through the same handles, so a change made through any one of them reaches all of them.
 #[derive(Clone)]
 pub(crate) struct SessionCells {
-    pub(crate) permission: crate::permission::SharedPermission,
-    pub(crate) cwd: crate::workspace::SharedCwd,
-    pub(crate) roots: crate::workspace::SharedRoots,
+    pub(crate) permission: meka_base::permission::SharedPermission,
+    pub(crate) cwd: meka_base::workspace::SharedCwd,
+    pub(crate) roots: meka_base::workspace::SharedRoots,
     /// Directories the session may read but not write, beyond its roots: what a parent's
     /// `additional_readable_directories` handed a sub-agent, or each
     /// `--additional-readable-directory` on a run. Empty on every other session.
-    pub(crate) read_only_roots: crate::workspace::SharedRoots,
+    pub(crate) read_only_roots: meka_base::workspace::SharedRoots,
     /// Whether this session's reads are confined, and to what beyond its roots: the process's
     /// boundary from the configuration, or one a spawn switched on for a sub-agent
-    /// ([`crate::workspace::ReadBoundary::for_worker`]).
-    pub(crate) read_boundary: crate::workspace::ReadBoundary,
+    /// ([`meka_base::workspace::ReadBoundary::for_worker`]).
+    pub(crate) read_boundary: meka_base::workspace::ReadBoundary,
     /// What this session's confined commands and `web_fetch` may reach: `[permissions].network`
     /// for a root session, and what its spawn stated, never wider than its parent's, for a
     /// sub-agent.
-    pub(crate) network: crate::config::Network,
+    pub(crate) network: meka_base::config::Network,
     pub(crate) session_id: SharedSessionId,
     /// The project the session is on, which decides the memory tier its writes land in and the
     /// tiers it sees. A sub-agent's is read off its parent's at spawn and again at every
     /// follow-up, as its profile is, and its row is rewritten to what it ran under after each.
     pub(crate) project: SharedProject,
-    pub(crate) checklist: crate::checklist::SharedChecklist,
+    pub(crate) checklist: meka_base::checklist::SharedChecklist,
     /// What the session runs on, published so a switch reaches everything holding this.
     pub(crate) profile: crate::provider::PublishedProfile,
     /// Tokens in context after the last provider round; a frontend gauge holds the same cell.
@@ -281,7 +284,7 @@ pub(crate) struct SessionCells {
     /// Background tool calls in flight; inert unless `[background] enabled`.
     pub(crate) background_tasks: crate::background::BackgroundTasks,
     /// Where prompts, progress, live output and every other event of this session go.
-    pub(crate) frontend: Arc<dyn crate::frontend::Frontend>,
+    pub(crate) frontend: Arc<dyn meka_base::frontend::Frontend>,
     /// The lock on the session, when this process created or adopted it. One slot rather than a
     /// field on each holder, so `/fork` can replace it and a host can drop it after its last
     /// message rather than whenever the agent falls out of scope.
@@ -296,23 +299,23 @@ impl SessionCells {
     /// gauges, nothing in the background, and reads unconfined but for the installation's own
     /// directories.
     pub(crate) fn new(
-        permission: crate::permission::SharedPermission,
-        cwd: crate::workspace::SharedCwd,
-        roots: crate::workspace::SharedRoots,
+        permission: meka_base::permission::SharedPermission,
+        cwd: meka_base::workspace::SharedCwd,
+        roots: meka_base::workspace::SharedRoots,
         profile: crate::provider::PublishedProfile,
-        frontend: Arc<dyn crate::frontend::Frontend>,
-        directories: &crate::paths::Directories,
+        frontend: Arc<dyn meka_base::frontend::Frontend>,
+        directories: &meka_base::paths::Directories,
     ) -> Self {
         Self {
             permission,
             cwd,
             roots,
-            read_only_roots: crate::workspace::SharedRoots::default(),
-            read_boundary: crate::workspace::ReadBoundary::unconfined(directories),
-            network: crate::config::Network::Host,
+            read_only_roots: meka_base::workspace::SharedRoots::default(),
+            read_boundary: meka_base::workspace::ReadBoundary::unconfined(directories),
+            network: meka_base::config::Network::Host,
             session_id: SharedSessionId::default(),
             project: SharedProject::default(),
-            checklist: crate::checklist::SharedChecklist::default(),
+            checklist: meka_base::checklist::SharedChecklist::default(),
             profile,
             context_tokens: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             context_reserved: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -365,13 +368,16 @@ impl SessionCells {
     /// figure stands in for the measurement it replaces. The estimate alone reads as the summary
     /// and nothing else, a few percent right after a compaction that left the window a third full.
     /// Every rewrite records it through the agent, on the row as well.
-    pub(crate) fn estimate_context_tokens(&self, messages: &[crate::conversation::Message]) -> u64 {
+    pub(crate) fn estimate_context_tokens(
+        &self,
+        messages: &[meka_base::conversation::Message],
+    ) -> u64 {
         // An emptied conversation reads as turn zero: nothing has been sent, so nothing is in
         // context, and the overhead becomes real with the first request, which measures it.
         if messages.is_empty() {
             return 0;
         }
-        crate::tokens::estimate_messages(messages).saturating_add(
+        meka_base::tokens::estimate_messages(messages).saturating_add(
             self.context_overhead
                 .load(std::sync::atomic::Ordering::Relaxed),
         )
@@ -406,15 +412,15 @@ impl SessionCells {
 /// session's site is its cells'; a schedule's gate has no session and builds a detached one.
 #[derive(Clone)]
 pub(crate) struct ToolSite {
-    pub(crate) permission: crate::permission::SharedPermission,
-    pub(crate) cwd: crate::workspace::SharedCwd,
-    pub(crate) roots: crate::workspace::SharedRoots,
+    pub(crate) permission: meka_base::permission::SharedPermission,
+    pub(crate) cwd: meka_base::workspace::SharedCwd,
+    pub(crate) roots: meka_base::workspace::SharedRoots,
     /// See [`SessionCells::read_only_roots`].
-    pub(crate) read_only_roots: crate::workspace::SharedRoots,
+    pub(crate) read_only_roots: meka_base::workspace::SharedRoots,
     /// See [`SessionCells::read_boundary`].
-    pub(crate) read_boundary: crate::workspace::ReadBoundary,
+    pub(crate) read_boundary: meka_base::workspace::ReadBoundary,
     /// See [`SessionCells::network`].
-    pub(crate) network: crate::config::Network,
+    pub(crate) network: meka_base::config::Network,
     pub(crate) session_id: SharedSessionId,
 }
 
@@ -422,16 +428,16 @@ impl ToolSite {
     /// A site outside any session, for a gate probe: `permission` in `cwd`, with no roots and no
     /// session id, reading and reaching what a root session of this process would.
     pub(crate) fn detached(
-        permission: crate::permission::SharedPermission,
-        cwd: crate::workspace::SharedCwd,
-        read_boundary: crate::workspace::ReadBoundary,
-        network: crate::config::Network,
+        permission: meka_base::permission::SharedPermission,
+        cwd: meka_base::workspace::SharedCwd,
+        read_boundary: meka_base::workspace::ReadBoundary,
+        network: meka_base::config::Network,
     ) -> Self {
         Self {
             permission,
             cwd,
-            roots: crate::workspace::SharedRoots::default(),
-            read_only_roots: crate::workspace::SharedRoots::default(),
+            roots: meka_base::workspace::SharedRoots::default(),
+            read_only_roots: meka_base::workspace::SharedRoots::default(),
             read_boundary,
             network,
             session_id: SharedSessionId::default(),
@@ -440,8 +446,8 @@ impl ToolSite {
 
     /// The read boundary of the session this site serves, as one scope: the one definition every
     /// in-process read and every sandbox dialect judge a read by.
-    pub(crate) fn read_scope(&self) -> crate::workspace::ReadScope {
-        crate::workspace::ReadScope::new(
+    pub(crate) fn read_scope(&self) -> meka_base::workspace::ReadScope {
+        meka_base::workspace::ReadScope::new(
             self.permission.clone(),
             self.roots.clone(),
             self.read_only_roots.clone(),
@@ -456,35 +462,40 @@ impl ToolSite {
     /// one handle.
     pub(crate) fn for_test() -> Self {
         Self::detached(
-            crate::permission::SharedPermission::new(
-                crate::permission::Permission::Unrestricted,
-                crate::permission::EnabledPermissions::ALL,
+            meka_base::permission::SharedPermission::new(
+                meka_base::permission::Permission::Unrestricted,
+                meka_base::permission::EnabledPermissions::ALL,
             ),
-            crate::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
-            crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(None, None)),
-            crate::config::Network::Host,
+            meka_base::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
+            meka_base::workspace::ReadBoundary::unconfined(&meka_base::paths::Directories::new(
+                None, None,
+            )),
+            meka_base::config::Network::Host,
         )
     }
 
     pub(crate) fn with_permission(
         mut self,
-        permission: crate::permission::SharedPermission,
+        permission: meka_base::permission::SharedPermission,
     ) -> Self {
         self.permission = permission;
         self
     }
 
-    pub(crate) fn with_cwd(mut self, cwd: crate::workspace::SharedCwd) -> Self {
+    pub(crate) fn with_cwd(mut self, cwd: meka_base::workspace::SharedCwd) -> Self {
         self.cwd = cwd;
         self
     }
 
-    pub(crate) fn with_roots(mut self, roots: crate::workspace::SharedRoots) -> Self {
+    pub(crate) fn with_roots(mut self, roots: meka_base::workspace::SharedRoots) -> Self {
         self.roots = roots;
         self
     }
 
-    pub(crate) fn with_read_boundary(mut self, boundary: crate::workspace::ReadBoundary) -> Self {
+    pub(crate) fn with_read_boundary(
+        mut self,
+        boundary: meka_base::workspace::ReadBoundary,
+    ) -> Self {
         self.read_boundary = boundary;
         self
     }
@@ -506,16 +517,16 @@ impl SessionMaterials {
         ));
         Self {
             core: CoreMaterials::for_test(),
-            skills: crate::skills::SkillCache::for_root(None),
+            skills: meka_base::skills::SkillCache::for_root(None),
             skills_agent_managed: false,
             memories: crate::store::memory::MemoryStore::detached(),
             store,
             providers,
             mcp_manager: None,
-            session_stats: Arc::new(crate::stats::SessionStats::default()),
-            schedule: crate::config::ResolvedScheduleConfig::default(),
-            background: crate::config::ResolvedBackgroundConfig::default(),
-            subagents: crate::config::ResolvedSubagentsConfig::default(),
+            session_stats: Arc::new(meka_base::stats::SessionStats::default()),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
+            subagents: meka_base::config::ResolvedSubagentsConfig::default(),
         }
     }
 }
@@ -525,10 +536,10 @@ impl SessionCells {
     /// Fresh cells bound to a mock provider that answers nothing, for a test that needs a session
     /// but never asks the model anything.
     pub(crate) fn for_test(
-        permission: crate::permission::SharedPermission,
-        cwd: crate::workspace::SharedCwd,
-        roots: crate::workspace::SharedRoots,
-        frontend: Arc<dyn crate::frontend::Frontend>,
+        permission: meka_base::permission::SharedPermission,
+        cwd: meka_base::workspace::SharedCwd,
+        roots: meka_base::workspace::SharedRoots,
+        frontend: Arc<dyn meka_base::frontend::Frontend>,
     ) -> Self {
         Self::new(
             permission,
@@ -536,15 +547,16 @@ impl SessionCells {
             roots,
             crate::provider::PublishedProfile::unbound(),
             frontend,
-            &crate::paths::Directories::new(None, None),
+            &meka_base::paths::Directories::new(None, None),
         )
     }
 }
 
 /// Per-turn configuration knobs for `Agent`. Constructed once by the host's assembly from the
-/// [`crate::config::ResolvedConfig`] and held immutably for the agent's lifetime; mid-session
+/// [`meka_base::config::ResolvedConfig`] and held immutably for the agent's lifetime; mid-session
 /// permission cycling and tool loading are handled by shared state (see
-/// [`crate::permission::SharedPermission`] and `ToolRegistry`) rather than by mutating fields here.
+/// [`meka_base::permission::SharedPermission`] and `ToolRegistry`) rather than by mutating fields
+/// here.
 #[derive(Clone)]
 pub(crate) struct AgentOptions {
     /// Whether the host exits after this turn rather than delivering later scheduled or background
@@ -570,8 +582,8 @@ pub(crate) struct AgentOptions {
     /// anything that must outlive the window (see `Agent::run_checkpoint_turn`).
     ///
     /// Off means every compaction uses `Agent::summarize_via_provider`, which is also the
-    /// unconditional path for [`crate::conversation::CompactionTrigger::Emergency`] regardless of
-    /// this flag.
+    /// unconditional path for [`meka_base::conversation::CompactionTrigger::Emergency`] regardless
+    /// of this flag.
     pub(crate) compact_checkpoint: bool,
     /// How long a turn is kept once it has ended (`[session].turn_retention`), or `None` to keep
     /// every turn for the life of its session. A turn older than this in the model's view is
@@ -584,7 +596,7 @@ pub(crate) struct AgentOptions {
     /// `[instructions].files` names after it.
     pub(crate) user_instructions: Option<String>,
     /// How many pieces [`Self::user_instructions`] was read as, by
-    /// [`crate::instructions::Instructions::count`]; what the screen's banner counts.
+    /// [`meka_base::instructions::Instructions::count`]; what the screen's banner counts.
     pub(crate) user_instructions_count: usize,
     /// Max time to wait for still-`Pending` MCP servers to settle before the readiness gate
     /// decides. Which servers actually gate is per-server (`[[mcp.servers]].required`), so there
@@ -601,7 +613,7 @@ pub(crate) struct AgentOptions {
     /// `None` leaves every tool gate reported as unresolvable, which is honest for a process that
     /// genuinely has no dispatcher, and is what a sub-agent gets: it does not own the parent's
     /// schedules and has no `[Scheduled]` section to fill.
-    pub(crate) gate_tools: Option<Arc<dyn crate::schedule::GateTools>>,
+    pub(crate) gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
 }
 
 /// A compaction the agent asked for, parked until the loop reaches a point that can run it.
@@ -651,7 +663,7 @@ pub(crate) fn context_ceiling(context_window: u64, percent: u64) -> u64 {
 /// One compaction, and the instructions shaping it.
 #[derive(Debug, Clone)]
 pub(crate) struct CompactRequest {
-    pub(crate) trigger: crate::conversation::CompactionTrigger,
+    pub(crate) trigger: meka_base::conversation::CompactionTrigger,
     /// Free-text guidance on what to preserve or drop, from `/compact <instructions>` or
     /// `context_compact`. Reaches the checkpoint turn and the fallback summarizer alike, so the
     /// channel works whichever strategy runs.
@@ -666,7 +678,7 @@ pub(crate) struct CompactRequest {
     pub(crate) request_in_flight: Option<String>,
 }
 impl CompactRequest {
-    pub(crate) fn new(trigger: crate::conversation::CompactionTrigger) -> Self {
+    pub(crate) fn new(trigger: meka_base::conversation::CompactionTrigger) -> Self {
         Self {
             trigger,
             instructions: None,
@@ -680,7 +692,7 @@ impl CompactRequest {
     /// stretch from the summary. `None` for every other compaction, whose `keep_recent` is a
     /// request `context_replace` may answer better, and which otherwise keeps the tail.
     pub(crate) fn person_keeps_recent(&self) -> Option<bool> {
-        (self.trigger == crate::conversation::CompactionTrigger::Manual)
+        (self.trigger == meka_base::conversation::CompactionTrigger::Manual)
             .then(|| self.keep_recent.unwrap_or(false))
     }
 
@@ -695,9 +707,9 @@ impl AgentOptions {
     /// The options the root agent runs with under this configuration. `sandboxed_shell` is the
     /// caller's because it depends on a probe the configuration only records.
     pub(crate) fn from_config(
-        config: &crate::config::ResolvedConfig,
+        config: &meka_base::config::ResolvedConfig,
         sandboxed_shell: bool,
-        gate_tools: Option<Arc<dyn crate::schedule::GateTools>>,
+        gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
         user_instructions: Option<String>,
     ) -> Self {
         Self {
@@ -724,7 +736,7 @@ impl AgentOptions {
             one_shot: false,
             sandboxed_shell: false,
             gate_tools: None,
-            context_ceiling_percent: crate::config::DEFAULT_CONTEXT_CEILING_PERCENT,
+            context_ceiling_percent: meka_base::config::DEFAULT_CONTEXT_CEILING_PERCENT,
             auto_compact: false,
             compact_checkpoint: false,
             turn_retention: None,

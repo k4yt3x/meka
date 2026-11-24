@@ -6,7 +6,7 @@ use super::*;
 fn open_document_refuses_an_unreadable_config() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("config.toml"), b"# caf\xe9\n").expect("write");
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = open_document(&directories);
 
     let error = match result {
@@ -24,7 +24,7 @@ fn open_document_refuses_an_unreadable_config() {
 #[test]
 fn open_document_starts_empty_when_there_is_no_config() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = open_document(&directories);
 
     let (_lock, _, document) = result.expect("a missing config is not an error");
@@ -120,7 +120,7 @@ async fn an_unknown_account_is_refused_naming_each_kind_of_name_the_door_takes()
             .await
             .expect("save");
     }
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_account("nope", &store, &directories).await;
     let error = result.expect_err("an unknown name is refused");
     assert_eq!(
@@ -133,10 +133,10 @@ async fn an_unknown_account_is_refused_naming_each_kind_of_name_the_door_takes()
 struct ClosedInput;
 
 #[async_trait::async_trait]
-impl crate::oauth::LoginPrompt for ClosedInput {
+impl meka_base::oauth::LoginPrompt for ClosedInput {
     fn authorize_at(&self, _url: &str) {}
 
-    fn awaiting(&self, _completion: crate::oauth::Completion) {}
+    fn awaiting(&self, _completion: meka_base::oauth::Completion) {}
 
     fn accepts_paste(&self) -> bool {
         true
@@ -189,7 +189,7 @@ async fn remove_deletes_a_credential_whose_account_is_gone() {
         .await
         .expect("save");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_account("work", &store, &directories).await;
     result.expect("removing an orphaned credential succeeds");
 
@@ -222,7 +222,7 @@ async fn remove_is_refused_while_a_profile_names_the_account() {
         .await
         .expect("save");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_account("work", &store, &directories).await;
 
     let error = match result {
@@ -265,7 +265,7 @@ async fn rename_moves_the_credential_and_every_profile_on_the_account() {
         .await
         .expect("save");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = rename_account("work", "corp", &store, &directories).await;
     result.expect("the rename succeeds");
 
@@ -325,12 +325,12 @@ async fn rename_refuses_an_unknown_account_a_taken_name_and_a_leftover_credentia
             .expect("save");
     }
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let unknown = rename_account("nope", "fresh", &store, &directories).await;
     let taken = rename_account("work", "other", &store, &directories).await;
     let leftover = rename_account("work", "stale", &store, &directories).await;
 
-    let message = |result: crate::error::Result<()>| match result {
+    let message = |result: meka_base::error::Result<()>| match result {
         Ok(()) => panic!("the rename must be refused"),
         Err(error) => error.to_string(),
     };
@@ -373,7 +373,7 @@ async fn rename_is_refused_while_the_credential_is_being_refreshed() {
         .expect("lock")
         .expect("nobody else holds it");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = rename_account("work", "corp", &store, &directories).await;
 
     let error = match result {
@@ -426,7 +426,7 @@ async fn a_config_write_that_fails_moves_the_credential_back() {
     std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o555))
         .expect("read-only dir");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = rename_account("work", "corp", &store, &directories).await;
     std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o755))
         .expect("writable again");
@@ -465,7 +465,7 @@ fn the_locked_write_refuses_an_account_a_profile_has_since_named() {
     )
     .expect("write config");
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_account_under_lock("work", &directories);
 
     let error = match result {
@@ -489,7 +489,7 @@ async fn remove_refuses_a_name_with_neither_account_nor_credential() {
     .expect("write config");
     let store = crate::store::Store::for_test().await.token_store();
 
-    let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
     let result = remove_account("typo", &store, &directories).await;
 
     let error = match result {

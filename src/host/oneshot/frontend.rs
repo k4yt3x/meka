@@ -10,8 +10,7 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-
-use crate::frontend::{
+use meka_base::frontend::{
     ElicitationPrompt, ElicitationResponse, Frontend, FrontendEvent, Notice, NoticeLevel,
     PermissionOutcome, PermissionRequest,
 };
@@ -59,12 +58,12 @@ impl PlainFrontend {
 
     /// The last text block the model wrote, empty for a turn that wrote none.
     pub(crate) fn answer(&self) -> String {
-        crate::sync::lock(&self.answer).last_block().to_string()
+        meka_base::sync::lock(&self.answer).last_block().to_string()
     }
 
     /// Whether the turn's last reply answered nothing: no words and no call.
     pub(crate) fn answered_nothing(&self) -> bool {
-        crate::sync::lock(&self.answer).answered_nothing
+        meka_base::sync::lock(&self.answer).answered_nothing
     }
 }
 
@@ -73,21 +72,21 @@ impl Frontend for PlainFrontend {
     async fn emit(&self, event: FrontendEvent) {
         match event {
             FrontendEvent::AssistantTextDelta(text) => {
-                let mut answer = crate::sync::lock(&self.answer);
+                let mut answer = meka_base::sync::lock(&self.answer);
                 answer.current.push_str(&text);
                 answer.answered_nothing = false;
             }
-            FrontendEvent::NoAnswer => crate::sync::lock(&self.answer).answered_nothing = true,
+            FrontendEvent::NoAnswer => meka_base::sync::lock(&self.answer).answered_nothing = true,
             FrontendEvent::ToolCallStarted { name, .. } => {
                 tracing::info!("calling tool '{name}'");
-                let mut answer = crate::sync::lock(&self.answer);
+                let mut answer = meka_base::sync::lock(&self.answer);
                 answer.boundary();
                 answer.answered_nothing = false;
             }
             FrontendEvent::Nudged { .. }
             | FrontendEvent::BackgroundReported { .. }
             | FrontendEvent::MessageAppended { .. } => {
-                crate::sync::lock(&self.answer).boundary();
+                meka_base::sync::lock(&self.answer).boundary();
             }
             FrontendEvent::SessionStarted { id } => tracing::info!("created session {id}"),
             FrontendEvent::Notice(notice) => log_notice(&notice),
@@ -95,7 +94,7 @@ impl Frontend for PlainFrontend {
             // screen would draw is a lifecycle signpost here.
             FrontendEvent::Compacted { record, .. } => {
                 tracing::info!("{note}", note = record.note());
-                crate::sync::lock(&self.answer).boundary();
+                meka_base::sync::lock(&self.answer).boundary();
             }
             _ => {}
         }

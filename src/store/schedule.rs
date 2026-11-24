@@ -1,7 +1,8 @@
 //! Schedules and their claims: the `schedules` table.
 
+use meka_base::schedule::*;
+
 use super::*;
-use crate::schedule::*;
 
 /// What creating a schedule did: the row is in, or the session already holds as many as the cap
 /// allows and nothing was written.
@@ -30,7 +31,7 @@ pub(crate) struct CanceledSchedule {
 pub(crate) struct ScheduleStore {
     pub(crate) connection: std::sync::Arc<super::connection::Connection>,
     memory: std::sync::Arc<SchedulerMemory>,
-    clock: crate::clock::Clock,
+    clock: meka_base::clock::Clock,
 }
 /// The ids of schedules a listing could not decode and has already warned about, per process.
 static UNREADABLE_SCHEDULES_WARNED: std::sync::LazyLock<
@@ -43,7 +44,7 @@ impl ScheduleStore {
     pub(crate) fn new(
         connection: std::sync::Arc<super::connection::Connection>,
         memory: std::sync::Arc<SchedulerMemory>,
-        clock: crate::clock::Clock,
+        clock: meka_base::clock::Clock,
     ) -> Self {
         Self {
             connection,
@@ -61,7 +62,7 @@ impl ScheduleStore {
         &self,
         schedule: &Schedule,
         max_schedules: usize,
-    ) -> crate::error::Result<ScheduleCreation> {
+    ) -> meka_base::error::Result<ScheduleCreation> {
         let id = schedule.id.clone();
         let session_id = schedule.session_id.to_string();
         let kind = schedule.timing.kind_str().to_string();
@@ -130,7 +131,7 @@ impl ScheduleStore {
     pub(crate) async fn list_schedules(
         &self,
         session_id: uuid::Uuid,
-    ) -> crate::error::Result<Vec<Schedule>> {
+    ) -> meka_base::error::Result<Vec<Schedule>> {
         self.query_schedules(
             format!(
                 "SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE session_id = ?1 \
@@ -143,7 +144,7 @@ impl ScheduleStore {
 
     /// Every schedule in the database, soonest first. Backs `meka schedule list` and `meka schedule
     /// show`, which work from a schedule id and so cannot ask the caller which session to look in.
-    pub(crate) async fn list_all_schedules(&self) -> crate::error::Result<Vec<Schedule>> {
+    pub(crate) async fn list_all_schedules(&self) -> meka_base::error::Result<Vec<Schedule>> {
         self.query_schedules(
             format!("SELECT {SCHEDULE_COLUMNS} FROM schedules ORDER BY next_fire_at ASC"),
             Vec::new(),
@@ -156,7 +157,7 @@ impl ScheduleStore {
     pub(crate) async fn list_due_schedules(
         &self,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> crate::error::Result<Vec<Schedule>> {
+    ) -> meka_base::error::Result<Vec<Schedule>> {
         self.query_schedules(
             format!(
                 "SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE next_fire_at <= ?1 AND {} \
@@ -177,7 +178,7 @@ impl ScheduleStore {
         &self,
         sql: String,
         params: Vec<String>,
-    ) -> crate::error::Result<Vec<Schedule>> {
+    ) -> meka_base::error::Result<Vec<Schedule>> {
         let rows: Vec<ScheduleRow> = self
             .connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -216,7 +217,7 @@ impl ScheduleStore {
                         // Once per schedule per process: every scheduler poll in every process
                         // lists the schedules, and a row that never decodes would otherwise warn
                         // every five seconds for as long as it stood.
-                        if crate::sync::lock(&UNREADABLE_SCHEDULES_WARNED).insert(id.clone()) {
+                        if meka_base::sync::lock(&UNREADABLE_SCHEDULES_WARNED).insert(id.clone()) {
                             tracing::warn!(
                                 "skipping unreadable schedule {id}: {error}; cancel it by \
                                  id with `meka schedule cancel`"
@@ -242,11 +243,11 @@ impl ScheduleStore {
         &self,
         id_prefix: &str,
         session: Option<uuid::Uuid>,
-    ) -> crate::error::Result<Vec<String>> {
-        if !crate::text::is_usable_id_prefix(id_prefix) {
+    ) -> meka_base::error::Result<Vec<String>> {
+        if !meka_base::text::is_usable_id_prefix(id_prefix) {
             return Ok(Vec::new());
         }
-        let wanted = crate::text::id_prefix_for_matching(id_prefix);
+        let wanted = meka_base::text::id_prefix_for_matching(id_prefix);
         let session = session.map(|session| session.to_string());
         let mut ids: Vec<String> = self
             .connection
@@ -281,7 +282,7 @@ impl ScheduleStore {
         &self,
         session_id: uuid::Uuid,
         id_prefix: &str,
-    ) -> crate::error::Result<Option<CanceledSchedule>> {
+    ) -> meka_base::error::Result<Option<CanceledSchedule>> {
         let matches = self
             .schedule_ids_matching(id_prefix, Some(session_id))
             .await?;
@@ -320,7 +321,7 @@ impl ScheduleStore {
     pub(crate) async fn delete_schedule(
         &self,
         id: &str,
-    ) -> crate::error::Result<Option<CanceledSchedule>> {
+    ) -> meka_base::error::Result<Option<CanceledSchedule>> {
         // A schedule that no longer exists cannot be held back for permission, and the memory is
         // otherwise only cleared when a schedule is *authorized* again. A schedule canceled while
         // declined therefore left its id there for the life of a `meka serve`. Forgetting here
@@ -388,7 +389,7 @@ impl ScheduleStore {
         owner: &str,
         now: chrono::DateTime<chrono::Utc>,
         until: chrono::DateTime<chrono::Utc>,
-    ) -> crate::error::Result<bool> {
+    ) -> meka_base::error::Result<bool> {
         let id = id.to_string();
         let occurrence = occurrence.to_rfc3339();
         let owner = owner.to_string();
@@ -419,7 +420,7 @@ impl ScheduleStore {
     /// the backoff of a one-shot whose gate could not be evaluated, or of a fire the store refused,
     /// and given back at every exit it would have the gate tried at every start and the schedule
     /// never parked.
-    pub(crate) async fn give_back_gates_cut_short(&self) -> crate::error::Result<()> {
+    pub(crate) async fn give_back_gates_cut_short(&self) -> meka_base::error::Result<()> {
         let schedule_ids = self.memory.take_gates_cut_short();
         if schedule_ids.is_empty() {
             return Ok(());
@@ -452,7 +453,7 @@ impl ScheduleStore {
         owner: &str,
         next_fire_at: Option<chrono::DateTime<chrono::Utc>>,
         gate_baseline: Option<&str>,
-    ) -> crate::error::Result<ClaimClosed> {
+    ) -> meka_base::error::Result<ClaimClosed> {
         let id = id.to_string();
         let owner = owner.to_string();
         let next_fire_at = next_fire_at.map(|at| at.to_rfc3339());
@@ -486,8 +487,8 @@ impl ScheduleStore {
         owner: &str,
         next_fire_at: Option<chrono::DateTime<chrono::Utc>>,
         gate_baseline: Option<&str>,
-        fire: crate::inbox::Fire,
-    ) -> crate::error::Result<ClaimClosed<super::inbox::QueuedFire>> {
+        fire: meka_base::inbox::Fire,
+    ) -> meka_base::error::Result<ClaimClosed<super::inbox::QueuedFire>> {
         let id = schedule.id.clone();
         let session_id = schedule.session_id.to_string();
         let body = schedule.prompt.clone();
@@ -539,7 +540,7 @@ impl ScheduleStore {
         &self,
         id: &str,
         raw: &str,
-    ) -> crate::error::Result<()> {
+    ) -> meka_base::error::Result<()> {
         let id = id.to_string();
         let raw = raw.to_string();
         self.connection
@@ -562,8 +563,8 @@ impl ScheduleStore {
         &self,
         session_id: uuid::Uuid,
         prompt: &str,
-        fire: crate::inbox::Fire,
-    ) -> crate::error::Result<super::inbox::QueuedFire> {
+        fire: meka_base::inbox::Fire,
+    ) -> meka_base::error::Result<super::inbox::QueuedFire> {
         let schedule = Schedule {
             attempts: 0,
             id: fire.schedule_id.clone(),
@@ -607,7 +608,7 @@ impl ScheduleStore {
         id: &str,
         occurrence: chrono::DateTime<chrono::Utc>,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> crate::error::Result<bool> {
+    ) -> meka_base::error::Result<bool> {
         let id = id.to_string();
         let occurrence = occurrence.to_rfc3339();
         let now = now.to_rfc3339();
@@ -645,7 +646,7 @@ impl ScheduleStore {
         occurrence: chrono::DateTime<chrono::Utc>,
         now: chrono::DateTime<chrono::Utc>,
         next_fire_at: chrono::DateTime<chrono::Utc>,
-    ) -> crate::error::Result<()> {
+    ) -> meka_base::error::Result<()> {
         let id = id.to_string();
         let occurrence = occurrence.to_rfc3339();
         let now = now.to_rfc3339();
@@ -812,11 +813,11 @@ impl ScheduleRow {
                 // *unreadable* case is heard rather than folded into the absent one. Without the
                 // warning the only clue is a later message saying the gate was authorized at
                 // `none`, naming a level the schedule was never created at.
-                crate::permission::parse_recorded_permission(
+                meka_base::permission::parse_recorded_permission(
                     self.gate_permission.as_deref(),
                     &format_args!("the gate on schedule {}", self.id),
                 )
-                .unwrap_or(crate::permission::Permission::None),
+                .unwrap_or(meka_base::permission::Permission::None),
             )?),
             // A half-written gate is a corrupt row, not a schedule without a gate: silently
             // dropping the condition would turn a watcher into an unconditional timer.

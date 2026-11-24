@@ -69,7 +69,7 @@ impl InterruptRelay {
     /// turn: nothing, then the background tasks, then the process.
     pub(crate) fn count_press(&self, cancel: &crate::host::CancelCell) -> usize {
         use std::sync::atomic::Ordering::SeqCst;
-        let found_turn = cancel.cancel(crate::turn::CancelReason::Client);
+        let found_turn = cancel.cancel(meka_base::turn::CancelReason::Client);
         if !found_turn && self.ladder_had_turn.swap(false, SeqCst) {
             self.presses.store(0, SeqCst);
         }
@@ -200,13 +200,13 @@ pub(crate) fn install_interrupt_handler(
             INTERRUPT_RELAY
                 .told_to_leave
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            cancel.cancel(crate::turn::CancelReason::ServerShutdown);
+            cancel.cancel(meka_base::turn::CancelReason::ServerShutdown);
             let tasks = tasks();
             // The process is going away under them, which is what `interrupted` says.
             tasks
                 .stop_all(
                     &store.background_store(),
-                    crate::task::TaskStatus::Interrupted,
+                    meka_base::task::TaskStatus::Interrupted,
                 )
                 .await;
             if tokio::time::timeout(INTERRUPT_DRAIN_GRACE, tasks.wait_all())
@@ -233,7 +233,10 @@ pub(crate) fn install_interrupt_handler(
                 Escalation::CancelTurn => {}
                 Escalation::CancelBackgroundTasks => {
                     let signaled = tasks()
-                        .stop_all(&store.background_store(), crate::task::TaskStatus::Canceled)
+                        .stop_all(
+                            &store.background_store(),
+                            meka_base::task::TaskStatus::Canceled,
+                        )
                         .await;
                     if let Some(notice) = background_cancellation_notice(signaled) {
                         announce(&notice);
@@ -291,9 +294,9 @@ pub(crate) async fn compact_interruptible(
     admission: crate::host::Admission,
     agent: &Agent,
     session_id: &mut Option<uuid::Uuid>,
-    messages: &mut crate::conversation::Conversation,
+    messages: &mut meka_base::conversation::Conversation,
     request: crate::session::CompactRequest,
-) -> crate::error::Result<crate::conversation::CompactionRecord> {
+) -> meka_base::error::Result<meka_base::conversation::CompactionRecord> {
     let cancellation = crate::agent::TurnCancellation::new();
     let _published = publish_for_interrupts(cancel, admission, cancellation.clone());
     let outcome = agent
@@ -312,18 +315,18 @@ pub(crate) async fn run_turn_interruptible(
     admission: crate::host::Admission,
     agent: &Agent,
     session_id: &mut Option<uuid::Uuid>,
-    messages: &mut crate::conversation::Conversation,
+    messages: &mut meka_base::conversation::Conversation,
     input: crate::agent::TurnInput,
-) -> crate::error::Result<crate::agent::TurnOutcome> {
+) -> meka_base::error::Result<crate::agent::TurnOutcome> {
     // The row is the carrier, as on every server's turn doors: a rename another process made
     // moves the row, and the turn runs on what the row names now rather than on what this
     // process last read.
     if let Some(id) = *session_id
         && let Err(error) = crate::host::apply_recorded_bindings(shared, agent, id).await
     {
-        return Err(match error.downcast::<crate::error::MekaError>() {
+        return Err(match error.downcast::<meka_base::error::MekaError>() {
             Ok(error) => error,
-            Err(error) => crate::error::MekaError::Internal(format!("{error:#}")),
+            Err(error) => meka_base::error::MekaError::Internal(format!("{error:#}")),
         });
     }
     let cancellation = crate::agent::TurnCancellation::new();
@@ -353,9 +356,9 @@ pub(crate) const BACKGROUND_EXIT_GRACE: std::time::Duration = std::time::Duratio
 /// a lock because some unrelated thread panicked would be the worse failure.
 pub(crate) fn hold_session_lock(
     slot: &crate::store::SessionLockSlot,
-    lock: Option<crate::fs::FileLock>,
+    lock: Option<meka_base::fs::FileLock>,
 ) {
-    *crate::sync::lock(slot) = lock;
+    *meka_base::sync::lock(slot) = lock;
 }
 
 #[cfg(test)]

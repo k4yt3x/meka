@@ -37,9 +37,10 @@ fn a_sub_agent_is_running_for_exactly_the_life_of_its_guard() {
     drop(guard);
     assert!(!registry.is_running(child));
 }
+use meka_base::conversation::{self, format_session_as_markdown};
+
 use crate::{
     cli::session::delete_sessions,
-    conversation::{self, format_session_as_markdown},
     host::{ForkHandoff, fork_and_lock},
     store::export::{
         ImportInstallation, SESSION_EXPORT_FORMAT_VERSION, SessionExport, build_session_export,
@@ -59,12 +60,12 @@ fn planner_profiles(default: Option<&str>) -> ImportInstallation<'_> {
     }
 }
 
-fn user_msg(text: &str) -> crate::conversation::Message {
-    crate::conversation::Message::user(text)
+fn user_msg(text: &str) -> meka_base::conversation::Message {
+    meka_base::conversation::Message::user(text)
 }
 
-fn assistant_text(text: &str) -> crate::conversation::Message {
-    crate::conversation::Message::assistant_text(text)
+fn assistant_text(text: &str) -> meka_base::conversation::Message {
+    meka_base::conversation::Message::assistant_text(text)
 }
 
 #[test]
@@ -88,7 +89,7 @@ async fn an_archive_carries_each_session_s_project_and_an_older_one_reads_as_non
     manager
         .save_event(
             root,
-            &crate::conversation::Event::Append(user_msg("hello")),
+            &meka_base::conversation::Event::Append(user_msg("hello")),
             None,
         )
         .await
@@ -183,7 +184,7 @@ fn plan_import_rejects_unknown_format_version() {
 /// transaction references, and the session listed once the last transaction marks it whole.
 #[tokio::test]
 async fn an_import_longer_than_a_transaction_arrives_whole() {
-    use crate::{
+    use meka_base::{
         conversation::{Event, Message},
         image::ImageSource,
     };
@@ -238,7 +239,7 @@ async fn an_import_longer_than_a_transaction_arrives_whole() {
     assert!(
         last.content.iter().any(|block| matches!(
             block,
-            crate::conversation::ContentBlock::Image {
+            meka_base::conversation::ContentBlock::Image {
                 source: ImageSource::Base64 { data, .. }
             } if data == "aGk="
         )),
@@ -257,7 +258,7 @@ async fn an_import_longer_than_a_transaction_arrives_whole() {
 
 #[tokio::test]
 async fn session_export_import_round_trip() {
-    use crate::{
+    use meka_base::{
         conversation::{ContentBlock, Event, Message, Role, ToolResultContent},
         image::ImageSource,
     };
@@ -284,10 +285,10 @@ async fn session_export_import_round_trip() {
             // imported session unable to replay its own reasoning, silently.
             content: vec![
                 ContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning(
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning(
                         "weighing it up",
                     )],
-                    opaque: Some(crate::conversation::OpaqueReasoning::Sealed {
+                    opaque: Some(meka_base::conversation::OpaqueReasoning::Sealed {
                         encrypted_content: "OPAQUE".to_string(),
                         id: Some("rs_1".to_string()),
                         origin: Some("https://chatgpt.com".to_string()),
@@ -319,7 +320,7 @@ async fn session_export_import_round_trip() {
         Event::CompactBoundary {
             summary: Message::user("[summary]"),
             replaced_count: 2,
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
         },
@@ -338,8 +339,8 @@ async fn session_export_import_round_trip() {
         .open_turn(
             root,
             turn,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-08-31T00:00:00+00:00",
         )
         .await
@@ -357,9 +358,9 @@ async fn session_export_import_round_trip() {
         .turn_store()
         .close_turn(
             turn,
-            &crate::turn::TurnEnding::failed(
-                &crate::error::MekaError::Provider("{\"error\":\"acct-9\"}".to_string()),
-                crate::turn::TurnUsage {
+            &meka_base::turn::TurnEnding::failed(
+                &meka_base::error::MekaError::Provider("{\"error\":\"acct-9\"}".to_string()),
+                meka_base::turn::TurnUsage {
                     input_tokens: 7,
                     ..Default::default()
                 },
@@ -371,14 +372,14 @@ async fn session_export_import_round_trip() {
         .save_scratchpad_entry(root, "tool_1_output", "big output")
         .await
         .expect("tool output");
-    let stats = crate::stats::SessionStatsSnapshot {
+    let stats = meka_base::stats::SessionStatsSnapshot {
         turns: 3,
-        turn_position: Some(crate::stats::TurnPosition {
+        turn_position: Some(meka_base::stats::TurnPosition {
             prompt_index: 2,
             turn_index: 3,
         }),
         input_tokens: 1000,
-        tools_used: vec![crate::stats::ToolUsed {
+        tools_used: vec![meka_base::stats::ToolUsed {
             name: "read".to_string(),
             mcp: false,
         }],
@@ -432,7 +433,7 @@ async fn session_export_import_round_trip() {
         root_new_id,
     } = plan_import(reparsed, ImportInstallation {
         // Above the worker's own level, so its row shows which of the two it keeps.
-        permission: crate::permission::Permission::Unrestricted,
+        permission: meka_base::permission::Permission::Unrestricted,
         ..planner_profiles(None)
     })
     .expect("plan");
@@ -474,7 +475,7 @@ async fn session_export_import_round_trip() {
     );
     assert_eq!(
         child_new.permission,
-        Some(crate::permission::Permission::Read),
+        Some(meka_base::permission::Permission::Read),
         "a worker's row keeps its own level under an installation that gives more"
     );
 
@@ -486,10 +487,10 @@ async fn session_export_import_round_trip() {
         .expect("turns");
     assert_eq!(turns.len(), 1, "{turns:?}");
     assert_ne!(turns[0].id, turn, "under an id of its own");
-    assert_eq!(turns[0].status, Some(crate::turn::TurnStatus::Failed));
+    assert_eq!(turns[0].status, Some(meka_base::turn::TurnStatus::Failed));
     assert_eq!(
         turns[0].error.as_ref().map(|error| error.kind),
-        Some(crate::error::ErrorKind::Provider)
+        Some(meka_base::error::ErrorKind::Provider)
     );
     assert_eq!(turns[0].usage.input_tokens, 7);
     let stamps: Vec<Option<uuid::Uuid>> = manager
@@ -531,7 +532,7 @@ async fn session_export_import_round_trip() {
             Event::Append(message) => message.content.iter().any(|block| matches!(
                 block,
                 ContentBlock::Thinking {
-                    opaque: Some(crate::conversation::OpaqueReasoning::Sealed { encrypted_content, id, .. }),
+                    opaque: Some(meka_base::conversation::OpaqueReasoning::Sealed { encrypted_content, id, .. }),
                     ..
                 } if encrypted_content == "OPAQUE" && id.as_deref() == Some("rs_1")
             )),
@@ -558,7 +559,7 @@ async fn session_export_import_round_trip() {
     assert_eq!(imported_stats.tools_used, stats.tools_used);
     assert_eq!(
         imported_stats.turn_position,
-        Some(crate::stats::TurnPosition {
+        Some(meka_base::stats::TurnPosition {
             prompt_index: 2,
             turn_index: 3,
         })
@@ -717,7 +718,7 @@ fn plan_import_accepts_an_export_from_before_additional_roots_existed() {
             "cwd": null,
             "permission": null,
             "capabilities_json": null,
-            "stats": crate::stats::SessionStatsSnapshot::default(),
+            "stats": meka_base::stats::SessionStatsSnapshot::default(),
             "events": [],
             "scratchpad_entries": {},
         }],
@@ -759,7 +760,7 @@ fn an_archive_with_no_profile_is_refused_when_nothing_can_supply_one() {
             "additional_workspace_directories": [],
             "subagent_spec_json": null,
             "profile": "",
-            "stats": crate::stats::SessionStatsSnapshot::default(),
+            "stats": meka_base::stats::SessionStatsSnapshot::default(),
             "turns": [],
             "events": [],
             "scratchpad_entries": {},
@@ -809,7 +810,7 @@ fn an_archive_cannot_pin_a_sessions_endpoint() {
                 "subagent_spec_json": null,
                 "profile": "work",
                 "base_url_override": base_url,
-                "stats": crate::stats::SessionStatsSnapshot::default(),
+                "stats": meka_base::stats::SessionStatsSnapshot::default(),
                 "turns": [],
                 "turns": [],
             "events": [],
@@ -856,7 +857,7 @@ async fn import_survives_retention_gc() {
         new_parent_id: None,
         created_at: stale.clone(),
         cwd: None,
-        permission: crate::permission::Permission::Read,
+        permission: meka_base::permission::Permission::Read,
         approvals: false,
         capabilities_json: None,
         additional_roots: Vec::new(),
@@ -865,7 +866,7 @@ async fn import_survives_retention_gc() {
         project: String::new(),
         title: None,
         pinned_at: None,
-        stats: crate::stats::SessionStatsSnapshot::default(),
+        stats: meka_base::stats::SessionStatsSnapshot::default(),
         turns: Vec::new(),
         events: Vec::new(),
         scratchpad_entries: Vec::new(),
@@ -914,7 +915,7 @@ fn full_export_includes_pre_compaction_turns() {
         vec![assistant_text("kept tail answer")],
         Default::default(),
         Default::default(),
-        crate::conversation::CompactionRecord::for_test(),
+        meka_base::conversation::CompactionRecord::for_test(),
     );
 
     let markdown = format_session_as_markdown(

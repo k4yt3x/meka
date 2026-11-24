@@ -32,7 +32,7 @@ const PRUNE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const MAX_ENTRIES_PER_TOKEN: usize = 1000;
 /// Room for a normal retry window of full transcripts, far below what a thousand large envelopes
 /// would have held.
-const MAX_BYTES_PER_TOKEN: usize = 64 * crate::text::MIB;
+const MAX_BYTES_PER_TOKEN: usize = 64 * meka_base::text::MIB;
 
 /// Cached envelope for a single completed request. The body is stored as JSON bytes so it can
 /// be re-served byte-identical regardless of which serde-derived shape produced it.
@@ -325,7 +325,7 @@ impl IdempotencyCache {
                     Ok(_) => {}
                     Err(panic) => tracing::warn!(
                         "idempotency cache prune panicked ({panic}); continuing",
-                        panic = crate::error::panic_message(&*panic)
+                        panic = meka_base::error::panic_message(&*panic)
                     ),
                 }
             }

@@ -4,12 +4,12 @@ use super::*;
 
 /// What an editor's prompt says as one string, its parts' text a newline apart, for the local
 /// commands to recognize: a command with a resource attached is not one.
-pub(super) fn sent_text(parts: &[crate::conversation::ContentBlock]) -> String {
+pub(super) fn sent_text(parts: &[meka_base::conversation::ContentBlock]) -> String {
     parts
         .iter()
         .filter_map(|part| match part {
-            crate::conversation::ContentBlock::Text { text, .. }
-            | crate::conversation::ContentBlock::Resource { text, .. } => Some(text.as_str()),
+            meka_base::conversation::ContentBlock::Text { text, .. }
+            | meka_base::conversation::ContentBlock::Resource { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -63,7 +63,7 @@ pub(super) fn format_embedded_resource(embedded: &EmbeddedResource) -> String {
 /// [`format_embedded_resource`] renders, beside the URI and the name an editor shows it by.
 pub(super) fn embedded_resource_block(
     embedded: &EmbeddedResource,
-) -> crate::conversation::ContentBlock {
+) -> meka_base::conversation::ContentBlock {
     let uri = match &embedded.resource {
         EmbeddedResourceResource::TextResourceContents(text) => text.uri.clone(),
         EmbeddedResourceResource::BlobResourceContents(blob) => blob.uri.clone(),
@@ -75,7 +75,7 @@ pub(super) fn embedded_resource_block(
     } else {
         resource_name(&uri)
     };
-    crate::conversation::ContentBlock::Resource {
+    meka_base::conversation::ContentBlock::Resource {
         name,
         uri,
         text: format_embedded_resource(embedded),
@@ -83,7 +83,7 @@ pub(super) fn embedded_resource_block(
 }
 /// An ACP resource link as the block the turn's message carries: a `<resource_link>` tag
 /// carrying the link's name, URI and description, since Meka does not fetch it.
-pub(super) fn resource_link_block(link: &ResourceLink) -> crate::conversation::ContentBlock {
+pub(super) fn resource_link_block(link: &ResourceLink) -> meka_base::conversation::ContentBlock {
     let mut tag = format!("<resource_link name=\"{}\" uri=\"{}\"", link.name, link.uri);
     push_mime_attr(&mut tag, &link.mime_type);
     tag.push('>');
@@ -91,13 +91,13 @@ pub(super) fn resource_link_block(link: &ResourceLink) -> crate::conversation::C
         tag.push_str(description);
     }
     tag.push_str("</resource_link>");
-    crate::conversation::ContentBlock::Resource {
+    meka_base::conversation::ContentBlock::Resource {
         uri: link.uri.clone(),
         name: link.name.clone(),
         text: tag,
     }
 }
-/// Decode an ACP image content block into Meka's internal [`crate::image::ImageSource`] via the
+/// Decode an ACP image content block into Meka's internal [`meka_base::image::ImageSource`] via the
 /// shared client-image pipeline, so ACP and the HTTP API enforce the same limits.
 ///
 /// Off the runtime, for the reason `file_read` and `web_fetch` document at their own call sites:
@@ -107,10 +107,10 @@ pub(super) fn resource_link_block(link: &ResourceLink) -> crate::conversation::C
 /// session's stream.
 pub(super) async fn decode_acp_image(
     image: &ImageContent,
-) -> Result<crate::image::ImageSource, String> {
+) -> Result<meka_base::image::ImageSource, String> {
     let data = image.data.clone();
     let mime_type = image.mime_type.clone();
-    tokio::task::spawn_blocking(move || crate::image::decode_base64_image(&data, &mime_type))
+    tokio::task::spawn_blocking(move || meka_base::image::decode_base64_image(&data, &mime_type))
         .await
         .map_err(|error| format!("failed to decode the image: {error}"))?
 }
@@ -122,7 +122,7 @@ pub(super) async fn try_local_command(
     prompt_text: &str,
     agent: &crate::agent::Agent,
     conversation_len: usize,
-    permission: &crate::permission::SharedPermission,
+    permission: &meka_base::permission::SharedPermission,
     shared: &crate::host::SharedDeps,
 ) -> Option<String> {
     match local_command(prompt_text)? {
@@ -135,7 +135,7 @@ pub(super) async fn try_local_command(
 /// The local command `prompt_text` is, alone on its line, if it is one.
 pub(super) fn local_command(prompt_text: &str) -> Option<&'static str> {
     let (name, extra) = split_acp_slash(prompt_text)?;
-    if !crate::text::is_blank(&extra) {
+    if !meka_base::text::is_blank(&extra) {
         return None;
     }
     crate::host::COMMANDS
@@ -163,7 +163,7 @@ pub(super) async fn build_usage_text(
 pub(super) async fn build_status_text(
     agent: &crate::agent::Agent,
     conversation_len: usize,
-    permission: &crate::permission::SharedPermission,
+    permission: &meka_base::permission::SharedPermission,
     shared: &crate::host::SharedDeps,
 ) -> String {
     format!(
@@ -239,7 +239,7 @@ pub(super) async fn emit_available_commands(
                 // palette over JSON-RPC and be drawn by whatever renders it.
                 AvailableCommand::new(
                     skill.name.clone(),
-                    crate::memory::render_description_for_model(&skill.description),
+                    meka_base::memory::render_description_for_model(&skill.description),
                 )
                 .input(AvailableCommandInput::Unstructured(
                     UnstructuredCommandInput::new("additional context (optional)"),
@@ -257,9 +257,9 @@ pub(super) async fn emit_available_commands(
 /// error explaining what went wrong.
 #[derive(Debug)]
 pub(super) enum SlashInvocationError {
-    /// The already-composed reason from [`crate::skills::SkillIndex::unavailable`], so this path
-    /// distinguishes a name nobody wrote from a `SKILL.md` that will not parse rather than calling
-    /// both "unknown skill".
+    /// The already-composed reason from [`meka_base::skills::SkillIndex::unavailable`], so this
+    /// path distinguishes a name nobody wrote from a `SKILL.md` that will not parse rather than
+    /// calling both "unknown skill".
     SkillNotFound(String),
     SkillLoadFailed {
         name: String,
@@ -298,16 +298,16 @@ pub(super) fn split_acp_slash(prompt_text: &str) -> Option<(String, String)> {
 ///   like `/etc/hosts` or a `//` comment): `None`, so the model sees it.
 /// - `/<skill-name>` matching an installed skill: the invocation of all that follows the name, the
 ///   words and the resources attached among them, so the model reads the whole request ahead of the
-///   skill's body as [`crate::skills::invocation`] composes it, and a history shows the words with
-///   each resource as its mention.
+///   skill's body as [`meka_base::skills::invocation`] composes it, and a history shows the words
+///   with each resource as its mention.
 /// - `/<name>` with a syntactically valid skill name but no installed skill of that name:
 ///   `SkillNotFound`. The caller sends the original text to the model rather than failing the
 ///   prompt, because `/usr local lib` parses the same way.
 pub(super) async fn slash_to_invocation(
-    parts: &[crate::conversation::ContentBlock],
+    parts: &[meka_base::conversation::ContentBlock],
     skills: &Arc<SkillCache>,
-) -> Result<Option<crate::conversation::ContentBlock>, SlashInvocationError> {
-    let Some((crate::conversation::ContentBlock::Text { text: opening, .. }, rest)) =
+) -> Result<Option<meka_base::conversation::ContentBlock>, SlashInvocationError> {
+    let Some((meka_base::conversation::ContentBlock::Text { text: opening, .. }, rest)) =
         parts.split_first()
     else {
         return Ok(None);
@@ -322,7 +322,7 @@ pub(super) async fn slash_to_invocation(
     // safe to act on, and this decides whether the user meant a skill at all. A skill whose name
     // predates the spec still resolves (`/My_Skill`), but a line like `/v1.2 of the API` stays
     // prose rather than becoming "no such skill".
-    if !crate::skills::looks_like_skill_invocation(&name) {
+    if !meka_base::skills::looks_like_skill_invocation(&name) {
         return Ok(None);
     }
     // A local command with words after it, which `try_local_command` left for the model.
@@ -338,7 +338,7 @@ pub(super) async fn slash_to_invocation(
             snapshot.unavailable(&name),
         ));
     };
-    let body = crate::skills::load_skill_body(skill, skills.root())
+    let body = meka_base::skills::load_skill_body(skill, skills.root())
         .await
         .map_err(|source| SlashInvocationError::SkillLoadFailed {
             name: name.clone(),
@@ -356,7 +356,7 @@ pub(super) async fn slash_to_invocation(
     let mut after_text = true;
     for part in rest {
         match part {
-            crate::conversation::ContentBlock::Text { text, .. } => {
+            meka_base::conversation::ContentBlock::Text { text, .. } => {
                 if after_text {
                     directive.push('\n');
                     words.push('\n');
@@ -365,7 +365,7 @@ pub(super) async fn slash_to_invocation(
                 words.push_str(text);
                 after_text = true;
             }
-            crate::conversation::ContentBlock::Resource { name, text, .. } => {
+            meka_base::conversation::ContentBlock::Resource { name, text, .. } => {
                 directive.push_str(&format!("@{name}"));
                 words.push_str(&format!("\n{text}\n"));
                 after_text = false;
@@ -375,7 +375,7 @@ pub(super) async fn slash_to_invocation(
     }
     // The words are cut at their ends here alone: a file attached first or last leaves the line
     // breaks that set its contents apart at the edge of the words.
-    Ok(Some(crate::skills::invocation_with_words(
+    Ok(Some(meka_base::skills::invocation_with_words(
         &name,
         directive.trim().to_string(),
         words.trim().to_string(),
@@ -403,11 +403,11 @@ pub(super) async fn run_prompt_turn(
     // this session may carry an image is asked below, once its profile has been applied; other
     // content variants are refused here. The words and the resources keep the editor's order,
     // since words around a mention read by where it is.
-    let mut parts: Vec<crate::conversation::ContentBlock> = Vec::new();
-    let mut images: Vec<crate::image::ImageSource> = Vec::new();
+    let mut parts: Vec<meka_base::conversation::ContentBlock> = Vec::new();
+    let mut images: Vec<meka_base::image::ImageSource> = Vec::new();
     for block in &request.prompt {
         match block {
-            ContentBlock::Text(text) => parts.push(crate::conversation::ContentBlock::Text {
+            ContentBlock::Text(text) => parts.push(meka_base::conversation::ContentBlock::Text {
                 text: text.text.clone(),
                 provider_fields: None,
             }),
@@ -445,7 +445,7 @@ pub(super) async fn run_prompt_turn(
     let typed_from = parts
         .iter()
         .position(|part| {
-            !matches!(part, crate::conversation::ContentBlock::Text { text, .. } if crate::text::is_blank(text))
+            !matches!(part, meka_base::conversation::ContentBlock::Text { text, .. } if meka_base::text::is_blank(text))
         })
         .unwrap_or(parts.len());
     parts.drain(..typed_from);
@@ -675,8 +675,8 @@ pub(super) async fn run_prompt_turn(
 /// ACP's word for a turn that ended on a reply of class `stop_reason`. The protocol's set is
 /// closed, so a cut is `max_tokens` whatever cut it, a content filter is a refusal, and a stop
 /// Meka has no class for, or a `tool_use` with no call, ends the turn as an answer does.
-fn acp_stop_reason(stop_reason: crate::conversation::StopReason) -> StopReason {
-    use crate::conversation::StopReason as Class;
+fn acp_stop_reason(stop_reason: meka_base::conversation::StopReason) -> StopReason {
+    use meka_base::conversation::StopReason as Class;
     match stop_reason {
         Class::EndTurn | Class::ToolUse | Class::Unknown => StopReason::EndTurn,
         Class::MaxTokens | Class::ContextWindow => StopReason::MaxTokens,
@@ -688,8 +688,8 @@ fn acp_stop_reason(stop_reason: crate::conversation::StopReason) -> StopReason {
 /// inside the turn count toward it. The `usage_update` notification carries the context gauge
 /// instead.
 pub(super) fn turn_usage(
-    before: &crate::stats::SessionStatsSnapshot,
-    after: &crate::stats::SessionStatsSnapshot,
+    before: &meka_base::stats::SessionStatsSnapshot,
+    after: &meka_base::stats::SessionStatsSnapshot,
 ) -> Usage {
     let spent = |after: u64, before: u64| after.saturating_sub(before);
     let input = spent(after.input_tokens, before.input_tokens);

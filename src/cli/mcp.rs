@@ -3,10 +3,13 @@
 
 use std::sync::Arc;
 
-use super::TerminalLogin;
-use crate::{
+use meka_base::{
     config::{McpAuthConfig, McpServerConfig, McpTransport, ResolvedConfig},
     error::{MekaError, Result},
+};
+
+use super::TerminalLogin;
+use crate::{
     installation::{
         Patch,
         mcp::{
@@ -41,7 +44,7 @@ pub(crate) async fn list_servers(
         return Ok(());
     }
     if servers.is_empty() {
-        crate::streams::write_stderr_line("No MCP servers.");
+        meka_base::streams::write_stderr_line("No MCP servers.");
         report_orphaned_credentials(&orphans)?;
         return Ok(());
     }
@@ -125,19 +128,19 @@ pub(crate) async fn list_servers(
     // The name is what every `meka mcp` command takes, so it is shown in full; the target is a URL
     // or a command line shown for information, and `get` has the whole one.
     let mut columns = vec![
-        crate::text::Column::content("Name"),
-        crate::text::Column::content("Transport"),
+        meka_base::text::Column::content("Name"),
+        meka_base::text::Column::content("Transport"),
     ];
     if with_state {
-        columns.push(crate::text::Column::content("State"));
-        columns.push(crate::text::Column::content("Protocol"));
+        columns.push(meka_base::text::Column::content("State"));
+        columns.push(meka_base::text::Column::content("Protocol"));
     }
     columns.extend([
-        crate::text::Column::content("Required"),
-        crate::text::Column::content("Permission"),
-        crate::text::Column::remainder("Target"),
+        meka_base::text::Column::content("Required"),
+        meka_base::text::Column::content("Permission"),
+        meka_base::text::Column::remainder("Target"),
     ]);
-    stream.write(crate::text::format_table(&columns, &rows))?;
+    stream.write(meka_base::text::format_table(&columns, &rows))?;
     report_orphaned_credentials(&orphans)?;
     Ok(())
 }
@@ -149,8 +152,8 @@ fn report_orphaned_credentials(orphans: &[String]) -> Result<()> {
     if orphans.is_empty() {
         return Ok(());
     }
-    crate::streams::write_stderr_line("");
-    crate::streams::write_stderr_line(format!(
+    meka_base::streams::write_stderr_line("");
+    meka_base::streams::write_stderr_line(format!(
         "Stored credentials with no server: {}",
         orphans.join(", ")
     ));
@@ -162,7 +165,7 @@ fn report_orphaned_credentials(orphans: &[String]) -> Result<()> {
 
 pub(crate) async fn run_get(
     servers: &[McpServerConfig],
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     name: &str,
     token_store: &TokenStore,
     format: crate::cli::OutputFormat,
@@ -267,7 +270,7 @@ pub(crate) async fn run_get(
                 .join(", "),
         ));
     }
-    crate::render::write_stdout(crate::text::format_fields(&fields))?;
+    crate::render::write_stdout(meka_base::text::format_fields(&fields))?;
     Ok(())
 }
 
@@ -330,12 +333,12 @@ fn auth_summary(auth: &McpAuthConfig) -> String {
 /// the CLI to discover names.
 pub(crate) async fn run_tools(
     servers: &[McpServerConfig],
-    overlay: &crate::config::McpOverlay,
-    mcp_default: Option<crate::permission::Permission>,
+    overlay: &meka_base::config::McpOverlay,
+    mcp_default: Option<meka_base::permission::Permission>,
     token_store: &TokenStore,
     name: &str,
     format: crate::cli::OutputFormat,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let config = require_server(servers, name)?.clone();
 
@@ -375,7 +378,7 @@ pub(crate) async fn run_tools(
         return Ok(());
     }
     if tools.is_empty() {
-        crate::streams::write_stderr_line("No tools.");
+        meka_base::streams::write_stderr_line("No tools.");
         return Ok(());
     }
 
@@ -400,16 +403,16 @@ pub(crate) async fn run_tools(
                 // an MCP tool can be.
                 match (tool.allowed, tool.exposure) {
                     (false, _) => "disabled",
-                    (true, crate::config::Deferral::Eager) => "enabled",
-                    (true, crate::config::Deferral::Deferred) => "deferred",
-                    (true, crate::config::Deferral::Hidden) => "hidden",
+                    (true, meka_base::config::Deferral::Eager) => "enabled",
+                    (true, meka_base::config::Deferral::Deferred) => "deferred",
+                    (true, meka_base::config::Deferral::Hidden) => "hidden",
                 }
                 .to_string(),
-                crate::text::prose_cell(&tool.description),
+                meka_base::text::prose_cell(&tool.description),
             ]
         })
         .collect();
-    crate::render::write_stdout(crate::text::format_table(
+    crate::render::write_stdout(meka_base::text::format_table(
         &crate::cli::tool::TOOL_TABLE_COLUMNS,
         &rows,
     ))?;
@@ -424,8 +427,8 @@ pub(crate) async fn run_tools(
 /// time is not where they will be looking.
 fn warn_about_dropped_tools(dropped: usize) {
     if dropped > 0 {
-        crate::streams::write_stderr_line("");
-        crate::streams::write_stderr_line(format!(
+        meka_base::streams::write_stderr_line("");
+        meka_base::streams::write_stderr_line(format!(
             "{} further tool{} advertised by this server {} not registered: the per-server ceiling \
              is {}",
             dropped,
@@ -440,10 +443,10 @@ fn warn_about_dropped_tools(dropped: usize) {
 /// with the error otherwise. Does not mutate config.
 pub(crate) async fn run_reconnect(
     servers: &[McpServerConfig],
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     token_store: &TokenStore,
     name: &str,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let config = require_server(servers, name)?.clone();
 
@@ -511,7 +514,7 @@ pub(crate) struct AddArgs {
     /// Raw tool names to eager-load (skip `tool_load` round-trip).
     pub(crate) eager_load_tool: Vec<String>,
     /// `deferral` for the server's other tools.
-    pub(crate) deferral: Option<crate::config::Deferral>,
+    pub(crate) deferral: Option<meka_base::config::Deferral>,
     /// Raw `NAME=LEVEL` pairs for per-tool permission overrides.
     pub(crate) tool_permission: Vec<String>,
     /// Persist with `required = true` so an unavailable server gates the turn instead of being
@@ -546,12 +549,12 @@ struct ResolvedAddArgs {
     auth_token: Option<String>,
     client_secret: Option<String>,
     auth: Option<McpAuthConfig>,
-    permission: Option<crate::permission::Permission>,
+    permission: Option<meka_base::permission::Permission>,
     allowed_tools: Option<Vec<String>>,
     disabled_tools: Option<Vec<String>>,
     eager_load_tools: Option<Vec<String>>,
-    deferral: Option<crate::config::Deferral>,
-    tool_permissions: Option<std::collections::HashMap<String, crate::permission::Permission>>,
+    deferral: Option<meka_base::config::Deferral>,
+    tool_permissions: Option<std::collections::HashMap<String, meka_base::permission::Permission>>,
     no_login: bool,
     disabled: bool,
     required: bool,
@@ -564,9 +567,9 @@ struct ResolvedAddArgs {
 /// the OAuth flow at once. A failed flow purges the entry just written and exits non-zero.
 pub(crate) async fn run_add(
     args: AddArgs,
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     token_store: &TokenStore,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let resolved = resolve_add_args(args)?;
     let config = resolved_to_server_config(&resolved);
@@ -619,9 +622,9 @@ pub(crate) async fn run_add(
 /// roll back on either error path from one place.
 async fn probe_then_login(
     resolved: &ResolvedAddArgs,
-    overlay: &crate::config::McpOverlay,
+    overlay: &meka_base::config::McpOverlay,
     token_store: &TokenStore,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     // The caller has already established HTTP transport, no `auth_token` and a URL; an absent URL
     // here is a bug in that caller, reported rather than panicked on so the rollback still runs.
@@ -636,7 +639,7 @@ async fn probe_then_login(
     // Expanded as the connector expands it, or the probe would send a literal `${KEY}` to the
     // host: the one door the server's own rule does not reach. Skipped rather than refused when
     // this shell cannot supply a name, since the server's own runs may, and the entry is written.
-    let expansion = crate::config::expand_env_vars(url, |name| std::env::var(name).ok());
+    let expansion = meka_base::config::expand_env_vars(url, |name| std::env::var(name).ok());
     let probe = if expansion.missing.is_empty() && expansion.malformed.is_empty() {
         probe_and_announce(&resolved.name, &expansion.text).await
     } else {
@@ -770,7 +773,7 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
         .as_deref()
         .map(|level| {
             level
-                .parse::<crate::permission::Permission>()
+                .parse::<meka_base::permission::Permission>()
                 .map_err(|error| usage_err(format!("`--permission`: {error}")))
         })
         .transpose()?;
@@ -794,7 +797,7 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
                 )));
             }
             let level = level
-                .parse::<crate::permission::Permission>()
+                .parse::<meka_base::permission::Permission>()
                 .map_err(|error| {
                     usage_err(format!("`--tool-permission` entry '{entry}': {error}"))
                 })?;
@@ -1076,7 +1079,7 @@ fn resolved_to_server_config(resolved: &ResolvedAddArgs) -> McpServerConfig {
 pub(crate) async fn run_disable(
     name: &str,
     token_store: &TokenStore,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let (_, revocation) = edit_server(
         name,
@@ -1097,7 +1100,7 @@ pub(crate) async fn run_disable(
 pub(crate) async fn run_enable(
     name: &str,
     token_store: &TokenStore,
-    directories: &crate::paths::Directories,
+    directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let (_, revocation) = edit_server(
         name,
@@ -1118,8 +1121,8 @@ pub(crate) async fn run_mcp_subcommand(
     store: &Store,
     action: &crate::cli::McpAction,
     cli_args: &crate::cli::Cli,
-    environment: &crate::config::Environment,
-    directories: &crate::paths::Directories,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let config = ResolvedConfig::resolve(cli_args.overrides(), environment, directories);
     // `validate()` never runs here, so an unparseable config has to be handled per action. The four

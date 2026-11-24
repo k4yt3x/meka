@@ -1,5 +1,6 @@
+use meka_base::error::MekaError;
+
 use super::*;
-use crate::error::MekaError;
 
 fn provider_for_test() -> AnthropicMessagesProvider {
     provider("claude-sonnet-4-20250514", None)
@@ -19,7 +20,7 @@ fn provider_with_base(
         AnthropicMessagesProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::AnthropicMessages,
+                meka_base::config::Backend::AnthropicMessages,
                 crate::store::AuthCredential::ApiKey(api_key),
                 model.to_string(),
             )
@@ -35,7 +36,7 @@ fn provider_with_base(
 
 /// A backend that could not reach its endpoint reports a failure the agent loop will retry.
 ///
-/// This is the wiring rather than the rule: [`crate::error::provider_transport_error`] has its
+/// This is the wiring rather than the rule: [`meka_base::error::provider_transport_error`] has its
 /// own tests, and what this one asserts is that a real `.send()` site actually calls it. Every
 /// such site in every backend was hand-rolling a bare `MekaError::Provider`, which the retry
 /// loop discards, so a site that quietly goes back to doing that is the regression worth
@@ -102,7 +103,7 @@ async fn a_backend_whose_stream_could_not_start_reports_a_retryable_failure() {
 /// A read that fails after the headers arrived keeps the hint those headers carried.
 ///
 /// Parsing `Retry-After` and passing it on are separate acts: a read site that parses the
-/// header into a local and then hands [`crate::error::provider_transport_error`] a `None`
+/// header into a local and then hands [`meka_base::error::provider_transport_error`] a `None`
 /// retries a provider that just said "wait 60 seconds" on plain 1s/2s backoff. The classifier's
 /// own tests cannot catch that, because they supply the argument themselves; this one makes a
 /// real site parse a real header, and a body that stops short must not lose it on the way.
@@ -219,11 +220,11 @@ fn an_account_that_withholds_the_beta_sends_no_beta_header() {
         AnthropicMessagesProvider::from_settings(
             "test-key".to_string(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::AnthropicMessages,
+                meka_base::config::Backend::AnthropicMessages,
                 crate::store::AuthCredential::ApiKey("test-key".to_string()),
                 "claude-opus-5-5".to_string(),
             )
-            .thinking(crate::config::ThinkingMode::Adaptive, 0)
+            .thinking(meka_base::config::ThinkingMode::Adaptive, 0)
             .interleaved_thinking(interleaved_thinking),
         )
         .expect("provider")
@@ -277,7 +278,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
     let provider = AnthropicMessagesProvider::from_settings(
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::AnthropicMessages,
+            meka_base::config::Backend::AnthropicMessages,
             crate::store::AuthCredential::ApiKey("test-key".to_string()),
             "claude-opus-5-5".to_string(),
         )
@@ -294,7 +295,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
     )];
     let body = provider.build_request_body("s", &[Message::user("hi")], &tools, true);
     crate::provider::assert_writes_its_reserved_fields(
-        crate::config::Backend::AnthropicMessages,
+        meka_base::config::Backend::AnthropicMessages,
         &body,
     );
 }
@@ -310,7 +311,7 @@ fn betas_omit_context_1m() {
         AnthropicMessagesProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::AnthropicMessages,
+                meka_base::config::Backend::AnthropicMessages,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "claude-opus-4-8".to_string(),
             )
@@ -348,8 +349,8 @@ fn betas_omit_context_1m() {
 fn a_repaired_tool_use_reaches_the_wire_with_its_arguments_unexamined() {
     let provider = provider_for_test();
     let messages = vec![Message::user("read my notes"), Message {
-        role: crate::conversation::Role::Assistant,
-        content: vec![crate::conversation::ContentBlock::ToolUse {
+        role: meka_base::conversation::Role::Assistant,
+        content: vec![meka_base::conversation::ContentBlock::ToolUse {
             id: "call_1".to_string(),
             name: "file_read".to_string(),
             // What the repair leaves behind: no arguments, its result saying what was taken.
@@ -443,7 +444,7 @@ fn a_profile_that_withholds_the_breakpoint_sends_no_cache_control() {
         AnthropicMessagesProvider::from_settings(
             "test-key".to_string(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::AnthropicMessages,
+                meka_base::config::Backend::AnthropicMessages,
                 crate::store::AuthCredential::ApiKey("test-key".to_string()),
                 "google/gemini-3.8-flash".to_string(),
             )
@@ -614,7 +615,7 @@ async fn main_thread_after(status: &'static str) -> crate::provider::MainThreadR
             CompletionRequest::new("", &[Message::user("hello")], &[]).attributed(
                 crate::provider::Attribution {
                     main_thread: Some(main_thread.clone()),
-                    turn_position: Some(crate::stats::TurnPosition {
+                    turn_position: Some(meka_base::stats::TurnPosition {
                         prompt_index: 1,
                         turn_index: 2,
                     }),
@@ -636,15 +637,15 @@ async fn main_thread_after(status: &'static str) -> crate::provider::MainThreadR
 async fn a_successful_answer_is_the_main_thread_s_last_and_a_refusal_is_not() {
     let answered = main_thread_after("200 OK").await;
     assert_eq!(
-        *crate::sync::lock(&answered.last),
+        *meka_base::sync::lock(&answered.last),
         Some(crate::provider::MainResponse {
             message_id: None,
-            turn_position: Some(crate::stats::TurnPosition {
+            turn_position: Some(meka_base::stats::TurnPosition {
                 prompt_index: 1,
                 turn_index: 2,
             }),
         })
     );
     let refused = main_thread_after("400 Bad Request").await;
-    assert_eq!(*crate::sync::lock(&refused.last), None);
+    assert_eq!(*meka_base::sync::lock(&refused.last), None);
 }

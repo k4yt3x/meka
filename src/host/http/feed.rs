@@ -15,7 +15,7 @@ pub(crate) const FEED_BROADCAST_CAPACITY: usize = 256;
 /// The most a replay ring holds, in the size of its events' payloads, whatever its count allows:
 /// a ring lives as long as its session is resident, and one file edit's event carries the file
 /// before and after, so a count alone would hold hundreds of megabytes for a day.
-const REPLAY_RING_BYTES: usize = 16 * crate::text::MIB;
+const REPLAY_RING_BYTES: usize = 16 * meka_base::text::MIB;
 
 /// The replay ring behind a feed: the newest `capacity` numbered events within
 /// [`REPLAY_RING_BYTES`], oldest first. It is what a reader resuming from a `Last-Event-ID` is
@@ -236,7 +236,7 @@ pub(super) struct LiveTurn {
     pub(super) opening: Option<SseEvent>,
     /// The permission level the turn opened under, which its row records; `None` until it has
     /// opened.
-    pub(super) permission: Option<crate::permission::Permission>,
+    pub(super) permission: Option<meka_base::permission::Permission>,
 }
 
 impl SessionFeed {
@@ -319,7 +319,7 @@ impl SessionFeed {
         if ServerFeed::mirrors(event_type)
             && let Some(server) = &self.server
         {
-            crate::sync::lock(server).publish(event_type, event.data.clone());
+            meka_base::sync::lock(server).publish(event_type, event.data.clone());
         }
         event
     }
@@ -386,7 +386,7 @@ impl Drop for Attendance {
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
             == 1
         {
-            *crate::sync::lock(&self.unattended_since) = Some(tokio::time::Instant::now());
+            *meka_base::sync::lock(&self.unattended_since) = Some(tokio::time::Instant::now());
         }
     }
 }

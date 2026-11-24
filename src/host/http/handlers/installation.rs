@@ -43,7 +43,7 @@ use crate::{
 fn door_problem(
     state: &ServerState,
     context: &str,
-    error: crate::error::MekaError,
+    error: meka_base::error::MekaError,
 ) -> ProblemDetail {
     if error.kind() == ErrorKind::Internal {
         return ProblemDetail::internal_sanitized(context, error);
@@ -84,7 +84,7 @@ fn not_found(
     ProblemDetail::new(
         ErrorKind::NotFound,
         StatusCode::NOT_FOUND,
-        crate::text::unknown_name(noun, name, known),
+        meka_base::text::unknown_name(noun, name, known),
     )
 }
 
@@ -94,7 +94,7 @@ fn not_found(
 /// the served file no longer names ended after it, since its commit would be refused.
 async fn write_installation<T>(
     state: &ServerState,
-    edit: impl AsyncFnOnce(&crate::config::ConfigFile) -> Result<T, ProblemDetail>,
+    edit: impl AsyncFnOnce(&meka_base::config::ConfigFile) -> Result<T, ProblemDetail>,
 ) -> Result<(T, crate::host::assembly::ServedServers), ProblemDetail> {
     use crate::host::assembly::{InstallationFailure, ServeFailure};
     match state.shared.write_installation(edit).await {
@@ -119,7 +119,7 @@ async fn write_installation<T>(
 /// [`write_installation`] later: refused as that write would refuse it.
 fn installation_as_written(
     state: &ServerState,
-) -> Result<crate::config::ConfigFile, ProblemDetail> {
+) -> Result<meka_base::config::ConfigFile, ProblemDetail> {
     state
         .shared
         .installation_as_written()
@@ -175,7 +175,7 @@ pub(crate) async fn config(
     // the record predates, where the other order would call a file just read whole changed.
     let read = state.shared.whole_read();
     let directories = &state.shared.config.directories;
-    let modified = crate::config::config_file_modified(directories);
+    let modified = meka_base::config::config_file_modified(directories);
     Json(ConfigResponse {
         config_path: directories
             .config_file()
@@ -291,7 +291,7 @@ pub(crate) async fn accounts(
     // yet served is a configured account, which `DELETE` would remove whole, not a stray secret.
     let mut claimed = catalog.accounts.clone();
     if let Ok(config_file) =
-        crate::config::load_config_file_or_err(&state.shared.config.directories)
+        meka_base::config::load_config_file_or_err(&state.shared.config.directories)
     {
         claimed.extend(config_file.accounts);
     }
@@ -339,13 +339,22 @@ pub(crate) struct CreateAccountRequest {
     /// The backend, as `[accounts.<name>].backend` names it.
     pub(crate) backend: String,
     /// The API base URL; omitted, the backend's own applies.
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) base_url: Option<String>,
     /// The OAuth token endpoint, read by the two subscription backends alone.
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) oauth_token_url: Option<String>,
     /// The OAuth client id, read by the two subscription backends alone.
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) client_id: Option<String>,
     /// Whether to send the interleaved-thinking beta, read by `anthropic-messages` alone.
     pub(crate) interleaved_thinking: Option<bool>,
@@ -357,7 +366,10 @@ pub(crate) struct CreateAccountRequest {
     pub(crate) max_tool_name_bytes: Option<usize>,
     /// The key an API-key backend presents, stored in the database and never in `config.toml`.
     /// Required on such a backend, refused on one that logs in through the browser.
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) api_key: Option<String>,
 }
 
@@ -426,7 +438,7 @@ pub(crate) async fn create_account(
 
 /// One account's view from the served catalog, or the 404 naming the accounts it holds.
 async fn account_view(
-    catalog: &crate::config::ProfileCatalog,
+    catalog: &meka_base::config::ProfileCatalog,
     token_store: &crate::store::TokenStore,
     name: &str,
 ) -> Result<AccountView, ProblemDetail> {
@@ -517,7 +529,7 @@ pub(crate) async fn rename_account(
 async fn refuse_renaming_under_a_session(
     state: &ServerState,
     name: &str,
-    config: &crate::config::AccountConfig,
+    config: &meka_base::config::AccountConfig,
 ) -> Result<(), ProblemDetail> {
     let refreshes = account::validate_backend(&config.backend).is_ok_and(|backend| {
         !matches!(
@@ -574,7 +586,11 @@ async fn refuse_renaming_under_a_session(
 /// Whether a session on `profile` may run on `account`: the profile or one it falls back to bills
 /// it, or one of them is no longer configured, since a session on a profile since removed still
 /// runs on the provider it was built with and cannot be shown not to bill it.
-fn chain_may_bill(catalog: &crate::config::ProfileCatalog, profile: &str, account: &str) -> bool {
+fn chain_may_bill(
+    catalog: &meka_base::config::ProfileCatalog,
+    profile: &str,
+    account: &str,
+) -> bool {
     let mut seen = std::collections::BTreeSet::new();
     let mut pending = vec![profile.to_string()];
     while let Some(current) = pending.pop() {
@@ -647,7 +663,10 @@ pub(crate) async fn delete_account(
 pub(crate) struct LoginRequest {
     /// The key an API-key backend presents, replacing the one stored. Absent on a subscription
     /// backend, whose login runs in the browser.
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) api_key: Option<String>,
 }
 
@@ -675,7 +694,7 @@ struct HttpLoginPrompt {
     authorization_url: std::sync::Mutex<Option<String>>,
     /// What completes the login, once the flow says: whether it holds a listener, and what a
     /// paste is read as.
-    completion: std::sync::Mutex<Option<crate::oauth::Completion>>,
+    completion: std::sync::Mutex<Option<meka_base::oauth::Completion>>,
     /// Why the last paste was refused, for the request that posted it; taken by that request.
     paste_refusal: std::sync::Mutex<Option<String>>,
     /// Woken on every change above, and when the login ends however it ends.
@@ -698,14 +717,14 @@ impl HttpLoginPrompt {
 }
 
 #[async_trait::async_trait]
-impl crate::oauth::LoginPrompt for HttpLoginPrompt {
+impl meka_base::oauth::LoginPrompt for HttpLoginPrompt {
     fn authorize_at(&self, url: &str) {
-        *crate::sync::lock(&self.authorization_url) = Some(url.to_string());
+        *meka_base::sync::lock(&self.authorization_url) = Some(url.to_string());
         self.wake();
     }
 
-    fn awaiting(&self, completion: crate::oauth::Completion) {
-        *crate::sync::lock(&self.completion) = Some(completion);
+    fn awaiting(&self, completion: meka_base::oauth::Completion) {
+        *meka_base::sync::lock(&self.completion) = Some(completion);
         self.wake();
     }
 
@@ -715,7 +734,7 @@ impl crate::oauth::LoginPrompt for HttpLoginPrompt {
 
     async fn read_pasted_line(&self) -> std::result::Result<Option<String>, String> {
         loop {
-            if let Some(line) = crate::sync::lock(&self.pasted).take() {
+            if let Some(line) = meka_base::sync::lock(&self.pasted).take() {
                 return Ok(Some(line));
             }
             // `notify_one` keeps a permit when nothing waits, so a paste landing between the
@@ -730,7 +749,7 @@ impl crate::oauth::LoginPrompt for HttpLoginPrompt {
     }
 
     fn paste_refused(&self, reason: &str) {
-        *crate::sync::lock(&self.paste_refusal) = Some(reason.to_string());
+        *meka_base::sync::lock(&self.paste_refusal) = Some(reason.to_string());
         self.wake();
     }
 }
@@ -757,7 +776,7 @@ pub(crate) struct PendingLogin {
 
 /// Where a login stands, from its outcome.
 fn login_status_of(outcome: &LoginOutcome) -> LoginStatus {
-    match crate::sync::lock(outcome).clone() {
+    match meka_base::sync::lock(outcome).clone() {
         None => LoginStatus {
             status: "pending",
             error: None,
@@ -781,13 +800,13 @@ fn is_committing(login: &PendingLogin) -> bool {
         .prompt
         .committing
         .load(std::sync::atomic::Ordering::Acquire)
-        && crate::sync::lock(&login.outcome).is_none()
+        && meka_base::sync::lock(&login.outcome).is_none()
 }
 
 /// Settle a login that will not complete, so a request waiting on it is answered with `reason`
 /// rather than left to the login's lifetime.
 fn settle_login(login: &PendingLogin, reason: &str) {
-    let mut outcome = crate::sync::lock(&login.outcome);
+    let mut outcome = meka_base::sync::lock(&login.outcome);
     if outcome.is_none() {
         *outcome = Some(Err(refused(reason)));
     }
@@ -834,7 +853,7 @@ fn sweep_expired_logins(pending: &mut std::collections::HashMap<String, PendingL
 /// otherwise, and wait its task out, for the login replacing it, which binds the same port.
 async fn forget_pending_logins(state: &ServerState, subject: &str, account: bool) {
     let removed: Vec<PendingLogin> = {
-        let mut pending = crate::sync::lock(&state.pending_logins);
+        let mut pending = meka_base::sync::lock(&state.pending_logins);
         sweep_expired_logins(&mut pending);
         let gone: Vec<String> = pending
             .iter()
@@ -858,13 +877,14 @@ async fn forget_pending_logins(state: &ServerState, subject: &str, account: bool
 /// which a write replaces whole, rather than off the running manager, which another write may be
 /// in the middle of restarting a server on. A file that does not parse ends nothing.
 async fn end_logins_on_subjects_gone(state: &ServerState) {
-    let Ok(config_file) = crate::config::load_config_file_or_err(&state.shared.config.directories)
+    let Ok(config_file) =
+        meka_base::config::load_config_file_or_err(&state.shared.config.directories)
     else {
         return;
     };
     let servers = config_file.mcp_servers();
     let removed: Vec<PendingLogin> = {
-        let mut pending = crate::sync::lock(&state.pending_logins);
+        let mut pending = meka_base::sync::lock(&state.pending_logins);
         let gone: Vec<String> = pending
             .iter()
             .filter(|(_, login)| !is_committing(login))
@@ -891,7 +911,7 @@ async fn end_logins_on_subjects_gone(state: &ServerState) {
 /// request waiting on one would otherwise hold the drain for as long as its flow takes, an
 /// exchange in flight included.
 pub(crate) async fn forget_every_pending_login(state: &ServerState) {
-    let removed: Vec<PendingLogin> = crate::sync::lock(&state.pending_logins)
+    let removed: Vec<PendingLogin> = meka_base::sync::lock(&state.pending_logins)
         .drain()
         .map(|(_, login)| login)
         .collect();
@@ -1029,7 +1049,7 @@ pub(crate) async fn login_account(
         return Err(door_problem(
             &state,
             "failed to begin the login",
-            crate::error::MekaError::AccountCredentialKind {
+            meka_base::error::MekaError::AccountCredentialKind {
                 account: name.clone(),
                 backend: backend.name().to_string(),
                 key_given: false,
@@ -1051,8 +1071,8 @@ pub(crate) async fn login_account(
 async fn begin_browser_login(
     state: &ServerState,
     name: &str,
-    backend: crate::config::Backend,
-    config: &crate::config::AccountConfig,
+    backend: meka_base::config::Backend,
+    config: &meka_base::config::AccountConfig,
 ) -> Result<Begun, ProblemDetail> {
     let began = account::LoginTerms::of(config);
     let client_id = config.client_id.clone();
@@ -1197,7 +1217,7 @@ where
         async move {
             let result = running.await;
             // A login ended from outside keeps the sentence it was ended with.
-            let mut settled = crate::sync::lock(&outcome);
+            let mut settled = meka_base::sync::lock(&outcome);
             if settled.is_none() {
                 *settled = Some(result);
             }
@@ -1215,7 +1235,7 @@ where
     // One login per subject, asked again under the map's lock: another begun on the subject since
     // the forget above is replaced by this one, as an earlier one was.
     let replaced: Vec<PendingLogin> = {
-        let mut pending = crate::sync::lock(&state.pending_logins);
+        let mut pending = meka_base::sync::lock(&state.pending_logins);
         let others: Vec<String> = pending
             .iter()
             .filter(|(_, login)| {
@@ -1243,19 +1263,19 @@ where
     // flow ends without them.
     let deadline = tokio::time::Instant::now() + LOGIN_URL_WAIT;
     let (authorization_url, completion) = loop {
-        let url = crate::sync::lock(&prompt.authorization_url).clone();
-        let completion = *crate::sync::lock(&prompt.completion);
+        let url = meka_base::sync::lock(&prompt.authorization_url).clone();
+        let completion = *meka_base::sync::lock(&prompt.completion);
         if let (Some(url), Some(completion)) = (url, completion) {
             break (url, completion);
         }
-        if let Some(settled) = crate::sync::lock(&outcome).clone() {
-            crate::sync::lock(&state.pending_logins).remove(&login_id);
+        if let Some(settled) = meka_base::sync::lock(&outcome).clone() {
+            meka_base::sync::lock(&state.pending_logins).remove(&login_id);
             return settled.map(|()| Begun::Completed);
         }
         tokio::select! {
             () = prompt.changed.notified() => {}
             () = tokio::time::sleep_until(deadline) => {
-                if let Some(login) = crate::sync::lock(&state.pending_logins).remove(&login_id) {
+                if let Some(login) = meka_base::sync::lock(&state.pending_logins).remove(&login_id) {
                     end_login(&login, "the login produced no authorization URL in time");
                 }
                 return Err(upstream(format!(
@@ -1270,7 +1290,7 @@ where
         login_id,
         authorization_url,
         completes_with: match completion.paste {
-            Some(crate::oauth::Paste::AuthorizationCode) => "code",
+            Some(meka_base::oauth::Paste::AuthorizationCode) => "code",
             _ => "callback_url",
         },
         listening: completion.listener_seconds.is_some(),
@@ -1298,17 +1318,17 @@ async fn complete_pending_login(
     if pasted.trim().is_empty() {
         return Err(refused("code cannot be empty"));
     }
-    if crate::sync::lock(&outcome).is_none() {
+    if meka_base::sync::lock(&outcome).is_none() {
         // A refusal an earlier paste earned is not this one's.
-        crate::sync::lock(&prompt.paste_refusal).take();
-        *crate::sync::lock(&prompt.pasted) = Some(pasted);
+        meka_base::sync::lock(&prompt.paste_refusal).take();
+        *meka_base::sync::lock(&prompt.pasted) = Some(pasted);
         prompt.paste_ready.notify_one();
     }
     loop {
-        if let Some(settled) = crate::sync::lock(&outcome).clone() {
+        if let Some(settled) = meka_base::sync::lock(&outcome).clone() {
             return settled;
         }
-        if let Some(reason) = crate::sync::lock(&prompt.paste_refusal).take() {
+        if let Some(reason) = meka_base::sync::lock(&prompt.paste_refusal).take() {
             return Err(refused(reason));
         }
         tokio::select! {
@@ -1337,7 +1357,7 @@ fn pending_login(
     login_id: &str,
 ) -> Result<(Arc<HttpLoginPrompt>, LoginOutcome, std::time::Instant), ProblemDetail> {
     let noun = if account { "account" } else { "MCP server" };
-    let mut pending = crate::sync::lock(&state.pending_logins);
+    let mut pending = meka_base::sync::lock(&state.pending_logins);
     sweep_expired_logins(&mut pending);
     match pending.get(login_id) {
         Some(login) if login.subject == subject && login.account == account => Ok((
@@ -1486,7 +1506,7 @@ pub(crate) async fn profiles(
 
 /// One profile's detail from the catalog, or the 404 for a name it lacks.
 fn profile_detail(
-    catalog: &crate::config::ProfileCatalog,
+    catalog: &meka_base::config::ProfileCatalog,
     name: &str,
 ) -> Result<ProfileDetailView, ProblemDetail> {
     let Some(profile) = catalog.profiles.get(name) else {
@@ -1540,23 +1560,29 @@ pub(crate) struct CreateProfileRequest {
     pub(crate) context_window: Option<u64>,
     pub(crate) max_output_tokens: Option<u64>,
     pub(crate) max_request_bytes: Option<u64>,
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) effort: Option<String>,
     pub(crate) vision: Option<bool>,
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) deferred_tools: Option<crate::config::DeferredTools>,
+    pub(crate) deferred_tools: Option<meka_base::config::DeferredTools>,
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) thinking: Option<crate::config::ThinkingMode>,
+    pub(crate) thinking: Option<meka_base::config::ThinkingMode>,
     pub(crate) thinking_budget: Option<u64>,
     pub(crate) cache_control: Option<bool>,
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) thinking_display: Option<crate::config::ThinkingDisplay>,
+    pub(crate) thinking_display: Option<meka_base::config::ThinkingDisplay>,
     pub(crate) encrypted_reasoning: Option<bool>,
     pub(crate) reasoning_summary: Option<bool>,
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) cyber_access_program: Option<String>,
     /// Request fields sent as written, each a top-level field of the request body.
     #[schema(value_type = Option<Object>)]
@@ -1640,7 +1666,10 @@ pub(crate) async fn create_profile(
 pub(crate) struct PatchProfileRequest {
     /// The name the profile moves to, taking every session recorded on it along. Sent on its
     /// own: a rename moves rows in the store, and is not combined with a change to the file.
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) name: Option<String>,
     /// `true` makes the profile the one a session gets when it names none. `false` is refused:
     /// the default is unset by removing the profile or choosing another.
@@ -1669,10 +1698,10 @@ pub(crate) struct PatchProfileRequest {
     pub(crate) vision: Patch<bool>,
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) deferred_tools: Patch<crate::config::DeferredTools>,
+    pub(crate) deferred_tools: Patch<meka_base::config::DeferredTools>,
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) thinking: Patch<crate::config::ThinkingMode>,
+    pub(crate) thinking: Patch<meka_base::config::ThinkingMode>,
     #[serde(default)]
     #[schema(value_type = Option<u64>)]
     pub(crate) thinking_budget: Patch<u64>,
@@ -1681,7 +1710,7 @@ pub(crate) struct PatchProfileRequest {
     pub(crate) cache_control: Patch<bool>,
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) thinking_display: Patch<crate::config::ThinkingDisplay>,
+    pub(crate) thinking_display: Patch<meka_base::config::ThinkingDisplay>,
     #[serde(default)]
     #[schema(value_type = Option<bool>)]
     pub(crate) encrypted_reasoning: Patch<bool>,
@@ -1701,7 +1730,7 @@ impl PatchProfileRequest {
     /// The changes the body asks for, as the edit door takes them. The door reads each value and
     /// refuses one no profile may carry, in the words `meka profile set` would; a `parameters`
     /// value TOML cannot hold is refused here, on its way into the file's terms.
-    fn into_changes(self) -> crate::error::Result<profile::ProfileChanges> {
+    fn into_changes(self) -> meka_base::error::Result<profile::ProfileChanges> {
         let parameters = match &self.parameters {
             Patch::Keep => profile::ParametersChange::Keep,
             Patch::Remove => profile::ParametersChange::Remove,
@@ -1909,7 +1938,7 @@ fn mcp_manager(state: &ServerState) -> Result<Arc<crate::mcp::McpClientManager>,
 fn configured_server(
     manager: &crate::mcp::McpClientManager,
     name: &str,
-) -> Result<crate::config::McpServerConfig, ProblemDetail> {
+) -> Result<meka_base::config::McpServerConfig, ProblemDetail> {
     let configs = manager.server_configs();
     configs
         .iter()
@@ -2003,7 +2032,7 @@ pub(crate) async fn get_mcp_server(
 /// does not model.
 #[derive(Debug)]
 pub(crate) struct McpServerRequest {
-    pub(crate) server: crate::config::McpServerConfig,
+    pub(crate) server: meka_base::config::McpServerConfig,
     /// A bearer sent verbatim on every request, for an http server with no `auth` block.
     pub(crate) auth_token: Option<String>,
     /// The client secret a confidential OAuth client presents, for an `auth` block of type
@@ -2150,11 +2179,11 @@ pub(crate) struct PatchMcpServerRequest {
     #[schema(value_type = Option<String>)]
     pub(crate) headers_helper: Patch<String>,
     #[serde(default)]
-    #[schema(value_type = Option<crate::config::McpAuthConfig>)]
-    pub(crate) auth: Patch<crate::config::McpAuthConfig>,
+    #[schema(value_type = Option<meka_base::config::McpAuthConfig>)]
+    pub(crate) auth: Patch<meka_base::config::McpAuthConfig>,
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) permission: Patch<crate::permission::Permission>,
+    pub(crate) permission: Patch<meka_base::permission::Permission>,
     #[serde(default)]
     #[schema(value_type = Option<Vec<String>>)]
     pub(crate) allowed_tools: Patch<Vec<String>>,
@@ -2166,12 +2195,12 @@ pub(crate) struct PatchMcpServerRequest {
     pub(crate) eager_load_tools: Patch<Vec<String>>,
     #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub(crate) deferral: Patch<crate::config::Deferral>,
+    pub(crate) deferral: Patch<meka_base::config::Deferral>,
     /// Merged into the entry's, as `env` is.
     #[serde(default)]
     #[schema(value_type = Option<std::collections::HashMap<String, Option<String>>>)]
     pub(crate) tool_permissions:
-        Patch<std::collections::HashMap<String, Option<crate::permission::Permission>>>,
+        Patch<std::collections::HashMap<String, Option<meka_base::permission::Permission>>>,
     #[serde(default)]
     #[schema(value_type = Option<bool>)]
     pub(crate) trust_read_only_hint: Patch<bool>,
@@ -2301,9 +2330,9 @@ pub(crate) async fn delete_mcp_server(
 
 /// The entry `name` in the parsed file, or the 404 naming the configured ones.
 fn require_file_server(
-    config_file: &crate::config::ConfigFile,
+    config_file: &meka_base::config::ConfigFile,
     name: &str,
-) -> Result<crate::config::McpServerConfig, ProblemDetail> {
+) -> Result<meka_base::config::McpServerConfig, ProblemDetail> {
     let entries = config_file.mcp_servers();
     entries
         .iter()
@@ -2321,7 +2350,7 @@ fn require_file_server(
 /// The 404 for a name neither the file's entries nor the stored credentials hold, from the two
 /// doors that take either: a removal and a logout.
 async fn refuse_a_name_nothing_holds(
-    config_file: &crate::config::ConfigFile,
+    config_file: &meka_base::config::ConfigFile,
     name: &str,
     token_store: &crate::store::TokenStore,
 ) -> Result<(), ProblemDetail> {
@@ -2346,10 +2375,16 @@ async fn refuse_a_name_nothing_holds(
 #[serde(deny_unknown_fields)]
 pub(crate) struct McpLoginRequest {
     /// A bearer sent verbatim on every request, for a server with no `auth` block.
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) auth_token: Option<String>,
     /// The client secret a confidential OAuth client presents.
-    #[serde(default, deserialize_with = "crate::text::deserialize_blank_as_none")]
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
     pub(crate) client_secret: Option<String>,
 }
 
@@ -2446,7 +2481,7 @@ pub(crate) async fn login_mcp_server(
         // both, so the login outlives neither.
         crate::mcp::auth::OAUTH_CALLBACK_TIMEOUT + crate::installation::mcp::PROBE_CONNECT_TIMEOUT,
         move |prompt| async move {
-            let login_prompt: Arc<dyn crate::oauth::LoginPrompt> = Arc::clone(&prompt) as _;
+            let login_prompt: Arc<dyn meka_base::oauth::LoginPrompt> = Arc::clone(&prompt) as _;
             let grant = crate::installation::mcp::obtain_login(
                 &servers,
                 &overlay,
@@ -2494,21 +2529,21 @@ pub(crate) async fn login_mcp_server(
 fn mcp_login_problem(
     state: &ServerState,
     server: &str,
-    error: crate::error::MekaError,
+    error: meka_base::error::MekaError,
 ) -> ProblemDetail {
     tracing::warn!("the login for MCP server '{server}' failed: {error}");
     match &error {
-        crate::error::MekaError::McpCredentialInTheWay { .. } => {
+        meka_base::error::MekaError::McpCredentialInTheWay { .. } => {
             door_problem(state, "the MCP login failed", error)
         }
         _ if error.kind() == ErrorKind::InvalidBody => {
-            refused(crate::text::redact_urls(&error.sentence()))
+            refused(meka_base::text::redact_urls(&error.sentence()))
         }
-        crate::error::MekaError::McpAuth { message, .. } => upstream(format!(
+        meka_base::error::MekaError::McpAuth { message, .. } => upstream(format!(
             "the login did not complete: {}",
-            crate::text::redact_urls(message)
+            meka_base::text::redact_urls(message)
         )),
-        crate::error::MekaError::Database(_) | crate::error::MekaError::Io(_) => {
+        meka_base::error::MekaError::Database(_) | meka_base::error::MekaError::Io(_) => {
             ProblemDetail::internal_sanitized("the MCP login failed", error)
         }
         _ => upstream("the login did not complete; the reason is in the Meka log"),

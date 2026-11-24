@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// Dispatches a scheduled gate's [`crate::schedule::GateProbe::Tool`] probe.
+/// Dispatches a scheduled gate's [`meka_base::schedule::GateProbe::Tool`] probe.
 ///
 /// Two lookup paths because the two tool families differ in one respect that matters here. An MCP
 /// adapter wraps a shared server connection and is independent of any session, so it comes straight
@@ -20,8 +20,8 @@ pub(crate) struct GateToolset {
     /// The read boundary and the network a root session of this process holds, which a probe
     /// holds too: a gate runs on a timer with nobody watching, so it reaches no further than the
     /// session that set it could.
-    pub(super) read_boundary: crate::workspace::ReadBoundary,
-    pub(super) network: crate::config::Network,
+    pub(super) read_boundary: meka_base::workspace::ReadBoundary,
+    pub(super) network: meka_base::config::Network,
     /// The level built-ins are constructed at.
     ///
     /// Always `Read`, and not the session's level: a gate may only call a tool that resolves to
@@ -46,8 +46,8 @@ impl GateToolset {
     pub(crate) fn new(
         mcp: Option<std::sync::Arc<crate::mcp::McpClientManager>>,
         core: crate::session::CoreMaterials,
-        read_boundary: crate::workspace::ReadBoundary,
-        network: crate::config::Network,
+        read_boundary: meka_base::workspace::ReadBoundary,
+        network: meka_base::config::Network,
     ) -> Self {
         Self {
             mcp,
@@ -68,16 +68,16 @@ impl GateToolset {
     /// Derived at the point of use rather than stored on the struct: every test builds the struct
     /// by literal and supplies its own fields, so a stored value could be raised to `Unrestricted`
     /// without any test noticing.
-    pub(super) fn dispatch_permission() -> crate::permission::SharedPermission {
-        crate::permission::SharedPermission::new(
-            crate::permission::Permission::Read,
-            crate::permission::EnabledPermissions::DEFAULT,
+    pub(super) fn dispatch_permission() -> meka_base::permission::SharedPermission {
+        meka_base::permission::SharedPermission::new(
+            meka_base::permission::Permission::Read,
+            meka_base::permission::EnabledPermissions::DEFAULT,
         )
     }
 
     /// Build the per-call built-in registry, rooted at the schedule's directory.
     ///
-    /// Only [`crate::schedule::GateTools::call`] needs this. Resolution goes through
+    /// Only [`meka_base::schedule::GateTools::call`] needs this. Resolution goes through
     /// [`Self::resolution_registry`] instead, because what a tool *requires* does not depend on
     /// where it would run, and building one of these is not free: `register_core_tools`
     /// constructs a web client, which builds a TLS stack and reads `[web].ca_cert_file` from disk.
@@ -89,7 +89,7 @@ impl GateToolset {
             &self.core,
             crate::session::ToolSite::detached(
                 Self::dispatch_permission(),
-                crate::workspace::SharedCwd::new(directory),
+                meka_base::workspace::SharedCwd::new(directory),
                 self.read_boundary.clone(),
                 self.network,
             ),
@@ -114,8 +114,8 @@ impl GateToolset {
 pub(super) static EMPTY_GATE_REGISTRY: std::sync::LazyLock<ToolRegistry> =
     std::sync::LazyLock::new(ToolRegistry::new);
 #[async_trait]
-impl crate::schedule::GateTools for GateToolset {
-    fn resolve(&self, name: &str) -> Option<crate::permission::Permission> {
+impl meka_base::schedule::GateTools for GateToolset {
+    fn resolve(&self, name: &str) -> Option<meka_base::permission::Permission> {
         // The tool has to exist before its level means anything, and the two families are looked up
         // differently: an MCP adapter comes from the process-wide snapshot, a built-in from the
         // gate's own registry.
@@ -158,7 +158,7 @@ impl crate::schedule::GateTools for GateToolset {
         timeout: std::time::Duration,
         cwd: Option<&std::path::Path>,
         session_id: Option<uuid::Uuid>,
-    ) -> std::result::Result<crate::schedule::ProbeOutcome, String> {
+    ) -> std::result::Result<meka_base::schedule::ProbeOutcome, String> {
         let tool = if name.starts_with("mcp__") {
             match &self.mcp {
                 Some(manager) => super::mcp_adapter::tool_by_name(manager, name).await,
@@ -191,7 +191,7 @@ impl crate::schedule::GateTools for GateToolset {
             session_id,
             tool_call_id: None,
             prompt_id: None,
-            frontend: std::sync::Arc::new(crate::frontend::SilentFrontend),
+            frontend: std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             cancellation: cancellation.clone(),
             task_id: None,
         };
@@ -211,7 +211,7 @@ impl crate::schedule::GateTools for GateToolset {
         // `is_error` is the tool saying "I ran and it did not work", which is a *result* a
         // predicate may legitimately watch for, not a broken gate. Only an unreachable tool
         // is an error here.
-        Ok(crate::schedule::ProbeOutcome::new(
+        Ok(meka_base::schedule::ProbeOutcome::new(
             &flatten_tool_text(&output),
             output.structured.clone(),
             !output.is_error,

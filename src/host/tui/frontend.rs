@@ -3,11 +3,11 @@
 //! of it; [`Ui`] is the host's.
 
 use async_trait::async_trait;
-
-use super::model::Item;
-use crate::frontend::{
+use meka_base::frontend::{
     Frontend, FrontendEvent, Notice, PermissionOutcome, PermissionRequest, StickyApprovals,
 };
+
+use super::model::Item;
 
 /// What the user decided at an approval prompt.
 ///
@@ -55,8 +55,8 @@ pub(crate) enum UiEvent {
     Agent(FrontendEvent),
     Approval(ApprovalRequest),
     Elicitation {
-        prompt: crate::frontend::ElicitationPrompt,
-        responder: tokio::sync::oneshot::Sender<crate::frontend::ElicitationResponse>,
+        prompt: meka_base::frontend::ElicitationPrompt,
+        responder: tokio::sync::oneshot::Sender<meka_base::frontend::ElicitationResponse>,
     },
     /// Something the host has to say, as the item it is.
     Item(Item),
@@ -82,9 +82,9 @@ pub(crate) enum UiEvent {
         log_end: Option<i64>,
         page: crate::store::LogPage,
         /// The session's recorded turns, which close each turn's rows on the replay.
-        turns: Vec<crate::turn::TurnRecord>,
+        turns: Vec<meka_base::turn::TurnRecord>,
         /// The session's task rows, as on [`Self::HistoryPage`].
-        tasks: Vec<crate::task::BackgroundTask>,
+        tasks: Vec<meka_base::task::BackgroundTask>,
         /// The stretches of the log the session's conversation no longer holds, which the replay
         /// leaves out.
         rewound: Vec<crate::store::Rewound>,
@@ -98,7 +98,7 @@ pub(crate) enum UiEvent {
         above: bool,
         page: crate::store::LogPage,
         /// The session's task rows as of the read, for the direction a replayed report says.
-        tasks: Vec<crate::task::BackgroundTask>,
+        tasks: Vec<meka_base::task::BackgroundTask>,
         /// The stretches of the log the session's conversation no longer holds, read with the
         /// first page after the window was reset and with no other: they change only by a
         /// reload, which reads them again.
@@ -134,7 +134,7 @@ pub(crate) enum UiEvent {
 /// What a `!command` printed, each stream cut to its tail, and how it ended.
 #[derive(Debug)]
 pub(crate) struct ShellOutput {
-    pub(crate) ended: crate::process::Ended,
+    pub(crate) ended: meka_base::process::Ended,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     /// Bytes let go ahead of what was kept, both streams together.
@@ -148,8 +148,8 @@ pub(crate) enum HostEvent {
     /// A prompt from the composer, or the run's own from `--prompt` or `--skill`, as the blocks
     /// the turn's message carries, with the images attached to it.
     UserInput {
-        parts: Vec<crate::conversation::ContentBlock>,
-        images: Vec<crate::image::ImageSource>,
+        parts: Vec<meka_base::conversation::ContentBlock>,
+        images: Vec<meka_base::image::ImageSource>,
     },
     Command(super::commands::SlashCommand),
     /// Something out-of-band wants a turn: an item waits in the inbox, or a background task has an
@@ -163,7 +163,7 @@ pub(crate) enum HostEvent {
     /// session it was made on.
     PermissionChanged {
         session: crate::session::SharedSessionId,
-        level: crate::permission::Permission,
+        level: meka_base::permission::Permission,
     },
     /// The user toggled whether calls above the level are submitted for approval, on `session`
     /// as for [`Self::PermissionChanged`].
@@ -259,9 +259,9 @@ impl Ui {
 
     /// Say how a turn, or a `/compact`, ended when it did not succeed. An interrupt is the user's
     /// own act, marked rather than reported as an error.
-    pub(crate) fn report_failure(&self, error: &crate::error::MekaError) {
+    pub(crate) fn report_failure(&self, error: &meka_base::error::MekaError) {
         match error {
-            crate::error::MekaError::Interrupted => self.item(Item::interrupted()),
+            meka_base::error::MekaError::Interrupted => self.item(Item::interrupted()),
             error => self.error(error),
         }
     }
@@ -365,10 +365,10 @@ impl Frontend for TuiFrontend {
 
     async fn handle_elicitation(
         &self,
-        prompt: crate::frontend::ElicitationPrompt,
-    ) -> crate::frontend::ElicitationResponse {
+        prompt: meka_base::frontend::ElicitationPrompt,
+    ) -> meka_base::frontend::ElicitationResponse {
         let (responder, receiver) =
-            tokio::sync::oneshot::channel::<crate::frontend::ElicitationResponse>();
+            tokio::sync::oneshot::channel::<meka_base::frontend::ElicitationResponse>();
         let server_name = prompt.server_name.clone();
         if self
             .ui
@@ -381,11 +381,11 @@ impl Frontend for TuiFrontend {
                 "no interactive prompt is available here",
             )))
             .await;
-            return crate::frontend::ElicitationResponse::Decline;
+            return meka_base::frontend::ElicitationResponse::Decline;
         }
         receiver
             .await
-            .unwrap_or(crate::frontend::ElicitationResponse::Decline)
+            .unwrap_or(meka_base::frontend::ElicitationResponse::Decline)
     }
 }
 

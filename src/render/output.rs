@@ -1,8 +1,9 @@
 //! Writing to the terminal: the two streams, a reader that hung up, and the styled one-line
 //! notices.
 
+use meka_base::streams::write_stderr_line;
+
 use super::*;
-use crate::streams::write_stderr_line;
 
 /// Write to stdout, returning a failure rather than panicking on it.
 ///
@@ -12,7 +13,7 @@ use crate::streams::write_stderr_line;
 /// which is what makes the `io::Result` the truth about what reached the terminal rather than a
 /// formality.
 pub(crate) fn write_stdout(text: impl std::fmt::Display) -> io::Result<()> {
-    if crate::streams::captured(&text.to_string()) {
+    if meka_base::streams::captured(&text.to_string()) {
         return Ok(());
     }
     let mut out = io::stdout().lock();
@@ -22,7 +23,7 @@ pub(crate) fn write_stdout(text: impl std::fmt::Display) -> io::Result<()> {
 }
 /// [`write_stdout`] plus the newline, without building a second string to hold it.
 pub(crate) fn write_stdout_line(line: impl std::fmt::Display) -> io::Result<()> {
-    if crate::streams::captured(&format!("{line}\n")) {
+    if meka_base::streams::captured(&format!("{line}\n")) {
         return Ok(());
     }
     let mut out = io::stdout().lock();
@@ -46,12 +47,12 @@ pub(crate) enum Stream {
 
 impl Stream {
     /// Write `text` to the stream. A stderr failure is dropped by design (see
-    /// [`crate::streams::write_stderr`]), so only stdout can report one.
+    /// [`meka_base::streams::write_stderr`]), so only stdout can report one.
     pub(crate) fn write(self, text: impl std::fmt::Display) -> io::Result<()> {
         match self {
             Stream::Stdout => write_stdout(text),
             Stream::Stderr => {
-                crate::streams::write_stderr(text);
+                meka_base::streams::write_stderr(text);
                 Ok(())
             }
         }
@@ -62,7 +63,7 @@ impl Stream {
         match self {
             Stream::Stdout => write_stdout_line(line),
             Stream::Stderr => {
-                crate::streams::write_stderr_line(line);
+                meka_base::streams::write_stderr_line(line);
                 Ok(())
             }
         }

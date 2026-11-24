@@ -1,8 +1,8 @@
 use super::*;
 
 /// The installation whose config directory is `temp`.
-fn directories_over(temp: &tempfile::TempDir) -> crate::paths::Directories {
-    crate::paths::Directories::new(Some(temp.path().to_path_buf()), None)
+fn directories_over(temp: &tempfile::TempDir) -> meka_base::paths::Directories {
+    meka_base::paths::Directories::new(Some(temp.path().to_path_buf()), None)
 }
 
 fn add_args<'a>(name: &'a str, description: &'a str) -> AddArgs<'a> {
@@ -766,10 +766,10 @@ fn a_long_author_cannot_widen_the_whole_table() {
     );
     for line in rendered.lines() {
         assert!(
-            crate::text::display_width(line) <= crate::text::TABLE_WIDTH,
+            meka_base::text::display_width(line) <= meka_base::text::TABLE_WIDTH,
             "a {}-char author widened the table to {}: {line}",
             long.chars().count(),
-            crate::text::display_width(line)
+            meka_base::text::display_width(line)
         );
     }
 }
@@ -813,7 +813,7 @@ fn sample_skill(name: &str, root: &Path, author: &str) -> skills::Skill {
         license: None,
         compatibility: None,
         allowed_tools: None,
-        priority: crate::entry::DEFAULT_PRIORITY,
+        priority: meka_base::entry::DEFAULT_PRIORITY,
         metadata,
 
         extra: yaml_serde::Mapping::new(),

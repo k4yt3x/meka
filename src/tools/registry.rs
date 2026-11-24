@@ -1,11 +1,10 @@
 //! Which tools a session has: the registry, the built-in filter and denials, deferred loading, and
 //! the builders for each kind of agent.
 
+use meka_base::config::BuiltinToolFilter;
+
 use super::*;
-use crate::{
-    config::BuiltinToolFilter,
-    session::{CoreMaterials, SessionCells, SessionMaterials},
-};
+use crate::session::{CoreMaterials, SessionCells, SessionMaterials};
 
 pub(super) type DeferredSet = Arc<std::sync::RwLock<HashSet<String>>>;
 
@@ -62,7 +61,7 @@ pub(crate) fn requested_tool_names(input: &serde_json::Value) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     };
-    names.retain(|name| !crate::text::is_blank(name));
+    names.retain(|name| !meka_base::text::is_blank(name));
     let mut seen = HashSet::new();
     names.retain(|name| seen.insert(name.clone()));
     names
@@ -525,7 +524,7 @@ pub(crate) struct ToolRegistry {
     pub(super) permission_overrides: Arc<HashMap<String, Permission>>,
     /// The scope built during `register_core_tools`, so the session-scoped pass can hand the same
     /// one to `scratchpad_save_file` without re-deriving it from a different set of inputs.
-    pub(super) write_scope: Arc<std::sync::RwLock<Option<crate::workspace::WriteScope>>>,
+    pub(super) write_scope: Arc<std::sync::RwLock<Option<meka_base::workspace::WriteScope>>>,
     /// Built-in allow/block-list. MCP tools have their own per-server filtering in `src/mcp.rs`
     /// and bypass this.
     pub(super) builtin_filter: Arc<BuiltinToolFilter>,
@@ -603,9 +602,9 @@ impl Registered {
     /// the order.
     pub(super) fn insert(&mut self, tool: Arc<dyn Tool>) {
         let definition = tool.definition();
-        let schema_tokens = crate::tokens::estimate_text(&definition.name)
-            .saturating_add(crate::tokens::estimate_text(&definition.description))
-            .saturating_add(crate::tokens::estimate_text(
+        let schema_tokens = meka_base::tokens::estimate_text(&definition.name)
+            .saturating_add(meka_base::tokens::estimate_text(&definition.description))
+            .saturating_add(meka_base::tokens::estimate_text(
                 &definition.parameters.to_string(),
             ));
         let is_server_tool = server_of_tool(&definition.name).is_some();
@@ -733,7 +732,7 @@ impl ToolRegistry {
 
     /// The scratchpad entries a parent lent this session read-only.
     pub(crate) fn inherited_scratchpad_names(&self) -> Vec<String> {
-        crate::sync::read(&self.inherited_scratchpad_names).clone()
+        meka_base::sync::read(&self.inherited_scratchpad_names).clone()
     }
 
     /// The scope `register_core_tools` built, or a deny-all one.
@@ -744,11 +743,11 @@ impl ToolRegistry {
     /// applies refuses rather than assumes.
     pub(super) fn write_scope_or_deny_all(
         &self,
-        directories: &crate::paths::Directories,
-    ) -> crate::workspace::WriteScope {
-        crate::sync::read(&self.write_scope)
+        directories: &meka_base::paths::Directories,
+    ) -> meka_base::workspace::WriteScope {
+        meka_base::sync::read(&self.write_scope)
             .clone()
-            .unwrap_or_else(|| crate::workspace::WriteScope::deny_all(directories))
+            .unwrap_or_else(|| meka_base::workspace::WriteScope::deny_all(directories))
     }
 
     /// What this registry refuses to register. Read by the MCP installation paths so they can skip
@@ -825,9 +824,9 @@ impl ToolRegistry {
     /// Register a tool. Returns an error if another tool with the same name is already registered.
     pub(crate) fn register(&self, tool: Arc<dyn Tool>) -> Result<()> {
         let name = tool.definition().name;
-        let mut tools = crate::sync::write(&self.tools);
+        let mut tools = meka_base::sync::write(&self.tools);
         if tools.contains(&name) {
-            return Err(crate::error::MekaError::ToolRegistration {
+            return Err(meka_base::error::MekaError::ToolRegistration {
                 message: format!("tool name '{name}' is already registered"),
             });
         }
@@ -861,8 +860,8 @@ impl ToolRegistry {
         let prefix = format!("mcp__{server_name}__");
         // In the order `active_tools` and `tool_catalog` take them, so neither side can hold one
         // while it waits for the other.
-        let mut marks = crate::sync::write(&self.deferred);
-        let mut tools = crate::sync::write(&self.tools);
+        let mut marks = meka_base::sync::write(&self.deferred);
+        let mut tools = meka_base::sync::write(&self.tools);
         tools.retain(|definition| !definition.name.starts_with(&prefix));
         for tool in new_tools {
             tools.insert(tool);
@@ -915,7 +914,7 @@ impl ToolRegistry {
     /// block (built from `tool_catalog()`), and the active set is recomputed per turn from the
     /// conversation, not from registry state.
     pub(crate) fn mark_deferred(&self, name: &str) {
-        crate::sync::write(&self.deferred).insert(name.to_string());
+        meka_base::sync::write(&self.deferred).insert(name.to_string());
     }
 
     /// Offer `background` on every tool this registry hands the provider that can run in the
@@ -954,7 +953,7 @@ impl ToolRegistry {
     /// Every registered tool name the wire carries. Unlike [`Self::tool_catalog`] this clones no
     /// descriptions and imposes no order, which is all a "did you mean" lookup needs.
     pub(crate) fn registered_tool_names(&self) -> Vec<String> {
-        crate::sync::read(&self.tools)
+        meka_base::sync::read(&self.tools)
             .names()
             .filter(|name| self.is_carried(name))
             .map(str::to_string)
@@ -964,11 +963,11 @@ impl ToolRegistry {
     /// Whether `name` is deferred, i.e. whether the model has to have loaded it to have ever seen
     /// its schema.
     pub(crate) fn is_deferred(&self, name: &str) -> bool {
-        crate::sync::read(&self.deferred).contains(name)
+        meka_base::sync::read(&self.deferred).contains(name)
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        crate::sync::read(&self.tools)
+        meka_base::sync::read(&self.tools)
             .get(name)
             .map(|entry| Arc::clone(&entry.tool))
     }
@@ -1038,8 +1037,8 @@ impl ToolRegistry {
     /// never on a wire whose own search item does both jobs: with every tool declared or hidden
     /// they would be two schemas the model can only call for nothing.
     pub(crate) fn active_tools(&self, loaded: &[String]) -> ActiveTools {
-        let deferred = crate::sync::read(&self.deferred);
-        let tools = crate::sync::read(&self.tools);
+        let deferred = meka_base::sync::read(&self.deferred);
+        let tools = meka_base::sync::read(&self.tools);
         let carried = self.carried(&tools, &deferred);
         let delivery = carried.delivery;
 
@@ -1174,8 +1173,8 @@ impl ToolRegistry {
             )
         };
         let mut entries: Vec<(String, String, Permission, bool)> = {
-            let deferred = crate::sync::read(&self.deferred);
-            let tools = crate::sync::read(&self.tools);
+            let deferred = meka_base::sync::read(&self.deferred);
+            let tools = meka_base::sync::read(&self.tools);
             let carried = self.carried(&tools, &deferred);
             carried
                 .active
@@ -1217,13 +1216,13 @@ impl ToolRegistry {
         let read_tracker = self.read_tracker.clone();
         // One scope for every tool that writes a path the user named, so `file_write`, `file_edit`
         // and `scratchpad_save_file` cannot end up judging the boundary differently.
-        let write_scope = crate::workspace::WriteScope::new(
+        let write_scope = meka_base::workspace::WriteScope::new(
             site.permission.clone(),
             site.roots.clone(),
             core.write_locks.clone(),
             &core.directories,
         );
-        *crate::sync::write(&self.write_scope) = Some(write_scope.clone());
+        *meka_base::sync::write(&self.write_scope) = Some(write_scope.clone());
         self.register_builtin(Arc::new(file::ReadFileTool {
             read_tracker: read_tracker.clone(),
             site: site.clone(),
@@ -1255,7 +1254,7 @@ impl ToolRegistry {
         self.register_builtin(Arc::new(shell::ExecuteCommandTool {
             scope: write_scope,
             #[cfg(windows)]
-            windows_grants: Arc::clone(crate::sandbox::windows::process_grants()),
+            windows_grants: Arc::clone(meka_base::sandbox::windows::process_grants()),
             sandbox_capability,
             sandbox_backend,
             backend_probe,
@@ -1310,7 +1309,8 @@ impl ToolRegistry {
         let skills = materials.skills.clone();
         let memories = materials.memories.clone();
         let background = background.then(|| cells.background_tasks.clone());
-        *crate::sync::write(&self.inherited_scratchpad_names) = inherited_scratchpad_names.clone();
+        *meka_base::sync::write(&self.inherited_scratchpad_names) =
+            inherited_scratchpad_names.clone();
         // The two registry meta-tools, root and sub-agent alike: the same door for both is what
         // keeps a worker's picture of its tools identical to its parent's.
         let loader = load_tool::LoadToolTool {
@@ -1352,12 +1352,12 @@ impl ToolRegistry {
         }
         // Two independent gates: `enabled()` is whether this installation keeps memories at all,
         // `memory_access` is how much of that store the agent in front of us may reach.
-        if memories.enabled() && memory_access != crate::config::MemoryAccess::None {
+        if memories.enabled() && memory_access != meka_base::config::MemoryAccess::None {
             // Registration order is the order the tools reach the provider, and the tool array
             // heads the prompt-cache prefix, so the gates are interleaved rather than grouped to
             // keep a full-access agent's order stable.
             let project = cells.project.clone();
-            if memory_access == crate::config::MemoryAccess::Write {
+            if memory_access == meka_base::config::MemoryAccess::Write {
                 self.register_builtin(Arc::new(memory::MemoryWriteTool {
                     memories: memories.clone(),
                     project: project.clone(),
@@ -1375,7 +1375,7 @@ impl ToolRegistry {
                 memories: memories.clone(),
                 project: project.clone(),
             }));
-            if memory_access == crate::config::MemoryAccess::Write {
+            if memory_access == meka_base::config::MemoryAccess::Write {
                 self.register_builtin(Arc::new(memory::MemoryDeleteTool { memories, project }));
             }
         }
@@ -1574,7 +1574,7 @@ impl ToolRegistry {
         registry.register_core_tools(&materials.core, cells.site())?;
         registry.register_session_scoped_tools(materials, cells, SessionScope {
             skills_managed: materials.skills_agent_managed,
-            memory_access: crate::config::MemoryAccess::Write,
+            memory_access: meka_base::config::MemoryAccess::Write,
             parent_session_id: None,
             inherited_scratchpad_names: Vec::new(),
             schedule: Some(materials.schedule.clone()),
@@ -1618,7 +1618,7 @@ impl ToolRegistry {
                     // The root agent holds the whole store, so that is the ceiling on what it
                     // can grant a sub-agent. Whether a sub-agent gets anything is decided per
                     // `agent_spawn` call, and defaults to nothing.
-                    memory_access: crate::config::MemoryAccess::Write,
+                    memory_access: meka_base::config::MemoryAccess::Write,
                     config_scope: config_scope.clone(),
                     parent_options: options.clone(),
                     children,
@@ -1697,7 +1697,7 @@ impl ToolRegistry {
 /// What distinguishes a sub-agent's registry from its parent's.
 pub(crate) struct RegistryScope {
     pub(crate) tool_scope: ToolScope,
-    pub(crate) memory_access: crate::config::MemoryAccess,
+    pub(crate) memory_access: meka_base::config::MemoryAccess,
     /// The parent, when the sub-agent may read some of its scratchpad; see
     /// [`ToolRegistry::build_for_subagent`].
     pub(crate) parent_session_id: Option<Uuid>,
@@ -1711,13 +1711,13 @@ pub(crate) struct RegistryScope {
 /// Which of the session-scoped tools a registry gets, and at what level.
 pub(super) struct SessionScope {
     pub(super) skills_managed: bool,
-    pub(super) memory_access: crate::config::MemoryAccess,
+    pub(super) memory_access: meka_base::config::MemoryAccess,
     pub(super) parent_session_id: Option<Uuid>,
     pub(super) inherited_scratchpad_names: Vec<String>,
     /// The `schedule_*` tools and their ceilings; `None` leaves them out.
-    pub(super) schedule: Option<crate::config::ResolvedScheduleConfig>,
+    pub(super) schedule: Option<meka_base::config::ResolvedScheduleConfig>,
     /// The dispatcher the `schedule_*` tools report gates against.
-    pub(super) gate_tools: Option<Arc<dyn crate::schedule::GateTools>>,
+    pub(super) gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
     /// The `task_*` tools, when the registry offers `background` at all.
     pub(super) background: bool,
     /// `AgentOptions::context_ceiling_percent` and `auto_compact` of the agent the registry

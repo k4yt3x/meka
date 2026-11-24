@@ -2,7 +2,7 @@
 //! clients (bots, scripts, web UIs). See the HTTP API docs for the full wire
 //! specification; this module owns the implementation.
 //!
-//! The HTTP transport is a third [`crate::frontend::Frontend`] impl alongside
+//! The HTTP transport is a third [`meka_base::frontend::Frontend`] impl alongside
 //! [`crate::host::tui::frontend::TuiFrontend`] and [`crate::host::acp::frontend::AcpFrontend`].
 //! The agent core, MCP plumbing, session DB, permission model, and tool dispatch are all reused
 //! unchanged.
@@ -30,10 +30,10 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, patch, post, put},
 };
+use meka_base::config::ResolvedConfig;
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 
 use crate::{
-    config::ResolvedConfig,
     host::http::{
         auth::AuthRegistry,
         config::{CorsOrigins, ResolvedServeConfig},
@@ -47,7 +47,7 @@ use crate::{
 /// `[serve]` as `meka serve` runs it, or why it cannot start on it: the one check its startup asks
 /// and serving the file asks again, so a reload never accepts a file the next start refuses.
 pub(crate) fn resolve_serve(
-    raw: Option<crate::config::ServeConfig>,
+    raw: Option<meka_base::config::ServeConfig>,
 ) -> std::result::Result<ResolvedServeConfig, String> {
     let serve = ResolvedServeConfig::resolve(raw)
         .map_err(|error| format!("invalid `[serve]` config: {error}"))?;
@@ -138,7 +138,7 @@ pub(crate) async fn run_serve(
     // what startup holds it to, so it resolves.
     state.shared.serve_also({
         let auth = auth.clone();
-        move |file: &crate::config::ConfigFile| match resolve_serve(file.serve.clone()) {
+        move |file: &meka_base::config::ConfigFile| match resolve_serve(file.serve.clone()) {
             Ok(serve) => auth.replace(serve.tokens),
             Err(error) => tracing::warn!(
                 "failed to apply `[serve]` tokens from config.toml; the last ones stay in force: \
@@ -259,7 +259,7 @@ pub(crate) async fn run_serve(
             );
             // Non-zero exit so systemd / container orchestrators can distinguish forced
             // abort from a clean drain. Same semantics as `meka acp`.
-            crate::sandbox::release_process_grants();
+            meka_base::sandbox::release_process_grants();
             std::process::exit(1);
         }
     }
@@ -695,7 +695,7 @@ async fn inject_problem_instance(
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     // Problem Details are sub-KB in practice; the cap is a safety net. On failure the status and
     // headers go out with an empty body, since the original stream is already consumed.
-    const PROBLEM_DETAIL_BUFFER_BYTES: usize = 64 * crate::text::KIB;
+    const PROBLEM_DETAIL_BUFFER_BYTES: usize = 64 * meka_base::text::KIB;
     let bytes = match axum::body::to_bytes(body, PROBLEM_DETAIL_BUFFER_BYTES).await {
         Ok(bytes) => bytes,
         Err(error) => {

@@ -31,9 +31,13 @@ async fn in_memory_lock_dir_is_removed_when_the_last_clone_drops() {
 async fn on_disk_lock_dir_survives_the_manager() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let db_path = temp_dir.path().join("meka.db");
-    let store = Store::open(&db_path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("open on-disk database");
+    let store = Store::open(
+        &db_path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open on-disk database");
     let lock_dir = store.lock_dir.clone();
     drop(store);
     assert!(
@@ -129,9 +133,13 @@ async fn open_prunes_orphan_lock_files() {
     std::fs::write(&orphan, "").expect("write orphan");
 
     // A fresh DB has no sessions, so the planted file is an orphan.
-    let _manager = Store::open(&db_path, &Default::default(), crate::clock::Clock::system())
-        .await
-        .expect("open should succeed");
+    let _manager = Store::open(
+        &db_path,
+        &Default::default(),
+        meka_base::clock::Clock::system(),
+    )
+    .await
+    .expect("open should succeed");
     assert!(
         !orphan.exists(),
         "open() must prune pre-existing orphan lock files"

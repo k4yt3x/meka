@@ -9,15 +9,15 @@ use std::path::PathBuf;
 /// read against the directory this command runs in, which stands in for a session opened there.
 pub(crate) fn run_instructions_subcommand(
     action: &crate::cli::InstructionsAction,
-    environment: &crate::config::Environment,
-    directories: &crate::paths::Directories,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {
         crate::cli::InstructionsAction::Show { format } => {
             // `--instructions` belongs to a run, not to this query, so it is deliberately not
             // consulted here; `None` resolves the persistent tiers only.
-            let standing = crate::instructions::resolve_for_display(environment, directories)?;
-            let listed = crate::instructions::read_files(
+            let standing = meka_base::instructions::resolve_for_display(environment, directories)?;
+            let listed = meka_base::instructions::read_files(
                 &listed_entries(directories)?,
                 &std::env::current_dir()?,
             );
@@ -34,7 +34,8 @@ pub(crate) fn run_instructions_subcommand(
                 }
                 let source = standing.as_ref().map(|found| found.source.to_string());
                 let files = listed.as_ref().map(|found| found.source.to_string());
-                let content = crate::instructions::join(standing.map(|found| found.text), listed);
+                let content =
+                    meka_base::instructions::join(standing.map(|found| found.text), listed);
                 crate::cli::write_json(&InstructionsView {
                     source,
                     files,
@@ -43,22 +44,23 @@ pub(crate) fn run_instructions_subcommand(
                 return Ok(());
             }
             if standing.is_none() && listed.is_none() {
-                crate::streams::write_stderr_line(format!(
+                meka_base::streams::write_stderr_line(format!(
                     "No instructions configured; write them to {}.",
-                    display_path(crate::instructions::instructions_file(directories)),
+                    display_path(meka_base::instructions::instructions_file(directories)),
                 ));
                 return Ok(());
             }
             // Sources to stderr, text to stdout: the text is the data you asked for, so
             // `2>/dev/null` leaves something pipeable.
             if let Some(found) = &standing {
-                crate::streams::write_stderr_line(format!("Source: {}", found.source));
+                meka_base::streams::write_stderr_line(format!("Source: {}", found.source));
             }
             if let Some(found) = &listed {
-                crate::streams::write_stderr_line(format!("Files: {}", found.source));
+                meka_base::streams::write_stderr_line(format!("Files: {}", found.source));
             }
-            crate::streams::write_stderr_line("");
-            if let Some(text) = crate::instructions::join(standing.map(|found| found.text), listed)
+            meka_base::streams::write_stderr_line("");
+            if let Some(text) =
+                meka_base::instructions::join(standing.map(|found| found.text), listed)
             {
                 crate::render::write_stdout_line(&text)?;
             }
@@ -67,10 +69,10 @@ pub(crate) fn run_instructions_subcommand(
             let current = std::env::current_dir()?;
             let listed = listed_entries(directories)?
                 .into_iter()
-                .map(|entry| crate::instructions::listed_path(&entry, &current));
+                .map(|entry| meka_base::instructions::listed_path(&entry, &current));
             let entries: Vec<(String, bool)> = [
-                crate::instructions::instructions_dir(directories),
-                crate::instructions::instructions_file(directories),
+                meka_base::instructions::instructions_dir(directories),
+                meka_base::instructions::instructions_file(directories),
             ]
             .into_iter()
             .flatten()
@@ -94,7 +96,7 @@ pub(crate) fn run_instructions_subcommand(
                 return Ok(());
             }
             if entries.is_empty() {
-                crate::streams::write_stderr_line("No config directory.");
+                meka_base::streams::write_stderr_line("No config directory.");
                 return Ok(());
             }
             let rows: Vec<Vec<String>> = entries
@@ -102,10 +104,10 @@ pub(crate) fn run_instructions_subcommand(
                 .map(|(path, exists)| vec![path, if exists { "yes" } else { "no" }.to_string()])
                 .collect();
             // The path is what you open, so it is shown in full.
-            crate::render::write_stdout(crate::text::format_table(
+            crate::render::write_stdout(meka_base::text::format_table(
                 &[
-                    crate::text::Column::content("Path"),
-                    crate::text::Column::content("Exists"),
+                    meka_base::text::Column::content("Path"),
+                    meka_base::text::Column::content("Exists"),
                 ],
                 &rows,
             ))?;
@@ -115,9 +117,9 @@ pub(crate) fn run_instructions_subcommand(
 }
 
 /// `[instructions].files` as the config file has it, resolved the way a run resolves it.
-fn listed_entries(directories: &crate::paths::Directories) -> anyhow::Result<Vec<PathBuf>> {
-    let config = crate::config::load_config_file_or_err(directories)?;
-    Ok(crate::config::resolve_instruction_files(
+fn listed_entries(directories: &meka_base::paths::Directories) -> anyhow::Result<Vec<PathBuf>> {
+    let config = meka_base::config::load_config_file_or_err(directories)?;
+    Ok(meka_base::config::resolve_instruction_files(
         config
             .instructions
             .unwrap_or_default()

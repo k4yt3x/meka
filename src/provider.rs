@@ -17,7 +17,7 @@ pub(crate) mod credential;
 #[cfg(any(debug_assertions, feature = "mock-provider"))]
 pub(crate) mod mock;
 pub(crate) mod openai;
-/// Backoff policy for retrying [`crate::error::MekaError::RetryableProvider`] failures.
+/// Backoff policy for retrying [`meka_base::error::MekaError::RetryableProvider`] failures.
 pub(crate) mod retry;
 pub(crate) mod sse;
 
@@ -25,6 +25,10 @@ use std::{sync::Arc, time::Duration};
 
 pub(crate) use anthropic::{AnthropicMessagesProvider, ClaudeSubscriptionProvider};
 use async_trait::async_trait;
+use meka_base::{
+    config::ResolvedConfig,
+    error::{MekaError, Result},
+};
 pub(crate) use openai::{
     ChatGptSubscriptionProvider, OpenAiChatCompletionsProvider, OpenAiResponsesProvider,
 };
@@ -33,25 +37,22 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::{
-    config::ResolvedConfig,
-    error::{MekaError, Result},
-    store::{Store, TokenStore},
-};
+use crate::store::{Store, TokenStore};
 
 mod registry;
 mod types;
 pub(crate) mod wire_names;
 
-pub(crate) use self::{registry::*, types::*};
-pub(crate) use crate::conversation::{Stop, StopReason};
-use crate::{
+pub(crate) use meka_base::conversation::{Stop, StopReason};
+use meka_base::{
     config::{Backend, ThinkingMode},
     conversation::{ContentBlock, Message, OpaqueReasoning, Role},
     frontend::Notice,
     stats::TokenUsage,
-    store::AuthCredential,
 };
+
+pub(crate) use self::{registry::*, types::*};
+use crate::store::AuthCredential;
 
 /// Claude Code's OAuth client id, which the `claude-subscription` backend authenticates as.
 pub(crate) const DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID: &str =
@@ -97,8 +98,8 @@ pub(crate) fn endpoint_origin(url: &str) -> Option<String> {
 /// go to, which the migration that records where sealed reasoning was sealed takes from its
 /// caller.
 pub(crate) fn chatgpt_reasoning_origins(
-    accounts: &std::collections::BTreeMap<String, crate::config::AccountConfig>,
-    profiles: &std::collections::BTreeMap<String, crate::config::ProfileConfig>,
+    accounts: &std::collections::BTreeMap<String, meka_base::config::AccountConfig>,
+    profiles: &std::collections::BTreeMap<String, meka_base::config::ProfileConfig>,
 ) -> Vec<(String, String)> {
     profiles
         .iter()
@@ -163,9 +164,9 @@ const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// stream that carries nothing is bounded by [`STREAM_IDLE_TIMEOUT`] at the SSE layer, the one
 /// place silence means something; and a stop drops a pending request in
 /// `crate::provider::credential::send_with_one_refresh` and its body in
-/// `crate::error::read_whole_reply`, where every request a turn or an account call makes is sent
-/// and its whole reply read. An account read, a token exchange, a revocation and an MCP auth probe
-/// bound their own requests.
+/// `meka_base::error::read_whole_reply`, where every request a turn or an account call makes is
+/// sent and its whole reply read. An account read, a token exchange, a revocation and an MCP auth
+/// probe bound their own requests.
 ///
 /// And no redirects: a 3xx comes back as the status it is, for [`succeeded`] to refuse with the
 /// location it named. reqwest strips `Authorization` on a hop to another host and leaves
@@ -200,7 +201,7 @@ pub(crate) type PreviousMessageSlot = Arc<std::sync::Mutex<Option<String>>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MainResponse {
     pub(crate) message_id: Option<String>,
-    pub(crate) turn_position: Option<crate::stats::TurnPosition>,
+    pub(crate) turn_position: Option<meka_base::stats::TurnPosition>,
 }
 
 /// The main thread's responses as Claude Code keeps them for that header: the last one received,
@@ -224,10 +225,10 @@ pub(crate) enum CompactionKind {
     Reactive,
 }
 
-impl From<crate::conversation::CompactionTrigger> for CompactionKind {
+impl From<meka_base::conversation::CompactionTrigger> for CompactionKind {
     /// The kind Claude Code's compaction headers report for what set a compaction going.
-    fn from(trigger: crate::conversation::CompactionTrigger) -> Self {
-        use crate::conversation::CompactionTrigger;
+    fn from(trigger: meka_base::conversation::CompactionTrigger) -> Self {
+        use meka_base::conversation::CompactionTrigger;
         match trigger {
             CompactionTrigger::Manual | CompactionTrigger::Requested => Self::Manual,
             CompactionTrigger::Reactive
@@ -323,10 +324,10 @@ pub(crate) struct Attribution {
     pub(crate) root_session_id: Option<Uuid>,
     /// Who opened the turn this request belongs to, which a Claude subscription reports as
     /// `cc_turn_origin`. A compaction has none.
-    pub(crate) turn_origin: Option<crate::turn::TurnSource>,
+    pub(crate) turn_origin: Option<meka_base::turn::TurnSource>,
     /// Where the turn stands in its conversation (`cc_prompt_index` and `cc_turn_index`). A
     /// compaction has none, and neither does a turn of a session that numbers nothing.
-    pub(crate) turn_position: Option<crate::stats::TurnPosition>,
+    pub(crate) turn_position: Option<meka_base::stats::TurnPosition>,
     /// Set on a compaction's own requests: what set it going, for the compaction headers.
     pub(crate) compaction: Option<CompactionKind>,
     /// Set on the first request of the conversation after a compaction: what set that compaction
@@ -338,7 +339,7 @@ pub(crate) struct Attribution {
     pub(crate) main_thread: Option<MainThreadResponses>,
     /// The tools the session and its sub-agents have called, first call first, as they stood when
     /// the request was built; empty on a request no conversation makes.
-    pub(crate) tools_used: Vec<crate::stats::ToolUsed>,
+    pub(crate) tools_used: Vec<meka_base::stats::ToolUsed>,
     /// The tool calls the previous round ran, in dispatch order, for
     /// `x-claude-code-prev-tool-durations`. Empty on a request that follows no tool round.
     pub(crate) previous_tool_durations: Vec<ToolDuration>,
@@ -366,7 +367,7 @@ impl Attribution {
     pub(crate) fn for_request(
         &self,
         previous_tool_durations: Vec<ToolDuration>,
-        tools_used: Vec<crate::stats::ToolUsed>,
+        tools_used: Vec<meka_base::stats::ToolUsed>,
         context_compacted: Option<CompactionKind>,
     ) -> Self {
         Self {
@@ -384,7 +385,7 @@ impl Attribution {
     pub(crate) fn response_before_compaction(&self) -> Option<MainResponse> {
         self.main_thread
             .as_ref()
-            .and_then(|main_thread| crate::sync::lock(&main_thread.before_compaction).clone())
+            .and_then(|main_thread| meka_base::sync::lock(&main_thread.before_compaction).clone())
     }
 
     /// A response to this request arrived with a success status. On the main thread it is the last
@@ -392,7 +393,7 @@ impl Attribution {
     /// such headers are in, whatever becomes of the stream.
     pub(crate) fn note_response_arrived(&self) {
         if let Some(main_thread) = &self.main_thread {
-            *crate::sync::lock(&main_thread.last) = Some(MainResponse {
+            *meka_base::sync::lock(&main_thread.last) = Some(MainResponse {
                 message_id: None,
                 turn_position: self.turn_position,
             });
@@ -403,11 +404,11 @@ impl Attribution {
     /// it, and it answers what the last compaction armed.
     pub(crate) fn note_message_opened(&self, message_id: &str) {
         if let Some(main_thread) = &self.main_thread {
-            *crate::sync::lock(&main_thread.last) = Some(MainResponse {
+            *meka_base::sync::lock(&main_thread.last) = Some(MainResponse {
                 message_id: Some(message_id.to_string()),
                 turn_position: self.turn_position,
             });
-            *crate::sync::lock(&main_thread.before_compaction) = None;
+            *meka_base::sync::lock(&main_thread.before_compaction) = None;
         }
     }
 
@@ -415,7 +416,7 @@ impl Attribution {
     pub(crate) fn previous_request_id(&self) -> Option<String> {
         self.previous_request
             .as_ref()
-            .and_then(|slot| crate::sync::lock(slot).clone())
+            .and_then(|slot| meka_base::sync::lock(slot).clone())
     }
 
     /// Remember a response's request id where the conversation's next request reads it. A
@@ -426,14 +427,14 @@ impl Attribution {
             return;
         }
         if let Some(slot) = &self.previous_request {
-            *crate::sync::lock(slot) = Some(request_id.to_string());
+            *meka_base::sync::lock(slot) = Some(request_id.to_string());
         }
     }
 
     pub(crate) fn previous_message_id(&self) -> Option<String> {
         self.previous_message
             .as_ref()
-            .and_then(|slot| crate::sync::lock(slot).clone())
+            .and_then(|slot| meka_base::sync::lock(slot).clone())
     }
 
     /// Whether this request reports `diagnostics.previous_message_id`: a turn of the conversation,
@@ -450,7 +451,7 @@ pub(crate) fn record_message_id(slot: &PreviousMessageSlot, message_id: &str) {
         tracing::debug!("ignoring malformed provider message id '{message_id}'");
         return;
     }
-    *crate::sync::lock(slot) = Some(message_id.to_string());
+    *meka_base::sync::lock(slot) = Some(message_id.to_string());
 }
 
 fn is_anthropic_message_id(value: &str) -> bool {
@@ -581,7 +582,7 @@ struct ToolCallAccumulator {
     /// refuse the call with what they were.
     unread_arguments: Option<serde_json::Value>,
     /// Every field the call's fragments carried beyond its index, id, type and function.
-    provider_fields: Option<crate::conversation::ProviderFields>,
+    provider_fields: Option<meka_base::conversation::ProviderFields>,
 }
 
 /// The response if it succeeded, else the classified HTTP error carrying whatever body could be
@@ -591,7 +592,7 @@ struct ToolCallAccumulator {
 pub(crate) async fn succeeded(
     response: reqwest::Response,
     what: &str,
-    request: crate::error::ProviderRequest,
+    request: meka_base::error::ProviderRequest,
     cancellation: &CancellationToken,
 ) -> Result<reqwest::Response> {
     let status = response.status();
@@ -607,19 +608,19 @@ pub(crate) async fn succeeded(
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("nowhere");
-        return Err(MekaError::Provider(crate::text::redact_urls(&format!(
+        return Err(MekaError::Provider(meka_base::text::redact_urls(&format!(
             "the {what} endpoint redirected to '{location}' ({status}); set `base_url` to the \
              endpoint itself"
         ))));
     }
-    let retry_after = crate::error::parse_retry_after(response.headers());
-    let window_reset = crate::error::parse_window_reset(response.headers());
+    let retry_after = meka_base::error::parse_retry_after(response.headers());
+    let window_reset = meka_base::error::parse_window_reset(response.headers());
     // Under the token, as every body read is: the client runs no clock on a reply, so a peer that
     // sends the status and withholds the body would otherwise hold a canceled turn for as long as
     // it pleased. A body that fails to arrive for any other reason leaves the error to describe
     // itself by its status.
     let response_text =
-        match crate::error::read_whole_reply(response, retry_after, cancellation).await {
+        match meka_base::error::read_whole_reply(response, retry_after, cancellation).await {
             Ok(text) => text,
             Err(MekaError::Interrupted) => return Err(MekaError::Interrupted),
             Err(error) => {
@@ -627,7 +628,7 @@ pub(crate) async fn succeeded(
                 String::new()
             }
         };
-    Err(crate::error::provider_http_error(
+    Err(meka_base::error::provider_http_error(
         status,
         &response_text,
         retry_after,
@@ -645,7 +646,7 @@ pub(crate) async fn succeeded(
 pub(crate) fn finalize_tool_arguments(
     name: &str,
     raw: &str,
-) -> std::result::Result<serde_json::Value, crate::conversation::UnparsedArguments> {
+) -> std::result::Result<serde_json::Value, meka_base::conversation::UnparsedArguments> {
     if raw.trim().is_empty() {
         return Ok(serde_json::json!({}));
     }
@@ -656,7 +657,7 @@ pub(crate) fn finalize_tool_arguments(
     };
     // A diagnostic: the refusal is the call's result, which the model and every surface read.
     tracing::debug!("refusing tool call '{name}': {error}");
-    Err(crate::conversation::UnparsedArguments {
+    Err(meka_base::conversation::UnparsedArguments {
         text: Some(raw.to_string()),
         error,
     })
@@ -664,8 +665,8 @@ pub(crate) fn finalize_tool_arguments(
 
 /// What a call the reply ended inside of is refused with: the arguments that had streamed, as the
 /// model sent them.
-pub(crate) fn unfinished_call(arguments: String) -> crate::conversation::UnparsedArguments {
-    crate::conversation::UnparsedArguments {
+pub(crate) fn unfinished_call(arguments: String) -> meka_base::conversation::UnparsedArguments {
+    meka_base::conversation::UnparsedArguments {
         text: Some(arguments),
         error: "the reply ended before the call's arguments did".to_string(),
     }
@@ -677,7 +678,7 @@ pub(crate) fn unfinished_call(arguments: String) -> crate::conversation::Unparse
 pub(crate) fn arguments_from_reply(
     name: &str,
     arguments: Option<&serde_json::Value>,
-) -> std::result::Result<serde_json::Value, crate::conversation::UnparsedArguments> {
+) -> std::result::Result<serde_json::Value, meka_base::conversation::UnparsedArguments> {
     let (text, error) = match arguments {
         Some(serde_json::Value::String(raw)) => return finalize_tool_arguments(name, raw),
         Some(serde_json::Value::Null) | None => (None, "the call carried no arguments"),
@@ -685,7 +686,7 @@ pub(crate) fn arguments_from_reply(
     };
     // A diagnostic, as in `finalize_tool_arguments`.
     tracing::debug!("refusing tool call '{name}': {error}");
-    Err(crate::conversation::UnparsedArguments {
+    Err(meka_base::conversation::UnparsedArguments {
         text,
         error: error.to_string(),
     })
@@ -697,7 +698,7 @@ pub(crate) fn tool_use_event(
     id: String,
     name: String,
     raw: &str,
-    provider_fields: Option<crate::conversation::ProviderFields>,
+    provider_fields: Option<meka_base::conversation::ProviderFields>,
 ) -> StreamEvent {
     let arguments = finalize_tool_arguments(&name, raw);
     call_event(id, name, arguments, provider_fields)
@@ -708,8 +709,8 @@ pub(crate) fn tool_use_event(
 pub(crate) fn call_event(
     id: String,
     name: String,
-    arguments: std::result::Result<serde_json::Value, crate::conversation::UnparsedArguments>,
-    provider_fields: Option<crate::conversation::ProviderFields>,
+    arguments: std::result::Result<serde_json::Value, meka_base::conversation::UnparsedArguments>,
+    provider_fields: Option<meka_base::conversation::ProviderFields>,
 ) -> StreamEvent {
     match arguments {
         Ok(input) => StreamEvent::ToolUseEnd {
@@ -732,8 +733,8 @@ pub(crate) fn call_event(
 pub(crate) fn refused_tool_use(
     id: String,
     name: String,
-    unparsed: crate::conversation::UnparsedArguments,
-    provider_fields: Option<crate::conversation::ProviderFields>,
+    unparsed: meka_base::conversation::UnparsedArguments,
+    provider_fields: Option<meka_base::conversation::ProviderFields>,
 ) -> ContentBlock {
     ContentBlock::ToolUse {
         id,
@@ -748,8 +749,8 @@ pub(crate) fn refused_tool_use(
 pub(crate) fn fields_beyond(
     object: &serde_json::Map<String, serde_json::Value>,
     read: &[&str],
-) -> Option<crate::conversation::ProviderFields> {
-    let fields: crate::conversation::ProviderFields = object
+) -> Option<meka_base::conversation::ProviderFields> {
+    let fields: meka_base::conversation::ProviderFields = object
         .iter()
         .filter(|(key, _)| !read.contains(&key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
@@ -868,7 +869,7 @@ pub(crate) struct Completion {
     pub(crate) model: Option<String>,
     pub(crate) usage: TokenUsage,
     /// The response's own fields nothing else holds; see [`StreamEvent::ResponseFields`].
-    pub(crate) response_fields: Option<crate::conversation::ProviderFields>,
+    pub(crate) response_fields: Option<meka_base::conversation::ProviderFields>,
     /// Advisories the provider raised while building or sending the request, for the frontend.
     pub(crate) notices: Vec<Notice>,
 }
@@ -880,7 +881,7 @@ pub(crate) struct PartialReply {
     pub(crate) message: Message,
     pub(crate) model: Option<String>,
     pub(crate) usage: TokenUsage,
-    pub(crate) response_fields: Option<crate::conversation::ProviderFields>,
+    pub(crate) response_fields: Option<meka_base::conversation::ProviderFields>,
 }
 
 /// How a stream of [`StreamEvent`]s becomes the message it described.
@@ -896,8 +897,8 @@ pub(crate) struct MessageAccumulator {
     place: u64,
     stop: Option<Stop>,
     model: Option<String>,
-    message_fields: Option<crate::conversation::ProviderFields>,
-    response_fields: Option<crate::conversation::ProviderFields>,
+    message_fields: Option<meka_base::conversation::ProviderFields>,
+    response_fields: Option<meka_base::conversation::ProviderFields>,
     usage: TokenUsage,
     notices: Vec<Notice>,
 }
@@ -918,7 +919,7 @@ struct PartsAt {
     /// part each is, which take their fields when the item ends.
     item_parts: Vec<(usize, u64)>,
     /// The parts of the thinking block in progress.
-    thinking: Vec<crate::conversation::ReasoningPart>,
+    thinking: Vec<meka_base::conversation::ReasoningPart>,
     /// The number each of `thinking`'s parts has among its item's parts of its kind, where the
     /// wire numbers them; see [`StreamEvent::ThinkingPart`].
     thinking_numbers: Vec<Option<u64>>,
@@ -945,7 +946,7 @@ impl MessageAccumulator {
         self.places
             .get(&self.place)
             .map(|parts| {
-                crate::conversation::reasoning_text(&ordered_thinking(
+                meka_base::conversation::reasoning_text(&ordered_thinking(
                     parts.thinking.clone(),
                     &parts.thinking_numbers,
                 ))
@@ -1041,15 +1042,15 @@ impl MessageAccumulator {
 /// has one, else as they arrived. What a reader is shown of the block and what it records are the
 /// same parts in the same order.
 fn ordered_thinking(
-    mut parts: Vec<crate::conversation::ReasoningPart>,
+    mut parts: Vec<meka_base::conversation::ReasoningPart>,
     numbers: &[Option<u64>],
-) -> Vec<crate::conversation::ReasoningPart> {
-    use crate::conversation::ReasoningKind;
+) -> Vec<meka_base::conversation::ReasoningPart> {
+    use meka_base::conversation::ReasoningKind;
     for kind in [ReasoningKind::Summary, ReasoningKind::Reasoning] {
         let places: Vec<usize> = (0..parts.len())
             .filter(|place| parts.get(*place).is_some_and(|part| part.kind == kind))
             .collect();
-        let numbered: Option<Vec<(u64, crate::conversation::ReasoningPart)>> = places
+        let numbered: Option<Vec<(u64, meka_base::conversation::ReasoningPart)>> = places
             .iter()
             .map(|place| Some((numbers.get(*place).copied()??, parts.get(*place)?.clone())))
             .collect();
@@ -1070,9 +1071,9 @@ fn ordered_thinking(
 /// item's own, with only that part's fields under `content`, and none there when the item lists
 /// none for it. A `content` that is no list stays as it came.
 fn fields_of_part(
-    item: Option<&crate::conversation::ProviderFields>,
+    item: Option<&meka_base::conversation::ProviderFields>,
     part: u64,
-) -> Option<crate::conversation::ProviderFields> {
+) -> Option<meka_base::conversation::ProviderFields> {
     let mut fields = item?.clone();
     if let Some(serde_json::Value::Array(parts)) = fields.get("content") {
         match usize::try_from(part)
@@ -1124,7 +1125,7 @@ impl PartsAt {
     /// End the item in progress. An item of one part closes it as the item came; an item of
     /// several puts its parts in the order of their numbers, as its done item lists them, and
     /// gives each the item's fields with only its own part's fields under `content`.
-    fn end_item(&mut self, provider_fields: Option<crate::conversation::ProviderFields>) {
+    fn end_item(&mut self, provider_fields: Option<meka_base::conversation::ProviderFields>) {
         let Some(last) = self.part.take() else {
             self.close_part(provider_fields);
             return;
@@ -1183,14 +1184,14 @@ impl PartsAt {
     }
 
     /// The thinking block's parts, taken, in the order [`ordered_thinking`] gives them.
-    fn take_thinking(&mut self) -> Vec<crate::conversation::ReasoningPart> {
+    fn take_thinking(&mut self) -> Vec<meka_base::conversation::ReasoningPart> {
         let parts = std::mem::take(&mut self.thinking);
         let numbers = std::mem::take(&mut self.thinking_numbers);
         ordered_thinking(parts, &numbers)
     }
 
     /// Close the text in progress as a block with the fields the provider put on its part.
-    fn close_text(&mut self, provider_fields: Option<crate::conversation::ProviderFields>) {
+    fn close_text(&mut self, provider_fields: Option<meka_base::conversation::ProviderFields>) {
         // A part with no words is still the provider's when it carries fields of its own: a text
         // block holding only its citations.
         if !self.text.is_empty() || provider_fields.is_some() {
@@ -1204,7 +1205,7 @@ impl PartsAt {
     /// Close the part in progress with the fields the provider put on it: its text, else the
     /// refusal it held instead. A part is the provider's from its start, so one that closes with
     /// no words in it is kept, as the reference client keeps a text block it saw start.
-    fn close_part(&mut self, provider_fields: Option<crate::conversation::ProviderFields>) {
+    fn close_part(&mut self, provider_fields: Option<meka_base::conversation::ProviderFields>) {
         let refusing = std::mem::take(&mut self.refusing);
         if self.text.is_empty() && (refusing || !self.refusal.is_empty()) {
             self.content.push(ContentBlock::Refusal {
@@ -1250,7 +1251,7 @@ impl PartsAt {
                 Some(part) => part.text.push_str(&text),
                 None => {
                     self.thinking
-                        .push(crate::conversation::ReasoningPart::reasoning(text));
+                        .push(meka_base::conversation::ReasoningPart::reasoning(text));
                     self.thinking_numbers.push(None);
                 }
             },
@@ -1269,7 +1270,7 @@ impl PartsAt {
                     self.thinking.remove(place);
                     self.thinking_numbers.remove(place);
                 }
-                self.thinking.push(crate::conversation::ReasoningPart {
+                self.thinking.push(meka_base::conversation::ReasoningPart {
                     kind,
                     text: String::new(),
                 });

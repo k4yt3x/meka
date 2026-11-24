@@ -6,7 +6,7 @@ fn provider(effort: Option<&str>, base_url: Option<&str>) -> OpenAiResponsesProv
         OpenAiResponsesProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiResponses,
+                meka_base::config::Backend::OpenAiResponses,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-6-astra".to_string(),
             )
@@ -22,7 +22,7 @@ fn provider(effort: Option<&str>, base_url: Option<&str>) -> OpenAiResponsesProv
 ///
 /// The sibling of the pair in `provider::anthropic::messages`, and here for the same reason:
 /// this backend has its own `.send()` site, so it is its own wiring into
-/// [`crate::error::provider_transport_error`] and its own chance to go back to a bare
+/// [`meka_base::error::provider_transport_error`] and its own chance to go back to a bare
 /// `MekaError::Provider` that the agent loop discards.
 #[tokio::test]
 async fn a_stream_that_could_not_start_reports_a_retryable_failure() {
@@ -43,7 +43,7 @@ async fn a_stream_that_could_not_start_reports_a_retryable_failure() {
         .expect_err("nothing is listening there");
 
     assert!(
-        matches!(error, crate::error::MekaError::RetryableProvider { .. }),
+        matches!(error, meka_base::error::MekaError::RetryableProvider { .. }),
         "a stream that never started must be retryable, got: {error}"
     );
 }
@@ -105,7 +105,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
     let provider = OpenAiResponsesProvider::from_settings(
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::OpenAiResponses,
+            meka_base::config::Backend::OpenAiResponses,
             crate::store::AuthCredential::ApiKey("test-key".to_string()),
             "gpt-6-astra".to_string(),
         )
@@ -125,7 +125,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
     )];
     let body = provider.build_body("s", &[Message::user("hi")], &tools, &[], &attribution);
     crate::provider::assert_writes_its_reserved_fields(
-        crate::config::Backend::OpenAiResponses,
+        meka_base::config::Backend::OpenAiResponses,
         &body,
     );
 }
@@ -166,18 +166,18 @@ fn sealed_reasoning_goes_back_only_to_the_endpoint_that_sealed_it() {
         vec![
             Message::user("hi"),
             Message {
-                role: crate::conversation::Role::Assistant,
+                role: meka_base::conversation::Role::Assistant,
                 content: vec![
-                    crate::conversation::ContentBlock::Thinking {
-                        parts: vec![crate::conversation::ReasoningPart::reasoning("summary")],
-                        opaque: Some(crate::conversation::OpaqueReasoning::Sealed {
+                    meka_base::conversation::ContentBlock::Thinking {
+                        parts: vec![meka_base::conversation::ReasoningPart::reasoning("summary")],
+                        opaque: Some(meka_base::conversation::OpaqueReasoning::Sealed {
                             encrypted_content: "SEALED".to_string(),
                             id: Some("rs_1".to_string()),
                             origin: Some(origin.to_string()),
                         }),
                         provider_fields: None,
                     },
-                    crate::conversation::ContentBlock::Text {
+                    meka_base::conversation::ContentBlock::Text {
                         text: "answer".to_string(),
                         provider_fields: None,
                     },

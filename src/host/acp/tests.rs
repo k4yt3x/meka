@@ -1,10 +1,8 @@
 use base64::Engine as _;
+use meka_base::frontend::PermissionOutcome;
 
 use super::*;
-use crate::{
-    frontend::PermissionOutcome,
-    host::{LIVE_OUTPUT_INTERVAL, LIVE_OUTPUT_TAIL_BYTES, LiveOutput, LiveOutputMode},
-};
+use crate::host::{LIVE_OUTPUT_INTERVAL, LIVE_OUTPUT_TAIL_BYTES, LiveOutput, LiveOutputMode};
 
 // `AcpFrontend` itself can't be unit-tested (requires a live `ConnectionTo<Client>`);
 // per-session behavior is covered end-to-end in `tests/acp.rs`. The pure helpers below are
@@ -14,13 +12,13 @@ use crate::{
 /// not the session's running total.
 #[test]
 fn a_prompt_s_usage_is_the_turn_s_own() {
-    let before = crate::stats::SessionStatsSnapshot {
+    let before = meka_base::stats::SessionStatsSnapshot {
         input_tokens: 1_000,
         output_tokens: 200,
         cache_read_input_tokens: 5_000,
         ..Default::default()
     };
-    let after = crate::stats::SessionStatsSnapshot {
+    let after = meka_base::stats::SessionStatsSnapshot {
         input_tokens: 1_100,
         output_tokens: 230,
         cache_read_input_tokens: 9_000,
@@ -187,10 +185,10 @@ fn the_upstream_body_travels_over_acp_only_when_the_operator_asked_for_it() {
 
     // Bounded, because a misconfigured `base_url` can answer with megabytes and this text is
     // copied per failure.
-    let huge = MekaError::Provider("x".repeat(64 * crate::text::KIB));
+    let huge = MekaError::Provider("x".repeat(64 * meka_base::text::KIB));
     let data = serde_json::to_string(&acp_error_for(&huge, true).data).unwrap_or_default();
     assert!(
-        data.len() < 8 * crate::text::KIB,
+        data.len() < 8 * meka_base::text::KIB,
         "an unbounded upstream body reached the client: {} bytes",
         data.len()
     );
@@ -284,27 +282,30 @@ fn tool_kind_for_covers_builtins() {
 /// `notice` at its level's severity for a client that renders one, else its `[Meka]` line.
 #[test]
 fn a_stage_direction_is_a_paragraph_of_its_own_and_an_advisory_a_notice_where_rendered() {
-    let update = |notice: &crate::frontend::Notice, renders_notices: bool| {
+    let update = |notice: &meka_base::frontend::Notice, renders_notices: bool| {
         serde_json::to_value(crate::host::acp::frontend::notice_update(
             notice,
             renders_notices,
         ))
         .expect("serializes")
     };
-    let nudged = update(&crate::frontend::Notice::checklist_nudged(1, 1, 3), true);
+    let nudged = update(
+        &meka_base::frontend::Notice::checklist_nudged(1, 1, 3),
+        true,
+    );
     assert_eq!(nudged["sessionUpdate"], "agent_message_chunk", "{nudged}");
     assert_eq!(
         nudged["content"]["text"],
         "\n\n(Checklist: 1 open item, continuing, nudge 1 of 3)\n\n"
     );
     let chunk = update(
-        &crate::frontend::Notice::info("context is filling up"),
+        &meka_base::frontend::Notice::info("context is filling up"),
         false,
     );
     assert_eq!(chunk["sessionUpdate"], "agent_message_chunk", "{chunk}");
     assert_eq!(chunk["content"]["text"], "[Meka] context is filling up");
     let warned = update(
-        &crate::frontend::Notice::warn("the provider retried"),
+        &meka_base::frontend::Notice::warn("the provider retried"),
         false,
     );
     assert_eq!(
@@ -312,14 +313,17 @@ fn a_stage_direction_is_a_paragraph_of_its_own_and_an_advisory_a_notice_where_re
         "[Meka warn] the provider retried"
     );
     let notice = update(
-        &crate::frontend::Notice::info("context is filling up"),
+        &meka_base::frontend::Notice::info("context is filling up"),
         true,
     );
     assert_eq!(notice["sessionUpdate"], "notice", "{notice}");
     assert_eq!(notice["severity"], "info");
     assert_eq!(notice["title"], "context is filling up");
     assert_eq!(notice.get("description"), None, "{notice}");
-    let warning = update(&crate::frontend::Notice::warn("the provider retried"), true);
+    let warning = update(
+        &meka_base::frontend::Notice::warn("the provider retried"),
+        true,
+    );
     assert_eq!(warning["severity"], "warning", "{warning}");
     assert_eq!(warning["title"], "the provider retried");
 }
@@ -369,7 +373,7 @@ fn checklist_to_plan_maps_status_and_priority() {
 }
 
 /// A real PNG, because the payload has to survive a decode: a client's attachment goes through
-/// the same [`crate::image::prepare_image_source`] door a tool result does.
+/// the same [`meka_base::image::prepare_image_source`] door a tool result does.
 fn tiny_png() -> Vec<u8> {
     let mut out = Vec::new();
     image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
@@ -402,7 +406,7 @@ async fn decode_acp_image_rejects_a_payload_that_does_not_decode() {
 
 #[tokio::test]
 async fn decode_acp_image_rejects_oversized() {
-    let raw = vec![0u8; crate::image::MAX_IMAGE_RAW_BYTES + 1];
+    let raw = vec![0u8; meka_base::image::MAX_IMAGE_RAW_BYTES + 1];
     let data = base64::engine::general_purpose::STANDARD.encode(&raw);
     let image = ImageContent::new(data, "image/png".to_string());
     let error = decode_acp_image(&image)
@@ -459,7 +463,7 @@ fn embedded_resource_tag_survives_the_turn_message_shape() {
         agent_client_protocol::v1::schema::TextResourceContents::new("hello", "file:///note.txt"),
     ));
     let prompt_body = format!("see this\n{}", format_embedded_resource(&embedded));
-    let message = crate::conversation::Message::user_turn(
+    let message = meka_base::conversation::Message::user_turn(
         "<context>\n[Environment context]\n</context>",
         prompt_body.clone(),
         Vec::new(),
@@ -531,7 +535,7 @@ fn build_completion_content_prefers_diff_metadata() {
 /// block, made from the change the result records, which is what a replay has of it.
 #[test]
 fn a_change_without_a_file_or_an_after_is_a_unified_diff_block() {
-    use crate::conversation::{Change, ResultDisplay};
+    use meka_base::conversation::{Change, ResultDisplay};
     let text_of = |blocks: Vec<ToolCallContent>| -> String {
         assert_eq!(blocks.len(), 1);
         let ToolCallContent::Content(chunk) = &blocks[0] else {
@@ -1061,7 +1065,7 @@ fn build_completion_content_falls_back_to_text() {
 /// payload and MIME type survive the conversion intact.
 #[test]
 fn build_completion_content_forwards_image_content() {
-    use crate::image::ImageSource;
+    use meka_base::image::ImageSource;
     let content = vec![ToolResultContent::Image {
         source: ImageSource::Base64 {
             media_type: "image/png".to_string(),
@@ -1085,7 +1089,7 @@ fn build_completion_content_forwards_image_content() {
 /// transcript, so dropping either half loses information.
 #[test]
 fn build_completion_content_preserves_mixed_text_and_image() {
-    use crate::image::ImageSource;
+    use meka_base::image::ImageSource;
     let content = vec![
         ToolResultContent::Text {
             text: "[Image: logo.png]".to_string(),
@@ -1137,7 +1141,7 @@ fn parse_mode_id_rejects_garbage() {
 
 #[test]
 fn build_mode_state_lists_only_enabled_modes() {
-    use crate::permission::{EnabledPermissions, SharedPermission};
+    use meka_base::permission::{EnabledPermissions, SharedPermission};
     let enabled = EnabledPermissions::from_levels([Permission::Read, Permission::Unrestricted])
         .expect("non-empty");
     let permission = SharedPermission::new(Permission::Read, enabled);
@@ -1162,7 +1166,7 @@ fn build_mode_state_lists_only_enabled_modes() {
 
 #[test]
 fn build_mode_state_reflects_current_after_set() {
-    use crate::permission::{EnabledPermissions, SharedPermission};
+    use meka_base::permission::{EnabledPermissions, SharedPermission};
     let permission = SharedPermission::new(Permission::Read, EnabledPermissions::ALL);
     permission
         .try_set(Permission::Unrestricted)
@@ -1202,11 +1206,11 @@ fn current_value(option: &SessionConfigOption) -> String {
 
 fn profiles_for_test(
     entries: &[(&str, Option<&str>)],
-) -> std::collections::BTreeMap<String, crate::config::ProfileConfig> {
+) -> std::collections::BTreeMap<String, meka_base::config::ProfileConfig> {
     entries
         .iter()
         .map(|(name, model)| {
-            (name.to_string(), crate::config::ProfileConfig {
+            (name.to_string(), meka_base::config::ProfileConfig {
                 account: name.to_string(),
                 model: model.map(str::to_string),
                 ..Default::default()
@@ -1220,7 +1224,7 @@ fn profiles_for_test(
 /// driving the other.
 #[test]
 fn the_permission_config_option_matches_the_mode_picker() {
-    use crate::permission::{EnabledPermissions, SharedPermission};
+    use meka_base::permission::{EnabledPermissions, SharedPermission};
     let enabled = EnabledPermissions::from_levels([Permission::Read, Permission::Unrestricted])
         .expect("non-empty");
     let permission = SharedPermission::new(Permission::Read, enabled);
@@ -1245,8 +1249,7 @@ fn the_permission_config_option_matches_the_mode_picker() {
 #[test]
 fn the_approvals_config_option_reports_the_switch() {
     use agent_client_protocol::v1::schema::SessionConfigKind;
-
-    use crate::permission::{EnabledPermissions, SharedPermission};
+    use meka_base::permission::{EnabledPermissions, SharedPermission};
     fn current(option: &SessionConfigOption) -> bool {
         match &option.kind {
             SessionConfigKind::Boolean(boolean) => boolean.current_value,
@@ -1298,11 +1301,11 @@ fn a_provider_no_longer_configured_selects_nothing() {
 /// numbered from the generation the page starts at, and never its summary as a user turn.
 #[test]
 fn a_replay_says_a_compaction_where_it_happened() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let boundary = Event::CompactBoundary {
         summary: Message::user("the summary"),
         replaced_count: 4,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
@@ -1339,7 +1342,7 @@ fn a_replay_says_a_compaction_where_it_happened() {
 /// starting apart from it.
 #[test]
 fn a_replay_sends_what_a_reply_holds_as_the_live_turn_did() {
-    use crate::conversation::{ContentBlock, ReasoningPart};
+    use meka_base::conversation::{ContentBlock, ReasoningPart};
     let blocks = [
         ContentBlock::Thinking {
             parts: vec![ReasoningPart::reasoning("")],
@@ -1390,7 +1393,7 @@ fn a_replay_sends_what_a_reply_holds_as_the_live_turn_did() {
 /// cancel, which its status says, and no summary when the record has none to open onto.
 #[test]
 fn a_compaction_entry_says_a_cancel_by_its_status_and_opens_onto_a_summary_only() {
-    use crate::conversation::{CompactionRecord, CompactionTrigger};
+    use meka_base::conversation::{CompactionRecord, CompactionTrigger};
     let state = SharedClientState::default();
     state.record_initialize(
         serde_json::from_value(serde_json::json!({"session": {"compaction": {}}}))
@@ -1443,7 +1446,7 @@ fn a_compaction_entry_says_a_cancel_by_its_status_and_opens_onto_a_summary_only(
 /// already landed on a replay, which has no record of the start.
 #[test]
 fn a_client_without_the_compaction_entry_gets_a_card() {
-    use crate::conversation::{CompactionRecord, CompactionSource, CompactionTrigger};
+    use meka_base::conversation::{CompactionRecord, CompactionSource, CompactionTrigger};
     let state = SharedClientState::default();
     let said = |update: SessionUpdate| serde_json::to_value(update).expect("serializes");
     let started = said(frontend::compaction_started_update(
@@ -1528,7 +1531,7 @@ fn a_client_without_the_compaction_entry_gets_a_card() {
 /// to every call still gets a card per call; what the checkpoint thought or said is left out.
 #[test]
 fn a_checkpoint_s_calls_are_cards_of_their_own_in_the_order_made() {
-    use crate::conversation::{Message, ToolResultContent};
+    use meka_base::conversation::{Message, ToolResultContent};
     let call = |name: &str, key: &str| MekaContentBlock::ToolUse {
         id: "call_0".to_string(),
         name: name.to_string(),
@@ -1549,7 +1552,7 @@ fn a_checkpoint_s_calls_are_cards_of_their_own_in_the_order_made() {
             role: Role::Assistant,
             content: vec![
                 MekaContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning("saving")],
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning("saving")],
                     opaque: None,
                     provider_fields: None,
                 },
@@ -1594,9 +1597,9 @@ fn a_checkpoint_s_calls_are_cards_of_their_own_in_the_order_made() {
         },
     ];
     let cwd = SharedCwd::new(PathBuf::from("/"));
-    let rounds: Vec<crate::conversation::RecordedMessage> = rounds
+    let rounds: Vec<meka_base::conversation::RecordedMessage> = rounds
         .into_iter()
-        .map(crate::conversation::RecordedMessage::unrecorded)
+        .map(meka_base::conversation::RecordedMessage::unrecorded)
         .collect();
     let calls: Vec<serde_json::Value> = frontend::checkpoint_calls("c1", &rounds, &cwd)
         .into_iter()
@@ -1720,7 +1723,7 @@ fn a_worker_takes_the_card_of_the_call_that_started_it() {
 /// line was not numbered on worked out from the hunks before it.
 #[test]
 fn a_recorded_change_is_a_unified_diff_numbered_on_both_sides() {
-    use crate::conversation::{Change, ChangeKind, ChangeLine};
+    use meka_base::conversation::{Change, ChangeKind, ChangeLine};
     let line = |kind, number, text: &str| ChangeLine {
         kind,
         number,
@@ -1773,8 +1776,8 @@ fn a_recorded_change_is_a_unified_diff_numbered_on_both_sides() {
 }
 
 /// An ACP prompt of `text` alone, as the slash tests send one.
-fn words(text: &str) -> Vec<crate::conversation::ContentBlock> {
-    vec![crate::conversation::ContentBlock::Text {
+fn words(text: &str) -> Vec<meka_base::conversation::ContentBlock> {
+    vec![meka_base::conversation::ContentBlock::Text {
         text: text.to_string(),
         provider_fields: None,
     }]
@@ -1795,21 +1798,21 @@ async fn an_invocation_takes_the_words_and_files_sent_with_it() {
     .expect("write SKILL.md");
     let cache = SkillCache::for_root(Some(temp.path().to_path_buf()));
     let parts = vec![
-        crate::conversation::ContentBlock::Text {
+        meka_base::conversation::ContentBlock::Text {
             text: "/demo compare ".to_string(),
             provider_fields: None,
         },
-        crate::conversation::ContentBlock::Resource {
+        meka_base::conversation::ContentBlock::Resource {
             uri: "file:///a.rs".to_string(),
             name: "a.rs".to_string(),
             text: "<resource uri=\"file:///a.rs\">fn a() {}</resource>".to_string(),
         },
-        crate::conversation::ContentBlock::Text {
+        meka_base::conversation::ContentBlock::Text {
             text: " with the old one".to_string(),
             provider_fields: None,
         },
     ];
-    let Some(crate::conversation::ContentBlock::Invocation {
+    let Some(meka_base::conversation::ContentBlock::Invocation {
         directive, text, ..
     }) = slash_to_invocation(&parts, &cache).await.expect("ok")
     else {
@@ -1828,16 +1831,16 @@ async fn an_invocation_takes_the_words_and_files_sent_with_it() {
 
     // Two text blocks side by side are two lines, as the prompt's joined words read them.
     let split = vec![
-        crate::conversation::ContentBlock::Text {
+        meka_base::conversation::ContentBlock::Text {
             text: "/demo fix".to_string(),
             provider_fields: None,
         },
-        crate::conversation::ContentBlock::Text {
+        meka_base::conversation::ContentBlock::Text {
             text: "this".to_string(),
             provider_fields: None,
         },
     ];
-    let Some(crate::conversation::ContentBlock::Invocation { directive, .. }) =
+    let Some(meka_base::conversation::ContentBlock::Invocation { directive, .. }) =
         slash_to_invocation(&split, &cache).await.expect("ok")
     else {
         panic!("a known skill is an invocation");
@@ -1945,7 +1948,7 @@ async fn slash_to_invocation_known_skill_composes_body() {
     let out = slash_to_invocation(&words("/demo only fetch UK news"), &cache)
         .await
         .expect("ok");
-    let Some(crate::conversation::ContentBlock::Invocation {
+    let Some(meka_base::conversation::ContentBlock::Invocation {
         kind,
         name,
         directive,
@@ -1954,7 +1957,7 @@ async fn slash_to_invocation_known_skill_composes_body() {
     else {
         panic!("a known skill is an invocation: {out:?}");
     };
-    assert_eq!(kind, crate::conversation::InvocationKind::Skill);
+    assert_eq!(kind, meka_base::conversation::InvocationKind::Skill);
     assert_eq!(name, "demo");
     assert_eq!(directive, "only fetch UK news");
     assert!(
@@ -1986,7 +1989,7 @@ async fn slash_to_invocation_known_skill_no_extra() {
     let out = slash_to_invocation(&words("/ping"), &cache)
         .await
         .expect("ok");
-    let Some(crate::conversation::ContentBlock::Invocation {
+    let Some(meka_base::conversation::ContentBlock::Invocation {
         directive, text, ..
     }) = out
     else {

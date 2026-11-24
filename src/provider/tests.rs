@@ -1,14 +1,14 @@
+use meka_base::{conversation::Role, image::ImageSource};
 use serde::Deserialize;
 
 use super::*;
-use crate::{conversation::Role, image::ImageSource};
 
 /// A call whose arguments do not parse is refused as its result, which the model and every
 /// surface read; the log says nothing above a diagnostic, so a live screen draws no row its
 /// replay would not.
 #[test]
 fn a_refused_call_is_no_warning() {
-    let logs = crate::streams::capture::capture_logs(tracing::Level::WARN);
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::WARN);
     assert!(finalize_tool_arguments("shell_execute", "{\"command\": \"echo lor").is_err());
     assert!(arguments_from_reply("shell_execute", None).is_err());
     assert!(!logs.logged().contains("refusing"), "{}", logs.logged());
@@ -100,7 +100,7 @@ async fn a_redirect_is_refused_with_its_location() {
     let error = succeeded(
         response,
         "test",
-        crate::error::ProviderRequest::Completion,
+        meka_base::error::ProviderRequest::Completion,
         &CancellationToken::new(),
     )
     .await
@@ -161,7 +161,7 @@ async fn a_stop_ends_the_wait_for_a_body_at_once() {
     let started = std::time::Instant::now();
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        crate::error::read_whole_reply(response, None, &cancellation),
+        meka_base::error::read_whole_reply(response, None, &cancellation),
     )
     .await
     .expect("the stop must end the read, not the test's own deadline");
@@ -225,7 +225,7 @@ async fn a_stop_ends_the_wait_for_a_refused_replys_body_at_once() {
         succeeded(
             response,
             "test",
-            crate::error::ProviderRequest::Completion,
+            meka_base::error::ProviderRequest::Completion,
             &cancellation,
         ),
     )
@@ -318,7 +318,7 @@ async fn a_bindings_window_is_its_profiles_or_the_documented_default_or_nothing(
     );
     assert_eq!(
         profile_context_window(&registry, "silent"),
-        Some(crate::config::DEFAULT_CONTEXT_WINDOW),
+        Some(meka_base::config::DEFAULT_CONTEXT_WINDOW),
         "one that states none reports the documented default, not its neighbor's value"
     );
     assert_eq!(
@@ -334,7 +334,7 @@ fn profiles(names: &[&str]) -> Configured {
         accounts: names
             .iter()
             .map(|name| {
-                (name.to_string(), crate::config::AccountConfig {
+                (name.to_string(), meka_base::config::AccountConfig {
                     backend: "anthropic-messages".to_string(),
                     ..Default::default()
                 })
@@ -343,7 +343,7 @@ fn profiles(names: &[&str]) -> Configured {
         profiles: names
             .iter()
             .map(|name| {
-                (name.to_string(), crate::config::ProfileConfig {
+                (name.to_string(), meka_base::config::ProfileConfig {
                     account: name.to_string(),
                     ..Default::default()
                 })
@@ -354,16 +354,16 @@ fn profiles(names: &[&str]) -> Configured {
 
 /// What a registry is built over, as a test states it.
 struct Configured {
-    accounts: std::collections::BTreeMap<String, crate::config::AccountConfig>,
-    profiles: std::collections::BTreeMap<String, crate::config::ProfileConfig>,
+    accounts: std::collections::BTreeMap<String, meka_base::config::AccountConfig>,
+    profiles: std::collections::BTreeMap<String, meka_base::config::ProfileConfig>,
 }
 
 impl Configured {
-    fn profile(&mut self, name: &str) -> &mut crate::config::ProfileConfig {
+    fn profile(&mut self, name: &str) -> &mut meka_base::config::ProfileConfig {
         self.profiles.get_mut(name).expect("a configured profile")
     }
 
-    fn account(&mut self, name: &str) -> &mut crate::config::AccountConfig {
+    fn account(&mut self, name: &str) -> &mut meka_base::config::AccountConfig {
         self.accounts.get_mut(name).expect("a configured account")
     }
 }
@@ -426,7 +426,10 @@ async fn a_device_id_is_resolved_once_per_profile_however_often_it_is_asked_for(
     .expect("write config.toml");
 
     let registry = ProviderRegistry {
-        directories: crate::paths::Directories::new(Some(config_dir.path().to_path_buf()), None),
+        directories: meka_base::paths::Directories::new(
+            Some(config_dir.path().to_path_buf()),
+            None,
+        ),
         ..provider_registry_for_test(profiles).await
     };
 
@@ -461,7 +464,10 @@ async fn device_ids_are_resolved_ahead_of_the_first_request() {
     .expect("write config.toml");
 
     let registry = ProviderRegistry {
-        directories: crate::paths::Directories::new(Some(config_dir.path().to_path_buf()), None),
+        directories: meka_base::paths::Directories::new(
+            Some(config_dir.path().to_path_buf()),
+            None,
+        ),
         ..provider_registry_for_test(profiles).await
     };
 
@@ -893,7 +899,7 @@ fn without_tool_use_keeps_text_and_thinking_drops_tool_use() {
         role: Role::Assistant,
         content: vec![
             ContentBlock::Thinking {
-                parts: vec![crate::conversation::ReasoningPart::reasoning("hmm")],
+                parts: vec![meka_base::conversation::ReasoningPart::reasoning("hmm")],
                 opaque: None,
                 provider_fields: None,
             },
@@ -1423,7 +1429,7 @@ fn a_thinking_block_mid_text_keeps_the_text_ahead_of_it() {
             provider_fields: None,
         },
         ContentBlock::Thinking {
-            parts: vec![crate::conversation::ReasoningPart::reasoning(" it.")],
+            parts: vec![meka_base::conversation::ReasoningPart::reasoning(" it.")],
             opaque: None,
             provider_fields: None,
         },

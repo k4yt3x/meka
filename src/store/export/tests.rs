@@ -5,7 +5,9 @@ use super::*;
 /// reply's record.
 #[tokio::test]
 async fn a_released_copy_holds_what_its_row_held() {
-    use crate::conversation::{ContentBlock, Event, Message, ReplyRecord, Role, Stop, StopReason};
+    use meka_base::conversation::{
+        ContentBlock, Event, Message, ReplyRecord, Role, Stop, StopReason,
+    };
     let store = crate::store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -20,8 +22,8 @@ async fn a_released_copy_holds_what_its_row_held() {
             .open_turn(
                 id,
                 turn,
-                crate::turn::TurnSource::Client,
-                crate::permission::Permission::Read,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
                 at,
             )
             .await
@@ -66,9 +68,9 @@ async fn a_released_copy_holds_what_its_row_held() {
         .turn_store()
         .close_turn(
             old,
-            &crate::turn::TurnEnding::succeeded(
+            &meka_base::turn::TurnEnding::succeeded(
                 StopReason::EndTurn,
-                crate::turn::TurnUsage::default(),
+                meka_base::turn::TurnUsage::default(),
             ),
         )
         .await
@@ -85,7 +87,7 @@ async fn a_released_copy_holds_what_its_row_held() {
     let boundary = Event::CompactBoundary {
         summary: Message::user("summary"),
         replaced_count: 3,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
@@ -128,7 +130,7 @@ async fn a_released_copy_holds_what_its_row_held() {
 /// left still imports, the copy still standing for the row it was said in.
 #[tokio::test]
 async fn an_archive_exported_after_a_sweep_imports_a_rewritten_copy() {
-    use crate::conversation::{Event, Message};
+    use meka_base::conversation::{Event, Message};
     let store = crate::store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -143,8 +145,8 @@ async fn an_archive_exported_after_a_sweep_imports_a_rewritten_copy() {
             .open_turn(
                 id,
                 turn,
-                crate::turn::TurnSource::Client,
-                crate::permission::Permission::Read,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
                 at,
             )
             .await
@@ -160,9 +162,9 @@ async fn an_archive_exported_after_a_sweep_imports_a_rewritten_copy() {
         .turn_store()
         .close_turn(
             old,
-            &crate::turn::TurnEnding::succeeded(
-                crate::conversation::StopReason::EndTurn,
-                crate::turn::TurnUsage::default(),
+            &meka_base::turn::TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                meka_base::turn::TurnUsage::default(),
             ),
         )
         .await
@@ -188,7 +190,7 @@ async fn an_archive_exported_after_a_sweep_imports_a_rewritten_copy() {
     let boundary = Event::CompactBoundary {
         summary: Message::user("summary"),
         replaced_count: 3,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
@@ -277,7 +279,7 @@ fn a_0_88_archive_is_read_with_its_copies_saying_where_they_were_said() {
     let said = |text: &str, at: &str, copy_of: Option<usize>| {
         serde_json::json!({
             "at": at,
-            "event": {"Append": crate::conversation::Message::user(text)},
+            "event": {"Append": meka_base::conversation::Message::user(text)},
             "turn_id": null,
             "copy_of": copy_of,
         })
@@ -325,7 +327,7 @@ fn an_archive_s_said_stamps_are_read_as_every_stamp_is() {
             "said_at": at,
         }])
     };
-    let message = || serde_json::json!({"Append": crate::conversation::Message::user("kept")});
+    let message = || serde_json::json!({"Append": meka_base::conversation::Message::user("kept")});
     let refused = refusal(plan(said_at(message(), "yesterday")));
     assert!(refused.contains("`said_at`"), "{refused}");
     let read = plan(said_at(message(), "2020-01-01T02:00:00+02:00")).expect("plans");
@@ -362,7 +364,7 @@ fn archive_on(profile: &str) -> SessionExport {
             "additional_workspace_directories": [],
             "subagent_spec_json": null,
             "profile": profile,
-            "stats": crate::stats::SessionStatsSnapshot::default(),
+            "stats": meka_base::stats::SessionStatsSnapshot::default(),
             "turns": [],
             "events": [],
             "scratchpad_entries": {},
@@ -372,11 +374,13 @@ fn archive_on(profile: &str) -> SessionExport {
     .expect("a well-formed archive")
 }
 
-fn configured(names: &[&str]) -> std::collections::BTreeMap<String, crate::config::ProfileConfig> {
+fn configured(
+    names: &[&str],
+) -> std::collections::BTreeMap<String, meka_base::config::ProfileConfig> {
     names
         .iter()
         .map(|name| {
-            (name.to_string(), crate::config::ProfileConfig {
+            (name.to_string(), meka_base::config::ProfileConfig {
                 account: name.to_string(),
                 ..Default::default()
             })
@@ -384,10 +388,10 @@ fn configured(names: &[&str]) -> std::collections::BTreeMap<String, crate::confi
         .collect()
 }
 
-fn refusal(outcome: crate::error::Result<ImportPlan>) -> String {
+fn refusal(outcome: meka_base::error::Result<ImportPlan>) -> String {
     match outcome {
         Ok(_) => panic!("the import must be refused"),
-        Err(error) if error.kind() == crate::error::ErrorKind::InvalidBody => error.to_string(),
+        Err(error) if error.kind() == meka_base::error::ErrorKind::InvalidBody => error.to_string(),
         Err(other) => panic!("the refusal must be the caller's to act on, got {other}"),
     }
 }
@@ -463,10 +467,10 @@ fn an_archive_link_is_refused_unless_it_repeats_an_earlier_message_across_a_comp
     });
     let boundary = serde_json::json!({
         "at": "2020-01-01T00:00:00Z",
-        "event": crate::conversation::Event::CompactBoundary {
-            summary: crate::conversation::Message::user("the summary"),
+        "event": meka_base::conversation::Event::CompactBoundary {
+            summary: meka_base::conversation::Message::user("the summary"),
             replaced_count: 1,
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
         },
@@ -543,16 +547,16 @@ fn a_current_archive_missing_a_recorded_field_is_refused_by_its_name() {
         cancel_reason: None,
         profile: None,
         permission: "workspace".to_string(),
-        usage: crate::turn::TurnUsage::default(),
+        usage: meka_base::turn::TurnUsage::default(),
     });
     archive.sessions[0].events.push(ExportedEvent {
         at: "2020-01-01T00:00:00Z".to_string(),
-        event: crate::conversation::Event::CompactBoundary {
-            summary: crate::conversation::Message::user("summary"),
+        event: meka_base::conversation::Event::CompactBoundary {
+            summary: meka_base::conversation::Message::user("summary"),
             replaced_count: 0,
             loaded_tools_snapshot: Default::default(),
-            checklist_snapshot: crate::checklist::ChecklistState::default(),
-            record: crate::conversation::CompactionRecord::for_test(),
+            checklist_snapshot: meka_base::checklist::ChecklistState::default(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
         },
         turn_id: None,
         copy_of: None,
@@ -614,7 +618,7 @@ fn an_archive_turn_with_an_unknown_source_is_refused() {
         cancel_reason: None,
         profile: None,
         permission: "read".to_string(),
-        usage: crate::turn::TurnUsage::default(),
+        usage: meka_base::turn::TurnUsage::default(),
     });
     let message = refusal(plan_import(archive, ImportInstallation {
         selected: None,
@@ -817,7 +821,7 @@ fn an_import_takes_its_level_approvals_and_directories_from_the_installation() {
         },
         ..ImportInstallation::for_test()
     };
-    use crate::permission::Permission;
+    use meka_base::permission::Permission;
     let levels = |permission| -> Vec<Permission> {
         plan_import(archive(), installation(permission))
             .expect("plans")

@@ -1,4 +1,4 @@
-//! The `skill_*` tools: the agent's access to the installed skill store ([`crate::skills`]).
+//! The `skill_*` tools: the agent's access to the installed skill store ([`meka_base::skills`]).
 //!
 //! All five gate at [`Permission::Read`], for the reason spelled out on [`crate::tools::memory`]:
 //! `workspace` in Meka means "may modify the user's tree", and these write to a store Meka owns
@@ -13,6 +13,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use meka_base::{
+    error::{MekaError, Result},
+    permission::Permission,
+    skills::{self, SkillCache},
+};
 
 use super::{
     Tool, ToolOutput,
@@ -21,12 +26,7 @@ use super::{
         require_str,
     },
 };
-use crate::{
-    error::{MekaError, Result},
-    permission::Permission,
-    provider::ToolDefinition,
-    skills::{self, SkillCache},
-};
+use crate::provider::ToolDefinition;
 
 pub(super) struct SkillReadTool {
     /// Shared skill cache with the agent. Dispatch reads through `current().await` so the tool
@@ -285,7 +285,7 @@ impl Tool for SkillWriteTool {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 9,
-                        "default": crate::entry::DEFAULT_PRIORITY,
+                        "default": meka_base::entry::DEFAULT_PRIORITY,
                         "description": "Lower sorts higher in the index and survives truncation. \
                                         0-2 procedures you reach for constantly, 5 default, 6-9 \
                                         rarely relevant. Omit it to leave an existing skill's \
@@ -332,7 +332,7 @@ impl Tool for SkillWriteTool {
         let body: Option<String> =
             optional_str_allowing_empty(&input, "body", "skill_write")?.map(str::to_string);
         let requested_priority = super::util::optional_i64(&input, "priority", "skill_write")?
-            .map(|raw| crate::entry::parse_priority(Some(raw), "skill", &name));
+            .map(|raw| meka_base::entry::parse_priority(Some(raw), "skill", &name));
 
         let installed = self.skills.current().await;
         // Omitted means "leave it alone", as `PUT /v1/skills` has it: reading the absence as the
@@ -341,7 +341,7 @@ impl Tool for SkillWriteTool {
         let priority = requested_priority.unwrap_or_else(|| {
             installed
                 .find(&name)
-                .map_or(crate::entry::DEFAULT_PRIORITY, |skill| skill.priority)
+                .map_or(meka_base::entry::DEFAULT_PRIORITY, |skill| skill.priority)
         });
         // Unreadable first, because it is the more specific answer: a file that is both foreign and
         // unparseable needs its parse error named, which the plain foreign refusal cannot carry.
@@ -435,7 +435,7 @@ impl Tool for SkillWriteTool {
         let kept_existing_body = body.is_none()
             && previous
                 .as_deref()
-                .and_then(crate::entry::split_frontmatter)
+                .and_then(meka_base::entry::split_frontmatter)
                 .is_some_and(|(_, body)| !body.trim().is_empty());
 
         let path = skill.body_path.display();
@@ -459,7 +459,7 @@ impl Tool for SkillWriteTool {
             ),
             false,
         )
-        .with_metadata(crate::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
             path: Some(skill.body_path),
             old_text: previous,
             new_text: Some(text),
@@ -663,7 +663,7 @@ impl Tool for SkillEditTool {
             format!("Edited skill '{name}': {count} occurrence(s).\n\n{snippet}"),
             false,
         )
-        .with_metadata(crate::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
             path: Some(written.skill.body_path),
             old_text: written.previous,
             new_text: Some(written.text),
@@ -750,7 +750,7 @@ impl Tool for SkillDeleteTool {
         // The frontend's one chance to show what the skill said: the file is gone. A skill whose
         // file could not be read is reported removed with no change to draw.
         Ok(match removed.text {
-            Some(text) => output.with_metadata(crate::frontend::ToolOutputMetadata::Diff {
+            Some(text) => output.with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
                 path: Some(removed.file),
                 old_text: Some(text),
                 new_text: None,

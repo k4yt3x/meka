@@ -1,0 +1,294 @@
+//! Per-session counters surfaced by `/status`, recorded by the agent: tokens and turn count from
+//! the provider's usage, image redactions from the [`Redaction`] a Claude provider reports. Beside
+//! them, the tools the session has called, which the Claude subscription reports on every request.
+//!
+//! The counters are lock-free atomics so any task can update without contention; readers take a
+//! [`SessionStatsSnapshot`] for display.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+/// What one image-redaction pass removed from a request body.
+///
+/// Reported by the provider that did it, on the notice it sends, and counted by the agent: the
+/// provider is cached per profile and serves every session on it, so it cannot know whose
+/// statistics the pass belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redaction {
+    pub images: u64,
+    pub bytes: u64,
+    /// Where in the request's messages the images sat, for the agent to record on the
+    /// conversation so the next request does not redact them again.
+    pub positions: Vec<crate::image::RedactedImage>,
+}
+
+/// Where a turn stands in its conversation, as Claude Code stamps it on the message that opens a
+/// turn and reports it in its billing header: `turn_index` is the turn's 1-based ordinal and
+/// `prompt_index` counts the turns a person opened up to and including it, so it never exceeds
+/// `turn_index`. Every request of a turn carries the same pair. Before any turn is stamped both
+/// are zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct TurnPosition {
+    pub prompt_index: u64,
+    pub turn_index: u64,
+}
+
+/// A tool the session called, as Claude Code's tools-used header names one: by the name the call
+/// gave, and whether an MCP server serves it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolUsed {
+    pub name: String,
+    pub mcp: bool,
+}
+
+/// A session's lifetime counters, updated by the agent as turns complete, the position of the
+/// turn it last opened, and the tools it has called.
+#[derive(Debug)]
+pub struct SessionStats {
+    turns: AtomicU64,
+    /// Whether the session numbers its turns at all. The store says which sessions do not, as a
+    /// position of `NULL`, and nothing here decides it: a session that numbers nothing stays that
+    /// way, and every session starts numbering unless its row says otherwise.
+    numbered: AtomicBool,
+    prompt_index: AtomicU64,
+    turn_index: AtomicU64,
+    input_tokens: AtomicU64,
+    output_tokens: AtomicU64,
+    cache_creation_input_tokens: AtomicU64,
+    cache_read_input_tokens: AtomicU64,
+    redactions: AtomicU64,
+    redacted_images: AtomicU64,
+    redacted_bytes: AtomicU64,
+    /// Every tool the session and its sub-agents have called, each once, first call first.
+    tools_used: std::sync::Mutex<Vec<ToolUsed>>,
+}
+
+impl Default for SessionStats {
+    fn default() -> Self {
+        Self::from_snapshot(&SessionStatsSnapshot::default())
+    }
+}
+
+impl SessionStats {
+    /// Rebuild the counters from a persisted snapshot, so a resumed session continues its lifetime
+    /// totals instead of restarting at zero.
+    pub fn from_snapshot(snapshot: &SessionStatsSnapshot) -> Self {
+        let stats = Self {
+            turns: AtomicU64::new(0),
+            numbered: AtomicBool::new(false),
+            prompt_index: AtomicU64::new(0),
+            turn_index: AtomicU64::new(0),
+            input_tokens: AtomicU64::new(0),
+            output_tokens: AtomicU64::new(0),
+            cache_creation_input_tokens: AtomicU64::new(0),
+            cache_read_input_tokens: AtomicU64::new(0),
+            redactions: AtomicU64::new(0),
+            redacted_images: AtomicU64::new(0),
+            redacted_bytes: AtomicU64::new(0),
+            tools_used: std::sync::Mutex::new(Vec::new()),
+        };
+        stats.adopt(snapshot);
+        stats
+    }
+
+    /// Take every counter, the position and the tools from `snapshot`, in place: the session
+    /// these stats are for is now the one `snapshot` was taken of. The one place a snapshot's
+    /// fields become the counters, so [`Self::from_snapshot`] cannot take one this misses.
+    pub(crate) fn adopt(&self, snapshot: &SessionStatsSnapshot) {
+        let position = snapshot.turn_position.unwrap_or_default();
+        self.turns.store(snapshot.turns, Relaxed);
+        self.numbered
+            .store(snapshot.turn_position.is_some(), Relaxed);
+        self.prompt_index.store(position.prompt_index, Relaxed);
+        self.turn_index.store(position.turn_index, Relaxed);
+        self.input_tokens.store(snapshot.input_tokens, Relaxed);
+        self.output_tokens.store(snapshot.output_tokens, Relaxed);
+        self.cache_creation_input_tokens
+            .store(snapshot.cache_creation_input_tokens, Relaxed);
+        self.cache_read_input_tokens
+            .store(snapshot.cache_read_input_tokens, Relaxed);
+        self.redactions.store(snapshot.redactions, Relaxed);
+        self.redacted_images
+            .store(snapshot.redacted_images, Relaxed);
+        self.redacted_bytes.store(snapshot.redacted_bytes, Relaxed);
+        *crate::sync::lock(&self.tools_used) = snapshot.tools_used.clone();
+    }
+
+    /// Stamp the turn about to open with its position and return it, or `None` for a session
+    /// that numbers nothing. Stamped at the open rather than at the close because the number is
+    /// the turn's whether or not it finishes.
+    pub fn stamp_turn(&self, human: bool) -> Option<TurnPosition> {
+        if !self.numbered.load(Relaxed) {
+            return None;
+        }
+        let position = TurnPosition {
+            prompt_index: self.prompt_index.load(Relaxed) + u64::from(human),
+            turn_index: self.turn_index.load(Relaxed) + 1,
+        };
+        self.prompt_index.store(position.prompt_index, Relaxed);
+        self.turn_index.store(position.turn_index, Relaxed);
+        Some(position)
+    }
+
+    /// Roll a successful turn's usage into the running totals.
+    pub fn record_turn(&self, usage: &TokenUsage) {
+        self.turns.fetch_add(1, Relaxed);
+        self.input_tokens.fetch_add(usage.input_tokens, Relaxed);
+        self.output_tokens.fetch_add(usage.output_tokens, Relaxed);
+        self.cache_creation_input_tokens
+            .fetch_add(usage.cache_creation_input_tokens, Relaxed);
+        self.cache_read_input_tokens
+            .fetch_add(usage.cache_read_input_tokens, Relaxed);
+    }
+
+    /// Record tokens spent without counting a turn: the compaction calls, both the checkpoint turn
+    /// and the standalone summarizer, and a turn that did not finish.
+    ///
+    /// Separate from [`Self::record_turn`] only because that also increments the turn counter, and
+    /// a compaction is not a turn the user asked for. The tokens are real spend and belong in the
+    /// totals regardless: compaction is the most expensive thing Meka does without being asked,
+    /// and leaving it out makes `/status` disagree with the provider's bill by exactly the amount
+    /// the user would most want explained.
+    pub fn record_untracked_tokens(&self, usage: &TokenUsage) {
+        self.input_tokens.fetch_add(usage.input_tokens, Relaxed);
+        self.output_tokens.fetch_add(usage.output_tokens, Relaxed);
+        self.cache_creation_input_tokens
+            .fetch_add(usage.cache_creation_input_tokens, Relaxed);
+        self.cache_read_input_tokens
+            .fetch_add(usage.cache_read_input_tokens, Relaxed);
+    }
+
+    /// Record one body-redaction pass a provider reported.
+    pub fn record_redaction(&self, redaction: &Redaction) {
+        self.redactions.fetch_add(1, Relaxed);
+        self.redacted_images.fetch_add(redaction.images, Relaxed);
+        self.redacted_bytes.fetch_add(redaction.bytes, Relaxed);
+    }
+
+    /// Record the tools `called` names, in order, past those already recorded. A tool is
+    /// recorded once, where it was first called.
+    pub fn record_tools_used(&self, called: impl IntoIterator<Item = ToolUsed>) {
+        let mut used = crate::sync::lock(&self.tools_used);
+        for tool in called {
+            if !used.iter().any(|recorded| recorded.name == tool.name) {
+                used.push(tool);
+            }
+        }
+    }
+
+    /// Every tool recorded so far, first call first.
+    pub fn tools_used(&self) -> Vec<ToolUsed> {
+        crate::sync::lock(&self.tools_used).clone()
+    }
+
+    /// The counters as plain numbers, for display and for the store.
+    pub fn snapshot(&self) -> SessionStatsSnapshot {
+        SessionStatsSnapshot {
+            turns: self.turns.load(Relaxed),
+            turn_position: self.numbered.load(Relaxed).then(|| TurnPosition {
+                prompt_index: self.prompt_index.load(Relaxed),
+                turn_index: self.turn_index.load(Relaxed),
+            }),
+            input_tokens: self.input_tokens.load(Relaxed),
+            output_tokens: self.output_tokens.load(Relaxed),
+            cache_creation_input_tokens: self.cache_creation_input_tokens.load(Relaxed),
+            cache_read_input_tokens: self.cache_read_input_tokens.load(Relaxed),
+            redactions: self.redactions.load(Relaxed),
+            redacted_images: self.redacted_images.load(Relaxed),
+            redacted_bytes: self.redacted_bytes.load(Relaxed),
+            tools_used: self.tools_used(),
+        }
+    }
+}
+
+/// [`SessionStats`] at one instant, as the session row persists them.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SessionStatsSnapshot {
+    pub turns: u64,
+    /// The position of the last turn opened, or `None` for a session that numbers nothing.
+    pub turn_position: Option<TurnPosition>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_creation_input_tokens: u64,
+    pub cache_read_input_tokens: u64,
+    pub redactions: u64,
+    pub redacted_images: u64,
+    pub redacted_bytes: u64,
+    pub tools_used: Vec<ToolUsed>,
+}
+
+/// A session that has done nothing yet: every counter zero, numbering from the first turn.
+impl Default for SessionStatsSnapshot {
+    fn default() -> Self {
+        Self {
+            turns: 0,
+            turn_position: Some(TurnPosition::default()),
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+            redactions: 0,
+            redacted_images: 0,
+            redacted_bytes: 0,
+            tools_used: Vec::new(),
+        }
+    }
+}
+
+impl SessionStatsSnapshot {
+    /// Sum of all three input-token tiers (live, cache-write, cache-read). Matches what Anthropic
+    /// bills against "input".
+    pub fn total_input_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.cache_creation_input_tokens)
+            .saturating_add(self.cache_read_input_tokens)
+    }
+
+    /// Cache-hit ratio as an integer percent (0–100). Returns 0 when no input tokens have been
+    /// recorded yet.
+    pub fn cache_hit_pct(&self) -> u64 {
+        let total = self.total_input_tokens();
+        if total == 0 {
+            0
+        } else {
+            ((self.cache_read_input_tokens as f64) / (total as f64) * 100.0).round() as u64
+        }
+    }
+}
+
+/// What one provider response reported spending.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Tokens billed at the cache-write tier (content newly cached this turn): Anthropic's
+    /// `usage.cache_creation_input_tokens`, or the `cache_write_tokens` an OpenAI wire reports
+    /// inside its input total, which the OpenAI usage parser takes out of `input_tokens`.
+    pub cache_creation_input_tokens: u64,
+    /// Tokens served from the prompt cache (cache-read tier): Anthropic's
+    /// `usage.cache_read_input_tokens`, or the `cached_tokens` an OpenAI wire reports inside its
+    /// input total, which the OpenAI usage parser takes out of `input_tokens`.
+    pub cache_read_input_tokens: u64,
+}
+impl TokenUsage {
+    /// Whether nothing was reported spent.
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.cache_creation_input_tokens == 0
+            && self.cache_read_input_tokens == 0
+    }
+
+    /// Add `other` to this, tier by tier.
+    pub fn add(&mut self, other: &TokenUsage) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_creation_input_tokens = self
+            .cache_creation_input_tokens
+            .saturating_add(other.cache_creation_input_tokens);
+        self.cache_read_input_tokens = self
+            .cache_read_input_tokens
+            .saturating_add(other.cache_read_input_tokens);
+    }
+}
+#[cfg(test)]
+mod tests;

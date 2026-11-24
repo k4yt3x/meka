@@ -1,9 +1,10 @@
 //! Schedule execution for `meka serve`.
 //!
-//! This is the durable host for [`crate::schedule`]. The server can revive any session on demand
-//! (`reattach::ensure_session_loaded`), so it reaches every schedule in the database rather than
-//! only those belonging to a conversation it happens to have open, which is the screen's limit.
-//! What it leaves alone is a schedule on a session another process has locked; see [`is_ours`].
+//! This is the durable host for [`meka_base::schedule`]. The server can revive any session on
+//! demand (`reattach::ensure_session_loaded`), so it reaches every schedule in the database rather
+//! than only those belonging to a conversation it happens to have open, which is the screen's
+//! limit. What it leaves alone is a schedule on a session another process has locked; see
+//! [`is_ours`].
 //!
 //! There is no human on the far end of a scheduled turn. Two consequences run through everything
 //! here: approval requests resolve to deny, because no client is attached to answer them, and
@@ -40,7 +41,7 @@ pub(crate) fn spawn(state: ServerState) -> tokio::task::JoinHandle<()> {
     let scope = {
         let sessions = state.sessions.clone();
         let store = state.shared.store.clone();
-        SchedulerScope::Schedules(Arc::new(move |schedule: &crate::schedule::Schedule| {
+        SchedulerScope::Schedules(Arc::new(move |schedule: &meka_base::schedule::Schedule| {
             is_ours(residency_of(&sessions, schedule.session_id), || {
                 lock_is_free(&store, schedule.session_id)
             })
@@ -66,7 +67,7 @@ pub(crate) fn spawn(state: ServerState) -> tokio::task::JoinHandle<()> {
 /// session is idle. Said ahead of the wake, so a reader sees the fire before the turn it opens.
 async fn announce_fire(
     state: &ServerState,
-    schedule: &crate::schedule::Schedule,
+    schedule: &meka_base::schedule::Schedule,
     queued: crate::store::inbox::QueuedFire,
 ) {
     let mut data = serde_json::Map::from_iter([
@@ -136,7 +137,7 @@ fn residency_of(
 fn lock_is_free(store: &crate::store::Store, session_id: uuid::Uuid) -> bool {
     match store.lock_session(session_id) {
         Ok(_lock) => true,
-        Err(crate::error::MekaError::SessionLocked(_)) => false,
+        Err(meka_base::error::MekaError::SessionLocked(_)) => false,
         // Not "someone else has it" but "we could not ask": a lock file owned by another user, an
         // unwritable or swept lock directory, file descriptors exhausted. Declining is still the
         // right answer -- a host that cannot take the lock cannot run the turn either -- but this
@@ -232,7 +233,7 @@ impl HttpHooks {
     /// `notify_turn_end` gives. The failure is the scheduler's to log, and the turn's terminal's.
     fn event_errors(
         &self,
-        error: &crate::error::MekaError,
+        error: &meka_base::error::MekaError,
     ) -> (serde_json::Value, serde_json::Value) {
         let full =
             serde_json::to_value(crate::host::http::errors::ProblemDetail::for_logged_error(
@@ -255,7 +256,7 @@ impl crate::scheduler::ResidentPermissions for HttpHooks {
     async fn live_permission_of(
         &self,
         session_id: uuid::Uuid,
-    ) -> Option<crate::permission::Permission> {
+    ) -> Option<meka_base::permission::Permission> {
         self.state
             .sessions
             .read()
@@ -273,7 +274,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
         crate::host::apply_recorded_bindings(&self.state.shared, &entry.agent, entry.id).await
     }
 
-    fn refusal_sentence(&self, refusal: &crate::error::MekaError) -> String {
+    fn refusal_sentence(&self, refusal: &meka_base::error::MekaError) -> String {
         crate::host::http::errors::api_wording(refusal)
     }
 
@@ -312,7 +313,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
         )))
     }
 
-    async fn announce(&self, tasks: &[crate::task::BackgroundTask]) -> bool {
+    async fn announce(&self, tasks: &[meka_base::task::BackgroundTask]) -> bool {
         self.state
             .webhooks
             .announce_finished_tasks(&self.state.shared.store.background_store(), tasks)
@@ -323,7 +324,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
     fn cancellation(&self) -> crate::agent::TurnCancellation {
         crate::agent::TurnCancellation::child_of(
             &self.state.shutdown,
-            crate::turn::CancelReason::ServerShutdown,
+            meka_base::turn::CancelReason::ServerShutdown,
         )
     }
 
@@ -357,7 +358,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
         entry: &Self::Entry,
         turn_id: uuid::Uuid,
         origin: &crate::host::scheduler::TurnStarter,
-        outcome: &Result<crate::agent::TurnOutcome, crate::error::MekaError>,
+        outcome: &Result<crate::agent::TurnOutcome, meka_base::error::MekaError>,
         cancellation: &crate::agent::TurnCancellation,
     ) {
         use crate::host::http::handlers::turn::{
@@ -371,7 +372,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
             Ok(outcome.as_ref()),
             cancellation
                 .reason()
-                .unwrap_or(crate::turn::CancelReason::Client),
+                .unwrap_or(meka_base::turn::CancelReason::Client),
             usage_from(&facts),
             turn_id,
             entry.id,
@@ -404,9 +405,9 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
     async fn inbox_given_up(
         &self,
         entry: &Self::Entry,
-        item: &crate::inbox::InboxItem,
+        item: &meka_base::inbox::InboxItem,
         reason: &str,
-        error: Option<&crate::error::MekaError>,
+        error: Option<&meka_base::error::MekaError>,
     ) {
         let mut data = serde_json::Map::from_iter([
             ("item_id".into(), serde_json::json!(item.id.to_string())),
@@ -432,9 +433,9 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
     async fn inbox_deferred(
         &self,
         entry: &Self::Entry,
-        items: &[crate::inbox::InboxItem],
+        items: &[meka_base::inbox::InboxItem],
         not_before: chrono::DateTime<chrono::Utc>,
-        error: &crate::error::MekaError,
+        error: &meka_base::error::MekaError,
     ) {
         let (full, slim) = self.event_errors(error);
         let mut data = serde_json::Map::from_iter([
@@ -472,7 +473,7 @@ impl crate::host::scheduler::HostHooks for HttpHooks {
 
     /// The error object the webhook gets, since the item is read back by anyone who lists the
     /// inbox: the upstream's text stays off it for the reason it stays off a webhook.
-    fn inbox_error_record(&self, error: &crate::error::MekaError) -> Option<String> {
+    fn inbox_error_record(&self, error: &meka_base::error::MekaError) -> Option<String> {
         Some(self.event_errors(error).1.to_string())
     }
 

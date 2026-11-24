@@ -36,7 +36,7 @@ pub(super) fn parse_usage(
     input_key: &str,
     input_details_key: &str,
     output_key: &str,
-) -> crate::stats::TokenUsage {
+) -> meka_base::stats::TokenUsage {
     let field = |key: &str| usage.get(key).and_then(|value| value.as_u64()).unwrap_or(0);
     let detail = |key: &str| {
         usage
@@ -48,7 +48,7 @@ pub(super) fn parse_usage(
     let input = field(input_key);
     let cached = detail("cached_tokens").min(input);
     let written = detail("cache_write_tokens").min(input - cached);
-    crate::stats::TokenUsage {
+    meka_base::stats::TokenUsage {
         input_tokens: input - cached - written,
         output_tokens: field(output_key),
         cache_creation_input_tokens: written,
@@ -59,7 +59,7 @@ pub(super) fn parse_usage(
 /// A `data:` URL for an image, the one piece of image wire-format both protocols share (Chat
 /// Completions `image_url.url` and the Responses API `input_image.image_url`). `None` for a
 /// reference whose bytes were never loaded, which the caller sends as a sentence instead.
-fn data_url(source: &crate::image::ImageSource) -> Option<String> {
+fn data_url(source: &meka_base::image::ImageSource) -> Option<String> {
     Some(format!(
         "data:{};base64,{}",
         source.media_type(),

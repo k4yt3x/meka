@@ -9,17 +9,15 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::Engine;
+use meka_base::conversation::{ContentBlock, Message, ToolResultContent};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    conversation::{ContentBlock, Message, ToolResultContent},
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        scope,
-        state::ServerState,
-    },
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    scope,
+    state::ServerState,
 };
 
 /// A message's role and its blocks as the API types them: a message on the history, the opening a
@@ -32,7 +30,7 @@ pub(crate) struct MessageBody {
     /// them (a Chat Completions message's `reasoning_details`).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
-    pub(crate) provider_fields: Option<crate::conversation::ProviderFields>,
+    pub(crate) provider_fields: Option<meka_base::conversation::ProviderFields>,
 }
 
 /// `message` as the API types it.
@@ -86,7 +84,7 @@ pub(crate) struct ReplyView {
     /// `usage` the counts are read from, and whatever else it said about the completion.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
-    pub(crate) provider_fields: Option<crate::conversation::ProviderFields>,
+    pub(crate) provider_fields: Option<meka_base::conversation::ProviderFields>,
 }
 
 /// How a reply ended.
@@ -104,8 +102,8 @@ pub(crate) struct StopView {
     pub(crate) details: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-impl From<&crate::conversation::ReplyRecord> for ReplyView {
-    fn from(record: &crate::conversation::ReplyRecord) -> Self {
+impl From<&meka_base::conversation::ReplyRecord> for ReplyView {
+    fn from(record: &meka_base::conversation::ReplyRecord) -> Self {
         Self {
             stop: record.stop.as_ref().map(|stop| StopView {
                 reason: stop.reason.name().to_string(),
@@ -129,7 +127,7 @@ impl From<&crate::conversation::ReplyRecord> for ReplyView {
 }
 
 /// `recorded` as the API types it.
-fn message_item(recorded: &crate::conversation::RecordedMessage) -> MessageItem {
+fn message_item(recorded: &meka_base::conversation::RecordedMessage) -> MessageItem {
     MessageItem {
         message: message_body(&recorded.message),
         reply: recorded
@@ -471,12 +469,12 @@ pub(crate) async fn context_view(
         .map_err(|error| ProblemDetail::internal_sanitized("failed to read the context", error))?;
     // The view's rows run to the end of the log, so the last is the conversation's position.
     let position = events.last().map_or(0, |(stamp, _)| stamp.id);
-    let crate::conversation::AnnotatedView {
+    let meka_base::conversation::AnnotatedView {
         messages,
         stamps,
         markers,
         ..
-    } = crate::conversation::materialize_annotated(&events);
+    } = meka_base::conversation::materialize_annotated(&events);
     // A copy a compaction kept stands in history for the row it copies, and says itself when and
     // in which turn it was said.
     let originals = store
@@ -595,13 +593,15 @@ pub(crate) fn check_if_match(
 /// announced as it is appended still holds the bytes, which the store is filing under the same
 /// name, so the view names it rather than sending nothing. A payload that is not base64 stays
 /// inline in the row and is named by nothing.
-fn blob_hash(source: &crate::image::ImageSource) -> Option<String> {
+fn blob_hash(source: &meka_base::image::ImageSource) -> Option<String> {
     match source {
-        crate::image::ImageSource::Blob { hash, .. } => Some(hash.clone()),
-        crate::image::ImageSource::Base64 { data, .. } => base64::engine::general_purpose::STANDARD
-            .decode(data.as_bytes())
-            .ok()
-            .map(|bytes| crate::store::content_hash(&bytes)),
+        meka_base::image::ImageSource::Blob { hash, .. } => Some(hash.clone()),
+        meka_base::image::ImageSource::Base64 { data, .. } => {
+            base64::engine::general_purpose::STANDARD
+                .decode(data.as_bytes())
+                .ok()
+                .map(|bytes| crate::store::content_hash(&bytes))
+        }
     }
 }
 
@@ -614,7 +614,7 @@ pub(crate) enum ContentBlockView {
         /// message's `phase`).
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schema(value_type = Option<Object>)]
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     /// Words a model returned in the field its provider keeps for declining (OpenAI's `refusal`).
     Refusal {
@@ -622,7 +622,7 @@ pub(crate) enum ContentBlockView {
         /// The part's fields nothing else holds, as its provider returned them.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schema(value_type = Option<Object>)]
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     /// What a provider returned that Meka reads no block from, verbatim and in the order it
     /// arrived; never sent back to a model.
@@ -702,7 +702,7 @@ pub(crate) enum ContentBlockView {
         /// The part's fields nothing else holds, as its provider returned them.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schema(value_type = Option<Object>)]
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     /// Encrypted reasoning whose contents the API withholds; surfaced as a presence marker so
     /// history responses note it occurred without exposing the opaque payload.
@@ -710,7 +710,7 @@ pub(crate) enum ContentBlockView {
         /// The part's fields nothing else holds, as its provider returned them.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schema(value_type = Option<Object>)]
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     ToolUse {
         id: String,
@@ -725,7 +725,7 @@ pub(crate) enum ContentBlockView {
         /// Every field the provider put on the call beyond its id, name and arguments, as it came.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schema(value_type = Option<Object>)]
-        provider_fields: Option<crate::conversation::ProviderFields>,
+        provider_fields: Option<meka_base::conversation::ProviderFields>,
     },
     ToolResult {
         tool_use_id: String,
@@ -808,7 +808,7 @@ fn view_for_block(block: &ContentBlock) -> ContentBlockView {
         },
         ContentBlock::HarnessNote { note } => ContentBlockView::HarnessNote {
             note: note.clone(),
-            text: crate::conversation::harness_note_text(note),
+            text: meka_base::conversation::harness_note_text(note),
         },
         ContentBlock::Summary { text } => ContentBlockView::Summary { text: text.clone() },
         ContentBlock::Inbox {
@@ -922,7 +922,7 @@ pub(crate) fn tool_result_views(content: &[ToolResultContent]) -> Vec<ToolResult
             }
             ToolResultContent::HarnessNote { note } => ToolResultContentView::HarnessNote {
                 note: note.clone(),
-                text: crate::conversation::harness_note_text(note),
+                text: meka_base::conversation::harness_note_text(note),
             },
             ToolResultContent::ImageCaption { caption } => ToolResultContentView::ImageCaption {
                 caption: caption.clone(),

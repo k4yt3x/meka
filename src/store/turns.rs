@@ -5,17 +5,16 @@
 
 use std::sync::Arc;
 
-use uuid::Uuid;
-
-use crate::{
+use meka_base::{
     error::{MekaError, Result},
     turn::{CancelReason, TurnEnding, TurnError, TurnRecord, TurnSource, TurnStatus, TurnUsage},
 };
+use uuid::Uuid;
 
 /// The turns table, on a store's connection.
 pub(crate) struct TurnStore {
     connection: Arc<super::connection::Connection>,
-    clock: crate::clock::Clock,
+    clock: meka_base::clock::Clock,
 }
 
 /// The columns of one turn, aliased `t`, in the order [`turn_from_row`] reads them.
@@ -58,17 +57,17 @@ pub(super) fn turn_from_row(
         row.get::<_, Option<String>>(offset + 15)?,
     ) {
         (_, Some(refusal)) => match serde_json::from_str(&refusal) {
-            Ok(refusal) => Some(crate::error::RecordedFailure::Refusal(refusal)),
+            Ok(refusal) => Some(meka_base::error::RecordedFailure::Refusal(refusal)),
             Err(error) => {
                 tracing::warn!("turn {id} records a refusal Meka cannot read: {error}");
                 None
             }
         },
-        (Some(detail), None) => Some(crate::error::RecordedFailure::Sentence(detail)),
+        (Some(detail), None) => Some(meka_base::error::RecordedFailure::Sentence(detail)),
         (None, None) => None,
     };
     let error = match (row.get::<_, Option<String>>(offset + 6)?, failure) {
-        (Some(name), Some(failure)) => match crate::error::ErrorKind::from_name(&name) {
+        (Some(name), Some(failure)) => match meka_base::error::ErrorKind::from_name(&name) {
             Some(kind) => Some(TurnError { kind, failure }),
             None => {
                 tracing::warn!("turn {id} records an error type Meka cannot read: {name}");
@@ -78,7 +77,7 @@ pub(super) fn turn_from_row(
         _ => None,
     };
     let stop_reason = match row.get::<_, Option<String>>(offset + 5)? {
-        Some(word) => match word.parse::<crate::conversation::StopReason>() {
+        Some(word) => match word.parse::<meka_base::conversation::StopReason>() {
             Ok(stop_reason) => Some(stop_reason),
             Err(error) => {
                 tracing::warn!("turn {id} records a stop reason Meka cannot read: {error}");
@@ -139,7 +138,7 @@ impl TurnStore {
     /// A handle on the table over `connection`, stamping by `clock`.
     pub(crate) fn new(
         connection: Arc<super::connection::Connection>,
-        clock: crate::clock::Clock,
+        clock: meka_base::clock::Clock,
     ) -> Self {
         Self { connection, clock }
     }
@@ -151,7 +150,7 @@ impl TurnStore {
         session_id: Uuid,
         turn_id: Uuid,
         source: TurnSource,
-        permission: crate::permission::Permission,
+        permission: meka_base::permission::Permission,
         started_at: &str,
     ) -> Result<()> {
         let source = source.name();
@@ -224,7 +223,7 @@ impl TurnStore {
                         ending.status.name(),
                         ending
                             .stop_reason
-                            .map(crate::conversation::StopReason::name),
+                            .map(meka_base::conversation::StopReason::name),
                         ending.error.as_ref().map(|error| error.kind.name()),
                         detail,
                         ending.usage.input_tokens as i64,
@@ -350,19 +349,21 @@ pub(super) fn insert_turn_row(
 
 /// What a failure writes into `detail` and `refusal`: one of the two, the other NULL.
 fn failure_columns(
-    failure: Option<&crate::error::RecordedFailure>,
+    failure: Option<&meka_base::error::RecordedFailure>,
 ) -> rusqlite::Result<(Option<String>, Option<String>)> {
     Ok(match failure {
         None => (None, None),
-        Some(crate::error::RecordedFailure::Sentence(sentence)) => (Some(sentence.clone()), None),
-        Some(crate::error::RecordedFailure::Refusal(refusal)) => {
+        Some(meka_base::error::RecordedFailure::Sentence(sentence)) => {
+            (Some(sentence.clone()), None)
+        }
+        Some(meka_base::error::RecordedFailure::Refusal(refusal)) => {
             (None, Some(refusal_column(refusal)?))
         }
     })
 }
 
 /// A refusal as `turns.refusal` holds it, as JSON.
-fn refusal_column(refusal: &crate::error::RecordedRefusal) -> rusqlite::Result<String> {
+fn refusal_column(refusal: &meka_base::error::RecordedRefusal) -> rusqlite::Result<String> {
     serde_json::to_string(refusal)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }

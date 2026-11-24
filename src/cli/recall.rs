@@ -16,7 +16,7 @@ pub(crate) fn run_recall_subcommand(
             if *format == crate::cli::OutputFormat::Json {
                 crate::cli::write_json_listing("recall", &entries)?;
             } else if entries.is_empty() {
-                crate::streams::write_stderr_line("No recall entries.");
+                meka_base::streams::write_stderr_line("No recall entries.");
             } else {
                 for entry in entries {
                     crate::render::write_stdout_line(&entry)?;

@@ -17,41 +17,39 @@ pub(crate) mod tui;
 use std::sync::Arc;
 
 pub(crate) use assembly::*;
+use meka_base::{config::ResolvedConfig, error::AlreadyReported, permission::SharedPermission};
 pub(crate) use session::*;
 
 use crate::{
     agent::Agent,
-    config::ResolvedConfig,
-    error::AlreadyReported,
-    permission::SharedPermission,
     session::{AgentOptions, CoreMaterials, SessionCells, SessionMaterials},
     store::{Store, TokenStore},
     tools::ToolRegistry,
 };
 
 /// Render a `--skill <name>` invocation into the block that opens the first turn, `--prompt` as its
-/// directive, through [`crate::skills::invocation`]. Returns `Ok(None)` when `--skill` is not set
-/// so callers can leave the typed prompt untouched.
+/// directive, through [`meka_base::skills::invocation`]. Returns `Ok(None)` when `--skill` is not
+/// set so callers can leave the typed prompt untouched.
 ///
 /// The lookup differs from the screen's on purpose. This runs before the agent exists, so it walks
 /// the roots itself; the screen reads `agent.skills().current()`, which is the live cache. Both
 /// resolve the same name to the same file, but only the screen's sees a skill added mid-session.
-/// `store` is Meka's own skills directory, as [`crate::skills::load_skill_body`] takes it.
+/// `store` is Meka's own skills directory, as [`meka_base::skills::load_skill_body`] takes it.
 pub(crate) async fn build_skill_invocation(
     skill: Option<&str>,
     prompt: Option<&str>,
     roots: &[std::path::PathBuf],
     store: Option<&std::path::Path>,
-) -> anyhow::Result<Option<crate::conversation::ContentBlock>> {
+) -> anyhow::Result<Option<meka_base::conversation::ContentBlock>> {
     let Some(name) = skill else {
         return Ok(None);
     };
-    let skill =
-        crate::skills::require_skill(name, roots).map_err(crate::error::MekaError::Config)?;
-    let body = crate::skills::load_skill_body(&skill, store)
+    let skill = meka_base::skills::require_skill(name, roots)
+        .map_err(meka_base::error::MekaError::Config)?;
+    let body = meka_base::skills::load_skill_body(&skill, store)
         .await
         .map_err(|error| anyhow::anyhow!("failed to load skill '{name}': {error}"))?;
-    Ok(Some(crate::skills::invocation(
+    Ok(Some(meka_base::skills::invocation(
         name,
         prompt.unwrap_or_default().to_string(),
         body,
@@ -102,7 +100,7 @@ pub(crate) async fn sweep_expired_turns(
     let Some(window) = turn_retention else {
         return Ok(());
     };
-    let cutoff = crate::text::horizon_before(store.clock().now(), window);
+    let cutoff = meka_base::text::horizon_before(store.clock().now(), window);
     let sweep = store.delete_expired_turns(cutoff, None).await?;
     if !sweep.is_empty() {
         let line = sweep.describe(window);
@@ -151,7 +149,7 @@ async fn sweep_unfinished_copies(store: &Store) {
     match store.delete_unfinished_copies().await {
         Ok(sweep) if sweep.deleted > 0 => tracing::warn!(
             "deleted {copies} a fork or an import left unfinished",
-            copies = crate::text::counted(sweep.deleted, "session copy", "session copies")
+            copies = meka_base::text::counted(sweep.deleted, "session copy", "session copies")
         ),
         Ok(_) => {}
         Err(error) => tracing::warn!("failed to remove unfinished session copies: {error}"),
@@ -168,12 +166,12 @@ async fn sweep_expired_recall(windows: RetentionWindows, store: &Store) -> anyho
     else {
         return Ok(());
     };
-    let cutoff = crate::text::horizon_before(store.clock().now(), window);
+    let cutoff = meka_base::text::horizon_before(store.clock().now(), window);
     let deleted = store.delete_recall_entries_before(cutoff).await?;
     if deleted > 0 {
         tracing::info!(
             "deleted {entries} older than the retention window",
-            entries = crate::text::counted(deleted as u64, "recall entry", "recall entries")
+            entries = meka_base::text::counted(deleted as u64, "recall entry", "recall entries")
         );
     }
     Ok(())
@@ -207,7 +205,7 @@ pub(crate) fn spawn_expiry_sweeper(
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::warn!("retention sweep failed: {error}"),
                 Err(panic) => {
-                    let panic = crate::error::panic_message(&*panic);
+                    let panic = meka_base::error::panic_message(&*panic);
                     tracing::warn!("retention sweep panicked ({panic}); continuing");
                 }
             }
@@ -499,7 +497,7 @@ pub(crate) enum LiveOutputMode {
     Text,
 }
 /// Whether a tool's output is relayed while it runs. Only `shell_execute` emits
-/// [`crate::frontend::FrontendEvent::ToolCallOutputDelta`], and it is the one tool whose result
+/// [`meka_base::frontend::FrontendEvent::ToolCallOutputDelta`], and it is the one tool whose result
 /// can be minutes away; a live view opened for anything else would show nothing. One answer for
 /// both hosts, so a second tool that starts streaming is wired up in one place.
 pub(crate) fn streams_output(tool_name: &str) -> bool {
@@ -522,7 +520,7 @@ pub(crate) const LIVE_OUTPUT_INTERVAL: std::time::Duration = std::time::Duration
 /// How much of the tail to keep visible while a command runs, in [`LiveOutputMode::Text`] only.
 /// That mode re-sends its whole buffer on every tick, so an uncapped buffer would make a chatty
 /// command cost quadratic in its own output. The terminal mode appends and needs no cap.
-pub(crate) const LIVE_OUTPUT_TAIL_BYTES: usize = 8 * crate::text::KIB;
+pub(crate) const LIVE_OUTPUT_TAIL_BYTES: usize = 8 * meka_base::text::KIB;
 impl LiveOutput {
     pub(crate) fn new(mode: LiveOutputMode) -> Self {
         Self {

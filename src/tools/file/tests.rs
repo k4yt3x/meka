@@ -12,7 +12,7 @@ fn tracker_for_test() -> ReadTracker {
 /// Seed the tracker as though `path` had just been read, stamped with its current state, so an
 /// `file_edit` under test passes the freshness gate the way a real read would leave it.
 async fn mark_read(tracker: &ReadTracker, path: &std::path::Path) -> std::path::PathBuf {
-    let canonical = crate::workspace::canonical_for_test(path);
+    let canonical = meka_base::workspace::canonical_for_test(path);
     record_read(tracker, canonical.clone()).await;
     canonical
 }
@@ -37,10 +37,10 @@ impl ScriptedDelegateFrontend {
     /// outside the project it has open.
     fn unservable() -> Self {
         Self {
-            read: Delegation::Failed(crate::frontend::FrontendError::unservable_path(
+            read: Delegation::Failed(meka_base::frontend::FrontendError::unservable_path(
                 "fs/read_text_file failed: Resource not found",
             )),
-            write: Delegation::Failed(crate::frontend::FrontendError::unservable_path(
+            write: Delegation::Failed(meka_base::frontend::FrontendError::unservable_path(
                 "fs/write_text_file failed: Resource not found",
             )),
             buffer: std::sync::Mutex::new(None),
@@ -54,7 +54,7 @@ impl ScriptedDelegateFrontend {
     /// to the client; only `old_text` falls back to disk.
     fn transient_read_only() -> Self {
         Self {
-            read: Delegation::Failed(crate::frontend::FrontendError::new(
+            read: Delegation::Failed(meka_base::frontend::FrontendError::new(
                 "fs/read_text_file failed: Internal error",
             )),
             write: Delegation::Served(()),
@@ -66,10 +66,10 @@ impl ScriptedDelegateFrontend {
     /// A client that owns the path but failed this time round.
     fn transient() -> Self {
         Self {
-            read: Delegation::Failed(crate::frontend::FrontendError::new(
+            read: Delegation::Failed(meka_base::frontend::FrontendError::new(
                 "fs/read_text_file failed: Internal error",
             )),
-            write: Delegation::Failed(crate::frontend::FrontendError::new(
+            write: Delegation::Failed(meka_base::frontend::FrontendError::new(
                 "fs/write_text_file failed: Internal error",
             )),
             buffer: std::sync::Mutex::new(None),
@@ -91,10 +91,10 @@ impl ScriptedDelegateFrontend {
     /// stop, so no answer is coming. What `AcpFrontend::until_canceled` reports.
     fn canceled(buffer: Option<&str>) -> Self {
         Self {
-            read: Delegation::Failed(crate::frontend::FrontendError::canceled(
+            read: Delegation::Failed(meka_base::frontend::FrontendError::canceled(
                 "fs/read_text_file",
             )),
-            write: Delegation::Failed(crate::frontend::FrontendError::canceled(
+            write: Delegation::Failed(meka_base::frontend::FrontendError::canceled(
                 "fs/write_text_file",
             )),
             buffer: std::sync::Mutex::new(buffer.map(str::to_string)),
@@ -110,14 +110,14 @@ impl ScriptedDelegateFrontend {
 }
 
 #[async_trait]
-impl crate::frontend::Frontend for ScriptedDelegateFrontend {
-    async fn emit(&self, _event: crate::frontend::FrontendEvent) {}
+impl meka_base::frontend::Frontend for ScriptedDelegateFrontend {
+    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
 
     async fn request_permission(
         &self,
-        _request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        crate::frontend::PermissionOutcome::Allow
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Allow
     }
 
     async fn delegate_fs_read(
@@ -164,14 +164,14 @@ struct ConcurrencyProbeFrontend {
 }
 
 #[async_trait]
-impl crate::frontend::Frontend for ConcurrencyProbeFrontend {
-    async fn emit(&self, _event: crate::frontend::FrontendEvent) {}
+impl meka_base::frontend::Frontend for ConcurrencyProbeFrontend {
+    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
 
     async fn request_permission(
         &self,
-        _request: crate::frontend::PermissionRequest,
-    ) -> crate::frontend::PermissionOutcome {
-        crate::frontend::PermissionOutcome::Allow
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Allow
     }
 
     async fn delegate_fs_read(
@@ -208,11 +208,11 @@ async fn one_edit_holds_the_path_until_it_is_done_with_it() {
     mark_read(&tracker, &file_path).await;
     let probe = Arc::new(ConcurrencyProbeFrontend::default());
     // One scope, as one registry hands its tools; the lock map is what it shares.
-    let scope = crate::workspace::WriteScope::unconfined();
+    let scope = meka_base::workspace::WriteScope::unconfined();
     let make_tool = || EditFileTool {
         scope: scope.clone(),
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let path_arg = file_path.to_str().expect("path").to_string();
 
@@ -249,7 +249,7 @@ async fn one_edit_holds_the_path_until_it_is_done_with_it() {
 /// prompt-injected turn at `read` could read the credential store and `web_fetch` it out.
 #[tokio::test]
 async fn read_file_refuses_meka_s_own_directories_below_unrestricted() {
-    use crate::permission::{EnabledPermissions, Permission, SharedPermission};
+    use meka_base::permission::{EnabledPermissions, Permission, SharedPermission};
 
     let config_dir = tempfile::tempdir().expect("tempdir");
     let secret = config_dir.path().join("config.toml");
@@ -258,17 +258,18 @@ async fn read_file_refuses_meka_s_own_directories_below_unrestricted() {
         "[accounts.work]\nheaders = { Authorization = \"Bearer x\" }\n",
     )
     .expect("write config.toml");
-    let directories = crate::paths::Directories::new(Some(config_dir.path().to_path_buf()), None);
+    let directories =
+        meka_base::paths::Directories::new(Some(config_dir.path().to_path_buf()), None);
 
     let read_only = ReadFileTool {
         read_tracker: tracker_for_test(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_permission(SharedPermission::new(
                 Permission::Read,
                 EnabledPermissions::ALL,
             ))
-            .with_read_boundary(crate::workspace::ReadBoundary::unconfined(&directories)),
+            .with_read_boundary(meka_base::workspace::ReadBoundary::unconfined(&directories)),
     };
     let refused = read_only
         .execute(
@@ -279,8 +280,8 @@ async fn read_file_refuses_meka_s_own_directories_below_unrestricted() {
     let unrestricted = ReadFileTool {
         read_tracker: tracker_for_test(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
-            .with_read_boundary(crate::workspace::ReadBoundary::unconfined(&directories)),
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_read_boundary(meka_base::workspace::ReadBoundary::unconfined(&directories)),
     };
     let allowed = unrestricted
         .execute(
@@ -311,7 +312,7 @@ async fn read_file_returns_the_whole_file() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -343,7 +344,7 @@ async fn read_file_refuses_an_image_that_does_not_decode() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -376,7 +377,7 @@ async fn read_file_falls_back_when_client_cannot_serve_path() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -403,7 +404,7 @@ async fn read_file_surfaces_transient_delegate_failure() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -433,11 +434,11 @@ async fn concurrent_edits_to_one_file_cannot_both_report_success_and_lose_one() 
     let tracker = tracker_for_test();
     mark_read(&tracker, &file_path).await;
     // One scope, as one registry hands its tools; the lock map is what it shares.
-    let scope = crate::workspace::WriteScope::unconfined();
+    let scope = meka_base::workspace::WriteScope::unconfined();
     let make_tool = || EditFileTool {
         scope: scope.clone(),
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let path_arg = file_path.to_str().expect("path").to_string();
 
@@ -479,9 +480,9 @@ async fn an_empty_old_string_is_refused_before_it_touches_the_file() {
     let tracker = tracker_for_test();
     mark_read(&tracker, &file_path).await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let outcome = tool
         .execute(
@@ -517,9 +518,9 @@ async fn edit_file_runs_locally_when_client_cannot_serve_path() {
     let tracker = tracker_for_test();
     mark_read(&tracker, &file_path).await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -563,9 +564,9 @@ async fn edit_file_surfaces_transient_delegate_failure() {
     let tracker = tracker_for_test();
     mark_read(&tracker, &file_path).await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -598,7 +599,7 @@ async fn a_delegated_read_is_not_invalidated_by_the_user_saving() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let file_path = temp_dir.path().join("open-in-editor.md");
     std::fs::write(&file_path, "saved bytes\n").expect("write");
-    let canonical = crate::workspace::canonical_for_test(&file_path);
+    let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
     // Read through the editor, which is holding unsaved changes.
     let frontend = Arc::new(ScriptedDelegateFrontend::serving("unsaved buffer\n"));
@@ -609,9 +610,9 @@ async fn a_delegated_read_is_not_invalidated_by_the_user_saving() {
     std::fs::write(&file_path, "unsaved buffer\n").expect("save");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -644,15 +645,15 @@ async fn a_delegated_write_is_not_invalidated_by_the_user_saving() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let file_path = temp_dir.path().join("open-in-editor.md");
     std::fs::write(&file_path, "saved bytes\n").expect("write");
-    let canonical = crate::workspace::canonical_for_test(&file_path);
+    let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
     let frontend = Arc::new(ScriptedDelegateFrontend::serving("alpha in the buffer\n"));
     let tracker = tracker_for_test();
     record_delegated_read(&tracker, canonical.clone(), "alpha in the buffer\n").await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let first = tool
         .execute(
@@ -711,7 +712,7 @@ async fn a_delegated_regex_read_searches_and_stamps_the_editors_copy() {
     let tracker = tracker_for_test();
     let read = ReadFileTool {
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let found = read
         .execute(
@@ -739,9 +740,9 @@ async fn a_delegated_regex_read_searches_and_stamps_the_editors_copy() {
     frontend.set_buffer("needle, and a paragraph the agent has never seen\n");
 
     let edit = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = edit
         .execute(
@@ -783,7 +784,7 @@ async fn a_delegated_read_is_invalidated_by_the_document_changing() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let file_path = temp_dir.path().join("open-in-editor.md");
     std::fs::write(&file_path, "alpha\n").expect("write");
-    let canonical = crate::workspace::canonical_for_test(&file_path);
+    let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
     let frontend = Arc::new(ScriptedDelegateFrontend::serving("alpha\n"));
     let tracker = tracker_for_test();
@@ -794,9 +795,9 @@ async fn a_delegated_read_is_invalidated_by_the_document_changing() {
     frontend.set_buffer("alpha, plus a paragraph the agent has never seen\n");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -829,15 +830,15 @@ async fn edit_file_writes_back_through_the_route_it_read_from() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let file_path = temp_dir.path().join("open-in-editor.md");
     std::fs::write(&file_path, "stale disk bytes\n").expect("write");
-    let canonical = crate::workspace::canonical_for_test(&file_path);
+    let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
     let frontend = Arc::new(ScriptedDelegateFrontend::serving("unsaved buffer\n"));
     let tracker = tracker_for_test();
     record_read(&tracker, canonical.clone()).await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -880,7 +881,7 @@ async fn consecutive_edits_compose_when_the_client_takes_no_writes() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let file_path = temp_dir.path().join("open.md");
     std::fs::write(&file_path, "one\ntwo\n").expect("write");
-    let canonical = crate::workspace::canonical_for_test(&file_path);
+    let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
     let frontend = Arc::new(ScriptedDelegateFrontend {
         read: Delegation::Served("one\ntwo\n".to_string()),
@@ -891,9 +892,9 @@ async fn consecutive_edits_compose_when_the_client_takes_no_writes() {
     let tracker = tracker_for_test();
     record_read(&tracker, canonical).await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     for (old_string, new_string) in [("one", "ONE"), ("two", "TWO")] {
         let result = tool
@@ -941,7 +942,7 @@ async fn a_write_is_judged_against_disk_when_the_client_takes_no_writes() {
     });
     let read = ReadFileTool {
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     }
     .execute(
         serde_json::json!({"path": file_path.to_str().expect("path")}),
@@ -956,9 +957,9 @@ async fn a_write_is_judged_against_disk_when_the_client_takes_no_writes() {
     std::fs::write(&file_path, "changed on disk since\n").expect("write");
 
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -992,20 +993,20 @@ async fn write_file_routes_on_the_read_probe_not_the_write_error() {
     std::fs::create_dir_all(file_path.parent().expect("parent")).expect("mkdir");
 
     let frontend = Arc::new(ScriptedDelegateFrontend {
-        read: Delegation::Failed(crate::frontend::FrontendError::unservable_path(
+        read: Delegation::Failed(meka_base::frontend::FrontendError::unservable_path(
             "fs/read_text_file failed: Resource not found",
         )),
         // What Zed would answer if we asked: a generic error, not `ResourceNotFound`.
-        write: Delegation::Failed(crate::frontend::FrontendError::new(
+        write: Delegation::Failed(meka_base::frontend::FrontendError::new(
             "fs/write_text_file failed: invalid path",
         )),
         buffer: std::sync::Mutex::new(None),
         delegated_writes: std::sync::Mutex::new(Vec::new()),
     });
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1045,9 +1046,9 @@ async fn write_file_falls_back_and_discloses_when_unservable() {
     let file_path = temp_dir.path().join("config.toml");
 
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1095,7 +1096,7 @@ async fn a_record_whose_source_no_longer_matches_the_route_is_passed_rather_than
     let tracker = tracker_for_test();
     let read = ReadFileTool {
         read_tracker: Arc::clone(&tracker),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     read.execute(
         serde_json::json!({"path": file_path.to_str().expect("path")}),
@@ -1114,9 +1115,9 @@ async fn a_record_whose_source_no_longer_matches_the_route_is_passed_rather_than
     // content are both the delegate's. The disk stamp cannot speak for a buffer, and vice
     // versa, so neither complaint is honest and the write goes through.
     let write = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = write
         .execute(
@@ -1157,7 +1158,7 @@ async fn a_degraded_pre_read_is_not_reported_as_an_editor_edit() {
     let tracker = tracker_for_test();
     let read = ReadFileTool {
         read_tracker: Arc::clone(&tracker),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     read.execute(
         serde_json::json!({"path": file_path.to_str().expect("path")}),
@@ -1174,9 +1175,9 @@ async fn a_degraded_pre_read_is_not_reported_as_an_editor_edit() {
 
     // Now the client's read probe fails transiently. The write still goes to the client.
     let write = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = write
         .execute(
@@ -1211,9 +1212,9 @@ async fn write_file_surfaces_transient_delegate_failure() {
     let file_path = temp_dir.path().join("owned.txt");
 
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -1245,9 +1246,9 @@ async fn write_file_canceled_delegate_does_not_fall_back_to_disk() {
     std::fs::write(&file_path, "on disk\n").expect("seed");
 
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -1286,9 +1287,9 @@ async fn edit_file_canceled_delegate_read_stops_the_edit() {
     let tracker = tracker_for_test();
     mark_read(&tracker, &file_path).await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -1325,7 +1326,7 @@ async fn read_file_canceled_delegate_does_not_read_disk() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -1351,7 +1352,7 @@ async fn a_read_returns_the_lines_from_start_to_end_inclusive() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1388,9 +1389,9 @@ async fn write_and_read_file() {
     let file_path = temp_dir.path().join("output.txt");
 
     let write_tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let write_result = write_tool
         .execute(
@@ -1426,9 +1427,9 @@ async fn write_file_follows_a_symlink_to_the_file_it_read() {
 
     let tracker = tracker_for_test();
     let write_tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: Arc::clone(&tracker),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let output = write_tool
         .execute(
@@ -1461,7 +1462,7 @@ async fn write_file_follows_a_symlink_to_the_file_it_read() {
 
     // The stamp lands under the canonical name, which is the name `file_read` and `file_edit`
     // look up. Recorded under the link's name it was invisible to both.
-    let canonical = crate::workspace::canonical_for_test(&real);
+    let canonical = meka_base::workspace::canonical_for_test(&real);
     assert!(
         tracker.read().await.contains_key(&canonical),
         "the write must stamp the tracker under the canonical path",
@@ -1488,9 +1489,9 @@ async fn write_file_refuses_a_stale_write_through_a_symlink() {
     std::fs::write(&real, "the user's edit").expect("user edit");
 
     let write_tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: Arc::clone(&tracker),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let output = write_tool
         .execute(
@@ -1531,9 +1532,9 @@ async fn write_file_follows_a_symlink_on_windows() {
     }
 
     let write_tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let output = write_tool
         .execute(
@@ -1574,9 +1575,9 @@ async fn edit_file_after_write_no_force_needed() {
     let tracker = tracker_for_test();
 
     let write_tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     write_tool
         .execute(
@@ -1590,9 +1591,9 @@ async fn edit_file_after_write_no_force_needed() {
         .expect("write should succeed");
 
     let edit_tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let edit_result = edit_tool
         .execute(
@@ -1625,7 +1626,7 @@ async fn edit_file_replaces_the_anchor_after_a_read() {
     // Read the file first to satisfy read-before-edit
     let read_tool = ReadFileTool {
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     read_tool
         .execute(
@@ -1636,9 +1637,9 @@ async fn edit_file_replaces_the_anchor_after_a_read() {
         .expect("read should succeed");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1664,9 +1665,9 @@ async fn edit_file_replace_all() {
     std::fs::write(&file_path, "foo bar foo baz foo").expect("failed to write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1695,9 +1696,9 @@ async fn edit_file_ambiguous_match_without_replace_all_errors() {
     std::fs::write(&file_path, "foo bar foo baz foo").expect("failed to write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1730,9 +1731,9 @@ async fn edit_file_not_found_string() {
     std::fs::write(&file_path, "hello world").expect("failed to write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1758,9 +1759,9 @@ async fn edit_without_read_fails() {
     std::fs::write(&file_path, "hello world").expect("failed to write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1798,9 +1799,9 @@ async fn edit_refuses_a_file_that_changed_after_the_read() {
     std::fs::write(&file_path, "hello world, and then some").expect("rewrite");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1843,9 +1844,9 @@ async fn a_whole_file_rewrite_cannot_silently_clobber_a_concurrent_edit() {
     std::fs::write(&file_path, "the user's saved edit").expect("rewrite");
 
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let arguments = serde_json::json!({
         "path": file_path.to_str().expect("path"),
@@ -1896,7 +1897,7 @@ async fn a_whole_file_read_preserves_crlf_so_a_later_edit_matches() {
     let tracker = tracker_for_test();
     let read = ReadFileTool {
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = read
         .execute(
@@ -1910,9 +1911,9 @@ async fn a_whole_file_read_preserves_crlf_so_a_later_edit_matches() {
 
     // The round trip that matters: an `old_string` copied out of what was shown must apply.
     let edit = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = edit
         .execute(
@@ -1943,9 +1944,9 @@ async fn an_lf_old_string_against_a_crlf_file_names_the_line_endings() {
     mark_read(&tracker, &file_path).await;
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -1985,7 +1986,7 @@ async fn a_windowed_delegated_read_discloses_the_cut_and_stamps_the_whole_docume
 
     let read = ReadFileTool {
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = read
         .execute(
@@ -2014,9 +2015,9 @@ async fn a_windowed_delegated_read_discloses_the_cut_and_stamps_the_whole_docume
     // The stamp has to describe the document, so an edit against a line the window never showed
     // is accepted rather than read as someone else's write.
     let edit = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = edit
         .execute(
@@ -2063,7 +2064,7 @@ async fn a_capture_past_the_ceiling_is_still_readable_a_window_at_a_time() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2135,7 +2136,7 @@ async fn a_window_that_reaches_the_end_still_names_its_range() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let read = |input: serde_json::Value| {
         let tool = &tool;
@@ -2231,7 +2232,7 @@ async fn an_unwindowed_read_of_an_oversized_file_still_refuses_and_says_how_to_p
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -2281,9 +2282,9 @@ async fn write_file_refuses_a_target_it_cannot_re_read() {
     std::fs::write(&path, [0xff, 0xfe, 0xff]).expect("write invalid utf-8");
 
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let refused = tool
         .execute(
@@ -2405,15 +2406,15 @@ async fn a_rewritten_secret_is_never_briefly_world_readable() {
 #[tokio::test]
 async fn a_symlinked_ancestor_cannot_create_directories_outside_the_workspace() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     let outside = base.join("outside");
     std::fs::create_dir(&work).expect("work");
     std::fs::create_dir(&outside).expect("outside");
     std::os::unix::fs::symlink(&outside, work.join("L")).expect("symlink");
 
-    let cwd = crate::workspace::SharedCwd::new(work.clone());
-    let scope = crate::workspace::WriteScope::confined(vec![work.clone()]);
+    let cwd = meka_base::workspace::SharedCwd::new(work.clone());
+    let scope = meka_base::workspace::WriteScope::confined(vec![work.clone()]);
 
     let refusal = resolve_write_target(
         "file_write",
@@ -2537,9 +2538,9 @@ async fn writing_a_new_file_needs_no_prior_read() {
     let file_path = temp_dir.path().join("fresh.txt");
 
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2569,9 +2570,9 @@ async fn edit_accepts_a_file_that_is_unchanged_since_the_read() {
     mark_read(&tracker, &file_path).await;
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2603,9 +2604,9 @@ async fn force_bypasses_the_changed_on_disk_check_too() {
     std::fs::write(&file_path, "hello world, changed").expect("rewrite");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2634,9 +2635,9 @@ async fn consecutive_edits_do_not_report_a_change() {
     let tracker = tracker_for_test();
     mark_read(&tracker, &file_path).await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
 
     let edit = |old: &'static str, new: &'static str| {
@@ -2678,9 +2679,9 @@ async fn write_then_edit_needs_no_read() {
     let tracker = tracker_for_test();
 
     let writer = WriteFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     writer
         .execute(
@@ -2694,9 +2695,9 @@ async fn write_then_edit_needs_no_read() {
         .expect("write succeeds");
 
     let editor = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = editor
         .execute(
@@ -2720,9 +2721,9 @@ async fn edit_with_force_bypasses_read_check() {
     std::fs::write(&file_path, "hello world").expect("failed to write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2752,7 +2753,7 @@ async fn read_then_edit_succeeds() {
 
     let read_tool = ReadFileTool {
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     read_tool
         .execute(
@@ -2763,9 +2764,9 @@ async fn read_then_edit_succeeds() {
         .expect("read should succeed");
 
     let edit_tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = edit_tool
         .execute(
@@ -2801,7 +2802,7 @@ async fn edit_file_symlink_swap_lands_on_canonical() {
 
     let read_tool = ReadFileTool {
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     read_tool
         .execute(
@@ -2816,9 +2817,9 @@ async fn edit_file_symlink_swap_lands_on_canonical() {
     std::os::unix::fs::symlink(&real_b, &link).expect("swap symlink");
 
     let edit_tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = edit_tool
         .execute(
@@ -2860,7 +2861,7 @@ async fn read_file_regex_basic() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2889,7 +2890,7 @@ async fn read_file_regex_no_match() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2914,7 +2915,7 @@ async fn read_file_regex_invalid_pattern_errors() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2941,7 +2942,7 @@ async fn read_file_regex_caps_at_max_matches() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -2975,7 +2976,7 @@ async fn read_file_refuses_a_file_past_the_ceiling() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let error = tool
         .execute(
@@ -3012,7 +3013,7 @@ async fn a_regex_match_reads_back_by_its_line_number() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let found = tool
         .execute(
@@ -3055,7 +3056,7 @@ async fn a_range_that_is_not_lines_counted_from_one_is_refused() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let zero = tool
         .execute(
@@ -3101,7 +3102,7 @@ async fn a_window_ending_in_a_blank_line_counts_it() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let read = |input: serde_json::Value| {
         let tool = &tool;
@@ -3141,7 +3142,7 @@ async fn read_file_past_the_end_says_so_rather_than_returning_nothing() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3179,7 +3180,7 @@ async fn read_file_regex_reports_the_real_total_on_a_sparse_file() {
 
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3211,9 +3212,9 @@ async fn edit_file_insert_before() {
     std::fs::write(&file_path, "anchor line\n").expect("write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3240,9 +3241,9 @@ async fn edit_file_insert_after() {
     std::fs::write(&file_path, "anchor line\n").expect("write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3269,9 +3270,9 @@ async fn edit_file_rejects_replace_and_insert_combined() {
     std::fs::write(&file_path, "anchor\n").expect("write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3298,9 +3299,9 @@ async fn edit_file_rejects_both_insert_directions() {
     std::fs::write(&file_path, "anchor\n").expect("write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3327,9 +3328,9 @@ async fn edit_file_rejects_no_mode() {
     std::fs::write(&file_path, "anchor\n").expect("write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3362,9 +3363,9 @@ async fn edit_file_success_includes_context_snippet() {
     std::fs::write(&file_path, body).expect("write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3397,9 +3398,9 @@ async fn edit_file_multi_match_trailer() {
     std::fs::write(&file_path, "x\nx\nx\n").expect("write");
 
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker_for_test(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = tool
         .execute(
@@ -3433,7 +3434,7 @@ async fn read_file_a_edit_file_b_fails() {
 
     let read_tool = ReadFileTool {
         read_tracker: tracker.clone(),
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     read_tool
         .execute(
@@ -3444,9 +3445,9 @@ async fn read_file_a_edit_file_b_fails() {
         .expect("read should succeed");
 
     let edit_tool = EditFileTool {
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         read_tracker: tracker,
-        site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+        site: crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test()),
     };
     let result = edit_tool
         .execute(
@@ -3472,12 +3473,12 @@ async fn read_file_a_edit_file_b_fails() {
 #[tokio::test]
 async fn a_write_outside_the_workspace_is_refused() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
 
-    let cwd = crate::workspace::SharedCwd::new(work.clone());
-    let scope = crate::workspace::WriteScope::confined(vec![work.clone()]);
+    let cwd = meka_base::workspace::SharedCwd::new(work.clone());
+    let scope = meka_base::workspace::WriteScope::confined(vec![work.clone()]);
 
     resolve_write_target(
         "file_write",
@@ -3508,12 +3509,12 @@ async fn a_write_outside_the_workspace_is_refused() {
 #[tokio::test]
 async fn a_refused_write_creates_no_directories() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
 
-    let cwd = crate::workspace::SharedCwd::new(work.clone());
-    let scope = crate::workspace::WriteScope::confined(vec![work]);
+    let cwd = meka_base::workspace::SharedCwd::new(work.clone());
+    let scope = meka_base::workspace::WriteScope::confined(vec![work]);
     let outside = base.join("nope/deeper/still");
 
     resolve_write_target(
@@ -3535,12 +3536,12 @@ async fn a_refused_write_creates_no_directories() {
 #[tokio::test]
 async fn a_parent_traversal_out_of_the_workspace_is_refused() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
 
-    let cwd = crate::workspace::SharedCwd::new(work.clone());
-    let scope = crate::workspace::WriteScope::confined(vec![work]);
+    let cwd = meka_base::workspace::SharedCwd::new(work.clone());
+    let scope = meka_base::workspace::WriteScope::confined(vec![work]);
 
     let refused = resolve_write_target("file_write", &cwd, &scope, "../escaped.txt")
         .await
@@ -3566,15 +3567,15 @@ async fn a_parent_traversal_out_of_the_workspace_is_refused() {
 #[cfg(unix)]
 async fn a_symlinked_escape_is_refused_after_canonicalization() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     let outside = base.join("outside");
     std::fs::create_dir(&work).expect("work");
     std::fs::create_dir(&outside).expect("outside");
     std::os::unix::fs::symlink(&outside, work.join("link")).expect("symlink");
 
-    let cwd = crate::workspace::SharedCwd::new(work.clone());
-    let scope = crate::workspace::WriteScope::confined(vec![work.clone()]);
+    let cwd = meka_base::workspace::SharedCwd::new(work.clone());
+    let scope = meka_base::workspace::WriteScope::confined(vec![work.clone()]);
 
     let refused = resolve_write_target(
         "file_write",
@@ -3598,15 +3599,15 @@ async fn a_symlinked_escape_is_refused_after_canonicalization() {
 #[tokio::test]
 async fn an_unconfined_level_admits_a_write_anywhere() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
 
-    let cwd = crate::workspace::SharedCwd::new(work);
+    let cwd = meka_base::workspace::SharedCwd::new(work);
     let (target, _lock) = resolve_write_target(
         "file_write",
         &cwd,
-        &crate::workspace::WriteScope::unconfined(),
+        &meka_base::workspace::WriteScope::unconfined(),
         base.join("out.txt").to_str().unwrap(),
     )
     .await
@@ -3630,7 +3631,7 @@ async fn an_unconfined_level_admits_a_write_anywhere() {
 #[tokio::test]
 async fn a_path_past_max_path_survives_having_its_verbatim_prefix_stripped() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let mut deep = crate::workspace::canonical_for_test(temp.path());
+    let mut deep = meka_base::workspace::canonical_for_test(temp.path());
     while deep.as_os_str().len() < 300 {
         deep = deep.join("a-directory-with-a-long-name");
     }
@@ -3686,7 +3687,7 @@ async fn a_path_past_max_path_survives_having_its_verbatim_prefix_stripped() {
 #[tokio::test]
 async fn a_write_keeps_an_acl_the_target_already_carried() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let target = base.join("guarded.txt");
     std::fs::write(&target, "before").expect("seed");
 
@@ -3737,12 +3738,12 @@ async fn a_write_keeps_an_acl_the_target_already_carried() {
 #[tokio::test]
 async fn a_write_to_a_directory_never_puts_its_temp_file_outside_the_boundary() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
 
-    let cwd = crate::workspace::SharedCwd::new(work.clone());
-    let scope = crate::workspace::WriteScope::confined(vec![work.clone()]);
+    let cwd = meka_base::workspace::SharedCwd::new(work.clone());
+    let scope = meka_base::workspace::WriteScope::confined(vec![work.clone()]);
 
     let before: Vec<_> = std::fs::read_dir(&base)
         .expect("read base")
@@ -3776,15 +3777,15 @@ async fn a_write_to_a_directory_never_puts_its_temp_file_outside_the_boundary() 
 #[tokio::test]
 async fn a_write_through_the_tool_honors_the_scope_it_was_built_with() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
 
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::confined(vec![work.clone()]),
+        scope: meka_base::workspace::WriteScope::confined(vec![work.clone()]),
         read_tracker: tracker_for_test(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(work.clone())),
+            .with_cwd(meka_base::workspace::SharedCwd::new(work.clone())),
     };
 
     let outside = base.join("escaped.txt");
@@ -3829,14 +3830,14 @@ async fn a_write_through_the_tool_honors_the_scope_it_was_built_with() {
 #[tokio::test]
 async fn a_write_the_fence_refuses_at_the_level_is_stated_ahead_of_the_prompt() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
     let tool = WriteFileTool {
-        scope: crate::workspace::WriteScope::confined(vec![work.clone()]),
+        scope: meka_base::workspace::WriteScope::confined(vec![work.clone()]),
         read_tracker: tracker_for_test(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(work.clone())),
+            .with_cwd(meka_base::workspace::SharedCwd::new(work.clone())),
     };
     let outside = base.join("escaped.txt");
     let inside = work.join("allowed.txt");
@@ -3881,7 +3882,7 @@ async fn a_write_the_fence_refuses_at_the_level_is_stated_ahead_of_the_prompt() 
 #[tokio::test]
 async fn an_edit_the_fence_refuses_at_the_level_is_stated_ahead_of_the_prompt() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
     let inside = work.join("inside.txt");
@@ -3889,10 +3890,10 @@ async fn an_edit_the_fence_refuses_at_the_level_is_stated_ahead_of_the_prompt() 
     std::fs::write(&inside, "alpha\n").expect("inside");
     std::fs::write(&outside, "alpha\n").expect("outside");
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::confined(vec![work.clone()]),
+        scope: meka_base::workspace::WriteScope::confined(vec![work.clone()]),
         read_tracker: tracker_for_test(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(work.clone())),
+            .with_cwd(meka_base::workspace::SharedCwd::new(work.clone())),
     };
     let edit = |path: &std::path::Path| {
         serde_json::json!({
@@ -3947,7 +3948,7 @@ async fn an_edit_the_fence_refuses_at_the_level_is_stated_ahead_of_the_prompt() 
 #[tokio::test]
 async fn an_edit_outside_the_workspace_is_refused() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let base = crate::workspace::canonical_for_test(temp.path());
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let work = base.join("work");
     std::fs::create_dir(&work).expect("work");
     let inside = work.join("inside.txt");
@@ -3955,12 +3956,12 @@ async fn an_edit_outside_the_workspace_is_refused() {
     std::fs::write(&inside, "alpha\n").expect("inside");
     std::fs::write(&outside, "alpha\n").expect("outside");
 
-    let cwd = crate::workspace::SharedCwd::new(work.clone());
+    let cwd = meka_base::workspace::SharedCwd::new(work.clone());
     let tracker = tracker_for_test();
     mark_read(&tracker, &inside).await;
     mark_read(&tracker, &outside).await;
     let tool = EditFileTool {
-        scope: crate::workspace::WriteScope::confined(vec![work]),
+        scope: meka_base::workspace::WriteScope::confined(vec![work]),
         read_tracker: tracker,
         site: crate::session::ToolSite::for_test().with_cwd(cwd),
     };
@@ -4030,8 +4031,8 @@ async fn an_edit_outside_the_workspace_is_refused() {
 #[tokio::test]
 async fn a_confined_read_refuses_a_file_outside_the_roots() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let work = crate::workspace::canonical_for_test(temp.path()).join("work");
-    let elsewhere = crate::workspace::canonical_for_test(temp.path()).join("elsewhere");
+    let work = meka_base::workspace::canonical_for_test(temp.path()).join("work");
+    let elsewhere = meka_base::workspace::canonical_for_test(temp.path()).join("elsewhere");
     std::fs::create_dir_all(&work).expect("mkdir");
     std::fs::create_dir_all(&elsewhere).expect("mkdir");
     std::fs::write(work.join("inside.txt"), "inside").expect("write");
@@ -4039,15 +4040,15 @@ async fn a_confined_read_refuses_a_file_outside_the_roots() {
     let tool = ReadFileTool {
         read_tracker: tracker_for_test(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(work.clone()))
-            .with_permission(crate::permission::SharedPermission::new(
-                crate::permission::Permission::Read,
-                crate::permission::EnabledPermissions::ALL,
+            .with_cwd(meka_base::workspace::SharedCwd::new(work.clone()))
+            .with_permission(meka_base::permission::SharedPermission::new(
+                meka_base::permission::Permission::Read,
+                meka_base::permission::EnabledPermissions::ALL,
             ))
-            .with_read_boundary(crate::workspace::ReadBoundary {
+            .with_read_boundary(meka_base::workspace::ReadBoundary {
                 confined: true,
                 base: Vec::new(),
-                directories: crate::paths::Directories::new(None, None),
+                directories: meka_base::paths::Directories::new(None, None),
             }),
     };
     let refused = tool

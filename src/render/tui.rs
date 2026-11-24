@@ -263,7 +263,7 @@ const REASONING: Look = Look {
 
 fn lay_out(markdown: &str, width: usize, look: &Look) -> Vec<Row> {
     let width = width.max(MIN_OUTPUT_WIDTH);
-    let markdown = crate::text::expand_tabs(markdown);
+    let markdown = meka_base::text::expand_tabs(markdown);
     // The blank a table owes the line after it: GFM reads a non-blank line after a table as one
     // more row.
     let markdown = normalize_spacing(&markdown);
@@ -824,7 +824,7 @@ pub(crate) fn ansi_lines(text: &str, width: usize) -> Vec<Line<'static>> {
 /// lays out text inside an area the caller has already sized, with no chrome of its own to fit.
 pub(crate) fn plain_lines(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     let width = width.max(1);
-    let text = crate::text::expand_tabs(text);
+    let text = meka_base::text::expand_tabs(text);
     let mut lines = Vec::new();
     for source in text.split('\n') {
         if source.is_empty() {
@@ -866,7 +866,7 @@ enum Breaks {
 /// A row of a listing wrapped to `width` as [`wrap_line`] wraps it, the rows after the first set
 /// in under the column the first break falls in, so a description wraps under its own column. A
 /// column starts after a gap of two spaces or more, the gap Meka's listings put between columns
-/// ([`crate::text::format_columns_row`]); a row with no gap ahead of the break hangs at its own
+/// ([`meka_base::text::format_columns_row`]); a row with no gap ahead of the break hangs at its own
 /// indentation, and one whose hang would leave fewer than [`MIN_NESTED_WIDTH`] columns hangs at its
 /// indentation, then not at all.
 pub(crate) fn wrap_listing_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
@@ -935,7 +935,7 @@ fn line_characters(line: &Line<'static>) -> Vec<(char, Style)> {
     line.spans
         .iter()
         .flat_map(|span| {
-            crate::text::expand_tabs(&span.content)
+            meka_base::text::expand_tabs(&span.content)
                 .chars()
                 .map(|character| (character, span.style))
                 .collect::<Vec<_>>()
@@ -1138,13 +1138,13 @@ impl std::fmt::Debug for Picture {
 impl Picture {
     /// `bytes` decoded, and scaled down to the most the screen ever draws of them.
     pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        let (size, decoded) = crate::image::decode_for_display(bytes);
+        let (size, decoded) = meka_base::image::decode_for_display(bytes);
         let pixels = decoded.map(|decoded| std::sync::Arc::new(kept_copy(decoded)));
         Self { size, pixels }
     }
 
     /// The image `source` holds, when its bytes are here rather than in the store.
-    pub(crate) fn from_source(source: &crate::image::ImageSource) -> Self {
+    pub(crate) fn from_source(source: &meka_base::image::ImageSource) -> Self {
         use base64::Engine as _;
         let bytes = source.base64_data().and_then(|data| {
             base64::engine::general_purpose::STANDARD
@@ -1177,7 +1177,7 @@ impl Picture {
 
 /// `decoded` as the copy a [`Picture`] keeps: shrunk to its bounds in its own pixel type, turned
 /// upright and widened to RGBA once small, so no full-size copy is held beside the decode.
-fn kept_copy(decoded: crate::image::Decoded) -> image::RgbaImage {
+fn kept_copy(decoded: meka_base::image::Decoded) -> image::RgbaImage {
     decoded
         .upright_within(
             PICTURE_COLUMNS,
@@ -1632,7 +1632,7 @@ fn front_columns(characters: &[(char, Style)], columns: usize) -> &[(char, Style
 }
 
 /// The longest prefix of `text` within `columns`, whole graphemes, so a cut never parts a
-/// character from the marks that shape it, measured as [`crate::text::display_width`] measures
+/// character from the marks that shape it, measured as [`meka_base::text::display_width`] measures
 /// it, which is the measure a fit is judged by: a character's own width can be less than what it
 /// takes beside the one before it, as an emoji's presentation selector widens it.
 fn front_text(text: &str, columns: usize) -> &str {
@@ -1648,7 +1648,7 @@ fn front_text(text: &str, columns: usize) -> &str {
             .map_or("", |&end| text.get(..end).unwrap_or_default())
     };
     prefix(longest_fitting(ends.len(), |count| {
-        crate::text::display_width(prefix(count)) <= columns
+        meka_base::text::display_width(prefix(count)) <= columns
     }))
 }
 
@@ -1676,7 +1676,7 @@ fn longest_fitting(count: usize, fits: impl Fn(usize) -> bool) -> usize {
 /// mark in the middle of a line is easy to miss, and what is shown then passes for the whole.
 pub(crate) fn cut_spans(spans: Vec<Span<'static>>, budget: usize) -> Vec<Span<'static>> {
     let whole: String = spans.iter().map(|span| span.content.as_ref()).collect();
-    if crate::text::display_width(&whole) <= budget {
+    if meka_base::text::display_width(&whole) <= budget {
         return spans;
     }
     let characters = characters_of(&spans);
@@ -1748,7 +1748,7 @@ pub(crate) fn cut_text(text: &str, budget: usize) -> String {
 /// Plain text cut the way [`cut_text`] cuts but from its start, `…` in the first column: for a
 /// path, whose tail is what tells it from the next.
 pub(crate) fn cut_text_start(text: &str, budget: usize) -> String {
-    if crate::text::display_width(text) <= budget {
+    if meka_base::text::display_width(text) <= budget {
         return text.to_string();
     }
     format!("…{}", back_columns(text, budget.saturating_sub(1)))
@@ -1770,7 +1770,7 @@ fn back_columns(text: &str, columns: usize) -> &str {
             .map_or("", |&start| text.get(start..).unwrap_or_default())
     };
     suffix(longest_fitting(starts.len(), |count| {
-        crate::text::display_width(suffix(count)) <= columns
+        meka_base::text::display_width(suffix(count)) <= columns
     }))
 }
 
@@ -1791,7 +1791,7 @@ pub(crate) fn tool_name_spans(name: &str, budget: usize) -> Vec<Span<'static>> {
 }
 
 /// How many lines a change put in and took out, shown on its call's row as `+3 -1`.
-pub(crate) fn change_tag(change: &crate::conversation::Change) -> Vec<Span<'static>> {
+pub(crate) fn change_tag(change: &meka_base::conversation::Change) -> Vec<Span<'static>> {
     vec![
         Span::styled(
             format!("+{}", change.added),
@@ -1890,7 +1890,7 @@ const ADDED_MARK: Color = Color::Indexed(120);
 /// white, which reads on both whatever the terminal's theme, and the rest dimmed, hunks apart from
 /// each other set off by `…`. A long line wraps under its text, as the expanded form shows it.
 pub(crate) fn change_rows(
-    change: &crate::conversation::Change,
+    change: &meka_base::conversation::Change,
     width: usize,
 ) -> Vec<Line<'static>> {
     diff_rows(change, width, true)
@@ -1904,7 +1904,7 @@ pub(crate) fn change_rows(
 /// them and the marks between hunks not. A single line past them is shown rather than counted,
 /// as a result's preview shows it, and a mark between hunks never ends the rows shown.
 pub(crate) fn change_preview(
-    change: &crate::conversation::Change,
+    change: &meka_base::conversation::Change,
     width: usize,
     most: usize,
 ) -> Vec<Line<'static>> {
@@ -1931,11 +1931,11 @@ pub(crate) fn change_preview(
 /// The rows of [`change_rows`], wrapped or a line to a row, each with whether it is a line of
 /// the change rather than the mark between two hunks.
 fn diff_rows(
-    change: &crate::conversation::Change,
+    change: &meka_base::conversation::Change,
     width: usize,
     wraps: bool,
 ) -> Vec<(Line<'static>, bool)> {
-    use crate::conversation::ChangeKind;
+    use meka_base::conversation::ChangeKind;
     let number_width = change
         .hunks
         .iter()
@@ -2072,10 +2072,10 @@ pub(crate) fn argument_rows(
 /// The checklist as rows: the label, then one row per item under it, the item in progress in
 /// yellow ahead of the rest in gray. Empty for an empty list.
 pub(crate) fn checklist_rows(
-    items: &[crate::checklist::ChecklistItem],
+    items: &[meka_base::checklist::ChecklistItem],
     width: usize,
 ) -> Vec<Line<'static>> {
-    use crate::checklist::ChecklistStatus;
+    use meka_base::checklist::ChecklistStatus;
     if items.is_empty() {
         return Vec::new();
     }

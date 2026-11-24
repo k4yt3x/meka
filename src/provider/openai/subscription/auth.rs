@@ -14,9 +14,8 @@
 //! would only catch tampering by a process that already has full access to this one's memory.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use meka_base::error::{MekaError, Result};
 use serde::Deserialize;
-
-use crate::error::{MekaError, Result};
 
 /// Pull `chatgpt_account_id` out of an OpenAI id_token JWT. Returns `None` when the claim is absent
 /// (e.g. for a free-tier account with no workspace); the caller decides whether absence is fatal.

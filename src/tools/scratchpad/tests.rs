@@ -1,7 +1,7 @@
+use meka_base::conversation::{ContentBlock, Role};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::conversation::{ContentBlock, Role};
 
 /// A spilled output keeps its entry, its size and its opening as fields, and reads as the
 /// reference the model follows, with `...` only where the opening stops short of the whole.
@@ -64,9 +64,9 @@ fn make_assistant_message(tool_calls: Vec<(&str, &str, serde_json::Value)>) -> M
 #[tokio::test]
 async fn saving_a_file_is_fenced_by_its_scope_and_records_the_write() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let workspace = crate::workspace::canonical_for_test(temp.path()).join("work");
+    let workspace = meka_base::workspace::canonical_for_test(temp.path()).join("work");
     std::fs::create_dir_all(&workspace).expect("workspace");
-    let outside = crate::workspace::canonical_for_test(temp.path()).join("outside");
+    let outside = meka_base::workspace::canonical_for_test(temp.path()).join("outside");
     std::fs::create_dir_all(&outside).expect("outside");
 
     let manager = Store::for_test().await;
@@ -83,12 +83,12 @@ async fn saving_a_file_is_fenced_by_its_scope_and_records_the_write() {
         std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
     let tool = ScratchpadSaveFileTool {
         read_tracker: std::sync::Arc::clone(&read_tracker),
-        scope: crate::workspace::WriteScope::confined(vec![workspace.clone()]),
+        scope: meka_base::workspace::WriteScope::confined(vec![workspace.clone()]),
         store: manager,
         parent_session_id: None,
         inherited_names: Vec::new(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(workspace.clone()))
+            .with_cwd(meka_base::workspace::SharedCwd::new(workspace.clone()))
             .with_session_id(session_id_for_test(session_id)),
     };
 
@@ -106,7 +106,9 @@ async fn saving_a_file_is_fenced_by_its_scope_and_records_the_write() {
         .await;
     let refused_text = match refused {
         Err(error) => error.to_string(),
-        Ok(output) => crate::conversation::ContentBlock::tool_result_text_content(&output.content),
+        Ok(output) => {
+            meka_base::conversation::ContentBlock::tool_result_text_content(&output.content)
+        }
     };
     assert!(
         !escaped.exists(),
@@ -2274,7 +2276,7 @@ async fn scratchpad_load_file_happy_path() {
         store: manager.clone(),
         inherited_names: Vec::new(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_session_id(session_id_for_test(session_id)),
     };
     let result = tool
@@ -2307,7 +2309,7 @@ async fn scratchpad_load_file_resolves_relative_path_against_cwd() {
     tokio::fs::write(dir.path().join("rel.txt"), "relative contents")
         .await
         .expect("write input");
-    let cwd = crate::workspace::SharedCwd::new(dir.path().to_path_buf());
+    let cwd = meka_base::workspace::SharedCwd::new(dir.path().to_path_buf());
 
     let tool = ScratchpadLoadFileTool {
         store: manager.clone(),
@@ -2353,12 +2355,12 @@ async fn a_target_that_cannot_be_read_is_not_treated_as_absent() {
     // A link to itself: `metadata` fails with ELOOP, which is neither "exists" nor "absent".
     std::os::unix::fs::symlink(dir.path().join("out.txt"), dir.path().join("out.txt"))
         .expect("symlink");
-    let cwd = crate::workspace::SharedCwd::new(dir.path().to_path_buf());
+    let cwd = meka_base::workspace::SharedCwd::new(dir.path().to_path_buf());
     let tool = ScratchpadSaveFileTool {
         read_tracker: std::sync::Arc::new(tokio::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         store: manager,
         parent_session_id: None,
         inherited_names: Vec::new(),
@@ -2394,13 +2396,13 @@ async fn scratchpad_save_file_resolves_relative_path_against_cwd() {
         .await
         .expect("seed");
     let dir = tempfile::tempdir().expect("tempdir");
-    let cwd = crate::workspace::SharedCwd::new(dir.path().to_path_buf());
+    let cwd = meka_base::workspace::SharedCwd::new(dir.path().to_path_buf());
 
     let tool = ScratchpadSaveFileTool {
         read_tracker: std::sync::Arc::new(tokio::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         store: manager,
         parent_session_id: None,
         inherited_names: Vec::new(),
@@ -2450,12 +2452,14 @@ async fn scratchpad_save_file_contends_with_write_file_for_the_same_path() {
         read_tracker: std::sync::Arc::new(tokio::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         store: manager,
         parent_session_id: None,
         inherited_names: Vec::new(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(dir.path().to_path_buf()))
+            .with_cwd(meka_base::workspace::SharedCwd::new(
+                dir.path().to_path_buf(),
+            ))
             .with_session_id(session_id_for_test(session_id)),
     };
 
@@ -2526,12 +2530,14 @@ async fn scratchpad_save_file_refuses_to_replace_an_existing_file() {
         read_tracker: std::sync::Arc::new(tokio::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         store: manager,
         parent_session_id: None,
         inherited_names: Vec::new(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::SharedCwd::new(dir.path().to_path_buf()))
+            .with_cwd(meka_base::workspace::SharedCwd::new(
+                dir.path().to_path_buf(),
+            ))
             .with_session_id(session_id_for_test(session_id)),
     };
 
@@ -2598,7 +2604,7 @@ async fn scratchpad_load_file_rejects_inherited_name() {
         store: manager.clone(),
         inherited_names: vec!["captured".to_string()],
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_session_id(session_id_for_test(child)),
     };
     let result = tool
@@ -2645,7 +2651,7 @@ async fn scratchpad_load_file_rejects_image_with_mime() {
         store: manager.clone(),
         inherited_names: Vec::new(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_session_id(session_id_for_test(session_id)),
     };
     let result = tool
@@ -2688,7 +2694,7 @@ async fn scratchpad_load_file_unknown_binary_has_no_mime_line() {
         store: manager.clone(),
         inherited_names: Vec::new(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_session_id(session_id_for_test(session_id)),
     };
     let result = tool
@@ -2727,12 +2733,12 @@ async fn scratchpad_save_file_happy_path() {
         read_tracker: std::sync::Arc::new(tokio::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         store: manager,
         parent_session_id: None,
         inherited_names: Vec::new(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_session_id(session_id_for_test(session_id)),
     };
     let result = tool
@@ -2779,12 +2785,12 @@ async fn scratchpad_save_file_reads_inherited_from_parent() {
         read_tracker: std::sync::Arc::new(tokio::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         store: manager,
         parent_session_id: Some(parent),
         inherited_names: vec!["build_log".to_string()],
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_session_id(session_id_for_test(child)),
     };
     let result = tool
@@ -2814,12 +2820,12 @@ async fn scratchpad_save_file_missing_entry_errors() {
         read_tracker: std::sync::Arc::new(tokio::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        scope: crate::workspace::WriteScope::unconfined(),
+        scope: meka_base::workspace::WriteScope::unconfined(),
         store: manager,
         parent_session_id: None,
         inherited_names: Vec::new(),
         site: crate::session::ToolSite::for_test()
-            .with_cwd(crate::workspace::cwd_for_test())
+            .with_cwd(meka_base::workspace::cwd_for_test())
             .with_session_id(session_id_for_test(session_id)),
     };
     let result = tool

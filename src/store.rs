@@ -18,7 +18,7 @@
 //! (`0600`) are tightened after creation so the persisted OAuth tokens, MCP credentials, and
 //! conversation content aren't readable by other local users regardless of the user's umask.
 
-use crate::fs::*;
+use meka_base::fs::*;
 
 pub(crate) mod background;
 mod backup;
@@ -44,6 +44,10 @@ use std::{
 };
 
 use connection::Connection;
+use meka_base::{
+    clock::Clock,
+    error::{MekaError, Result},
+};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -67,10 +71,6 @@ pub(crate) use self::{
         SpawnTerms, is_rewound, normalize_title,
     },
 };
-use crate::{
-    clock::Clock,
-    error::{MekaError, Result},
-};
 
 #[derive(Clone)]
 pub(crate) struct Store {
@@ -90,7 +90,7 @@ pub(crate) struct Store {
     /// What this handle's scheduler has learned about the schedules in this database. Here rather
     /// than on the scheduler because the readers that explain a held schedule, and the delete that
     /// has to forget one, hold the store and not the scheduler.
-    scheduler_memory: Arc<crate::schedule::SchedulerMemory>,
+    scheduler_memory: Arc<meka_base::schedule::SchedulerMemory>,
     /// The rows this build could not read and has said so about. Shared by every clone, since a
     /// resume's hydration and the screen's page read meet the same rows.
     warned_rows: Arc<sessions::WarnedRows>,
@@ -526,7 +526,7 @@ impl Store {
     }
 
     /// What this handle's scheduler has learned about the schedules in this database.
-    pub(crate) fn scheduler_memory(&self) -> &crate::schedule::SchedulerMemory {
+    pub(crate) fn scheduler_memory(&self) -> &meka_base::schedule::SchedulerMemory {
         &self.scheduler_memory
     }
 

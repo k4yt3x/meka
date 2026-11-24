@@ -1,7 +1,7 @@
 //! Names crossing the MCP boundary: the server names Meka refuses, and the normalization of a
 //! server name to the alphabet provider tool schemas accept. Text a server sends (descriptions,
-//! progress, stderr, results) is sanitized where it enters through `crate::text::sanitize_to_line`
-//! and its siblings, not here.
+//! progress, stderr, results) is sanitized where it enters through
+//! `meka_base::text::sanitize_to_line` and its siblings, not here.
 
 /// Reserved server names that collide with Meka internals or with the tool namespace separator.
 /// Connection requests for these names are rejected.
@@ -75,7 +75,7 @@ pub(crate) fn validate_server_name(name: &str) -> Result<(), String> {
 /// on a reload: each name is one [`validate_server_name`] accepts, and none is named twice. The
 /// refusal names the entry itself.
 pub(crate) fn validate_server_entries(
-    configs: &[crate::config::McpServerConfig],
+    configs: &[meka_base::config::McpServerConfig],
 ) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for config in configs {

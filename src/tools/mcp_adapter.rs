@@ -7,15 +7,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use meka_base::{error::Result, permission::Permission};
 
 use super::{Tool, ToolContext, ToolOutput, ToolRegistry, mcp_resources};
 use crate::{
-    error::Result,
     mcp::{
         CallContext, McpClientManager, McpTool, ServerTools, ServerToolsObserver,
         handler::convert_tool_result_content,
     },
-    permission::Permission,
     provider::ToolDefinition,
 };
 
@@ -81,7 +80,7 @@ impl crate::tools::Detachable for McpToolAdapter {
                 // a large one and would hold every other task on this worker.
                 tokio::task::spawn_blocking(move || tool_output_from_result(&result, hint))
                     .await
-                    .map_err(|error| crate::error::MekaError::McpToolExecution {
+                    .map_err(|error| meka_base::error::MekaError::McpToolExecution {
                         server_name: tool.server_name().to_string(),
                         tool_name: tool.raw_name().to_string(),
                         message: format!("result rendering task failed: {error}"),
@@ -213,14 +212,14 @@ fn tool_output_from_result(
         let pretty = serde_json::to_string_pretty(structured).unwrap_or_default();
         if !pretty.is_empty() {
             let appended = format!("\n\n---\n**Structured content:**\n```json\n{pretty}\n```");
-            content.push(crate::conversation::ToolResultContent::Text { text: appended });
+            content.push(meka_base::conversation::ToolResultContent::Text { text: appended });
         }
     }
 
     // Unicode sanitization on every text block that came from the server.
     for block in content.iter_mut() {
-        if let crate::conversation::ToolResultContent::Text { text } = block {
-            *text = crate::text::sanitize_text(text);
+        if let meka_base::conversation::ToolResultContent::Text { text } = block {
+            *text = meka_base::text::sanitize_text(text);
         }
     }
 

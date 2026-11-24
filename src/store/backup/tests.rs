@@ -150,7 +150,7 @@ async fn a_migration_that_cannot_be_backed_up_refuses_and_changes_nothing() {
     let error = Store::open(
         &database_path,
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .err()
@@ -200,7 +200,7 @@ async fn an_upgraded_store_leaves_a_copy_of_what_it_was() {
     let store = Store::open(
         &database_path,
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("the store migrates on open");
@@ -320,7 +320,7 @@ async fn only_the_newest_pre_migration_copy_survives() {
         Store::open(
             &database_path,
             &Default::default(),
-            crate::clock::Clock::system(),
+            meka_base::clock::Clock::system(),
         )
         .await
         .expect("the store migrates on open"),
@@ -374,7 +374,7 @@ async fn a_file_meka_did_not_write_is_left_alone() {
         Store::open(
             &database_path,
             &Default::default(),
-            crate::clock::Clock::system(),
+            meka_base::clock::Clock::system(),
         )
         .await
         .expect("the store migrates on open"),
@@ -466,7 +466,7 @@ async fn nothing_is_pruned_when_no_fresh_copy_landed() {
     let error = Store::open(
         &database_path,
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .err()
@@ -516,7 +516,7 @@ async fn a_failed_migration_keeps_the_copy_it_would_have_superseded() {
     let error = Store::open(
         &database_path,
         &crate::store::migrations::Context::on_unreadable_config(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .err()
@@ -559,7 +559,7 @@ async fn a_migration_that_rolls_back_leaves_no_copy_of_its_own() {
         let error = Store::open(
             &database_path,
             &crate::store::migrations::Context::on_unreadable_config(),
-            crate::clock::Clock::system(),
+            meka_base::clock::Clock::system(),
         )
         .await
         .err()
@@ -674,7 +674,7 @@ async fn a_store_with_nothing_to_preserve_is_not_backed_up() {
         Store::open(
             &database_path,
             &Default::default(),
-            crate::clock::Clock::system(),
+            meka_base::clock::Clock::system(),
         )
         .await
         .expect("first open"),
@@ -683,7 +683,7 @@ async fn a_store_with_nothing_to_preserve_is_not_backed_up() {
         Store::open(
             &database_path,
             &Default::default(),
-            crate::clock::Clock::system(),
+            meka_base::clock::Clock::system(),
         )
         .await
         .expect("second open"),

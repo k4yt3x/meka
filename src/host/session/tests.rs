@@ -52,7 +52,7 @@ fn a_recently_touched_session_is_not_idle() {
 async fn session_for_test(
     store: &Store,
     id: uuid::Uuid,
-    servers: &[crate::config::McpServerConfig],
+    servers: &[meka_base::config::McpServerConfig],
 ) -> (ResidentSession, Arc<crate::mcp::McpClientManager>) {
     let context = crate::mcp::McpClientContext::new();
     let manager = crate::mcp::McpClientManager::prepare(
@@ -60,27 +60,27 @@ async fn session_for_test(
         None,
         None,
         Arc::clone(&context),
-        crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
     .expect("prepare");
     context.set_manager(Arc::downgrade(&manager));
     let materials = crate::session::SessionMaterials {
         mcp_manager: Some(Arc::downgrade(&manager)),
-        subagents: crate::config::ResolvedSubagentsConfig {
+        subagents: meka_base::config::ResolvedSubagentsConfig {
             max_depth: 1,
             ..Default::default()
         },
         ..crate::session::SessionMaterials::for_test(store.clone())
     };
     let cells = crate::session::SessionCells::for_test(
-        crate::permission::SharedPermission::new(
-            crate::permission::Permission::Read,
-            crate::permission::EnabledPermissions::ALL,
+        meka_base::permission::SharedPermission::new(
+            meka_base::permission::Permission::Read,
+            meka_base::permission::EnabledPermissions::ALL,
         ),
-        crate::workspace::SharedCwd::new(std::env::temp_dir()),
-        crate::workspace::SharedRoots::default(),
-        Arc::new(crate::frontend::SilentFrontend),
+        meka_base::workspace::SharedCwd::new(std::env::temp_dir()),
+        meka_base::workspace::SharedRoots::default(),
+        Arc::new(meka_base::frontend::SilentFrontend),
     );
     let agent = assemble_agent(materials, cells, crate::session::AgentOptions::for_test())
         .await
@@ -93,7 +93,7 @@ async fn session_for_test(
     let session = ResidentSession::new(
         id,
         agent,
-        crate::conversation::Conversation::new(),
+        meka_base::conversation::Conversation::new(),
         CancelCell::default(),
         lock,
     );
@@ -106,9 +106,9 @@ async fn session_for_test(
 /// always holds a manager, and with one.
 #[tokio::test]
 async fn a_session_dropped_unreleased_lets_go_of_its_lock() {
-    for servers in [Vec::new(), vec![crate::config::McpServerConfig::for_test(
-        "stub",
-    )]] {
+    for servers in [Vec::new(), vec![
+        meka_base::config::McpServerConfig::for_test("stub"),
+    ]] {
         let store = Store::for_test().await;
         let id = uuid::Uuid::new_v4();
         let (session, _manager) = session_for_test(&store, id, &servers).await;
@@ -150,7 +150,7 @@ fn a_cancel_during_admission_still_stops_the_turn() {
     let cell = CancelCell::default();
     let admission = cell.admit();
     assert!(
-        !cell.cancel(crate::turn::CancelReason::Client),
+        !cell.cancel(meka_base::turn::CancelReason::Client),
         "nothing is live yet"
     );
     let token = crate::agent::TurnCancellation::new();
@@ -173,7 +173,7 @@ fn a_turn_admitted_with_no_cancel_pending_is_left_alone() {
 #[test]
 fn a_cancel_from_before_admission_does_not_abort_the_next_turn() {
     let cell = CancelCell::default();
-    cell.cancel(crate::turn::CancelReason::Client);
+    cell.cancel(meka_base::turn::CancelReason::Client);
     let admission = cell.admit();
     let token = crate::agent::TurnCancellation::new();
     let _published = cell.publish(token.clone(), admission);
@@ -187,7 +187,7 @@ fn a_cancel_from_before_admission_does_not_abort_the_next_turn() {
 /// cancel that lands during admission carries the reason it was asked with.
 #[test]
 fn a_cancel_carries_its_reason_to_the_turn() {
-    use crate::turn::CancelReason;
+    use meka_base::turn::CancelReason;
     let cell = CancelCell::default();
     let cancellation = crate::agent::TurnCancellation::new();
     let published = cell.publish(cancellation.clone(), cell.admit());
@@ -223,14 +223,14 @@ fn a_cancel_reaches_the_live_turn_and_no_turn_after_it() {
     let token = crate::agent::TurnCancellation::new();
     let published = cell.publish(token.clone(), cell.admit());
     assert!(
-        cell.cancel(crate::turn::CancelReason::Client),
+        cell.cancel(meka_base::turn::CancelReason::Client),
         "the live turn is what a cancel stops"
     );
     assert!(token.is_canceled());
     drop(published);
     assert!(cell.live().is_none(), "the cell empties when the turn ends");
     assert!(
-        !cell.cancel(crate::turn::CancelReason::Client),
+        !cell.cancel(meka_base::turn::CancelReason::Client),
         "and a cancel between turns has nothing to stop"
     );
 }

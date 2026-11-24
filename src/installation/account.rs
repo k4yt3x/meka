@@ -6,11 +6,13 @@
 //! the OAuth settings a login needs. What is asked of it is a profile's business, in `profile.rs`.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-
-use crate::{
+use meka_base::{
     config,
     oauth::{Completion, LoginPrompt, Paste, generate_pkce_pair, generate_state},
     paths::Directories,
+};
+
+use crate::{
     provider::{
         DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
         DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL,
@@ -50,7 +52,7 @@ pub(crate) async fn remove_account(
     name: &str,
     token_store: &TokenStore,
     directories: &Directories,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     // No configured account required: this is the only path that deletes a credential, so it has
     // to work on one whose `[accounts.<name>]` block was deleted by hand. Both sides are read
     // before either is touched, so a typo fails instead of reporting a removal that removed
@@ -124,7 +126,7 @@ pub(crate) async fn remove_account(
 fn refuse_a_referenced_account(
     document: &toml_edit::DocumentMut,
     name: &str,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let referenced_by = profiles_on_account(document, name);
     if referenced_by.is_empty() {
         return Ok(());
@@ -142,11 +144,14 @@ fn refuse_a_referenced_account(
 /// is read under it rather than carried over from `remove_account`'s probe, so the edit applies
 /// to the current file. No `await` inside, for the reason `remove_account` gives about
 /// `ConfigFileLock`.
-fn remove_account_under_lock(name: &str, directories: &Directories) -> crate::error::Result<bool> {
+fn remove_account_under_lock(
+    name: &str,
+    directories: &Directories,
+) -> meka_base::error::Result<bool> {
     let (_lock, path, mut document) = open_document(directories)?;
     refuse_a_referenced_account(&document, name)?;
     let removed = remove_account_document(&mut document, name);
-    crate::fs::write_file_atomic(&path, &document.to_string())?;
+    meka_base::fs::write_file_atomic(&path, &document.to_string())?;
     Ok(removed)
 }
 
@@ -179,7 +184,7 @@ pub(crate) async fn rename_account(
     new_name: &str,
     token_store: &TokenStore,
     directories: &Directories,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     super::refuse_an_unusable_name("account", new_name)?;
     // Probed under a short guard, dropped before the `await` below, for the reason
     // `remove_account` gives about `ConfigFileLock`; the write asks again under its own.
@@ -196,7 +201,7 @@ pub(crate) async fn rename_account(
     // update and drops the rotated token, leaving the moved row holding a refresh token the issuer
     // has already spent.
     let Some(_refresh_guard) = token_store.try_lock_account_credential(name)? else {
-        return Err(crate::error::MekaError::AccountRefreshing {
+        return Err(meka_base::error::MekaError::AccountRefreshing {
             account: name.to_string(),
         });
     };
@@ -228,10 +233,10 @@ fn refuse_an_unrenameable_account(
     document: &toml_edit::DocumentMut,
     name: &str,
     new_name: &str,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let accounts = table_names(document, "accounts");
     if !accounts.iter().any(|account| account == name) {
-        return Err(super::refusal(crate::text::unknown_name(
+        return Err(super::refusal(meka_base::text::unknown_name(
             "account", name, &accounts,
         )));
     }
@@ -251,7 +256,7 @@ fn rename_account_under_lock(
     name: &str,
     new_name: &str,
     directories: &Directories,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let (_lock, path, mut document) = open_document(directories)?;
     refuse_an_unrenameable_account(&document, name, new_name)?;
     rename_table_entry(&mut document, "accounts", name, new_name)?;
@@ -266,7 +271,7 @@ fn rename_account_under_lock(
             repoint_name(item, new_name);
         }
     }
-    crate::fs::write_file_atomic(&path, &document.to_string())?;
+    meka_base::fs::write_file_atomic(&path, &document.to_string())?;
     Ok(())
 }
 
@@ -281,7 +286,7 @@ pub(super) fn rename_table_entry(
     section: &str,
     name: &str,
     new_name: &str,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let table = document
         .get_mut(section)
         .and_then(|item| item.as_table_like_mut())
@@ -307,7 +312,7 @@ pub(super) fn repoint_name(item: &mut toml_edit::Item, name: &str) {
 pub(crate) async fn account_views(
     token_store: &TokenStore,
     accounts: &std::collections::BTreeMap<String, config::AccountConfig>,
-) -> crate::error::Result<Vec<crate::view::AccountView>> {
+) -> meka_base::error::Result<Vec<crate::view::AccountView>> {
     let mut views: Vec<crate::view::AccountView> = Vec::with_capacity(accounts.len());
     for (name, account) in accounts {
         // The error arm is its own answer, not a "no". `load_account_credential` fails on a row it
@@ -331,7 +336,7 @@ pub(crate) async fn account_views(
 /// takes either: the accounts configured, then the credentials no account claims, each as what it
 /// is.
 pub(crate) fn unknown_account(name: &str, configured: &[String], orphaned: &[String]) -> String {
-    let mut sentence = crate::text::unknown_name("account", name, configured);
+    let mut sentence = meka_base::text::unknown_name("account", name, configured);
     if !orphaned.is_empty() {
         sentence.push_str(&format!(
             "; stored credentials with no account: {}",
@@ -354,7 +359,7 @@ pub(crate) fn unknown_account(name: &str, configured: &[String], orphaned: &[Str
 pub(crate) async fn orphaned_accounts(
     token_store: &TokenStore,
     accounts: &std::collections::BTreeMap<String, config::AccountConfig>,
-) -> crate::error::Result<Vec<String>> {
+) -> meka_base::error::Result<Vec<String>> {
     Ok(token_store
         .list_credential_accounts()
         .await?
@@ -364,7 +369,7 @@ pub(crate) async fn orphaned_accounts(
 }
 
 /// The backend `value` names, or the refusal naming the ones Meka has.
-pub(crate) fn validate_backend(value: &str) -> crate::error::Result<config::Backend> {
+pub(crate) fn validate_backend(value: &str) -> meka_base::error::Result<config::Backend> {
     value.parse::<config::Backend>().map_err(super::refusal)
 }
 
@@ -407,16 +412,17 @@ pub(crate) fn credential_kind(backend: config::Backend) -> CredentialKind {
 /// Shared with `profile.rs`, which edits the same file under the same lock.
 pub(super) fn open_document(
     directories: &Directories,
-) -> crate::error::Result<(
+) -> meka_base::error::Result<(
     config::ConfigFileLock,
     std::path::PathBuf,
     toml_edit::DocumentMut,
 )> {
-    let lock = config::lock_config_file(directories)
-        .map_err(|error| crate::error::MekaError::io(format!("failed to lock config: {error}")))?;
-    let path = directories
-        .config_file()
-        .ok_or_else(|| crate::error::MekaError::io("failed to determine the config directory"))?;
+    let lock = config::lock_config_file(directories).map_err(|error| {
+        meka_base::error::MekaError::io(format!("failed to lock config: {error}"))
+    })?;
+    let path = directories.config_file().ok_or_else(|| {
+        meka_base::error::MekaError::io("failed to determine the config directory")
+    })?;
     // Only a genuinely absent file starts from empty. Treating *any* read failure as "" turns
     // "I couldn't read your config" into "your config is blank", and the caller writes that blank
     // document straight back over the real file: one non-UTF-8 byte or a mode-000 file, and
@@ -426,7 +432,7 @@ pub(super) fn open_document(
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => {
-            return Err(crate::error::MekaError::io(format!(
+            return Err(meka_base::error::MekaError::io(format!(
                 "failed to read config at {}: {}",
                 path.display(),
                 error
@@ -436,7 +442,7 @@ pub(super) fn open_document(
     let document = contents
         .parse::<toml_edit::DocumentMut>()
         .map_err(|error| {
-            crate::error::MekaError::Config(format!("failed to parse config: {error}"))
+            meka_base::error::MekaError::Config(format!("failed to parse config: {error}"))
         })?;
     Ok((lock, path, document))
 }
@@ -452,7 +458,7 @@ pub(super) fn open_document(
 pub(super) fn ensure_section_table<'a>(
     document: &'a mut toml_edit::DocumentMut,
     section: &str,
-) -> crate::error::Result<&'a mut toml_edit::Table> {
+) -> meka_base::error::Result<&'a mut toml_edit::Table> {
     if document.get(section).is_none() {
         let mut table = toml_edit::Table::new();
         // Implicit so the parent emits `[<section>.<name>]` headers rather than a bare
@@ -495,7 +501,7 @@ pub(super) fn table_names(document: &toml_edit::DocumentMut, section: &str) -> V
 pub(super) fn reparse_after_edit(
     before: &str,
     after: &str,
-) -> crate::error::Result<config::ConfigFile> {
+) -> meka_base::error::Result<config::ConfigFile> {
     toml::from_str(after).map_err(|error| {
         if toml::from_str::<config::ConfigFile>(before).is_err() {
             super::refusal(format!(
@@ -512,7 +518,7 @@ pub(super) fn reparse_after_edit(
 fn upsert_account_document(
     document: &mut toml_edit::DocumentMut,
     account: &NewAccount<'_>,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let mut table = toml_edit::Table::new();
     // Written in [`config::AccountConfig`]'s canonical order. An unset setting is left out rather
     // than written at its default, so the account records only what the user actually chose and a
@@ -588,7 +594,7 @@ impl EndpointSettings {
 
 /// Refuse a setting `backend` never reads: a body or a command states exactly what it means to
 /// write, and a setting written and never read reads as configured while doing nothing.
-pub(crate) fn refuse_inert_account_keys(account: &NewAccount<'_>) -> crate::error::Result<()> {
+pub(crate) fn refuse_inert_account_keys(account: &NewAccount<'_>) -> meka_base::error::Result<()> {
     // First, so a value the file cannot hold is refused rather than left out of what is stated.
     if let Some(bytes) = account.endpoint.max_tool_name_bytes {
         config::check_tool_name_bytes(bytes).map_err(super::refusal)?;
@@ -625,7 +631,7 @@ fn refuse_a_credential_of_the_wrong_kind(
     account: &str,
     backend: config::Backend,
     credential: Option<&AuthCredential>,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let takes_key = matches!(credential_kind(backend), CredentialKind::ApiKey);
     let key_given = matches!(credential, Some(AuthCredential::ApiKey(_)));
     let fits = match credential {
@@ -635,7 +641,7 @@ fn refuse_a_credential_of_the_wrong_kind(
     if fits {
         return Ok(());
     }
-    Err(crate::error::MekaError::AccountCredentialKind {
+    Err(meka_base::error::MekaError::AccountCredentialKind {
         account: account.to_string(),
         backend: backend.name().to_string(),
         key_given,
@@ -650,14 +656,14 @@ fn refuse_a_credential_of_the_wrong_kind(
 pub(crate) async fn refuse_a_leftover_credential(
     token_store: &TokenStore,
     name: &str,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     if token_store
         .list_credential_accounts()
         .await?
         .iter()
         .any(|account| account == name)
     {
-        return Err(crate::error::MekaError::AccountCredentialLeftOver {
+        return Err(meka_base::error::MekaError::AccountCredentialLeftOver {
             account: name.to_string(),
         });
     }
@@ -676,7 +682,7 @@ pub(crate) async fn add_account(
     credential: Option<&AuthCredential>,
     token_store: &TokenStore,
     directories: &Directories,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let name = account.name;
     super::refuse_an_unusable_name("account", name)?;
     refuse_inert_account_keys(account)?;
@@ -711,7 +717,7 @@ pub(crate) async fn add_account(
         upsert_account_document(&mut document, account)?;
         let after = document.to_string();
         reparse_after_edit(&before, &after)?;
-        crate::fs::write_file_atomic(&path, &after)?;
+        meka_base::fs::write_file_atomic(&path, &after)?;
     }
     if let Some(credential) = credential
         && let Err(error) = token_store.save_account_credential(name, credential).await
@@ -729,11 +735,11 @@ pub(crate) async fn add_account(
 
 /// Take back out the account an add wrote, after its credential failed to store; left in place
 /// once a profile names it, since that profile runs on it.
-fn take_back_account(name: &str, directories: &Directories) -> crate::error::Result<()> {
+fn take_back_account(name: &str, directories: &Directories) -> meka_base::error::Result<()> {
     let (_lock, path, mut document) = open_document(directories)?;
     refuse_a_referenced_account(&document, name)?;
     if remove_account_document(&mut document, name) {
-        crate::fs::write_file_atomic(&path, &document.to_string())?;
+        meka_base::fs::write_file_atomic(&path, &document.to_string())?;
     }
     Ok(())
 }
@@ -742,9 +748,9 @@ fn take_back_account(name: &str, directories: &Directories) -> crate::error::Res
 pub(crate) fn require_account<'a>(
     config_file: &'a config::ConfigFile,
     name: &str,
-) -> crate::error::Result<&'a config::AccountConfig> {
+) -> meka_base::error::Result<&'a config::AccountConfig> {
     config_file.accounts.get(name).ok_or_else(|| {
-        super::refusal(crate::text::unknown_name(
+        super::refusal(meka_base::text::unknown_name(
             "account",
             name,
             config_file.accounts.keys(),
@@ -760,7 +766,7 @@ pub(crate) async fn store_credential(
     name: &str,
     credential: &AuthCredential,
     token_store: &TokenStore,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     let account = require_account(config_file, name)?;
     let backend = validate_backend(&account.backend)?;
     refuse_a_credential_of_the_wrong_kind(name, backend, Some(credential))?;
@@ -797,7 +803,7 @@ pub(crate) async fn commit_login(
     began: &LoginTerms,
     credential: &AuthCredential,
     token_store: &TokenStore,
-) -> crate::error::Result<()> {
+) -> meka_base::error::Result<()> {
     if config_file
         .accounts
         .get(name)
@@ -1173,18 +1179,18 @@ async fn exchange_claude_code(
 
     if !response.status().is_success() {
         let status = response.status();
-        let body = crate::error::read_whole_reply(response, None, &never)
+        let body = meka_base::error::read_whole_reply(response, None, &never)
             .await
             .unwrap_or_default();
         return Err(ExchangeRejected(anyhow::anyhow!(
             "token exchange failed ({}): {}",
             status,
-            crate::error::render_error_body(&body)
+            meka_base::error::render_error_body(&body)
         ))
         .into());
     }
 
-    let body = crate::error::read_whole_reply(response, None, &never)
+    let body = meka_base::error::read_whole_reply(response, None, &never)
         .await
         .map_err(|error| ExchangeFailed(error.into()))?;
     let token: TokenResponse =
@@ -1260,10 +1266,10 @@ async fn accept_codex_callback(
             Err(_) => anyhow::bail!("authorization timed out after {}s", timeout.as_secs()),
         };
 
-        let buffer = match crate::oauth::read_callback_request(&mut stream, deadline).await {
+        let buffer = match meka_base::oauth::read_callback_request(&mut stream, deadline).await {
             None => anyhow::bail!("authorization timed out after {}s", timeout.as_secs()),
-            Some(crate::oauth::CallbackRequest::Abandoned) => continue,
-            Some(crate::oauth::CallbackRequest::Oversized) => {
+            Some(meka_base::oauth::CallbackRequest::Abandoned) => continue,
+            Some(meka_base::oauth::CallbackRequest::Oversized) => {
                 if let Err(error) = stream
                     .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .await {
@@ -1271,7 +1277,7 @@ async fn accept_codex_callback(
                 }
                 continue;
             }
-            Some(crate::oauth::CallbackRequest::Head(buffer)) => buffer,
+            Some(meka_base::oauth::CallbackRequest::Head(buffer)) => buffer,
         };
 
         let request = String::from_utf8_lossy(&buffer);
@@ -1326,7 +1332,8 @@ async fn accept_codex_callback(
             // An error or a missing code ends the login only when it is this login's answer: under
             // another state, or none, it is anyone's to send.
             CodexCallback::Malformed(_) | CodexCallback::AuthError(_)
-                if crate::oauth::callback_state(&request).as_deref() != Some(expected_state) =>
+                if meka_base::oauth::callback_state(&request).as_deref()
+                    != Some(expected_state) =>
             {
                 tracing::warn!("OAuth callback without this login's state; still waiting");
                 if let Err(error) = stream
@@ -1454,13 +1461,13 @@ async fn exchange_codex_code(
 
     if !response.status().is_success() {
         let status = response.status();
-        let body = crate::error::read_whole_reply(response, None, &never)
+        let body = meka_base::error::read_whole_reply(response, None, &never)
             .await
             .unwrap_or_default();
         return Err(ExchangeRejected(anyhow::anyhow!(
             "Codex token exchange failed ({}): {}",
             status,
-            crate::error::render_error_body(&body)
+            meka_base::error::render_error_body(&body)
         ))
         .into());
     }
@@ -1472,7 +1479,7 @@ async fn exchange_codex_code(
         refresh_token: Option<String>,
     }
 
-    let body = crate::error::read_whole_reply(response, None, &never)
+    let body = meka_base::error::read_whole_reply(response, None, &never)
         .await
         .map_err(|error| ExchangeFailed(error.into()))?;
     let token: CodexTokenResponse =

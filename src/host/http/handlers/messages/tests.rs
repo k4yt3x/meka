@@ -4,7 +4,7 @@ use super::*;
 /// below its boundary, as the history numbers its item.
 #[tokio::test]
 async fn a_summary_is_numbered_by_the_compactions_below_it() {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
     let store = crate::store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -18,7 +18,7 @@ async fn a_summary_is_numbered_by_the_compactions_below_it() {
         let boundary = Event::CompactBoundary {
             summary: Message::user("the summary"),
             replaced_count: 1,
-            record: crate::conversation::CompactionRecord::for_test(),
+            record: meka_base::conversation::CompactionRecord::for_test(),
             loaded_tools_snapshot: Default::default(),
             checklist_snapshot: Default::default(),
         };
@@ -46,7 +46,7 @@ async fn a_summary_is_numbered_by_the_compactions_below_it() {
 /// summary points at the compaction and names no turn.
 #[tokio::test]
 async fn a_kept_message_shows_the_turn_and_time_it_was_said() {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
     let store = crate::store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -58,8 +58,8 @@ async fn a_kept_message_shows_the_turn_and_time_it_was_said() {
         .open_turn(
             id,
             said_in,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-29T00:00:00+00:00",
         )
         .await
@@ -79,7 +79,7 @@ async fn a_kept_message_shows_the_turn_and_time_it_was_said() {
     let boundary = Event::CompactBoundary {
         summary: Message::user("the summary"),
         replaced_count: 2,
-        record: crate::conversation::CompactionRecord::for_test(),
+        record: meka_base::conversation::CompactionRecord::for_test(),
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
     };
@@ -90,8 +90,8 @@ async fn a_kept_message_shows_the_turn_and_time_it_was_said() {
         .open_turn(
             id,
             compacting,
-            crate::turn::TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::turn::TurnSource::Client,
+            meka_base::permission::Permission::Read,
             "2026-10-29T00:01:00+00:00",
         )
         .await
@@ -123,7 +123,7 @@ async fn a_kept_message_shows_the_turn_and_time_it_was_said() {
 /// leaves the earlier turn whole.
 #[tokio::test]
 async fn a_message_a_retry_rewrote_shows_the_turn_that_said_it() {
-    use crate::conversation::Event;
+    use meka_base::conversation::Event;
     let store = crate::store::Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -136,8 +136,8 @@ async fn a_message_a_retry_rewrote_shows_the_turn_that_said_it() {
             .open_turn(
                 id,
                 turn,
-                crate::turn::TurnSource::Client,
-                crate::permission::Permission::Read,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
                 "2026-10-29T00:00:00+00:00",
             )
             .await
@@ -237,7 +237,7 @@ fn the_view_types_what_meka_relayed() {
     let views: Vec<serde_json::Value> = [
         ContentBlock::Inbox {
             item_id: None,
-            class: Some(crate::conversation::InboxClass::Steer),
+            class: Some(meka_base::conversation::InboxClass::Steer),
             source: Some("telegram".to_string()),
             body: "the words".to_string(),
             text: "[Message from telegram, arrived now]\nthe words".to_string(),

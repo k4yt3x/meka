@@ -1,8 +1,10 @@
 //! What a turn does when the provider rejects or fails: the degrade tiers, the content rewrites
 //! each tier applies, and the retry policy.
 
+use meka_base::conversation::CompactionTrigger;
+
 use super::*;
-use crate::{conversation::CompactionTrigger, session::CompactRequest};
+use crate::session::CompactRequest;
 
 /// What a turn is willing to destroy of its own content in order to get a request accepted, least
 /// damaging first. A tier that failed is undone before the next is tried, and running off the end
@@ -95,10 +97,10 @@ pub(super) struct TurnRecovery {
     /// a prompt from the outside.
     pub(super) prompt_only_events: usize,
     /// What becomes of the prompt if the turn ends unanswered: the input's own answer at open,
-    /// and [`crate::conversation::PromptRetention::Keep`] once an interrupt has landed a
+    /// and [`meka_base::conversation::PromptRetention::Keep`] once an interrupt has landed a
     /// background outcome on the prompt, since the row is stamped delivered and the message is
     /// the report's only copy. The one place the answer is held, read where the turn ends.
-    pub(super) retention: crate::conversation::PromptRetention,
+    pub(super) retention: meka_base::conversation::PromptRetention,
     /// Bounds the emergency compact-and-retry on a [`MekaError::ContextOverflow`] so a request
     /// that stays too large after one compaction fails cleanly instead of looping.
     pub(super) overflow_retries: u32,
@@ -129,7 +131,7 @@ pub(super) struct TurnRecovery {
     pub(super) tiers_tried: usize,
     /// A repair applied to the in-memory conversation but not yet proven good by a 2xx, so not yet
     /// persisted. Dropped back into the log on success, undone on a second rejection.
-    pub(super) pending_repair: Option<crate::conversation::Event>,
+    pub(super) pending_repair: Option<meka_base::conversation::Event>,
     /// Whether [`Self::remove_rejected_thinking`] has been tried since the last accepted request,
     /// so a removal the provider rejected anyway is not tried again. Whether one is riding the
     /// request in flight is read off [`Self::pending_repair`] instead, which cannot disagree.
@@ -156,13 +158,13 @@ impl TurnRecovery {
     /// with when the compaction itself failed, since re-sending would be rejected identically.
     ///
     /// Any pending repair is undone *before* the compaction, not dropped after it. A
-    /// [`crate::conversation::Event::Repair`] is position-relative, so one persisted after the new
-    /// `CompactBoundary` truncates the wrong messages on the next load; an overflow says nothing
-    /// about whether the degraded content was to blame, so summarizing it into the boundary would
-    /// make an unproven loss permanent; and a failed compaction returns before any reset runs, so
-    /// an applied repair would be stranded in memory. Every position and [`Self::tiers_tried`] then
-    /// reset, having been measured against a conversation that no longer exists.
-    /// `a_failed_emergency_compaction_still_restores_the_degraded_content` and
+    /// [`meka_base::conversation::Event::Repair`] is position-relative, so one persisted after the
+    /// new `CompactBoundary` truncates the wrong messages on the next load; an overflow says
+    /// nothing about whether the degraded content was to blame, so summarizing it into the boundary
+    /// would make an unproven loss permanent; and a failed compaction returns before any reset
+    /// runs, so an applied repair would be stranded in memory. Every position and
+    /// [`Self::tiers_tried`] then reset, having been measured against a conversation that no longer
+    /// exists. `a_failed_emergency_compaction_still_restores_the_degraded_content` and
     /// `an_overflow_it_can_compact_away_is_compacted_and_retried_once` pin both halves.
     pub(super) async fn recover_from_context_overflow(
         &mut self,
@@ -250,9 +252,9 @@ impl TurnRecovery {
     /// rejects fails whichever it checks first, as it did before.
     ///
     /// Everything since the last compaction, not only this turn: the rejected block can be anywhere
-    /// in it. Applied as the pending repair, an [`crate::conversation::Event::Unsign`], so the 2xx
-    /// that vindicates it persists it and a resume sends what was accepted, and a rejected retry
-    /// puts the thinking back.
+    /// in it. Applied as the pending repair, an [`meka_base::conversation::Event::Unsign`], so the
+    /// 2xx that vindicates it persists it and a resume sends what was accepted, and a rejected
+    /// retry puts the thinking back.
     pub(super) fn remove_rejected_thinking(&mut self, messages: &mut Conversation) -> bool {
         if self.thinking_removal_tried {
             return false;
@@ -335,7 +337,7 @@ impl TurnRecovery {
                 agent
                     .cells
                     .frontend
-                    .emit(FrontendEvent::Notice(crate::frontend::Notice::warn(
+                    .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
                         "The content this turn added is back in the session; if the next turn \
                          fails the same way, rewind the session."
                             .to_string(),
@@ -366,7 +368,7 @@ impl TurnRecovery {
         agent
             .cells
             .frontend
-            .emit(FrontendEvent::Notice(crate::frontend::Notice::warn(
+            .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
                 // Says what Meka did, not why the provider did what it did: on the 5xx path the
                 // provider judged nothing, and this is the turn's last guess at the cause.
                 //
@@ -437,7 +439,7 @@ impl TurnRecovery {
         agent
             .cells
             .frontend
-            .emit(FrontendEvent::Notice(crate::frontend::Notice::warn(
+            .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
                 format!(
                     "The provider failed every retry; waiting {}s and re-sending unchanged before \
                      removing anything from this turn.",
@@ -480,7 +482,7 @@ impl TurnRecovery {
     pub(super) fn unjudge_repair(&mut self, messages: &mut Conversation) {
         let thinking_removal = matches!(
             self.pending_repair,
-            Some(crate::conversation::Event::Unsign)
+            Some(meka_base::conversation::Event::Unsign)
         );
         if self.pending_repair.take().is_some() && messages.pop_repair() {
             if thinking_removal {
@@ -510,8 +512,8 @@ impl TurnRecovery {
 
     /// Persist the repair a 2xx has just vindicated.
     ///
-    /// Ordering carries the correctness: [`crate::conversation::Event::Repair`] replaces the
-    /// *trailing* messages on replay and [`crate::conversation::Event::Unsign`] changes every
+    /// Ordering carries the correctness: [`meka_base::conversation::Event::Repair`] replaces the
+    /// *trailing* messages on replay and [`meka_base::conversation::Event::Unsign`] changes every
     /// message ahead of it, so this runs after the prompt is guaranteed on disk and before
     /// anything else is appended, or a row written in between would be swallowed or stripped
     /// instead. A failed write still leaves the in-memory conversation repaired, so the turn
@@ -548,7 +550,7 @@ impl TurnRecovery {
         if self.user_saved {
             return Ok(());
         }
-        let event = crate::conversation::Event::Append(prompt.clone());
+        let event = meka_base::conversation::Event::Append(prompt.clone());
         agent
             .save_event_marking_inbox(session_id, &event, &self.inbox_ids)
             .await?;
@@ -572,15 +574,15 @@ impl TurnRecovery {
         agent: &Agent,
         session_id: Uuid,
         messages: &mut Conversation,
-        reply: &crate::conversation::RecordedMessage,
+        reply: &meka_base::conversation::RecordedMessage,
     ) -> Result<()> {
         self.append_nudge(
             agent,
             session_id,
             messages,
             reply,
-            crate::conversation::NudgeKind::VisibleReply,
-            crate::conversation::THINKING_ONLY_NUDGE.to_string(),
+            meka_base::conversation::NudgeKind::VisibleReply,
+            meka_base::conversation::THINKING_ONLY_NUDGE.to_string(),
             None,
         )
         .await?;
@@ -597,11 +599,11 @@ impl TurnRecovery {
         agent: &Agent,
         session_id: Uuid,
         messages: &mut Conversation,
-        reply: &crate::conversation::RecordedMessage,
+        reply: &meka_base::conversation::RecordedMessage,
         nudge: String,
         open: usize,
     ) -> Result<()> {
-        let said = crate::frontend::Notice::checklist_nudged(
+        let said = meka_base::frontend::Notice::checklist_nudged(
             open,
             self.checklist_nudges.saturating_add(1),
             super::CHECKLIST_NUDGE_LIMIT,
@@ -611,7 +613,7 @@ impl TurnRecovery {
             session_id,
             messages,
             reply,
-            crate::conversation::NudgeKind::Checklist,
+            meka_base::conversation::NudgeKind::Checklist,
             nudge,
             Some(said),
         )
@@ -640,10 +642,10 @@ impl TurnRecovery {
         agent: &Agent,
         session_id: Uuid,
         messages: &mut Conversation,
-        reply: &crate::conversation::RecordedMessage,
-        kind: crate::conversation::NudgeKind,
+        reply: &meka_base::conversation::RecordedMessage,
+        kind: meka_base::conversation::NudgeKind,
         text: String,
-        said: Option<crate::frontend::Notice>,
+        said: Option<meka_base::frontend::Notice>,
     ) -> Result<()> {
         let mut nudge = Message::nudge_message(kind, text.clone());
         let arrivals = agent.take_arrivals(session_id, &self.inbox_ids).await;
@@ -653,10 +655,10 @@ impl TurnRecovery {
                 session_id,
                 vec![
                     crate::store::RecordedEvent {
-                        event: crate::conversation::Event::Append(reply.message.clone()),
+                        event: meka_base::conversation::Event::Append(reply.message.clone()),
                         reply: reply.reply.clone(),
                     },
-                    crate::conversation::Event::Append(nudge.clone()).into(),
+                    meka_base::conversation::Event::Append(nudge.clone()).into(),
                 ],
                 &arrivals,
             )
@@ -666,13 +668,13 @@ impl TurnRecovery {
         agent
             .cells
             .frontend
-            .emit(crate::frontend::FrontendEvent::Nudged { kind, text })
+            .emit(meka_base::frontend::FrontendEvent::Nudged { kind, text })
             .await;
         if let Some(said) = said {
             agent
                 .cells
                 .frontend
-                .emit(crate::frontend::FrontendEvent::Notice(said))
+                .emit(meka_base::frontend::FrontendEvent::Notice(said))
                 .await;
         }
         arrivals.announce(&agent.cells.frontend).await;
@@ -680,10 +682,10 @@ impl TurnRecovery {
     }
 
     /// Take back a prompt whose turn produced nothing at all, for a caller whose prompt will be
-    /// produced again ([`crate::conversation::PromptRetention::Withdraw`]).
+    /// produced again ([`meka_base::conversation::PromptRetention::Withdraw`]).
     ///
     /// Whether the prompt reached disk decides how. Persisted, it is withdrawn by appending an
-    /// [`crate::conversation::Event::Repair`] rather than deleting a row: the log stays
+    /// [`meka_base::conversation::Event::Repair`] rather than deleting a row: the log stays
     /// append-only, and the materialized view (what a later turn sends) loses the orphan.
     /// Unpersisted, it has to be dropped from memory instead, because a `Repair` is
     /// position-relative and writing one for an `Append` that never reached disk would, on reload,
@@ -760,7 +762,7 @@ pub(super) fn degrade_rejected_content(
     tier: DegradeTier,
 ) -> Option<Vec<Message>> {
     let reason = elide(
-        &crate::conversation::scrub_for_harness_note(reason),
+        &meka_base::conversation::scrub_for_harness_note(reason),
         REJECTION_REASON_CHARS,
     );
     match tier {
@@ -908,7 +910,7 @@ pub(super) fn neutralize_tool_exchanges(
                     "`{}` with {}",
                     name,
                     elide(
-                        &crate::conversation::call_arguments_text(input, unparsed.as_ref()),
+                        &meka_base::conversation::call_arguments_text(input, unparsed.as_ref()),
                         QUOTED_ARGUMENTS_CHARS
                     )
                 ),
@@ -1060,7 +1062,7 @@ impl Agent {
 /// completions the provider may have generated and billed. It bounds where the next attempt may
 /// begin rather than where the sequence ends, since the attempt that spends the budget still runs
 /// to its own conclusion; `RETRY_BUDGET` says why a total cannot be bounded here. See also
-/// `crate::error::provider_transport_error` for why this cannot be done by refusing to retry
+/// `meka_base::error::provider_transport_error` for why this cannot be done by refusing to retry
 /// timeouts instead.
 ///
 /// Checked before the delay rather than after, so an exhausted budget surfaces the provider's own

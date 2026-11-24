@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Log targets name their crate: `meka_base::sandbox`, where it was `meka::sandbox`.
+
 ## [0.96.2] - 2026-11-22
 
 ### Security

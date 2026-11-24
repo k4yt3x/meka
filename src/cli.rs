@@ -2,8 +2,7 @@
 //! a flag parses into through their `FromStr`.
 
 use clap::Parser;
-
-use crate::permission::Permission;
+use meka_base::permission::Permission;
 
 pub(crate) mod account;
 pub(crate) mod background;
@@ -345,7 +344,7 @@ pub(crate) enum AccountAction {
         #[arg(
             long,
             value_name = "BACKEND",
-            help = listed("Backend", crate::config::Backend::ALL.iter().map(|backend| backend.name()), "")
+            help = listed("Backend", meka_base::config::Backend::ALL.iter().map(|backend| backend.name()), "")
         )]
         backend: Option<String>,
         /// API base URL
@@ -487,11 +486,11 @@ pub(crate) enum ProfileAction {
             value_name = "MODE",
             help = listed(
                 "How a request carries deferred tools",
-                crate::config::DeferredTools::ALL.iter().map(|setting| setting.name()),
+                meka_base::config::DeferredTools::ALL.iter().map(|setting| setting.name()),
                 ""
             )
         )]
-        deferred_tools: Option<crate::config::DeferredTools>,
+        deferred_tools: Option<meka_base::config::DeferredTools>,
         #[arg(
             long,
             value_enum,
@@ -499,11 +498,11 @@ pub(crate) enum ProfileAction {
             value_name = "MODE",
             help = listed(
                 "Thinking mode",
-                crate::config::ThinkingMode::ALL.iter().map(|mode| mode.name()),
+                meka_base::config::ThinkingMode::ALL.iter().map(|mode| mode.name()),
                 " (default: adaptive)"
             )
         )]
-        thinking: Option<crate::config::ThinkingMode>,
+        thinking: Option<meka_base::config::ThinkingMode>,
         /// Token budget for budgeted thinking
         #[arg(long = "thinking-budget", value_name = "TOKENS")]
         thinking_budget: Option<u64>,
@@ -521,11 +520,11 @@ pub(crate) enum ProfileAction {
             value_name = "DISPLAY",
             help = listed(
                 "Thinking display",
-                crate::config::ThinkingDisplay::ALL.iter().map(|display| display.name()),
+                meka_base::config::ThinkingDisplay::ALL.iter().map(|display| display.name()),
                 " (default: summarized)"
             )
         )]
-        thinking_display: Option<crate::config::ThinkingDisplay>,
+        thinking_display: Option<meka_base::config::ThinkingDisplay>,
         /// Ask for sealed reasoning and send it back (default: true)
         #[arg(
             long = "encrypted-reasoning",
@@ -792,11 +791,11 @@ pub(crate) enum MemoryAction {
             value_name = "LOAD",
             help = listed(
                 "Load policy",
-                crate::memory::Load::ALL.iter().map(|load| load.name()),
+                meka_base::memory::Load::ALL.iter().map(|load| load.name()),
                 " (default: index)"
             )
         )]
-        load: Option<crate::memory::Load>,
+        load: Option<meka_base::memory::Load>,
         /// Record the fact as verified now
         #[arg(long)]
         verified: bool,
@@ -862,7 +861,7 @@ pub(crate) enum MemoryAction {
     },
 }
 
-pub(crate) use crate::config::OutputFormat;
+pub(crate) use meka_base::config::OutputFormat;
 
 /// Output format for `meka session export`. One spelling, [`Self::name`], on `--format`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -984,11 +983,11 @@ pub(crate) enum McpAction {
             long,
             help = listed(
                 "Transport",
-                crate::config::McpTransport::ALL.iter().map(|transport| transport.name()),
+                meka_base::config::McpTransport::ALL.iter().map(|transport| transport.name()),
                 ""
             )
         )]
-        transport: Option<crate::config::McpTransport>,
+        transport: Option<meka_base::config::McpTransport>,
 
         /// Environment variable for a stdio server (repeatable)
         #[arg(long = "env", value_name = "KEY=VALUE")]
@@ -1064,11 +1063,11 @@ pub(crate) enum McpAction {
             value_name = "MODE",
             help = listed(
                 "Tool loading",
-                crate::config::Deferral::ALL.iter().map(|deferral| deferral.name()),
+                meka_base::config::Deferral::ALL.iter().map(|deferral| deferral.name()),
                 ""
             )
         )]
-        deferral: Option<crate::config::Deferral>,
+        deferral: Option<meka_base::config::Deferral>,
 
         /// Per-tool permission override (repeatable)
         #[arg(long = "tool-permission", value_name = "TOOL=LEVEL")]
@@ -1103,9 +1102,9 @@ pub(crate) enum McpAction {
     },
 }
 
-/// Authentication flavors selectable from the CLI. Maps onto the [`crate::config::McpAuthConfig`]
-/// variants, except `None` which means "no `[auth]` block at all" (static token or
-/// unauthenticated).
+/// Authentication flavors selectable from the CLI. Maps onto the
+/// [`meka_base::config::McpAuthConfig`] variants, except `None` which means "no `[auth]` block at
+/// all" (static token or unauthenticated).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum McpAuthKind {
     OAuth,
@@ -1186,7 +1185,7 @@ fn listed(lead: &str, names: impl IntoIterator<Item = &'static str>, tail: &str)
 
 /// The help of `--sandbox-backend`: this platform's values, from the table the probe refuses by.
 fn sandbox_backend_help() -> String {
-    let values = crate::config::SandboxBackend::ON_THIS_PLATFORM;
+    let values = meka_base::config::SandboxBackend::ON_THIS_PLATFORM;
     if values.is_empty() {
         return "Sandbox backend: this platform takes none".to_string();
     }
@@ -1272,7 +1271,7 @@ pub(crate) struct Cli {
         value_name = "BACKEND",
         help = sandbox_backend_help()
     )]
-    pub(crate) sandbox_backend: Option<crate::config::SandboxBackend>,
+    pub(crate) sandbox_backend: Option<meka_base::config::SandboxBackend>,
     /// MCP tool to eager-load (repeatable)
     #[arg(long = "eager-load-tool", value_name = "SERVER:TOOL")]
     pub(crate) eager_load_tool: Vec<String>,
@@ -1310,8 +1309,8 @@ impl Cli {
     }
 
     /// The root flags as the value `config` resolves from. One place knows both names.
-    pub(crate) fn overrides(&self) -> crate::config::CliOverrides {
-        crate::config::CliOverrides {
+    pub(crate) fn overrides(&self) -> meka_base::config::CliOverrides {
+        meka_base::config::CliOverrides {
             profile: self.profile.clone(),
             project: self.project.clone(),
             eager_load_tools: self.eager_load_tool.clone(),
@@ -1376,18 +1375,18 @@ pub(crate) fn write_json_listing(
 pub(crate) struct TerminalLogin;
 
 #[async_trait::async_trait]
-impl crate::oauth::LoginPrompt for TerminalLogin {
+impl meka_base::oauth::LoginPrompt for TerminalLogin {
     fn authorize_at(&self, url: &str) {
         // The URL, exactly once, and no browser launched: which browser, and on which machine, is
         // the user's to decide, and a launch from an SSH session or a container reached nothing or
         // the wrong desktop.
-        crate::streams::write_stderr_line(format!(
+        meka_base::streams::write_stderr_line(format!(
             "To authorize, open this URL in your browser:\n\n{url}\n"
         ));
     }
 
-    fn awaiting(&self, completion: crate::oauth::Completion) {
-        use crate::oauth::Paste;
+    fn awaiting(&self, completion: meka_base::oauth::Completion) {
+        use meka_base::oauth::Paste;
 
         let line = match (completion.listener_seconds, completion.paste) {
             (Some(seconds), Some(_)) => format!(
@@ -1403,7 +1402,7 @@ impl crate::oauth::LoginPrompt for TerminalLogin {
             }
             (None, None) => return,
         };
-        crate::streams::write_stderr_line(line);
+        meka_base::streams::write_stderr_line(line);
     }
 
     fn accepts_paste(&self) -> bool {
@@ -1429,7 +1428,7 @@ impl crate::oauth::LoginPrompt for TerminalLogin {
         if let Some(first) = line.get(..1) {
             line.replace_range(..1, &first.to_ascii_uppercase());
         }
-        crate::streams::write_stderr_line(line);
+        meka_base::streams::write_stderr_line(line);
     }
 }
 

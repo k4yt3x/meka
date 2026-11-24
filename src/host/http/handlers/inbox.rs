@@ -12,6 +12,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
+use meka_base::inbox::{InboxItem, InboxOrigin};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -24,7 +25,6 @@ use crate::{
         sse::SseEventType,
         state::ServerState,
     },
-    inbox::{InboxItem, InboxOrigin},
     store::inbox::{InboxClass, NewInboxItem, Withdrawal},
 };
 

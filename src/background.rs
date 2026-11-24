@@ -5,21 +5,21 @@
 //! or to approximate detachment with `nohup … &` and then poll for a result nothing will announce.
 //!
 //! A backgrounded call returns a handle immediately and delivers its outcome later: as a turn, over
-//! the same path [`crate::schedule`] already uses to inject one from outside the conversation, or,
-//! while a turn is running, inside it at its next round boundary, the way a steer reaches it.
+//! the same path [`meka_base::schedule`] already uses to inject one from outside the conversation,
+//! or, while a turn is running, inside it at its next round boundary, the way a steer reaches it.
 //!
 //! The invariant that shapes everything here: **a task always ends in a delivered outcome.**
 //! [`crate::agent::Agent::run_turn`] is not resumable mid-tool-loop, so work in flight when the
 //! process dies cannot be recovered. Silence would be worse than never having offered, because the
 //! agent has usually already told someone it would report back. So a task that cannot finish is
-//! [`crate::task::TaskStatus::Interrupted`] and is delivered as such, and the lease that decides
-//! *when* a task counts as dead is the session lock itself ([`crate::store::Store::lock_session`]):
-//! holding it means nothing else can still be running that session's tasks.
+//! [`meka_base::task::TaskStatus::Interrupted`] and is delivered as such, and the lease that
+//! decides *when* a task counts as dead is the session lock itself
+//! ([`crate::store::Store::lock_session`]): holding it means nothing else can still be running that
+//! session's tasks.
 
 use chrono::Utc;
+use meka_base::task::BackgroundTask;
 use uuid::Uuid;
-
-use crate::task::BackgroundTask;
 
 /// Live handles for the tasks *this process* started.
 ///
@@ -41,7 +41,7 @@ struct TaskHandle {
     /// The status a [`BackgroundTasks::cancel_all`] signaled this task with, which its outcome
     /// reports in place of the failure its interruption reads as: the stop's own record may have
     /// come before the task's row existed.
-    stopped_as: Option<crate::task::TaskStatus>,
+    stopped_as: Option<meka_base::task::TaskStatus>,
 }
 
 impl BackgroundTasks {
@@ -78,16 +78,20 @@ impl BackgroundTasks {
     /// The status task `id`'s work records: `completed` when it succeeded, else the status a stop
     /// signaled it with, else `failed`. A task stopped while it was starting has no row for the
     /// stop to record on, so its own outcome is the one place that can say why it ended.
-    pub(crate) async fn outcome_status(&self, id: &str, is_error: bool) -> crate::task::TaskStatus {
+    pub(crate) async fn outcome_status(
+        &self,
+        id: &str,
+        is_error: bool,
+    ) -> meka_base::task::TaskStatus {
         if !is_error {
-            return crate::task::TaskStatus::Completed;
+            return meka_base::task::TaskStatus::Completed;
         }
         self.inner
             .lock()
             .await
             .get(id)
             .and_then(|handle| handle.stopped_as)
-            .unwrap_or(crate::task::TaskStatus::Failed)
+            .unwrap_or(meka_base::task::TaskStatus::Failed)
     }
 
     /// Attach the spawned work to a slot already reserved by [`Self::try_reserve`].
@@ -149,7 +153,7 @@ impl BackgroundTasks {
     pub(crate) async fn stop_all(
         &self,
         store: &crate::store::background::BackgroundStore,
-        status: crate::task::TaskStatus,
+        status: meka_base::task::TaskStatus,
     ) -> usize {
         let ids: Vec<String> = self.inner.lock().await.keys().cloned().collect();
         if let Err(error) = store.stop_background_tasks(ids, status).await {
@@ -164,7 +168,7 @@ impl BackgroundTasks {
     /// Signal every task this process is running, each left `status` for its outcome to report,
     /// returning how many were signaled: the signal [`Self::stop_all`] sends once it has recorded
     /// why.
-    pub(crate) async fn cancel_all(&self, status: crate::task::TaskStatus) -> usize {
+    pub(crate) async fn cancel_all(&self, status: meka_base::task::TaskStatus) -> usize {
         let mut guard = self.inner.lock().await;
         for handle in guard.values_mut() {
             handle.stopped_as.get_or_insert(status);
@@ -253,7 +257,7 @@ impl BackgroundTasks {
 /// `split_outcome` keeps only the head, because an outcome arrives unbidden and should cost less
 /// window than a result the model asked for. Nothing is lost either way: the scratchpad holds all
 /// of it.
-pub(crate) const OUTCOME_INLINE_BYTES: usize = 4 * crate::text::KIB;
+pub(crate) const OUTCOME_INLINE_BYTES: usize = 4 * meka_base::text::KIB;
 
 /// Longest task label shown in the `[Background]` index and in delivered headers.
 pub(crate) const LABEL_MAX_CHARS: usize = 80;
@@ -320,7 +324,10 @@ pub(crate) fn started_notice(short_id: &str, label: &str) -> String {
 /// derived from the tool's primary argument, which for `shell_execute` is a shell command line the
 /// *model* wrote, so it is no more trusted than the output it names.
 pub(crate) fn shown_label(task: &BackgroundTask) -> String {
-    elide(&crate::text::sanitize_text(&task.label), LABEL_MAX_CHARS)
+    elide(
+        &meka_base::text::sanitize_text(&task.label),
+        LABEL_MAX_CHARS,
+    )
 }
 
 /// The tasks a report's `task_ids` name among `known`, in the report's order. A converted row
@@ -373,7 +380,7 @@ pub(crate) fn report_direction(tasks: &[BackgroundTask]) -> String {
 
 /// The retention a carrier prompt deserves once an outcome may be riding on it.
 ///
-/// A recurring schedule asks for [`crate::conversation::PromptRetention::Withdraw`] because its
+/// A recurring schedule asks for [`meka_base::conversation::PromptRetention::Withdraw`] because its
 /// next occurrence regenerates the prompt, so a failed copy carries nothing worth keeping. That
 /// stops being true the moment an outcome joins it: the row is stamped delivered when it is claimed
 /// and is never handed out again, so withdrawing the message loses the only copy. Three hosts fold
@@ -381,12 +388,12 @@ pub(crate) fn report_direction(tasks: &[BackgroundTask]) -> String {
 /// flight; all four ask this, rather than each remembering.
 pub(crate) fn retention_carrying(
     riding: &[BackgroundTask],
-    schedule: crate::conversation::PromptRetention,
-) -> crate::conversation::PromptRetention {
+    schedule: meka_base::conversation::PromptRetention,
+) -> meka_base::conversation::PromptRetention {
     if riding.is_empty() {
         schedule
     } else {
-        crate::conversation::PromptRetention::Keep
+        meka_base::conversation::PromptRetention::Keep
     }
 }
 
@@ -396,9 +403,9 @@ pub(crate) fn retention_carrying(
 /// The standalone form ends "Pick the work back up from here", which is right when it *is* the
 /// prompt and wrong above an unrelated question. Riding the prompt's own message rather than
 /// being appended as a message of its own is what keeps this off the conversation as a turn
-/// boundary: a lone user message opens a turn (`crate::conversation::opens_turn`), and one nobody
-/// answers would be rewound in place of the user's last exchange and sent as a second consecutive
-/// user turn.
+/// boundary: a lone user message opens a turn (`meka_base::conversation::opens_turn`), and one
+/// nobody answers would be rewound in place of the user's last exchange and sent as a second
+/// consecutive user turn.
 pub(crate) fn render_outcomes_riding(tasks: &[BackgroundTask]) -> String {
     render_outcomes_with_trailer(tasks, PREAMBLE_TRAILER)
 }
@@ -445,7 +452,7 @@ fn render_outcomes_with_trailer(tasks: &[BackgroundTask], trailer: &str) -> Stri
         } else {
             format!("tasks ({})", tasks.len())
         },
-        crate::text::format_timestamp(now, crate::text::Precision::Minutes),
+        meka_base::text::format_timestamp(now, meka_base::text::Precision::Minutes),
     );
     rendered.push_str(trailer);
 
@@ -472,9 +479,9 @@ fn render_outcomes_with_trailer(tasks: &[BackgroundTask], trailer: &str) -> Stri
             // report's header, the next task's or a prompt after the report; the quoting drops
             // the output's trailing line endings, a shell's final newline above all, which would
             // only put a blank line under it.
-            rendered.push_str(&crate::text::quote_lines(&crate::text::sanitize_text(
-                outcome,
-            )));
+            rendered.push_str(&meka_base::text::quote_lines(
+                &meka_base::text::sanitize_text(outcome),
+            ));
             rendered.push('\n');
         }
     }
@@ -508,7 +515,7 @@ pub(crate) fn spill_entry_name(task_id: &str, tool_name: &str) -> String {
 
 /// How long a task ran, or has been running at `now`, as every surface states a duration.
 pub(crate) fn format_elapsed(task: &BackgroundTask, now: chrono::DateTime<Utc>) -> String {
-    crate::text::format_elapsed(task.elapsed(now).to_std().unwrap_or_default())
+    meka_base::text::format_elapsed(task.elapsed(now).to_std().unwrap_or_default())
 }
 
 /// A single-line excerpt of `text`, whitespace collapsed and clipped to `limit`. For listing a

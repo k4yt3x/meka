@@ -1,16 +1,17 @@
 //! Compaction and the checkpoint turn that precedes it: what is summarized, where the split falls,
 //! and what the model is asked to save first.
 
-use super::*;
-use crate::{
+use meka_base::{
     conversation::{
         CompactionRecord, CompactionSource, CompactionTrigger, NudgeKind, THINKING_ONLY_NUDGE,
     },
-    session::{
-        CompactRequest, SUMMARY_SHAPE, compaction_retained_budget, compaction_tail_budget,
-        compaction_verbatim_budget,
-    },
     text::quote_lines,
+};
+
+use super::*;
+use crate::session::{
+    CompactRequest, SUMMARY_SHAPE, compaction_retained_budget, compaction_tail_budget,
+    compaction_verbatim_budget,
 };
 
 /// The heading a compaction's message opens on, above the summary, so the model reads what
@@ -138,7 +139,7 @@ pub(super) fn compute_compaction_split(
     let mut split = view.len();
     let mut tail_tokens = 0u64;
     while let Some(message) = split.checked_sub(1).and_then(|previous| view.get(previous)) {
-        let candidate = tail_tokens.saturating_add(crate::tokens::estimate_message(message));
+        let candidate = tail_tokens.saturating_add(meka_base::tokens::estimate_message(message));
         if candidate > keep_budget && split < view.len() {
             break;
         }
@@ -199,7 +200,7 @@ fn carries_the_request(message: &Message, words: &str) -> bool {
 /// single tool result may carry inline: a pasted document with the question at either end keeps
 /// both ends, and the archive keeps all of it.
 fn quote_request(words: &str) -> String {
-    let limit = crate::conversation::MAX_INLINE_RESULT_BYTES;
+    let limit = meka_base::conversation::MAX_INLINE_RESULT_BYTES;
     if words.len() <= limit {
         return words.to_string();
     }
@@ -226,7 +227,8 @@ fn retained_messages(head: &[Message], request: Option<&str>, budget: u64) -> Ve
     let mut selected = Vec::new();
     // Costed as rendered, quoting and frame included, since that is what enters the window, and
     // in the estimate the split spends the tail's share in, so the two halves of one budget add up.
-    let mut remaining = budget.saturating_sub(crate::tokens::estimate_text(&retained_section(&[])));
+    let mut remaining =
+        budget.saturating_sub(meka_base::tokens::estimate_text(&retained_section(&[])));
     for message in head.iter().rev() {
         let blocks: Vec<&str> = received_blocks(message)
             .into_iter()
@@ -236,7 +238,7 @@ fn retained_messages(head: &[Message], request: Option<&str>, budget: u64) -> Ve
             continue;
         }
         let quoted = quote_lines(&blocks.join("\n\n"));
-        let cost = crate::tokens::estimate_text(&quoted);
+        let cost = meka_base::tokens::estimate_text(&quoted);
         if cost <= remaining {
             remaining -= cost;
             selected.push(quoted);
@@ -246,8 +248,8 @@ fn retained_messages(head: &[Message], request: Option<&str>, budget: u64) -> Ve
         // more often than at its end, and the archive keeps all of it either way. The archive
         // rather than a tool by name, since a worker may lack the tool that reads it.
         let cut_marker = "> [... cut here; the archive holds all of it ...]";
-        let room = remaining.saturating_sub(crate::tokens::estimate_text(cut_marker));
-        let end = crate::tokens::estimated_prefix_within(&quoted, room);
+        let room = remaining.saturating_sub(meka_base::tokens::estimate_text(cut_marker));
+        let end = meka_base::tokens::estimated_prefix_within(&quoted, room);
         // A cut can land just after a quote mark on a blank line; that mark carries nothing.
         let kept = quoted[..end]
             .trim_end_matches(|character: char| character == '>' || character.is_whitespace());
@@ -398,8 +400,8 @@ fn summarize_all_but_a_trailing_prompt(view: &[Message]) -> (Vec<Message>, Vec<M
 #[derive(Default)]
 struct CompactionProgress {
     memories_written: Vec<String>,
-    checkpoint: Vec<crate::conversation::RecordedMessage>,
-    summarizer: Vec<crate::conversation::RecordedMessage>,
+    checkpoint: Vec<meka_base::conversation::RecordedMessage>,
+    summarizer: Vec<meka_base::conversation::RecordedMessage>,
 }
 
 /// Cap a checkpoint tool result at the size a normal turn would allow inline.
@@ -416,11 +418,11 @@ struct CompactionProgress {
 /// for during an automatic operation, and a checkpoint needs enough of a result to decide what to
 /// write down, not all of it.
 pub(super) fn bound_checkpoint_result(
-    content: Vec<crate::conversation::ToolResultContent>,
-) -> Vec<crate::conversation::ToolResultContent> {
-    use crate::conversation::ToolResultContent;
+    content: Vec<meka_base::conversation::ToolResultContent>,
+) -> Vec<meka_base::conversation::ToolResultContent> {
+    use meka_base::conversation::ToolResultContent;
 
-    let limit = crate::conversation::MAX_INLINE_RESULT_BYTES;
+    let limit = meka_base::conversation::MAX_INLINE_RESULT_BYTES;
     content
         .into_iter()
         .map(|item| match item {
@@ -469,9 +471,9 @@ impl Agent {
     /// together.
     ///
     /// A compaction run between turns is a turn of its own under that id, a row with
-    /// [`TurnSource::Compaction`](crate::turn::TurnSource::Compaction) that its boundary names and
-    /// its spend closes, so the session's turns account for everything it spent. One run inside a
-    /// turn is that turn's, and its spend goes on that turn's row.
+    /// [`TurnSource::Compaction`](meka_base::turn::TurnSource::Compaction) that its boundary names
+    /// and its spend closes, so the session's turns account for everything it spent. One run inside
+    /// a turn is that turn's, and its spend goes on that turn's row.
     pub(crate) async fn compact_session_under(
         &self,
         messages: &mut Conversation,
@@ -526,7 +528,7 @@ impl Agent {
             .await;
         // Every position a reload left known accepted up to is gone with the old shape.
         if outcome.is_ok() {
-            let mut from = crate::sync::lock(&self.unaccepted_from);
+            let mut from = meka_base::sync::lock(&self.unaccepted_from);
             if from.is_some() {
                 *from = Some(SUSPECT_FLOOR_AFTER_REWRITE);
             }
@@ -543,15 +545,15 @@ impl Agent {
     /// until it ends names. Best-effort like every turn's row: one that could not be written costs
     /// the compaction its bookkeeping, not its run.
     async fn open_compaction_turn(&self, session_id: Uuid, id: uuid::Uuid) {
-        *crate::sync::lock(&self.current_turn) = Some(id);
-        *crate::sync::lock(&self.compaction_spend) = crate::stats::TokenUsage::default();
+        *meka_base::sync::lock(&self.current_turn) = Some(id);
+        *meka_base::sync::lock(&self.compaction_spend) = meka_base::stats::TokenUsage::default();
         if let Err(error) = self
             .store
             .turn_store()
             .open_turn(
                 session_id,
                 id,
-                crate::turn::TurnSource::Compaction,
+                meka_base::turn::TurnSource::Compaction,
                 self.cells.permission.get(),
                 &self.store.clock().now().to_rfc3339(),
             )
@@ -568,9 +570,9 @@ impl Agent {
         session_id: Uuid,
         id: uuid::Uuid,
         outcome: &Result<CompactionRecord>,
-        reason: Option<crate::turn::CancelReason>,
+        reason: Option<meka_base::turn::CancelReason>,
     ) {
-        let spent = std::mem::take(&mut *crate::sync::lock(&self.compaction_spend));
+        let spent = std::mem::take(&mut *meka_base::sync::lock(&self.compaction_spend));
         // As a turn's end persists them, so a resume's `/status` still counts what this spent.
         if !spent.is_empty()
             && self.role.is_root()
@@ -581,15 +583,15 @@ impl Agent {
         {
             tracing::warn!("failed to persist session stats: {error}");
         }
-        let usage = crate::turn::TurnUsage::from(&spent);
+        let usage = meka_base::turn::TurnUsage::from(&spent);
         let ending = match outcome {
-            Ok(record) => crate::turn::TurnEnding::succeeded(record.last_stop(), usage),
+            Ok(record) => meka_base::turn::TurnEnding::succeeded(record.last_stop(), usage),
             // A stop with no reason given is one asked for, as a turn's is.
-            Err(MekaError::Interrupted) => crate::turn::TurnEnding::canceled(
+            Err(MekaError::Interrupted) => meka_base::turn::TurnEnding::canceled(
                 usage,
-                reason.unwrap_or(crate::turn::CancelReason::Client),
+                reason.unwrap_or(meka_base::turn::CancelReason::Client),
             ),
-            Err(error) => crate::turn::TurnEnding::failed(error, usage),
+            Err(error) => meka_base::turn::TurnEnding::failed(error, usage),
         }
         .served_by(self.serving_fallback());
         if let Err(error) = self.store.turn_store().close_turn(id, &ending).await {
@@ -605,9 +607,9 @@ impl Agent {
 
     /// Count what a compaction's call spent: in the session's totals, which take it without a
     /// turn, and toward the row of the turn it runs in.
-    fn record_compaction_spend(&self, usage: &crate::stats::TokenUsage) {
+    fn record_compaction_spend(&self, usage: &meka_base::stats::TokenUsage) {
         self.session_stats.record_untracked_tokens(usage);
-        crate::sync::lock(&self.compaction_spend).add(usage);
+        meka_base::sync::lock(&self.compaction_spend).add(usage);
     }
 
     /// The compaction itself, opened and closed on the frontend under `id`.
@@ -646,10 +648,10 @@ impl Agent {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
                 let interrupted = matches!(error, MekaError::Interrupted);
-                let recorded = crate::error::RecordedFailure::of(&error);
+                let recorded = meka_base::error::RecordedFailure::of(&error);
                 // On record whatever it did: its rounds ran and the memories they wrote stay
                 // written. Not in the view, which it leaves as it was.
-                let failure = crate::conversation::FailedCompaction {
+                let failure = meka_base::conversation::FailedCompaction {
                     trigger,
                     memories_written: progress.memories_written,
                     checkpoint: progress.checkpoint,
@@ -659,7 +661,7 @@ impl Agent {
                 if let Err(save_error) = self
                     .save_event(
                         session_id,
-                        &crate::conversation::Event::CompactionFailed(failure),
+                        &meka_base::conversation::Event::CompactionFailed(failure),
                     )
                     .await
                 {
@@ -874,7 +876,7 @@ impl Agent {
         if !live_checklist.items.is_empty() {
             context_message.push_str(&format!(
                 "\n\n[Checklist]\n\n{}",
-                crate::checklist::format_checklist(&live_checklist, &reported).trim_end()
+                meka_base::checklist::format_checklist(&live_checklist, &reported).trim_end()
             ));
         }
         if !post_context.is_empty() {
@@ -979,7 +981,7 @@ impl Agent {
             .events()
             .iter()
             .rev()
-            .find(|e| matches!(e, crate::conversation::Event::CompactBoundary { .. }))
+            .find(|e| matches!(e, meka_base::conversation::Event::CompactBoundary { .. }))
             .cloned()
             .ok_or_else(|| {
                 MekaError::Internal(
@@ -1058,7 +1060,7 @@ impl Agent {
             })
             .await;
         if self.role.is_root() {
-            *crate::sync::lock(&self.context_compacted) = Some(compaction_kind);
+            *meka_base::sync::lock(&self.context_compacted) = Some(compaction_kind);
         }
         self.arm_response_before_compaction(response_before_compaction);
 
@@ -1077,7 +1079,7 @@ impl Agent {
     fn compaction_attribution(&self, request: &CompactRequest) -> crate::provider::Attribution {
         let copy_of = |slot: &Arc<std::sync::Mutex<Option<String>>>| {
             Some(Arc::new(std::sync::Mutex::new(
-                crate::sync::lock(slot).clone(),
+                meka_base::sync::lock(slot).clone(),
             )))
         };
         crate::provider::Attribution {
@@ -1133,7 +1135,7 @@ impl Agent {
         memories_written: &mut Vec<String>,
         // Accumulated the same way, so the rounds a checkpoint ran before it failed are shown
         // with the compaction the summarizer then completed.
-        rounds: &mut Vec<crate::conversation::RecordedMessage>,
+        rounds: &mut Vec<meka_base::conversation::RecordedMessage>,
     ) -> Result<Option<Checkpoint>> {
         let attribution = self.compaction_attribution(request);
         // The request carries what the turn's own builder sends from the same loaded set, so its
@@ -1256,7 +1258,7 @@ impl Agent {
             for notice in notices {
                 self.forward_notice(notice).await;
             }
-            rounds.push(crate::conversation::RecordedMessage {
+            rounds.push(meka_base::conversation::RecordedMessage {
                 message: assistant_message.clone(),
                 reply: Some(self.reply_record(Some(stop), None, model, &usage, response_fields)),
             });
@@ -1265,7 +1267,7 @@ impl Agent {
                 String,
                 String,
                 serde_json::Value,
-                Option<crate::conversation::UnparsedArguments>,
+                Option<meka_base::conversation::UnparsedArguments>,
             );
             let tool_uses: Vec<CheckpointCall> = assistant_message
                 .content
@@ -1297,7 +1299,7 @@ impl Agent {
                     tool_use_id.clone()
                 } else {
                     place += 1;
-                    crate::frontend::checkpoint_call_id(compaction_id, place)
+                    meka_base::frontend::checkpoint_call_id(compaction_id, place)
                 };
                 let output = match admitted.get(&name) {
                     // Approvals put a call above the level to the user, and a checkpoint's writes
@@ -1398,7 +1400,7 @@ impl Agent {
                 content: results,
                 provider_fields: None,
             };
-            rounds.push(crate::conversation::RecordedMessage::unrecorded(
+            rounds.push(meka_base::conversation::RecordedMessage::unrecorded(
                 results.clone(),
             ));
             checkpoint_messages.push(results);
@@ -1445,7 +1447,7 @@ impl Agent {
         cancellation: &CancellationToken,
         // Each reply as returned, with what its provider said about it, kept by the caller
         // whatever the summary's outcome.
-        replies: &mut Vec<crate::conversation::RecordedMessage>,
+        replies: &mut Vec<meka_base::conversation::RecordedMessage>,
     ) -> Result<String> {
         let mut system_prompt = format!(
             "Summarize this conversation for the agent continuing the work. Write in second person. \
@@ -1548,14 +1550,14 @@ impl Agent {
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let stop_reason = stop.reason;
-            replies.push(crate::conversation::RecordedMessage {
+            replies.push(meka_base::conversation::RecordedMessage {
                 message: summary_message.clone(),
                 reply: Some(self.reply_record(Some(stop), None, model, &usage, response_fields)),
             });
             if !summary_text.is_empty() {
                 // The profile's thinking shares the output cap with the summary, so a cap that
                 // leaves little room past the thinking ends the summary early.
-                if stop_reason == crate::conversation::StopReason::MaxTokens {
+                if stop_reason == meka_base::conversation::StopReason::MaxTokens {
                     tracing::warn!(
                         "the compaction summary reached the profile's output cap and may be cut short"
                     );
@@ -1618,7 +1620,7 @@ impl Agent {
         &self,
         session_id: Uuid,
         world: &prompt::WorldSnapshot,
-        permission: crate::permission::Permission,
+        permission: meka_base::permission::Permission,
     ) -> String {
         let world_state = prompt::render_world_state(world, None);
         // Occupancy is remeasured after the replacement is assembled; the pre-compaction gauge

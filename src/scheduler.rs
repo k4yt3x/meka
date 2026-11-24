@@ -1,22 +1,19 @@
 //! The scheduler: the sweep that finds due schedules, claims each occurrence against every other
 //! process on the same store, evaluates its gate and queues the fire in its session's inbox. What
-//! a schedule *is* lives in [`crate::schedule`]; this is what *runs* one, and it is the one place
-//! that knows the store's claim protocol.
+//! a schedule *is* lives in [`meka_base::schedule`]; this is what *runs* one, and it is the one
+//! place that knows the store's claim protocol.
 
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 // Reached through `humantime_serde`'s re-export rather than a direct dependency, which is also
-// how `crate::config` gets at it. One duration syntax, one copy of the parser.
+// how `meka_base::config` gets at it. One duration syntax, one copy of the parser.
 use humantime_serde::re::humantime;
+use meka_base::{inbox::Fire, schedule::*};
 
-use crate::{
-    inbox::Fire,
-    schedule::*,
-    store::{
-        inbox::QueuedFire,
-        schedule::{ClaimClosed, ScheduleStore},
-    },
+use crate::store::{
+    inbox::QueuedFire,
+    schedule::{ClaimClosed, ScheduleStore},
 };
 
 /// What this process knows about a session's level that its row may not.
@@ -32,7 +29,7 @@ pub(crate) trait ResidentPermissions: Send + Sync {
     async fn live_permission_of(
         &self,
         session_id: uuid::Uuid,
-    ) -> Option<crate::permission::Permission>;
+    ) -> Option<meka_base::permission::Permission>;
 }
 
 /// A process holding no session, so every level comes from the row. Only the tests want this: a
@@ -46,7 +43,7 @@ impl ResidentPermissions for NoResidents {
     async fn live_permission_of(
         &self,
         _session_id: uuid::Uuid,
-    ) -> Option<crate::permission::Permission> {
+    ) -> Option<meka_base::permission::Permission> {
         None
     }
 }
@@ -56,7 +53,7 @@ impl ResidentPermissions for NoResidents {
 /// Only the Unix-only gate tests in `schedule` build one, so it carries their cfg; under a bare
 /// `cfg(test)` a Windows build reports it dead.
 #[cfg(all(test, unix))]
-pub(crate) struct ResidentAt(pub(crate) crate::permission::Permission);
+pub(crate) struct ResidentAt(pub(crate) meka_base::permission::Permission);
 
 #[cfg(all(test, unix))]
 #[async_trait::async_trait]
@@ -64,7 +61,7 @@ impl ResidentPermissions for ResidentAt {
     async fn live_permission_of(
         &self,
         _session_id: uuid::Uuid,
-    ) -> Option<crate::permission::Permission> {
+    ) -> Option<meka_base::permission::Permission> {
         Some(self.0)
     }
 }
@@ -116,7 +113,7 @@ impl SchedulerScope {
 /// several due runs one gate at a time; the turns the fires open are the inbox's.
 pub(crate) fn spawn<Callback, Told>(
     store: std::sync::Arc<crate::store::Store>,
-    config: crate::config::ResolvedScheduleConfig,
+    config: meka_base::config::ResolvedScheduleConfig,
     tools: Option<std::sync::Arc<dyn GateTools>>,
     residents: std::sync::Arc<dyn ResidentPermissions>,
     scope: SchedulerScope,
@@ -158,7 +155,7 @@ where
                 // silently disable every schedule for the life of the process.
                 Ok(Err(error)) => tracing::warn!("scheduler tick failed: {error}"),
                 Err(panic) => {
-                    let message = crate::error::panic_message(&*panic);
+                    let message = meka_base::error::panic_message(&*panic);
                     tracing::error!("scheduler tick panicked ({message}); continuing");
                 }
                 Ok(Ok(())) => {}
@@ -174,12 +171,12 @@ where
 /// when it is due whatever its session is doing.
 pub(crate) async fn run_due<Callback, Told>(
     store: &crate::store::Store,
-    config: &crate::config::ResolvedScheduleConfig,
+    config: &meka_base::config::ResolvedScheduleConfig,
     tools: Option<&dyn GateTools>,
     residents: &dyn ResidentPermissions,
     scope: &SchedulerScope,
     queued: &Callback,
-) -> crate::error::Result<()>
+) -> meka_base::error::Result<()>
 where
     Callback: Fn(Schedule, QueuedFire) -> Told,
     Told: std::future::Future<Output = ()>,
@@ -262,32 +259,32 @@ pub(crate) enum SessionLookup<'a> {
 /// for the next sweep instead, ahead of asking. See [`SessionLookup`].
 pub(crate) fn live_permission(
     lookup: SessionLookup<'_>,
-    config: &crate::config::ResolvedScheduleConfig,
+    config: &meka_base::config::ResolvedScheduleConfig,
     session_id: uuid::Uuid,
-) -> crate::permission::Permission {
+) -> meka_base::permission::Permission {
     let session = match lookup {
         // Nothing is executable at `none`, which is the level that lets a schedule neither act nor
         // be woken until the row can be read again.
         SessionLookup::Failed | SessionLookup::Read(None) => {
-            return crate::permission::Permission::None;
+            return meka_base::permission::Permission::None;
         }
         SessionLookup::Read(Some(session)) => session,
     };
     config
         .enabled_permissions
         .admit_recorded(session.permission, &format!("session {session_id}"))
-        .unwrap_or(crate::permission::Permission::None)
+        .unwrap_or(meka_base::permission::Permission::None)
 }
 /// Decide what to do with one due schedule: retire it, reschedule it quietly, or queue its fire,
 /// answering the schedule and where its fire is now when it queued one.
 pub(crate) async fn prepare(
     store: &crate::store::Store,
-    config: &crate::config::ResolvedScheduleConfig,
+    config: &meka_base::config::ResolvedScheduleConfig,
     tools: Option<&dyn GateTools>,
     residents: &dyn ResidentPermissions,
     schedule: Schedule,
     now: DateTime<Utc>,
-) -> crate::error::Result<Option<(Schedule, QueuedFire)>> {
+) -> meka_base::error::Result<Option<(Schedule, QueuedFire)>> {
     let schedule_store = store.schedule_store();
     let memory = store.scheduler_memory();
     let late_by = now - schedule.next_fire_at;
@@ -384,7 +381,7 @@ pub(crate) async fn prepare(
         schedule: &Schedule,
         now: DateTime<Utc>,
         next_fire_at: Option<DateTime<Utc>>,
-    ) -> crate::error::Result<()> {
+    ) -> meka_base::error::Result<()> {
         // Whether *this* host won the advance does not matter: either way the occurrence has moved
         // off the value every host read, and no host will deliver it.
         if let Some(next) = next_fire_at {
@@ -761,7 +758,7 @@ pub(crate) async fn run_shell_probe(
     timeout: Duration,
     cwd: Option<&std::path::Path>,
 ) -> Result<ProbeOutcome, String> {
-    use crate::process::{Capture, Keep, OutputBudget};
+    use meka_base::process::{Capture, Keep, OutputBudget};
 
     /// How long a probe's output is waited for once its command has ended: a process it started
     /// and left behind can hold the pipe open, and the probe is not held for it.
@@ -789,7 +786,7 @@ pub(crate) async fn run_shell_probe(
         .stderr(std::process::Stdio::piped());
     // A tree of its own, so a timeout, the parse limit or a dropped evaluation ends the whole
     // pipeline (`gh … | jq …`) rather than the shell alone.
-    let child = crate::process::spawn_tree(&mut builder)
+    let child = meka_base::process::spawn_tree(&mut builder)
         .map_err(|error| format!("failed to start gate: {error}"))?;
 
     // Stdout is spent from the parse limit, never held whole: `wait_with_output` would hold
@@ -802,7 +799,7 @@ pub(crate) async fn run_shell_probe(
         stderr: Keep::Head(GATE_OUTPUT_BYTES),
         sink: None,
     };
-    let finished = crate::process::run(child, capture, Some(timeout), None, GATE_DRAIN_TIMEOUT)
+    let finished = meka_base::process::run(child, capture, Some(timeout), None, GATE_DRAIN_TIMEOUT)
         .await
         .map_err(|error| format!("gate failed to run: {error}"))?;
     shell_probe_outcome(finished, timeout)
@@ -812,10 +809,10 @@ pub(crate) async fn run_shell_probe(
 ///
 /// Apart from the run, so what each ending means is testable without a process.
 pub(crate) fn shell_probe_outcome(
-    finished: crate::process::Finished,
+    finished: meka_base::process::Finished,
     timeout: Duration,
 ) -> Result<ProbeOutcome, String> {
-    use crate::process::Ended;
+    use meka_base::process::Ended;
 
     let status = match finished.ended {
         Ended::Exited(status) => Some(status),
@@ -1030,7 +1027,7 @@ pub(crate) fn gate_command_builder(command: &str) -> tokio::process::Command {
         // Same UTF-8 prelude the shell tool uses: PowerShell 5.1 otherwise emits the legacy console
         // code page and non-ASCII output comes back as `?`, which would make a `changed` gate
         // flap between encodings rather than on the thing it watches.
-        let wrapped = crate::sandbox::wrap_command_with_utf8_output(command);
+        let wrapped = meka_base::sandbox::wrap_command_with_utf8_output(command);
         let mut builder = tokio::process::Command::new("powershell.exe");
         builder
             .arg("-NoProfile")
@@ -1046,3 +1043,6 @@ pub(crate) fn gate_command_builder(command: &str) -> tokio::process::Command {
         builder
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -19,14 +19,13 @@ use std::sync::{
 };
 
 use async_trait::async_trait;
+use meka_base::{error::Result, permission::Permission};
 
 use super::{
     Tool, ToolOutput,
     util::{optional_str, resolve_session_id},
 };
 use crate::{
-    error::Result,
-    permission::Permission,
     provider::ToolDefinition,
     session::{
         CompactRequest, PendingCompaction, SUMMARY_SHAPE, compaction_retained_budget,
@@ -60,17 +59,17 @@ impl CheckpointSlot {
     /// Arm for one checkpoint turn. The guard disarms when dropped, so an early return leaves the
     /// slot idle, and hands back what the turn submitted.
     pub(crate) fn arm(&self) -> ArmedCheckpoint {
-        *crate::sync::lock(&self.0) = CheckpointState::Armed(None);
+        *meka_base::sync::lock(&self.0) = CheckpointState::Armed(None);
         ArmedCheckpoint(self.clone())
     }
 
     fn is_armed(&self) -> bool {
-        matches!(&*crate::sync::lock(&self.0), CheckpointState::Armed(_))
+        matches!(&*meka_base::sync::lock(&self.0), CheckpointState::Armed(_))
     }
 
     /// Record a submission; `false` when no checkpoint is armed.
     fn submit(&self, submission: Submission) -> bool {
-        match &mut *crate::sync::lock(&self.0) {
+        match &mut *meka_base::sync::lock(&self.0) {
             CheckpointState::Idle => false,
             CheckpointState::Armed(slot) => {
                 *slot = Some(submission);
@@ -87,14 +86,17 @@ impl ArmedCheckpoint {
     /// Whether `context_replace` has been called, which ends the turn.
     pub(crate) fn is_submitted(&self) -> bool {
         matches!(
-            &*crate::sync::lock(&self.0.0),
+            &*meka_base::sync::lock(&self.0.0),
             CheckpointState::Armed(Some(_))
         )
     }
 
     /// Disarm and take what the turn submitted.
     pub(crate) fn finish(self) -> Option<Submission> {
-        match std::mem::replace(&mut *crate::sync::lock(&self.0.0), CheckpointState::Idle) {
+        match std::mem::replace(
+            &mut *meka_base::sync::lock(&self.0.0),
+            CheckpointState::Idle,
+        ) {
             CheckpointState::Armed(submission) => submission,
             CheckpointState::Idle => None,
         }
@@ -103,7 +105,7 @@ impl ArmedCheckpoint {
 
 impl Drop for ArmedCheckpoint {
     fn drop(&mut self) {
-        *crate::sync::lock(&self.0.0) = CheckpointState::Idle;
+        *meka_base::sync::lock(&self.0.0) = CheckpointState::Idle;
     }
 }
 
@@ -182,13 +184,13 @@ impl ContextGauge {
         if self.window.load(Ordering::Relaxed) == 0 {
             return None;
         }
-        let floor =
-            text.floor_char_boundary(crate::conversation::MAX_INLINE_RESULT_BYTES.min(text.len()));
+        let floor = text
+            .floor_char_boundary(meka_base::conversation::MAX_INLINE_RESULT_BYTES.min(text.len()));
         let mut reserved = self.reserved.load(Ordering::Relaxed);
         loop {
             let headroom = self.headroom_with(reserved);
-            let granted = crate::tokens::prefix_within(text, headroom).max(floor);
-            let charged = reserved.saturating_add(crate::tokens::bound_text(&text[..granted]));
+            let granted = meka_base::tokens::prefix_within(text, headroom).max(floor);
+            let charged = reserved.saturating_add(meka_base::tokens::bound_text(&text[..granted]));
             match self.reserved.compare_exchange(
                 reserved,
                 charged,
@@ -219,7 +221,7 @@ impl ContextGauge {
             overhead: Arc::new(AtomicU64::new(0)),
             window: Arc::new(AtomicU64::new(0)),
             reserved: Arc::new(AtomicU64::new(0)),
-            ceiling_percent: crate::config::DEFAULT_CONTEXT_CEILING_PERCENT,
+            ceiling_percent: meka_base::config::DEFAULT_CONTEXT_CEILING_PERCENT,
             auto_compact: false,
         }
     }
@@ -393,13 +395,13 @@ impl Tool for ContextCompactTool {
         _context: crate::tools::ToolContext,
     ) -> Result<ToolOutput> {
         let request = CompactRequest {
-            trigger: crate::conversation::CompactionTrigger::Requested,
+            trigger: meka_base::conversation::CompactionTrigger::Requested,
             instructions: optional_str(&input, "instructions", "context_compact")?
                 .map(|instructions| instructions.trim().to_string()),
             keep_recent: super::util::optional_bool(&input, "keep_recent", "context_compact")?,
             request_in_flight: None,
         };
-        let mut pending = crate::sync::lock(&self.pending);
+        let mut pending = meka_base::sync::lock(&self.pending);
         // Last call wins rather than first, within the batch the loop drains as a unit: a model
         // that asks twice before the drain most likely refined what it wanted, and keeping the
         // first would silently apply the stale instructions. Across batches the decision is not

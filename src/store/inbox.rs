@@ -13,11 +13,11 @@
 //! the store claim the model was shown words it never saw.
 
 use chrono::{DateTime, Utc};
+pub(crate) use meka_base::conversation::InboxClass;
+use meka_base::inbox::{Fire, InboxItem, InboxOrigin};
 use rusqlite::OptionalExtension;
 
 use super::*;
-pub(crate) use crate::conversation::InboxClass;
-use crate::inbox::{Fire, InboxItem, InboxOrigin};
 
 /// The `class IN (...)` clause selecting `classes`, or nothing for every class. Built from
 /// `name()`, which is why no value is bound.
@@ -110,7 +110,7 @@ pub(crate) enum Withdrawal {
 #[derive(Clone)]
 pub(crate) struct InboxStore {
     pub(crate) connection: std::sync::Arc<super::connection::Connection>,
-    clock: crate::clock::Clock,
+    clock: meka_base::clock::Clock,
 }
 
 const COLUMNS: &str = "id, session_id, class, source, body, created_at, attempts, appended_at, \
@@ -126,14 +126,14 @@ impl InboxStore {
     /// A handle on the table over `connection`, stamping by `clock`.
     pub(crate) fn new(
         connection: std::sync::Arc<super::connection::Connection>,
-        clock: crate::clock::Clock,
+        clock: meka_base::clock::Clock,
     ) -> Self {
         Self { connection, clock }
     }
 
     /// What this handle reads as now, for a caller whose `now` is compared with the stamps it
     /// writes.
-    pub(crate) fn clock(&self) -> &crate::clock::Clock {
+    pub(crate) fn clock(&self) -> &meka_base::clock::Clock {
         &self.clock
     }
 

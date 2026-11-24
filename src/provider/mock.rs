@@ -18,16 +18,16 @@
 use std::{collections::VecDeque, sync::Mutex};
 
 use async_trait::async_trait;
+use meka_base::{
+    conversation::{ContentBlock, Message, Role},
+    error::Result,
+    stats::TokenUsage,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    conversation::{ContentBlock, Message, Role},
-    error::Result,
-    provider::{CompletionRequest, Provider, StopReason, StreamEvent, ToolDefinition},
-    stats::TokenUsage,
-};
+use crate::provider::{CompletionRequest, Provider, StopReason, StreamEvent, ToolDefinition};
 
 /// Serialized event used by [`MockProvider`]. Mirrors the runtime [`StreamEvent`] enum but uses
 /// owned struct-tagged variants so scripts can be loaded from JSON (`serde`'s internally-tagged
@@ -64,12 +64,12 @@ pub(crate) enum MockEvent {
     },
     /// Caps an in-flight thinking block. `opaque` carries whichever wire shape the script is
     /// standing in for: a Claude signature, or a Responses reasoning item's sealed content. The
-    /// agent treats it as pass-through (see [`crate::frontend::FrontendEvent::ThinkingBlock`]), so
-    /// a script sets it to check that the turn it records can be replayed. Defaulted so existing
+    /// agent treats it as pass-through (see [`meka_base::frontend::FrontendEvent::ThinkingBlock`]),
+    /// so a script sets it to check that the turn it records can be replayed. Defaulted so existing
     /// scripts keep loading.
     ThinkingComplete {
         #[serde(default)]
-        opaque: Option<crate::conversation::OpaqueReasoning>,
+        opaque: Option<meka_base::conversation::OpaqueReasoning>,
     },
     /// A `redacted_thinking` block, whole, as a Claude stream opens one.
     RedactedThinking {
@@ -161,7 +161,7 @@ pub(crate) enum MockEvent {
         images: u64,
         bytes: u64,
         #[serde(default)]
-        positions: Vec<crate::image::RedactedImage>,
+        positions: Vec<meka_base::image::RedactedImage>,
     },
     /// Synthetic *transport* failure: the stream returns `Err(MekaError::StreamError(message))`,
     /// which the agent retries only while nothing user-visible has been emitted. Each attempt
@@ -244,14 +244,14 @@ pub(crate) struct MockProvider {
     /// nowhere else.
     completion_prompt_ids: Mutex<Vec<Option<uuid::Uuid>>>,
     /// Where each `complete` call said its prompt came from, in call order, for the same reason.
-    completion_turn_origins: Mutex<Vec<Option<crate::turn::TurnSource>>>,
+    completion_turn_origins: Mutex<Vec<Option<meka_base::turn::TurnSource>>>,
     /// Where each `complete` call said its turn stood, in call order, for the same reason.
-    completion_turn_positions: Mutex<Vec<Option<crate::stats::TurnPosition>>>,
+    completion_turn_positions: Mutex<Vec<Option<meka_base::stats::TurnPosition>>>,
     /// How each `complete` call named its worker, in call order, for the same reason.
     completion_workers: Mutex<Vec<Option<crate::provider::WorkerIdentity>>>,
     /// The tools each `complete` call said the session had called, in call order, for the same
     /// reason.
-    completion_tools_used: Mutex<Vec<Vec<crate::stats::ToolUsed>>>,
+    completion_tools_used: Mutex<Vec<Vec<meka_base::stats::ToolUsed>>>,
     /// The tool names each `complete` call carried, in call order: whether a checkpoint's request
     /// carries the turn's catalog is visible nowhere else.
     completion_tools: Mutex<Vec<Vec<String>>>,
@@ -294,9 +294,9 @@ pub(crate) struct StreamRequest {
     /// that carries it over can be deleted and every test still passes.
     pub(crate) prompt_id: Option<uuid::Uuid>,
     /// Where that prompt came from, recorded for the same reason.
-    pub(crate) turn_origin: Option<crate::turn::TurnSource>,
+    pub(crate) turn_origin: Option<meka_base::turn::TurnSource>,
     /// Where that prompt's turn stood, recorded for the same reason.
-    pub(crate) turn_position: Option<crate::stats::TurnPosition>,
+    pub(crate) turn_position: Option<meka_base::stats::TurnPosition>,
     /// The session the request named, for the same reason: a ChatGPT request sends it as its
     /// cache affinity, and a turn that reads it before the session exists sends none.
     pub(crate) session_id: Option<uuid::Uuid>,
@@ -305,56 +305,56 @@ pub(crate) struct StreamRequest {
     /// The response before a compaction the request named, for the same reason.
     pub(crate) response_before_compaction: Option<crate::provider::MainResponse>,
     /// The tools the session had called when the request was built, for the same reason.
-    pub(crate) tools_used: Vec<crate::stats::ToolUsed>,
+    pub(crate) tools_used: Vec<meka_base::stats::ToolUsed>,
 }
 
 impl MockProvider {
     /// What each `stream` call was handed so far, in order.
     #[cfg(test)]
     pub(crate) fn streams(&self) -> Vec<StreamRequest> {
-        crate::sync::lock(&self.streams).clone()
+        meka_base::sync::lock(&self.streams).clone()
     }
 
     /// The messages behind each `complete` call so far, in order.
     #[cfg(test)]
     pub(crate) fn completions(&self) -> Vec<Vec<Message>> {
-        crate::sync::lock(&self.completions).clone()
+        meka_base::sync::lock(&self.completions).clone()
     }
 
     /// The tool names behind each `complete` call so far, in order.
     #[cfg(test)]
     pub(crate) fn completion_tools(&self) -> Vec<Vec<String>> {
-        crate::sync::lock(&self.completion_tools).clone()
+        meka_base::sync::lock(&self.completion_tools).clone()
     }
 
     /// The prompt id behind each `complete` call so far, in order.
     #[cfg(test)]
     pub(crate) fn completion_prompt_ids(&self) -> Vec<Option<uuid::Uuid>> {
-        crate::sync::lock(&self.completion_prompt_ids).clone()
+        meka_base::sync::lock(&self.completion_prompt_ids).clone()
     }
 
     /// The turn origin behind each `complete` call so far, in order.
     #[cfg(test)]
-    pub(crate) fn completion_turn_origins(&self) -> Vec<Option<crate::turn::TurnSource>> {
-        crate::sync::lock(&self.completion_turn_origins).clone()
+    pub(crate) fn completion_turn_origins(&self) -> Vec<Option<meka_base::turn::TurnSource>> {
+        meka_base::sync::lock(&self.completion_turn_origins).clone()
     }
 
     /// The turn position behind each `complete` call so far, in order.
     #[cfg(test)]
-    pub(crate) fn completion_turn_positions(&self) -> Vec<Option<crate::stats::TurnPosition>> {
-        crate::sync::lock(&self.completion_turn_positions).clone()
+    pub(crate) fn completion_turn_positions(&self) -> Vec<Option<meka_base::stats::TurnPosition>> {
+        meka_base::sync::lock(&self.completion_turn_positions).clone()
     }
 
     /// The worker identity behind each `complete` call so far, in order.
     #[cfg(test)]
     pub(crate) fn completion_workers(&self) -> Vec<Option<crate::provider::WorkerIdentity>> {
-        crate::sync::lock(&self.completion_workers).clone()
+        meka_base::sync::lock(&self.completion_workers).clone()
     }
 
     /// The tools called behind each `complete` call so far, in order.
     #[cfg(test)]
-    pub(crate) fn completion_tools_used(&self) -> Vec<Vec<crate::stats::ToolUsed>> {
-        crate::sync::lock(&self.completion_tools_used).clone()
+    pub(crate) fn completion_tools_used(&self) -> Vec<Vec<meka_base::stats::ToolUsed>> {
+        meka_base::sync::lock(&self.completion_tools_used).clone()
     }
 
     /// A provider that replays `rounds`, one per call, and answers nothing once they are spent.
@@ -368,14 +368,14 @@ impl MockProvider {
     /// The same mock answering [`Provider::deferred_tool_delivery`] with `delivery`.
     #[cfg(test)]
     pub(crate) fn delivering(self, delivery: crate::provider::DeferredToolDelivery) -> Self {
-        *crate::sync::lock(&self.delivery) = Some(delivery);
+        *meka_base::sync::lock(&self.delivery) = Some(delivery);
         self
     }
 
     /// The same mock rejecting the tool `name` by its name.
     #[cfg(test)]
     pub(crate) fn rejecting(self, name: &str) -> Self {
-        crate::sync::lock(&self.rejected_names).push(name.to_string());
+        meka_base::sync::lock(&self.rejected_names).push(name.to_string());
         self
     }
 
@@ -396,11 +396,12 @@ impl Provider for MockProvider {
     }
 
     fn deferred_tool_delivery(&self) -> crate::provider::DeferredToolDelivery {
-        crate::sync::lock(&self.delivery).unwrap_or(crate::provider::DeferredToolDelivery::Appended)
+        meka_base::sync::lock(&self.delivery)
+            .unwrap_or(crate::provider::DeferredToolDelivery::Appended)
     }
 
     fn rejects_tool_name(&self, name: &str) -> bool {
-        crate::sync::lock(&self.rejected_names)
+        meka_base::sync::lock(&self.rejected_names)
             .iter()
             .any(|rejected| rejected == name)
     }
@@ -420,17 +421,17 @@ impl Provider for MockProvider {
             attribution,
             ..
         } = request;
-        crate::sync::lock(&self.completion_tools)
+        meka_base::sync::lock(&self.completion_tools)
             .push(tools.iter().map(|tool| tool.name.clone()).collect());
-        crate::sync::lock(&self.completions).push(messages.to_vec());
-        crate::sync::lock(&self.completion_prompt_ids).push(attribution.prompt_id);
-        crate::sync::lock(&self.completion_turn_origins).push(attribution.turn_origin);
-        crate::sync::lock(&self.completion_turn_positions).push(attribution.turn_position);
-        crate::sync::lock(&self.completion_workers).push(attribution.worker.clone());
-        crate::sync::lock(&self.completion_tools_used).push(attribution.tools_used.clone());
+        meka_base::sync::lock(&self.completions).push(messages.to_vec());
+        meka_base::sync::lock(&self.completion_prompt_ids).push(attribution.prompt_id);
+        meka_base::sync::lock(&self.completion_turn_origins).push(attribution.turn_origin);
+        meka_base::sync::lock(&self.completion_turn_positions).push(attribution.turn_position);
+        meka_base::sync::lock(&self.completion_workers).push(attribution.worker.clone());
+        meka_base::sync::lock(&self.completion_tools_used).push(attribution.tools_used.clone());
 
         let events = {
-            let mut rounds = crate::sync::lock(&self.rounds);
+            let mut rounds = meka_base::sync::lock(&self.rounds);
             rounds.pop_front().unwrap_or_default()
         };
 
@@ -446,23 +447,23 @@ impl Provider for MockProvider {
         for event in events {
             match event {
                 MockEvent::Fail { message } => {
-                    return Err(crate::error::MekaError::Provider(message));
+                    return Err(meka_base::error::MekaError::Provider(message));
                 }
                 MockEvent::ExpectSystemPrompt { contains } => {
                     if !system_prompt.contains(&contains) {
-                        return Err(crate::error::MekaError::Provider(system_prompt_complaint(
-                            &contains,
-                        )));
+                        return Err(meka_base::error::MekaError::Provider(
+                            system_prompt_complaint(&contains),
+                        ));
                     }
                 }
                 MockEvent::FailStream { message }
                 | MockEvent::FailStreamHolding { message, .. } => {
-                    return Err(crate::error::MekaError::StreamError(message));
+                    return Err(meka_base::error::MekaError::StreamError(message));
                 }
                 // No channel on the non-streaming path: advisories ride on the return, as the real
                 // providers' do, and the agent forwards them from there.
                 MockEvent::Notice { message } => {
-                    notices.push(crate::frontend::Notice::info(message))
+                    notices.push(meka_base::frontend::Notice::info(message))
                 }
                 MockEvent::Redaction {
                     images,
@@ -472,13 +473,13 @@ impl Provider for MockProvider {
                     notices.push(redaction_notice(images, bytes, positions));
                 }
                 MockEvent::FailContextOverflow { message } => {
-                    return Err(crate::error::MekaError::ContextOverflow(message));
+                    return Err(meka_base::error::MekaError::ContextOverflow(message));
                 }
                 MockEvent::FailRetryable {
                     message,
                     retry_after_secs,
                 } => {
-                    return Err(crate::error::MekaError::RetryableProvider {
+                    return Err(meka_base::error::MekaError::RetryableProvider {
                         message,
                         retry_after: retry_after_secs.map(std::time::Duration::from_secs),
                         // Models the shape the classifier gives a 5xx answering a completion,
@@ -491,16 +492,19 @@ impl Provider for MockProvider {
                     message,
                     resets_after_secs,
                 } => {
-                    return Err(crate::error::MekaError::ProviderExhausted {
+                    return Err(meka_base::error::MekaError::ProviderExhausted {
                         message,
                         resets_after: resets_after_secs.map(std::time::Duration::from_secs),
                     });
                 }
                 MockEvent::FailLoginSpent { account, message } => {
-                    return Err(crate::error::MekaError::AccountLoginSpent { account, message });
+                    return Err(meka_base::error::MekaError::AccountLoginSpent {
+                        account,
+                        message,
+                    });
                 }
                 MockEvent::FailInvalidRequest { message } => {
-                    return Err(crate::error::MekaError::InvalidRequest(message));
+                    return Err(meka_base::error::MekaError::InvalidRequest(message));
                 }
                 MockEvent::Sleep { ms } => {
                     // Raced like the real send is: a stop drops a whole reply still being
@@ -508,7 +512,7 @@ impl Provider for MockProvider {
                     tokio::select! {
                         _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => {}
                         _ = cancellation.cancelled() => {
-                            return Err(crate::error::MekaError::Interrupted);
+                            return Err(meka_base::error::MekaError::Interrupted);
                         }
                     }
                 }
@@ -519,7 +523,7 @@ impl Provider for MockProvider {
                     tokio::select! {
                         _ = gate.cancelled() => {}
                         _ = cancellation.cancelled() => {
-                            return Err(crate::error::MekaError::Interrupted);
+                            return Err(meka_base::error::MekaError::Interrupted);
                         }
                     }
                 }
@@ -545,7 +549,7 @@ impl Provider for MockProvider {
                         });
                     }
                     if let Some(block) = ContentBlock::replayable_thinking(
-                        vec![crate::conversation::ReasoningPart::reasoning(
+                        vec![meka_base::conversation::ReasoningPart::reasoning(
                             std::mem::take(&mut thinking),
                         )],
                         opaque,
@@ -640,7 +644,7 @@ impl Provider for MockProvider {
             attribution,
             ..
         } = request;
-        crate::sync::lock(&self.streams).push(StreamRequest {
+        meka_base::sync::lock(&self.streams).push(StreamRequest {
             system_prompt: system_prompt.to_string(),
             messages: messages.to_vec(),
             tools: tools.to_vec(),
@@ -654,7 +658,7 @@ impl Provider for MockProvider {
         });
 
         let events = {
-            let mut rounds = crate::sync::lock(&self.rounds);
+            let mut rounds = meka_base::sync::lock(&self.rounds);
             rounds.pop_front().unwrap_or_default()
         };
         let mut script = ScriptedStream::default();
@@ -664,7 +668,7 @@ impl Provider for MockProvider {
             // provider accepted and ended, since a real driver never returns it without a 2xx, and
             // a repair riding the request would be booked as vindicated.
             if cancellation.is_cancelled() {
-                return Err(crate::error::MekaError::Interrupted);
+                return Err(meka_base::error::MekaError::Interrupted);
             }
             match event {
                 // Each failure sends `StreamEvent::Error` before returning its typed error, the
@@ -673,18 +677,18 @@ impl Provider for MockProvider {
                 // production never takes.
                 MockEvent::Fail { message } => {
                     send_stream_error(&event_sender, &message).await;
-                    return Err(crate::error::MekaError::Provider(message));
+                    return Err(meka_base::error::MekaError::Provider(message));
                 }
                 MockEvent::ExpectSystemPrompt { contains } => {
                     if !system_prompt.contains(&contains) {
                         let message = system_prompt_complaint(&contains);
                         send_stream_error(&event_sender, &message).await;
-                        return Err(crate::error::MekaError::Provider(message));
+                        return Err(meka_base::error::MekaError::Provider(message));
                     }
                 }
                 MockEvent::FailStream { message } => {
                     send_stream_error(&event_sender, &message).await;
-                    return Err(crate::error::MekaError::StreamError(message));
+                    return Err(meka_base::error::MekaError::StreamError(message));
                 }
                 MockEvent::FailStreamHolding { message, held } => {
                     send_stream_error(&event_sender, &message).await;
@@ -696,11 +700,13 @@ impl Provider for MockProvider {
                             break;
                         }
                     }
-                    return Err(crate::error::MekaError::StreamError(message));
+                    return Err(meka_base::error::MekaError::StreamError(message));
                 }
                 MockEvent::Notice { message } => {
                     if event_sender
-                        .send(StreamEvent::Notice(crate::frontend::Notice::info(message)))
+                        .send(StreamEvent::Notice(meka_base::frontend::Notice::info(
+                            message,
+                        )))
                         .await
                         .is_err()
                     {
@@ -724,14 +730,14 @@ impl Provider for MockProvider {
                 }
                 MockEvent::FailContextOverflow { message } => {
                     send_stream_error(&event_sender, &message).await;
-                    return Err(crate::error::MekaError::ContextOverflow(message));
+                    return Err(meka_base::error::MekaError::ContextOverflow(message));
                 }
                 MockEvent::FailRetryable {
                     message,
                     retry_after_secs,
                 } => {
                     send_stream_error(&event_sender, &message).await;
-                    return Err(crate::error::MekaError::RetryableProvider {
+                    return Err(meka_base::error::MekaError::RetryableProvider {
                         message,
                         retry_after: retry_after_secs.map(std::time::Duration::from_secs),
                         // Models the shape the classifier gives a 5xx answering a completion,
@@ -745,18 +751,21 @@ impl Provider for MockProvider {
                     resets_after_secs,
                 } => {
                     send_stream_error(&event_sender, &message).await;
-                    return Err(crate::error::MekaError::ProviderExhausted {
+                    return Err(meka_base::error::MekaError::ProviderExhausted {
                         message,
                         resets_after: resets_after_secs.map(std::time::Duration::from_secs),
                     });
                 }
                 MockEvent::FailLoginSpent { account, message } => {
                     send_stream_error(&event_sender, &message).await;
-                    return Err(crate::error::MekaError::AccountLoginSpent { account, message });
+                    return Err(meka_base::error::MekaError::AccountLoginSpent {
+                        account,
+                        message,
+                    });
                 }
                 MockEvent::FailInvalidRequest { message } => {
                     send_stream_error(&event_sender, &message).await;
-                    return Err(crate::error::MekaError::InvalidRequest(message));
+                    return Err(meka_base::error::MekaError::InvalidRequest(message));
                 }
                 MockEvent::Sleep { ms } => {
                     // Raced against cancellation, and answered the way `sse::drive` answers it,
@@ -765,7 +774,7 @@ impl Provider for MockProvider {
                     tokio::select! {
                         _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => {}
                         _ = cancellation.cancelled() => {
-                            return Err(crate::error::MekaError::Interrupted);
+                            return Err(meka_base::error::MekaError::Interrupted);
                         }
                     }
                     continue;
@@ -778,7 +787,7 @@ impl Provider for MockProvider {
                     tokio::select! {
                         _ = gate.cancelled() => {}
                         _ = cancellation.cancelled() => {
-                            return Err(crate::error::MekaError::Interrupted);
+                            return Err(meka_base::error::MekaError::Interrupted);
                         }
                     }
                     continue;
@@ -813,7 +822,7 @@ impl ScriptedStream {
     fn stream_event_of(&mut self, event: MockEvent) -> Option<StreamEvent> {
         Some(match event {
             MockEvent::Notice { message } => {
-                StreamEvent::Notice(crate::frontend::Notice::info(message))
+                StreamEvent::Notice(meka_base::frontend::Notice::info(message))
             }
             MockEvent::Redaction {
                 images,
@@ -878,13 +887,13 @@ impl ScriptedStream {
 /// The JSON-encoded script at `path`, which `MEKA_MOCK_PROVIDER_SCRIPT` named.
 pub(crate) fn load_script(path: &std::path::Path) -> Result<Vec<Vec<MockEvent>>> {
     let body = std::fs::read_to_string(path).map_err(|error| {
-        crate::error::MekaError::Config(format!(
+        meka_base::error::MekaError::Config(format!(
             "failed to read MEKA_MOCK_PROVIDER_SCRIPT='{}': {error}",
             path.display()
         ))
     })?;
     serde_json::from_str(&body).map_err(|error| {
-        crate::error::MekaError::Config(format!(
+        meka_base::error::MekaError::Config(format!(
             "MEKA_MOCK_PROVIDER_SCRIPT='{}' is not valid JSON: {error}",
             path.display()
         ))
@@ -913,10 +922,10 @@ fn system_prompt_complaint(contains: &str) -> String {
 fn redaction_notice(
     images: u64,
     bytes: u64,
-    positions: Vec<crate::image::RedactedImage>,
-) -> crate::frontend::Notice {
-    crate::frontend::Notice::info(format!("Redacted {images} old image(s)")).reporting(
-        crate::stats::Redaction {
+    positions: Vec<meka_base::image::RedactedImage>,
+) -> meka_base::frontend::Notice {
+    meka_base::frontend::Notice::info(format!("Redacted {images} old image(s)")).reporting(
+        meka_base::stats::Redaction {
             images,
             bytes,
             positions,

@@ -17,12 +17,12 @@ fn a_terminal_gets_the_answer_without_its_escapes_and_a_pipe_gets_the_bytes() {
 /// sentence the model never wrote.
 #[test]
 fn a_nudge_starts_a_paragraph_in_the_report() {
-    use crate::frontend::FrontendEvent;
+    use meka_base::frontend::FrontendEvent;
     let report = assemble_report(
         vec![
             FrontendEvent::AssistantTextDelta("I have planned it.".to_string()),
             FrontendEvent::Nudged {
-                kind: crate::conversation::NudgeKind::Checklist,
+                kind: meka_base::conversation::NudgeKind::Checklist,
                 text: "[Checklist: items are still open, so this turn is not over.]".to_string(),
             },
             FrontendEvent::AssistantTextDelta("Done.".to_string()),
@@ -39,8 +39,8 @@ fn a_nudge_starts_a_paragraph_in_the_report() {
 /// order and the compactions with their facts.
 #[test]
 fn a_report_gathers_the_turns_calls_usage_and_notices() {
-    use crate::frontend::FrontendEvent;
-    let usage = |input: u64, output: u64| crate::stats::TokenUsage {
+    use meka_base::frontend::FrontendEvent;
+    let usage = |input: u64, output: u64| meka_base::stats::TokenUsage {
         input_tokens: input,
         output_tokens: output,
         cache_creation_input_tokens: 1,
@@ -65,12 +65,12 @@ fn a_report_gathers_the_turns_calls_usage_and_notices() {
                 display: None,
             },
             FrontendEvent::TokenUsage(usage(10, 3)),
-            FrontendEvent::Notice(crate::frontend::Notice::warn("a warning")),
+            FrontendEvent::Notice(meka_base::frontend::Notice::warn("a warning")),
             FrontendEvent::Compacted {
                 id: "c1".to_string(),
-                record: crate::conversation::CompactionRecord {
-                    trigger: crate::conversation::CompactionTrigger::Requested,
-                    source: crate::conversation::CompactionSource::Checkpoint,
+                record: meka_base::conversation::CompactionRecord {
+                    trigger: meka_base::conversation::CompactionTrigger::Requested,
+                    source: meka_base::conversation::CompactionSource::Checkpoint,
                     memories_written: vec!["notes".to_string()],
                     kept_recent: true,
                     person_keeps_recent: None,

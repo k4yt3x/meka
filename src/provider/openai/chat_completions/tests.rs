@@ -1,5 +1,6 @@
+use meka_base::conversation::ToolResultContent;
+
 use super::*;
-use crate::conversation::ToolResultContent;
 
 /// A reply is recorded as the wire returned it: a refusal is the model's words in a block of
 /// its own that classes the stop, a call's and a message's fields beyond those Meka reads are
@@ -36,7 +37,7 @@ fn a_whole_reply_is_recorded_as_returned_and_sends_back_only_what_its_wire_defin
     assert_eq!(stop.word.as_deref(), Some("stop"));
     assert!(
         matches!(&message.content[0], ContentBlock::Thinking { parts, .. }
-            if crate::conversation::reasoning_text(parts) == "thought it over"),
+            if meka_base::conversation::reasoning_text(parts) == "thought it over"),
         "{:?}",
         message.content
     );
@@ -283,7 +284,7 @@ async fn reasoning_openrouter_calls_a_summary_is_recorded_as_one() {
         .parse_non_streaming_response(&whole)
         .expect("parses");
     assert_eq!(thinking(&message), [
-        crate::conversation::ReasoningPart::summary("Plan.")
+        meka_base::conversation::ReasoningPart::summary("Plan.")
     ]);
     assert!(
         message
@@ -323,7 +324,7 @@ async fn reasoning_openrouter_calls_a_summary_is_recorded_as_one() {
     }
     let message = accumulator.finish().message;
     assert_eq!(thinking(&message), [
-        crate::conversation::ReasoningPart::summary("**Plan**\n\nThe plan.")
+        meka_base::conversation::ReasoningPart::summary("**Plan**\n\nThe plan.")
     ]);
     assert!(
         message
@@ -340,8 +341,8 @@ async fn reasoning_openrouter_calls_a_summary_is_recorded_as_one() {
 fn an_empty_reply_goes_out_as_an_empty_message() {
     let messages = [
         Message::user("hi"),
-        crate::conversation::Message {
-            role: crate::conversation::Role::Assistant,
+        meka_base::conversation::Message {
+            role: meka_base::conversation::Role::Assistant,
             content: Vec::new(),
             provider_fields: None,
         },
@@ -361,7 +362,7 @@ fn provider_for_test() -> OpenAiChatCompletionsProvider {
     OpenAiChatCompletionsProvider::from_settings(
         api_key.clone(),
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::OpenAiChatCompletions,
+            meka_base::config::Backend::OpenAiChatCompletions,
             crate::store::AuthCredential::ApiKey(api_key),
             "gpt-4o".to_string(),
         )
@@ -647,7 +648,7 @@ fn a_non_streaming_reply_keeps_its_reasoning_as_a_verbatim_thinking_block() {
                         parts,
                         opaque: Some(OpaqueReasoning::Verbatim), .. },
                     ContentBlock::Text { text, .. }
-                ] if crate::conversation::reasoning_text(parts) == "a greeting is expected"
+                ] if meka_base::conversation::reasoning_text(parts) == "a greeting is expected"
                     && text == "Hello there!"
             ),
             "{field}: {:?}",
@@ -664,7 +665,7 @@ fn a_non_streaming_reply_keeps_its_reasoning_as_a_verbatim_thinking_block() {
 fn readable_reasoning_from_any_endpoint_is_replayed_as_reasoning_content() {
     let provider = provider_for_test();
     let thinking = |opaque: Option<OpaqueReasoning>| ContentBlock::Thinking {
-        parts: vec![crate::conversation::ReasoningPart::reasoning(
+        parts: vec![meka_base::conversation::ReasoningPart::reasoning(
             "the reasoning",
         )],
         opaque,
@@ -885,7 +886,7 @@ async fn provider_on_endpoint(
                 let body: serde_json::Value =
                     serde_json::from_slice(&request[body_start..]).expect("a JSON body");
                 let response = answer(&body);
-                crate::sync::lock(&bodies).push(body);
+                meka_base::sync::lock(&bodies).push(body);
                 if socket.write_all(response.as_bytes()).await.is_err() {
                     return;
                 }
@@ -898,7 +899,7 @@ async fn provider_on_endpoint(
     let provider = OpenAiChatCompletionsProvider::from_settings(
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::OpenAiChatCompletions,
+            meka_base::config::Backend::OpenAiChatCompletions,
             crate::store::AuthCredential::ApiKey("test-key".to_string()),
             "gpt-4o".to_string(),
         )
@@ -962,7 +963,7 @@ async fn complete_asks_for_a_stream_when_the_request_says_so() {
         .await
         .expect_err("the endpoint refuses a whole reply");
     assert!(matches!(error, MekaError::InvalidRequest(_)), "{error}");
-    let asked: Vec<serde_json::Value> = crate::sync::lock(&bodies)
+    let asked: Vec<serde_json::Value> = meka_base::sync::lock(&bodies)
         .iter()
         .map(|body| body["stream"].clone())
         .collect();
@@ -1000,14 +1001,14 @@ async fn a_whole_reply_that_is_not_a_completion_fails_with_what_the_endpoint_sen
 /// goes to the log whole, as the cut says.
 #[test]
 fn a_reply_that_is_not_a_completion_goes_to_the_log_whole() {
-    let logs = crate::streams::capture::capture_logs(tracing::Level::DEBUG);
-    let cause = "c".repeat(crate::error::RELAYED_BODY_BYTES);
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::DEBUG);
+    let cause = "c".repeat(meka_base::error::RELAYED_BODY_BYTES);
     let error = provider_for_test()
         .parse_non_streaming_response(&serde_json::json!({"error": {"message": cause}}))
         .expect_err("not a completion");
     assert!(
         matches!(&error, MekaError::Provider(message)
-            if message.ends_with(crate::error::TRUNCATION_MARKER)),
+            if message.ends_with(meka_base::error::TRUNCATION_MARKER)),
         "{error:?}"
     );
     assert!(
@@ -1074,7 +1075,7 @@ async fn a_stream_that_breaks_off_delivers_the_calls_that_arrived() {
     let provider = OpenAiChatCompletionsProvider::from_settings(
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::OpenAiChatCompletions,
+            meka_base::config::Backend::OpenAiChatCompletions,
             crate::store::AuthCredential::ApiKey("test-key".to_string()),
             "gpt-4o".to_string(),
         )
@@ -1191,7 +1192,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
     let provider = OpenAiChatCompletionsProvider::from_settings(
         "test-key".to_string(),
         crate::provider::ProviderBuilder::new(
-            crate::config::Backend::OpenAiChatCompletions,
+            meka_base::config::Backend::OpenAiChatCompletions,
             crate::store::AuthCredential::ApiKey("test-key".to_string()),
             "gpt-4o".to_string(),
         )
@@ -1207,11 +1208,11 @@ fn the_reserved_fields_are_what_the_builder_writes() {
     )];
     let streamed = provider.build_request_body("s", &[Message::user("hi")], &tools, true);
     crate::provider::assert_writes_its_reserved_fields(
-        crate::config::Backend::OpenAiChatCompletions,
+        meka_base::config::Backend::OpenAiChatCompletions,
         &streamed,
     );
     let whole = provider.build_request_body("s", &[Message::user("hi")], &tools, false);
-    let reserved = crate::config::Backend::OpenAiChatCompletions.reserved_request_fields();
+    let reserved = meka_base::config::Backend::OpenAiChatCompletions.reserved_request_fields();
     for field in whole.as_object().expect("an object").keys() {
         assert!(
             reserved.iter().any(|(reserved, _)| reserved == field)
@@ -1374,7 +1375,7 @@ fn an_openai_base_url_is_normalized_at_construction() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1394,7 +1395,7 @@ fn an_openai_base_url_is_normalized_at_construction() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1416,7 +1417,7 @@ fn the_context_block_precedes_the_words() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1438,7 +1439,7 @@ fn openai_request_body_simple() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1472,7 +1473,7 @@ fn openai_request_body_user_image_uses_content_array() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1482,11 +1483,12 @@ fn openai_request_body_user_image_uses_content_array() {
         )
     }
     .expect("build test provider");
-    let message =
-        Message::user_with_images("what is this", vec![crate::image::ImageSource::Base64 {
+    let message = Message::user_with_images("what is this", vec![
+        meka_base::image::ImageSource::Base64 {
             media_type: "image/png".to_string(),
             data: "QUJD".to_string(),
-        }]);
+        },
+    ]);
     let body = provider.build_request_body("", &[message], &[], false);
     let user = &body["messages"].as_array().expect("messages")[0];
     assert_eq!(user["role"], "user");
@@ -1510,7 +1512,7 @@ fn a_stated_ceiling_refuses_an_oversize_body_here_too() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1523,7 +1525,7 @@ fn a_stated_ceiling_refuses_an_oversize_body_here_too() {
     };
     let image = "A".repeat(8_000);
     let messages = vec![Message::user_with_images("what is this", vec![
-        crate::image::ImageSource::Base64 {
+        meka_base::image::ImageSource::Base64 {
             media_type: "image/png".to_string(),
             data: image.clone(),
         },
@@ -1554,7 +1556,7 @@ fn openai_request_body_max_output_tokens_override_without_effort() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1577,7 +1579,7 @@ fn openai_request_body_effort_alone_sends_no_output_cap() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-5".to_string(),
             )
@@ -1600,7 +1602,7 @@ fn openai_request_body_max_output_tokens_override_wins_over_effort_default() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-5".to_string(),
             )
@@ -1622,7 +1624,7 @@ fn openai_request_body_no_cap_without_effort_or_override() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1646,7 +1648,7 @@ fn an_unconfigured_profile_sends_no_reasoning_effort_whatever_the_model() {
             OpenAiChatCompletionsProvider::from_settings(
                 api_key.clone(),
                 crate::provider::ProviderBuilder::new(
-                    crate::config::Backend::OpenAiChatCompletions,
+                    meka_base::config::Backend::OpenAiChatCompletions,
                     crate::store::AuthCredential::ApiKey(api_key),
                     model.to_string(),
                 )
@@ -1665,7 +1667,7 @@ fn an_unconfigured_profile_sends_no_reasoning_effort_whatever_the_model() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "llama3.1".to_string(),
             )
@@ -1686,7 +1688,7 @@ fn openai_request_body_with_tools() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1723,7 +1725,7 @@ fn openai_request_body_with_tool_calls() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1783,7 +1785,7 @@ fn text_beside_tool_results_follows_the_tool_messages_as_a_user_message() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1852,7 +1854,7 @@ fn openai_parse_non_streaming_text() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1888,7 +1890,7 @@ fn openai_parse_non_streaming_tool_call() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1944,7 +1946,7 @@ fn openai_parse_non_streaming_malformed_tool_args() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -1999,7 +2001,7 @@ fn openai_parse_missing_message_in_choice() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -2059,7 +2061,7 @@ fn openai_tool_definitions_use_standard_chat_completions_format() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )
@@ -2126,8 +2128,8 @@ async fn an_error_object_mid_stream_fails_the_turn() {
 /// says.
 #[tokio::test]
 async fn an_error_frame_goes_to_the_log_whole() {
-    let logs = crate::streams::capture::capture_logs(tracing::Level::DEBUG);
-    let cause = "c".repeat(crate::error::RELAYED_BODY_BYTES);
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::DEBUG);
+    let cause = "c".repeat(meka_base::error::RELAYED_BODY_BYTES);
     let (sender, _receiver) = mpsc::channel::<StreamEvent>(8);
     let outcome = handle_stream_chunk(
         &serde_json::json!({"error": {"message": "Provider returned error", "code": 400,
@@ -2138,7 +2140,7 @@ async fn an_error_frame_goes_to_the_log_whole() {
     .await;
     assert!(
         matches!(&outcome, ChunkOutcome::Fail(MekaError::Provider(message))
-            if message.ends_with(crate::error::TRUNCATION_MARKER)),
+            if message.ends_with(meka_base::error::TRUNCATION_MARKER)),
         "{outcome:?}"
     );
     assert!(
@@ -2202,7 +2204,7 @@ fn a_failed_tool_result_carries_no_is_error_key() {
         OpenAiChatCompletionsProvider::from_settings(
             api_key.clone(),
             crate::provider::ProviderBuilder::new(
-                crate::config::Backend::OpenAiChatCompletions,
+                meka_base::config::Backend::OpenAiChatCompletions,
                 crate::store::AuthCredential::ApiKey(api_key),
                 "gpt-4o".to_string(),
             )

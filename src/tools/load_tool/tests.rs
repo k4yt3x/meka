@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use meka_base::conversation::{CompactionRecord, Conversation, Role};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -179,7 +180,10 @@ fn status_of(text: &str, name: &str) -> String {
 }
 
 fn read_level() -> SharedPermission {
-    SharedPermission::new(Permission::Read, crate::permission::EnabledPermissions::ALL)
+    SharedPermission::new(
+        Permission::Read,
+        meka_base::permission::EnabledPermissions::ALL,
+    )
 }
 
 /// Put the fixture's tools on a wire with `delivery`; both tools share the one cell.
@@ -230,7 +234,7 @@ async fn a_name_the_wire_rejects_is_neither_loaded_nor_found() {
         .await
         .expect("answers");
     assert!(alone.is_error);
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&alone.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&alone.content);
     assert_eq!(text, not_carried_refusal("mcp_probe"));
 
     let batch = fixture
@@ -242,14 +246,14 @@ async fn a_name_the_wire_rejects_is_neither_loaded_nor_found() {
         .await
         .expect("answers");
     assert!(!batch.is_error, "the other name still loads");
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&batch.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&batch.content);
     assert!(text.contains(&not_carried_refusal("mcp_probe")), "{text}");
     assert!(text.contains("# fixture_alpha"), "{text}");
 
     let found = search(&fixture, "probe").await;
     assert!(found.is_error, "nothing the wire carries matches");
     let found = search(&fixture, "fixture").await;
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&found.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&found.content);
     assert!(
         text.contains("fixture_alpha") && !text.contains("mcp_probe"),
         "{text}"
@@ -273,7 +277,7 @@ async fn a_load_miss_suggests_only_what_the_wire_carries() {
         )
         .await
         .expect("answers");
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&missed.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&missed.content);
     assert!(text.contains("is not registered"), "{text}");
     assert!(!text.contains("mcp_probe"), "{text}");
 }
@@ -302,7 +306,7 @@ async fn a_load_on_a_declaring_wire_answers_with_a_reference_and_no_schema() {
         )
         .await
         .expect("loads");
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&output.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&output.content);
     assert!(text.contains("## Schema"), "{text}");
     assert!(references_in(&output).is_empty());
 
@@ -349,7 +353,7 @@ async fn a_load_a_reference_cannot_answer_whole_loads_nothing_on_a_declaring_wir
         .expect("answers");
     assert!(output.is_error);
     assert!(references_in(&output).is_empty());
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&output.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&output.content);
     assert!(text.contains("fixture_missing"), "{text}");
     assert!(
         text.contains("Nothing was loaded") && text.contains("Call `tool_load` again"),
@@ -374,7 +378,7 @@ async fn a_load_a_reference_cannot_answer_whole_loads_nothing_on_a_declaring_wir
         .expect("answers");
     assert!(output.is_error);
     assert!(references_in(&output).is_empty());
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&output.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&output.content);
     assert!(
         text.contains("at most") && text.contains("Call `tool_search` again"),
         "the remedy names the door this wire loads through: {text}"
@@ -922,4 +926,268 @@ async fn load_tool_registry_dropped() {
     assert!(result.is_error);
     let text = result.text_content();
     assert!(text.contains("no longer available"));
+}
+
+fn load_tool_use(id: &str, target: &str) -> Message {
+    Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: id.to_string(),
+            name: crate::tools::LOAD_TOOL_NAME.to_string(),
+            input: serde_json::json!({"name": target}),
+            unparsed: None,
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    }
+}
+
+fn load_tool_result(use_id: &str, is_error: bool) -> Message {
+    Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: use_id.to_string(),
+            content: vec![meka_base::conversation::ToolResultContent::Text {
+                text: "ok".to_string(),
+            }],
+            is_error,
+            display: None,
+        }],
+        provider_fields: None,
+    }
+}
+
+#[test]
+fn extract_loaded_tool_names_pure_appends() {
+    let log = Conversation::from_vec(vec![
+        load_tool_use("u1", "scratchpad_read"),
+        load_tool_result("u1", false),
+    ]);
+    let loaded = crate::tools::load_tool::extract_loaded_tool_names_from_events(
+        log.events(),
+        crate::provider::DeferredToolDelivery::Appended,
+    );
+    assert!(loaded.iter().any(|name| name == "scratchpad_read"));
+}
+
+/// Load order, not registry order, is what makes the tools array append-only. A failed load
+/// contributes nothing, and a repeat load must not move a name to the back.
+#[test]
+fn extract_loaded_tool_names_preserves_load_order() {
+    let log = Conversation::from_vec(vec![
+        load_tool_use("u1", "omega"),
+        load_tool_result("u1", false),
+        load_tool_use("u2", "alpha"),
+        load_tool_result("u2", false),
+        load_tool_use("u3", "broken"),
+        load_tool_result("u3", true),
+        load_tool_use("u4", "omega"),
+        load_tool_result("u4", false),
+    ]);
+    assert_eq!(
+        crate::tools::load_tool::extract_loaded_tool_names_from_events(
+            log.events(),
+            crate::provider::DeferredToolDelivery::Appended
+        ),
+        vec!["omega".to_string(), "alpha".to_string()]
+    );
+}
+
+#[test]
+fn extract_loaded_tool_names_recovers_snapshot_across_boundary() {
+    // Pre-boundary: tool_load(scratchpad_read) succeeds. After the boundary swallows it, the
+    // snapshot must restore scratchpad_read in the active set.
+    let mut log = Conversation::new();
+    log.append(load_tool_use("u1", "scratchpad_read"));
+    log.append(load_tool_result("u1", false));
+
+    let snapshot: std::collections::BTreeSet<String> =
+        ["scratchpad_read".to_string()].into_iter().collect();
+    log.replace_for_compaction(
+        Message::user("[summary]"),
+        Vec::new(),
+        snapshot,
+        Default::default(),
+        CompactionRecord::for_test(),
+    );
+
+    let loaded = crate::tools::load_tool::extract_loaded_tool_names_from_events(
+        log.events(),
+        crate::provider::DeferredToolDelivery::Appended,
+    );
+    assert!(loaded.iter().any(|name| name == "scratchpad_read"));
+}
+
+#[test]
+fn prune_compacted_events_drops_pre_boundary_log() {
+    let mut log = Conversation::new();
+    log.append(load_tool_use("u1", "scratchpad_read"));
+    log.append(load_tool_result("u1", false));
+    log.append(Message::user("m1"));
+
+    let snapshot: std::collections::BTreeSet<String> =
+        ["scratchpad_read".to_string()].into_iter().collect();
+    log.replace_for_compaction(
+        Message::user("[summary-1]"),
+        vec![Message::user("tail-1")],
+        snapshot.clone(),
+        Default::default(),
+        CompactionRecord::for_test(),
+    );
+    log.append(Message::assistant_text("m2"));
+    log.replace_for_compaction(
+        Message::user("[summary-2]"),
+        vec![Message::user("tail-2")],
+        snapshot,
+        Default::default(),
+        CompactionRecord::for_test(),
+    );
+
+    let view_before: Vec<String> = log.as_slice().iter().map(|m| m.text_content()).collect();
+    let loaded_before = crate::tools::load_tool::extract_loaded_tool_names_from_events(
+        log.events(),
+        crate::provider::DeferredToolDelivery::Appended,
+    );
+
+    log.prune_compacted_events();
+
+    // Materialized view and recovered tool set are unchanged.
+    let view_after: Vec<String> = log.as_slice().iter().map(|m| m.text_content()).collect();
+    assert_eq!(view_before, view_after);
+    assert_eq!(
+        loaded_before,
+        crate::tools::load_tool::extract_loaded_tool_names_from_events(
+            log.events(),
+            crate::provider::DeferredToolDelivery::Appended
+        )
+    );
+    assert!(
+        crate::tools::load_tool::extract_loaded_tool_names_from_events(
+            log.events(),
+            crate::provider::DeferredToolDelivery::Appended
+        )
+        .iter()
+        .any(|name| name == "scratchpad_read"),
+        "deferred tool must survive the prune"
+    );
+
+    // The log now starts at the last boundary; nothing precedes it.
+    assert!(matches!(
+        log.events().first(),
+        Some(Event::CompactBoundary { .. })
+    ));
+    let boundary_count = log
+        .events()
+        .iter()
+        .filter(|e| matches!(e, Event::CompactBoundary { .. }))
+        .count();
+    assert_eq!(boundary_count, 1, "only the last boundary should remain");
+}
+
+/// A reference in a result is a load whichever tool answered, which is how `tool_search` loads
+/// on a declaring wire. Across a boundary the deliveries part: an appending wire's array
+/// carries the snapshot forward, a declaring wire's references went with the window, so only
+/// the loads after it stand.
+#[test]
+fn extract_loaded_tool_names_reads_references_and_a_declaring_wire_forgets_them_at_a_boundary() {
+    use crate::provider::DeferredToolDelivery;
+    let mut log = Conversation::new();
+    log.append(Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: "s1".to_string(),
+            name: "tool_search".to_string(),
+            input: serde_json::json!({"names": ["mcp__kv__alpha"]}),
+            unparsed: None,
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    });
+    log.append(Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "s1".to_string(),
+            content: vec![ToolResultContent::ToolReference {
+                tool_name: "mcp__kv__alpha".to_string(),
+            }],
+            is_error: false,
+            display: None,
+        }],
+        provider_fields: None,
+    });
+    let before = extract(&log, DeferredToolDelivery::Appended);
+    assert_eq!(before, vec!["mcp__kv__alpha"]);
+    assert_eq!(extract(&log, DeferredToolDelivery::Searched), before);
+
+    log.replace_for_compaction(
+        Message::user("[summary]"),
+        Vec::new(),
+        ["mcp__kv__alpha", "mcp__kv__beta"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        Default::default(),
+        CompactionRecord::for_test(),
+    );
+    log.append(Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: "l1".to_string(),
+            name: "tool_load".to_string(),
+            input: serde_json::json!({"name": "mcp__kv__gamma"}),
+            unparsed: None,
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    });
+    log.append(Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "l1".to_string(),
+            content: vec![ToolResultContent::Text {
+                text: "loaded".to_string(),
+            }],
+            is_error: false,
+            display: None,
+        }],
+        provider_fields: None,
+    });
+    assert_eq!(extract(&log, DeferredToolDelivery::Appended), vec![
+        "mcp__kv__alpha",
+        "mcp__kv__beta",
+        "mcp__kv__gamma"
+    ]);
+    assert_eq!(extract(&log, DeferredToolDelivery::Referenced), vec![
+        "mcp__kv__gamma"
+    ]);
+    assert_eq!(extract(&log, DeferredToolDelivery::Searched), vec![
+        "mcp__kv__gamma"
+    ]);
+
+    fn extract(log: &Conversation, delivery: DeferredToolDelivery) -> Vec<String> {
+        crate::tools::load_tool::extract_loaded_tool_names_from_events(log.events(), delivery)
+    }
+}
+
+#[test]
+fn extract_loaded_tool_names_pending_use_wiped_at_boundary() {
+    // tool_load tool_use lives on one side of the boundary, its tool_result on the other; both
+    // vanish from the materialized view, so the scanner must NOT count the pending pair across
+    // the boundary.
+    let mut log = Conversation::new();
+    log.append(load_tool_use("u1", "scratchpad_read"));
+    // No tool_result yet.
+    log.replace_for_compaction(
+        Message::user("[summary]"),
+        vec![load_tool_result("u1", false)],
+        Default::default(),
+        Default::default(),
+        CompactionRecord::for_test(),
+    );
+
+    let loaded = crate::tools::load_tool::extract_loaded_tool_names_from_events(
+        log.events(),
+        crate::provider::DeferredToolDelivery::Appended,
+    );
+    assert!(!loaded.iter().any(|name| name == "scratchpad_read"));
 }

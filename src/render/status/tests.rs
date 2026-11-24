@@ -8,15 +8,15 @@ use super::*;
 /// only be verified by spending a turn, which is the wrong way round.
 #[test]
 fn the_context_window_is_reported_before_the_first_turn() {
-    use crate::config::ThinkingMode;
+    use meka_base::config::ThinkingMode;
 
-    let snap = crate::stats::SessionStats::default().snapshot();
+    let snap = meka_base::stats::SessionStats::default().snapshot();
     let model = ModelStatus {
         model: Some("some-local-model"),
         profile: Some("local"),
         project: None,
         account: Some("acme"),
-        backend: Some(crate::config::Backend::AnthropicMessages),
+        backend: Some(meka_base::config::Backend::AnthropicMessages),
         effort: None,
         thinking: ThinkingMode::Adaptive,
     };
@@ -42,9 +42,9 @@ fn the_context_window_is_reported_before_the_first_turn() {
 /// so the block and the config it was resolved from can be read side by side.
 #[test]
 fn the_status_block_follows_the_profile_field_order() {
-    use crate::config::ThinkingMode;
+    use meka_base::config::ThinkingMode;
 
-    let snap = crate::stats::SessionStats::default().snapshot();
+    let snap = meka_base::stats::SessionStats::default().snapshot();
     let body = format_session_status(
         &snap,
         &ModelStatus {
@@ -52,7 +52,7 @@ fn the_status_block_follows_the_profile_field_order() {
             profile: Some("p"),
             project: None,
             account: Some("a"),
-            backend: Some(crate::config::Backend::AnthropicMessages),
+            backend: Some(meka_base::config::Backend::AnthropicMessages),
             effort: Some("high"),
             thinking: ThinkingMode::Adaptive,
         },
@@ -113,10 +113,10 @@ fn the_status_block_follows_the_profile_field_order() {
 /// that is not in force - which is exactly what the status block exists to rule out.
 #[test]
 fn the_status_block_omits_settings_the_request_does_not_carry() {
-    use crate::config::ThinkingMode;
+    use meka_base::config::ThinkingMode;
 
-    let snap = crate::stats::SessionStats::default().snapshot();
-    let body = |backend: crate::config::Backend, effort: Option<&'static str>| {
+    let snap = meka_base::stats::SessionStats::default().snapshot();
+    let body = |backend: meka_base::config::Backend, effort: Option<&'static str>| {
         format_session_status(
             &snap,
             &ModelStatus {
@@ -135,16 +135,19 @@ fn the_status_block_omits_settings_the_request_does_not_carry() {
         )
     };
 
-    let claude = body(crate::config::Backend::AnthropicMessages, Some("xhigh"));
+    let claude = body(meka_base::config::Backend::AnthropicMessages, Some("xhigh"));
     assert!(claude.contains("Thinking:"), "{claude}");
     assert!(claude.contains("Effort:"), "{claude}");
 
     // An OpenAI request has no `thinking` field, whatever mode the struct carries.
-    let openai = body(crate::config::Backend::OpenAiChatCompletions, Some("high"));
+    let openai = body(
+        meka_base::config::Backend::OpenAiChatCompletions,
+        Some("high"),
+    );
     assert!(!openai.contains("Thinking:"), "{openai}");
 
     // Unset effort means the provider's own default, so there is no tier to report.
-    let unset = body(crate::config::Backend::AnthropicMessages, None);
+    let unset = body(meka_base::config::Backend::AnthropicMessages, None);
     assert!(!unset.contains("Effort:"), "{unset}");
 }
 
@@ -192,12 +195,12 @@ fn format_account_usage_shows_enabled_extra_usage() {
 /// so where the row would otherwise call it finished, since its last answer reads as complete.
 #[test]
 fn a_turn_cut_at_the_output_limit_says_so() {
-    let usage = crate::turn::TurnUsage::default();
+    let usage = meka_base::turn::TurnUsage::default();
     let now = chrono::Utc::now();
     let row = |stop_reason| {
         turn_end_summary(
-            &crate::config::TurnEndFact::DEFAULT_SUMMARY,
-            crate::turn::TurnStatus::Succeeded,
+            &meka_base::config::TurnEndFact::DEFAULT_SUMMARY,
+            meka_base::turn::TurnStatus::Succeeded,
             stop_reason,
             now,
             None,
@@ -206,7 +209,7 @@ fn a_turn_cut_at_the_output_limit_says_so() {
         )
         .expect("a row")
     };
-    use crate::conversation::StopReason;
+    use meka_base::conversation::StopReason;
     assert!(row(Some(StopReason::MaxTokens)).starts_with("Hit the output limit"));
     assert!(row(Some(StopReason::ContextWindow)).starts_with("Hit the context window"));
     assert!(row(Some(StopReason::Refusal)).starts_with("Declined by the model"));
@@ -220,8 +223,7 @@ fn a_turn_cut_at_the_output_limit_says_so() {
 #[test]
 fn the_turn_end_summary_is_one_sentence_in_the_listed_order() {
     use chrono::TimeZone;
-
-    use crate::{config::TurnEndFact, turn::TurnStatus};
+    use meka_base::{config::TurnEndFact, turn::TurnStatus};
     let ended = chrono::Local
         .with_ymd_and_hms(2026, 10, 12, 19, 28, 5)
         .single()
@@ -229,7 +231,7 @@ fn the_turn_end_summary_is_one_sentence_in_the_listed_order() {
         .with_timezone(&chrono::Utc);
     let same_day = ended + chrono::Duration::hours(2);
     let elapsed = Some(std::time::Duration::from_secs(19 * 60 + 19));
-    let usage = crate::turn::TurnUsage {
+    let usage = meka_base::turn::TurnUsage {
         input_tokens: 1000,
         output_tokens: 1200,
         cache_creation_input_tokens: 0,
@@ -284,7 +286,7 @@ fn the_turn_end_summary_is_one_sentence_in_the_listed_order() {
         Some("Finished on 2026-10-12 at 19:28 after 19m 19s"),
         "a turn from another day says which"
     );
-    let nothing = crate::turn::TurnUsage::default();
+    let nothing = meka_base::turn::TurnUsage::default();
     assert_eq!(
         summary(
             &TurnEndFact::ALL,

@@ -229,7 +229,7 @@ pub(crate) async fn mcp(
     // served is configured, and its credential is no orphan to clear. A file that fails to parse
     // reads as empty, which leaves the manager's word.
     let mut claimed = manager.server_configs();
-    let (config_file, _) = crate::config::load_config_file(&state.shared.config.directories);
+    let (config_file, _) = meka_base::config::load_config_file(&state.shared.config.directories);
     claimed.extend(
         config_file
             .mcp
@@ -314,7 +314,7 @@ fn no_such_server(state: &ServerState, name: &str) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::NotFound,
         StatusCode::NOT_FOUND,
-        crate::text::unknown_name("MCP server", name, known),
+        meka_base::text::unknown_name("MCP server", name, known),
     )
     .with("server", name.to_string())
 }

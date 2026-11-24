@@ -159,7 +159,7 @@ pub(crate) async fn compact(
     let request = CompactRequest {
         // `Manual` and not `Requested`: the origin distinguishes who asked, and an API caller is
         // standing in for the human at the keyboard, not for the model asking on its own behalf.
-        trigger: crate::conversation::CompactionTrigger::Manual,
+        trigger: meka_base::conversation::CompactionTrigger::Manual,
         instructions: body.instructions,
         keep_recent: body.keep_recent,
         request_in_flight: None,
@@ -219,7 +219,7 @@ pub(crate) async fn compact(
                 Ok(compacted.as_ref().map_err(|error| *error)),
                 cancellation
                     .reason()
-                    .unwrap_or(crate::turn::CancelReason::Client),
+                    .unwrap_or(meka_base::turn::CancelReason::Client),
                 usage_from(&facts),
                 turn_id,
                 id,
@@ -703,7 +703,7 @@ async fn rewind_dormant_session(
         .store
         .lock_session(id)
         .map_err(|error| match error {
-            crate::error::MekaError::SessionLocked(_) => ProblemDetail::new(
+            meka_base::error::MekaError::SessionLocked(_) => ProblemDetail::new(
                 ErrorKind::SessionLocked,
                 StatusCode::CONFLICT,
                 "another Meka process is running this session, so its conversation cannot be \
@@ -722,7 +722,7 @@ async fn rewind_dormant_session(
         ProblemDetail::internal_sanitized("failed to load session events", error)
             .with("session_id", id.to_string())
     })?;
-    let mut conversation = crate::conversation::Conversation::from_events(events);
+    let mut conversation = meka_base::conversation::Conversation::from_events(events);
     let Some(event) = conversation.rewind_messages(count) else {
         return Err(turn_not_in_context(id, turn));
     };
@@ -847,7 +847,7 @@ pub(crate) async fn turn(
             ProblemDetail::internal_sanitized("failed to load the turn", error)
                 .with("session_id", id.to_string())
         })?;
-    let view = |turn: crate::turn::TurnRecord| {
+    let view = |turn: meka_base::turn::TurnRecord| {
         Json(crate::view::TurnView::new(
             &turn,
             crate::host::http::errors::api_wording,
@@ -984,7 +984,7 @@ pub(crate) async fn import(
             })?,
             permission: state.shared.config.permission,
             approvals: state.shared.config.approvals,
-            accept_directory: crate::workspace::judge_directory,
+            accept_directory: meka_base::workspace::judge_directory,
         })
         // A planner refusal carries no provider text, so the relay flag has nothing to decide.
         .map_err(|error| ProblemDetail::for_error(&error, false))?;
@@ -998,7 +998,9 @@ pub(crate) async fn import(
         .map_err(|error| match error {
             // The archive's own fault, found before any write: an image blob it references and
             // neither it nor the store holds.
-            error @ crate::error::MekaError::Usage(_) => ProblemDetail::for_error(&error, false),
+            error @ meka_base::error::MekaError::Usage(_) => {
+                ProblemDetail::for_error(&error, false)
+            }
             error => ProblemDetail::internal_sanitized("failed to import sessions", error),
         })?;
 

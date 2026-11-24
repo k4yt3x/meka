@@ -19,10 +19,11 @@
 
 mod world;
 
+use meka_base::permission::Permission;
+
 pub(crate) use self::world::render_world_state;
 use self::world::*;
 use crate::{
-    permission::Permission,
     provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME, is_discovery_tool, load_door},
     store::ScratchpadEntry,
 };
@@ -94,14 +95,14 @@ struct MemoryIndexEntry {
     project: String,
     description: String,
     priority: u8,
-    /// [`crate::memory::Memory::created_at`]: when the note was created, not when the row was
+    /// [`meka_base::memory::Memory::created_at`]: when the note was created, not when the row was
     /// last written. A metadata-only rewrite moves `updated_at`, and rendering that as the age
     /// told the model a years-old memory was written today.
     created: std::time::SystemTime,
     /// Labels, for the histogram that stands in for the entries the budget could not list.
     tags: Vec<String>,
     /// How the memory reaches the context: which band renders it, or neither.
-    load: crate::memory::Load,
+    load: meka_base::memory::Load,
     /// When the memory expires, rendered on its line so the model sees the deadline coming.
     expires: Option<std::time::SystemTime>,
     /// Whether the expiry had passed when the snapshot was taken. Settled here rather than at
@@ -218,21 +219,22 @@ pub(crate) struct WorldSnapshot {
     /// Whether the wire loads a deferred tool through `tool_search` named by exact name rather
     /// than through `tool_load`, which is what the discovery text tells the model to call.
     loads_by_search: bool,
-    /// `(skill name, description)`, in the `(priority, name)` order [`crate::skills`] produced.
+    /// `(skill name, description)`, in the `(priority, name)` order [`meka_base::skills`]
+    /// produced.
     ///
     /// A `Vec`, not a map, for the same reason `memories` is one: the order is the ranking, and
     /// the index budget cuts from the end. A `BTreeMap` here would silently re-sort by name
     /// and undo the priority the user set.
     skills: Vec<(String, String)>,
     /// Skill directories discovery could not load, in the order they were walked (see
-    /// [`crate::skills::SkippedSkill`]).
+    /// [`meka_base::skills::SkippedSkill`]).
     ///
     /// Recorded rather than only logged, because the log is not a channel the model can read.
     /// Making `skill_read` report the reason only helps a model that asks for that exact name,
     /// and a skill missing from this index gives it no reason to, so the case the type exists
     /// for (someone drops in a procedure, the file has a typo, and they believe it is in force)
     /// stays true end to end until the index says otherwise.
-    skipped_skills: Vec<crate::skills::SkippedSkill>,
+    skipped_skills: Vec<meka_base::skills::SkippedSkill>,
     /// Schedules for this session, soonest first.
     scheduled: Vec<ScheduledIndexEntry>,
     /// Memory name → index entry, in the order [`crate::store::memory::MemoryStore::index`]
@@ -411,21 +413,22 @@ impl WorldSnapshot {
     /// diff and the equality check stay honest.
     pub(crate) fn new(
         catalog: &[ToolCatalogEntry],
-        skills: &crate::skills::SkillIndex,
-        memories: &[crate::memory::Memory],
+        skills: &meka_base::skills::SkillIndex,
+        memories: &[meka_base::memory::Memory],
         mcp_server_instructions: &[(String, String)],
-        scheduled: &[crate::schedule::Schedule],
+        scheduled: &[meka_base::schedule::Schedule],
         read_at: chrono::DateTime<chrono::Utc>,
     ) -> Self {
-        let scheduled: &[crate::schedule::Schedule] = if catalog_has(catalog, SCHEDULE_INDEX_TOOL) {
-            scheduled
-        } else {
-            &[]
-        };
+        let scheduled: &[meka_base::schedule::Schedule] =
+            if catalog_has(catalog, SCHEDULE_INDEX_TOOL) {
+                scheduled
+            } else {
+                &[]
+            };
         // The whole index, not just the loaded half, for the reason memory takes its whole index:
         // the skips are gated with the entries they belong to, so a model with no `skill_read`
         // hears about neither.
-        let empty_skills = crate::skills::SkillIndex::default();
+        let empty_skills = meka_base::skills::SkillIndex::default();
         let skills = if catalog_has(catalog, SKILL_INDEX_TOOL) {
             skills
         } else {
@@ -433,7 +436,7 @@ impl WorldSnapshot {
         };
         // An index is a menu, and a menu for a tool the model does not have is an instruction it
         // cannot follow.
-        let memories: &[crate::memory::Memory] = if catalog_has(catalog, MEMORY_INDEX_TOOL) {
+        let memories: &[meka_base::memory::Memory] = if catalog_has(catalog, MEMORY_INDEX_TOOL) {
             memories
         } else {
             &[]
@@ -454,14 +457,14 @@ impl WorldSnapshot {
                 // refuses this at load (`skill_name_problem`); memory accepts any name a
                 // foreign writer put in the table, which is the same threat model
                 // `keepable_tag` and `clamp_priority` exist for.
-                name: crate::memory::render_description_for_model(&memory.name),
+                name: meka_base::memory::render_description_for_model(&memory.name),
                 project: memory.project.clone(),
                 // Sanitized here, at the boundary, because the store hands back stored bytes:
                 // this text is read by the model on every turn and must not be able to open a
                 // forged section or reach the terminal rendering it. Doing it in the snapshot
                 // rather than in `render_memory_section` also keeps the world-state diff
                 // comparing what the model was actually told.
-                description: crate::memory::render_description_for_model(&memory.description),
+                description: meka_base::memory::render_description_for_model(&memory.description),
                 priority: memory.priority,
                 created: memory.created_at,
                 tags: memory.tags.clone(),
@@ -474,13 +477,15 @@ impl WorldSnapshot {
                     .body
                     .as_ref()
                     .filter(|body| {
-                        memory.load == crate::memory::Load::Inline && !body.trim().is_empty()
+                        memory.load == meka_base::memory::Load::Inline && !body.trim().is_empty()
                     })
-                    .map(|body| crate::memory::render_for_model(body)),
+                    .map(|body| meka_base::memory::render_for_model(body)),
             })
             .collect();
-        let inline_overflow =
-            inline_overflow(&memories, crate::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
+        let inline_overflow = inline_overflow(
+            &memories,
+            meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
+        );
         Self {
             loads_by_search: false,
             tools: catalog
@@ -492,7 +497,7 @@ impl WorldSnapshot {
                         (
                             *required,
                             *deferred,
-                            crate::text::short_description(description),
+                            meka_base::text::short_description(description),
                         ),
                     )
                 })
@@ -508,7 +513,7 @@ impl WorldSnapshot {
                         // file holds, and this is where the model reads it. The skill's *name*
                         // needs no such guard, because `skill_name_problem` refuses a
                         // non-conforming one at load rather than accepting and neutralizing it.
-                        crate::memory::render_description_for_model(&skill.description),
+                        meka_base::memory::render_description_for_model(&skill.description),
                     )
                 })
                 .collect(),
@@ -548,10 +553,10 @@ impl WorldSnapshot {
     /// schedule as held.
     pub(crate) fn with_gate_authority(
         mut self,
-        memory: &crate::schedule::SchedulerMemory,
-        scheduled: &[crate::schedule::Schedule],
-        live: crate::permission::Permission,
-        tools: Option<&dyn crate::schedule::GateTools>,
+        memory: &meka_base::schedule::SchedulerMemory,
+        scheduled: &[meka_base::schedule::Schedule],
+        live: meka_base::permission::Permission,
+        tools: Option<&dyn meka_base::schedule::GateTools>,
     ) -> Self {
         for entry in &mut self.scheduled {
             // Matched by id rather than zipped: `new` drops the whole list when `schedule_list` is
@@ -568,8 +573,8 @@ impl WorldSnapshot {
             // straight into a bulleted block the model reads every turn, so a newline in one would
             // forge an entry beneath the schedule it belongs to.
             entry.withheld =
-                crate::schedule::schedule_withheld_reason(memory, schedule, live, tools)
-                    .map(|reason| crate::memory::render_description_for_model(&reason));
+                meka_base::schedule::schedule_withheld_reason(memory, schedule, live, tools)
+                    .map(|reason| meka_base::memory::render_description_for_model(&reason));
         }
         self
     }
@@ -581,7 +586,7 @@ fn elide(text: &str, limit: usize) -> String {
     if collapsed.chars().count() <= limit {
         return collapsed;
     }
-    crate::text::clip_at_word_boundary(&collapsed, limit)
+    meka_base::text::clip_at_word_boundary(&collapsed, limit)
 }
 
 /// The `[Tool discovery]` index over the deferred half of `catalog`, or an empty string when
@@ -606,7 +611,7 @@ pub(crate) fn render_tool_discovery(catalog: &[ToolCatalogEntry], loads_by_searc
         .map(|(name, description, required, deferred)| {
             (
                 name.clone(),
-                crate::text::short_description(description),
+                meka_base::text::short_description(description),
                 *required,
                 *deferred,
             )
@@ -1041,7 +1046,7 @@ pub(crate) fn build_system_prompt(inputs: SystemPromptInputs<'_>) -> String {
     });
     // The window rides the tool sentence when there is one, since it bounds exactly what those
     // tools reach; without one the retention sentence names the window itself.
-    let window = turn_retention.map(crate::text::format_duration_words);
+    let window = turn_retention.map(meka_base::text::format_duration_words);
     let readable_for = window
         .as_deref()
         .map(|window| format!(" for {window}"))
@@ -1134,7 +1139,7 @@ pub(crate) fn build_permission_context(permission: Permission, approvals: bool) 
 /// these lines the model has no way to learn the other directories exist, and would report a file
 /// it cannot find as absent rather than looking.
 fn build_environment_context(
-    scope: &crate::workspace::ScopeLines<'_>,
+    scope: &meka_base::workspace::ScopeLines<'_>,
     shell_confines_reads: bool,
 ) -> String {
     if scope.permission == Permission::None {
@@ -1142,7 +1147,7 @@ fn build_environment_context(
     }
 
     let mut context = String::from("[Environment context]\n");
-    context.push_str(&crate::workspace::render_scope_lines(scope));
+    context.push_str(&meka_base::workspace::render_scope_lines(scope));
     // The one backend whose shell cannot hold the boundary; the model is told rather than left to
     // find out from a command that read what a tool refused.
     if scope.readable.is_some() && !shell_confines_reads {
@@ -1166,14 +1171,15 @@ fn build_environment_context(
 /// difference between "answer this now" and "you may already have addressed this". The body is
 /// verbatim: a producer that relays untrusted text fences it itself, as the bridge does with its
 /// nonce, and Meka adds nothing that could be mistaken for the producer's own framing.
-pub(crate) fn render_inbox_item(item: &crate::inbox::InboxItem, mid_turn: bool) -> String {
+pub(crate) fn render_inbox_item(item: &meka_base::inbox::InboxItem, mid_turn: bool) -> String {
     let source = match &item.origin {
-        crate::inbox::InboxOrigin::Sent { source } => source,
-        crate::inbox::InboxOrigin::Fire(fire) => {
+        meka_base::inbox::InboxOrigin::Sent { source } => source,
+        meka_base::inbox::InboxOrigin::Fire(fire) => {
             return render_fire(fire, &item.body, mid_turn);
         }
     };
-    let arrived = crate::text::format_timestamp(item.created_at, crate::text::Precision::Minutes);
+    let arrived =
+        meka_base::text::format_timestamp(item.created_at, meka_base::text::Precision::Minutes);
     let when = if mid_turn {
         format!("{arrived} while you were working")
     } else {
@@ -1190,27 +1196,28 @@ pub(crate) fn render_inbox_item(item: &crate::inbox::InboxItem, mid_turn: bool) 
 
 /// A schedule's fire as the model reads it: a header naming the schedule and when it fired,
 /// mid-turn that it fired while the model was working, and how late it was when that is worth
-/// saying ([`crate::frontend::FireLateness::of`]); then `prompt`, the schedule's words, and what
-/// its gate printed.
+/// saying ([`meka_base::frontend::FireLateness::of`]); then `prompt`, the schedule's words, and
+/// what its gate printed.
 ///
 /// The header is not decoration: without it the model reads a bare instruction as if a human
 /// had just typed it and answers conversationally, into an empty terminal at 03:00, to nobody.
-pub(crate) fn render_fire(fire: &crate::inbox::Fire, prompt: &str, mid_turn: bool) -> String {
+pub(crate) fn render_fire(fire: &meka_base::inbox::Fire, prompt: &str, mid_turn: bool) -> String {
     let short_id = fire
         .schedule_id
-        .get(..crate::text::ID_PREFIX)
+        .get(..meka_base::text::ID_PREFIX)
         .unwrap_or(&fire.schedule_id);
-    let fired = crate::text::format_timestamp(fire.fired_at, crate::text::Precision::Minutes);
+    let fired =
+        meka_base::text::format_timestamp(fire.fired_at, meka_base::text::Precision::Minutes);
     let working = if mid_turn {
         " while you were working"
     } else {
         ""
     };
     let mut rendered = format!("[Schedule {short_id} fired {fired}{working}]");
-    if let Some(late) = crate::frontend::FireLateness::of(fire) {
+    if let Some(late) = meka_base::frontend::FireLateness::of(fire) {
         rendered.push_str(&format!(
             "\n[Late by {}; this fire replaces {} missed occurrence(s)]",
-            crate::schedule::format_late(late.late_by),
+            meka_base::schedule::format_late(late.late_by),
             fire.occurrences
         ));
     }
@@ -1221,9 +1228,9 @@ pub(crate) fn render_fire(fire: &crate::inbox::Fire, prompt: &str, mid_turn: boo
         // sanitized as a background report's output is, and quoted, so no line of it can pass
         // for this block's header or for a prompt after it.
         rendered.push_str("\n\n[Gate output]\n");
-        rendered.push_str(&crate::text::quote_lines(&crate::text::sanitize_text(
-            output,
-        )));
+        rendered.push_str(&meka_base::text::quote_lines(
+            &meka_base::text::sanitize_text(output),
+        ));
     }
     rendered
 }
@@ -1235,10 +1242,10 @@ pub(crate) fn render_fire(fire: &crate::inbox::Fire, prompt: &str, mid_turn: boo
 /// It says reasons are recorded and nothing stronger: a client over the HTTP API or a bridge may
 /// show neither the list nor the feed, so "the user will see" would be a promise Meka cannot keep.
 pub(crate) fn render_checklist_nudge(
-    state: &crate::checklist::ChecklistState,
-    reported: &[crate::checklist::ReportedTask],
+    state: &meka_base::checklist::ChecklistState,
+    reported: &[meka_base::checklist::ReportedTask],
 ) -> String {
-    use crate::checklist::{format_item, is_open};
+    use meka_base::checklist::{format_item, is_open};
 
     let mut text =
         String::from("[Checklist: items are still open, so this turn is not over.]\n\nOpen:\n");
@@ -1246,7 +1253,7 @@ pub(crate) fn render_checklist_nudge(
         text.push_str(&format_item(item, reported));
         text.push('\n');
     }
-    let waiting: Vec<&crate::checklist::ChecklistItem> = state
+    let waiting: Vec<&meka_base::checklist::ChecklistItem> = state
         .items
         .iter()
         .filter(|item| !is_open(item, reported))
@@ -1284,19 +1291,19 @@ pub(crate) struct TurnContext<'a> {
     /// everywhere.
     pub(crate) readable: Option<&'a [std::path::PathBuf]>,
     /// What `web_fetch` may reach: the configured setting.
-    pub(crate) network: crate::config::Network,
-    /// What the shell holds; see [`crate::workspace::ScopeLines::shell_network`].
-    pub(crate) shell_network: crate::config::Network,
+    pub(crate) network: meka_base::config::Network,
+    /// What the shell holds; see [`meka_base::workspace::ScopeLines::shell_network`].
+    pub(crate) shell_network: meka_base::config::Network,
     /// Whether the shell's reads follow the read boundary (`sandbox::shell_confines_reads`).
     pub(crate) shell_confines_reads: bool,
-    /// See [`crate::workspace::ScopeLines::directories`].
-    pub(crate) directories: &'a crate::paths::Directories,
+    /// See [`meka_base::workspace::ScopeLines::directories`].
+    pub(crate) directories: &'a meka_base::paths::Directories,
     pub(crate) world_state: &'a str,
     pub(crate) budget: Option<ContextBudget>,
     /// `[session].turn_retention`, for the `[Retention]` section that dates where the record
     /// starts; `None` renders no section.
     pub(crate) turn_retention: Option<std::time::Duration>,
-    pub(crate) background: &'a [crate::task::BackgroundTask],
+    pub(crate) background: &'a [meka_base::task::BackgroundTask],
     pub(crate) resumed: bool,
 }
 
@@ -1361,7 +1368,7 @@ pub(crate) fn build_turn_context(context: TurnContext<'_>) -> String {
     }
 
     let environment_context = build_environment_context(
-        &crate::workspace::ScopeLines {
+        &meka_base::workspace::ScopeLines {
             permission,
             cwd,
             roots,
@@ -1388,8 +1395,8 @@ pub(crate) fn build_turn_context(context: TurnContext<'_>) -> String {
 /// horizon rather than the oldest surviving turn, which would cost a query per turn to say the
 /// same thing to within the sweep's lag.
 fn render_retention(window: std::time::Duration, now: chrono::DateTime<chrono::Local>) -> String {
-    let horizon = crate::text::horizon_before(now, window).to_rfc2822();
-    let window = crate::text::format_duration_words(window);
+    let horizon = meka_base::text::horizon_before(now, window).to_rfc2822();
+    let window = meka_base::text::format_duration_words(window);
     format!(
         "[Retention]\nTurns older than {window} are deleted; nothing before {horizon} is on record.\n"
     )
@@ -1504,7 +1511,7 @@ pub(crate) fn build_post_compact_context(
             listing.push_str(&format!(
                 "- \"{}\" ({})\n",
                 entry.name,
-                crate::text::format_size(entry.size),
+                meka_base::text::format_size(entry.size),
             ));
         }
         parts.push(listing);

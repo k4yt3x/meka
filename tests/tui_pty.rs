@@ -222,7 +222,7 @@ impl PreparedExec {
             // restated because `RUST_LOG` replaces the filter outright.
             .env(
                 "RUST_LOG",
-                "warn,meka::sandbox=error,rmcp::transport::common::client_side_sse=error,\
+                "warn,meka_base::sandbox=error,rmcp::transport::common::client_side_sse=error,\
                  rmcp::transport::worker=off",
             );
         install.env(&mut command);

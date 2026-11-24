@@ -15,19 +15,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
-use uuid::Uuid;
-
-use crate::{
+use meka_base::{
     config::{AccountConfig, McpServerConfig, ProfileConfig},
     error::MekaError,
-    mcp::AdvertisedTool,
     memory::Memory,
     permission::Permission,
     schedule::Schedule,
     skills::{self, Skill},
-    store::{SessionMatch, SessionSummary},
     turn::TurnRecord,
+};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::{
+    mcp::AdvertisedTool,
+    store::{SessionMatch, SessionSummary},
 };
 
 /// A session's row: what `meka session list` prints and what `GET /v1/sessions/{id}` answers with,
@@ -82,7 +84,7 @@ pub(crate) struct SessionView {
     /// `GET /v1/sessions/{id}/turns` lists, which `[session].turn_retention` thins.
     pub(crate) turn_count: u64,
     /// What those turns spent.
-    pub(crate) usage: crate::turn::TurnUsage,
+    pub(crate) usage: meka_base::turn::TurnUsage,
 }
 
 impl SessionView {
@@ -122,7 +124,7 @@ pub(crate) struct TurnView {
     /// Who opened it: `client`, `inbox`, `schedule`, `background`, `compaction` for a compaction
     /// run between turns, or `parent` for a sub-agent's.
     #[cfg_attr(feature = "serve", schema(value_type = String))]
-    pub(crate) source: crate::turn::TurnSource,
+    pub(crate) source: meka_base::turn::TurnSource,
     /// RFC 3339, when the turn began.
     pub(crate) started_at: String,
     /// The permission level the turn ran under, as its opening told the model.
@@ -133,25 +135,25 @@ pub(crate) struct TurnView {
     pub(crate) ended_at: Option<String>,
     #[cfg_attr(feature = "serve", schema(value_type = Option<String>))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) status: Option<crate::turn::TurnStatus>,
+    pub(crate) status: Option<meka_base::turn::TurnStatus>,
     /// The class of the stop the turn's last reply ended on, on a turn that succeeded.
     #[cfg_attr(feature = "serve", schema(value_type = Option<String>))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) stop_reason: Option<crate::conversation::StopReason>,
+    pub(crate) stop_reason: Option<meka_base::conversation::StopReason>,
     /// What a turn that failed failed on, in the words a Problem Detail uses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<TurnErrorView>,
     /// Who or what stopped a turn that was canceled, in the word its `turn.canceled` carries.
     #[cfg_attr(feature = "serve", schema(value_type = Option<String>))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) reason: Option<crate::turn::CancelReason>,
+    pub(crate) reason: Option<meka_base::turn::CancelReason>,
     /// The profile that served the turn when it was not the session's own: one of its
     /// `fallbacks`, after the session's profile could not. Absent on a turn the session's profile
     /// served.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) profile: Option<String>,
     /// What the turn spent, every round of it.
-    pub(crate) usage: crate::turn::TurnUsage,
+    pub(crate) usage: meka_base::turn::TurnUsage,
 }
 
 impl TurnView {
@@ -180,7 +182,7 @@ impl TurnView {
 /// and what Meka says about it in that surface's words.
 #[derive(Debug, Clone)]
 pub(crate) struct TurnErrorView {
-    pub(crate) kind: crate::error::ErrorKind,
+    pub(crate) kind: meka_base::error::ErrorKind,
     pub(crate) detail: String,
 }
 
@@ -547,7 +549,7 @@ pub(crate) struct McpServerDetail {
     pub(crate) headers_helper: Option<String>,
     /// The `auth` block as written, its `type` and the keys that type takes; none is a secret.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) auth: Option<crate::config::McpAuthConfig>,
+    pub(crate) auth: Option<meka_base::config::McpAuthConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) allowed_tools: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -717,7 +719,7 @@ pub(crate) struct MemoryDetail {
     pub(crate) priority: u8,
     /// How the memory reaches the agent's context: `inline`, `index` or `search`.
     #[cfg_attr(feature = "serve", schema(value_type = String))]
-    pub(crate) load: crate::memory::Load,
+    pub(crate) load: meka_base::memory::Load,
     /// RFC 3339, when the row was last written, which a metadata-only edit moves; see
     /// `created_at` for when the note was made.
     pub(crate) updated_at: String,
@@ -809,7 +811,8 @@ impl ToolView {
 }
 
 /// One background task as every JSON surface reports it: the task routes, and the `_meta` of the
-/// ACP card that says the task reported. `status` is the spelling of [`crate::task::TaskStatus`].
+/// ACP card that says the task reported. `status` is the spelling of
+/// [`meka_base::task::TaskStatus`].
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "serve", derive(utoipa::ToSchema))]
 pub(crate) struct BackgroundTaskView {
@@ -854,8 +857,8 @@ pub(crate) struct BackgroundTaskView {
     pub(crate) subagent_id: Option<Uuid>,
 }
 
-impl From<crate::task::BackgroundTask> for BackgroundTaskView {
-    fn from(task: crate::task::BackgroundTask) -> Self {
+impl From<meka_base::task::BackgroundTask> for BackgroundTaskView {
+    fn from(task: meka_base::task::BackgroundTask) -> Self {
         Self {
             id: task.id,
             session_id: task.session_id,
@@ -875,8 +878,8 @@ impl From<crate::task::BackgroundTask> for BackgroundTaskView {
 
 /// One compaction as every JSON surface reports it: the `context.compacted` event, the
 /// `compaction` marker on a summary message, and the one-shot report. `trigger` and `source` are
-/// the spellings of [`crate::conversation::CompactionTrigger`] and
-/// [`crate::conversation::CompactionSource`].
+/// the spellings of [`meka_base::conversation::CompactionTrigger`] and
+/// [`meka_base::conversation::CompactionSource`].
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "serve", derive(utoipa::ToSchema))]
 pub(crate) struct CompactionView {
@@ -901,7 +904,7 @@ pub(crate) struct CompactionView {
 
 impl CompactionView {
     /// The view of a boundary's record, which compaction of the session's it was.
-    pub(crate) fn new(record: &crate::conversation::CompactionRecord, generation: u64) -> Self {
+    pub(crate) fn new(record: &meka_base::conversation::CompactionRecord, generation: u64) -> Self {
         Self {
             trigger: record.trigger.name().to_string(),
             source: record.source.name().to_string(),
@@ -964,7 +967,7 @@ impl From<&Skill> for SkillView {
     fn from(skill: &Skill) -> Self {
         Self {
             name: skill.name.clone(),
-            description: crate::memory::render_description_for_model(&skill.description),
+            description: meka_base::memory::render_description_for_model(&skill.description),
             priority: skill.priority,
             version: skill.version(),
             author: skill.author(),

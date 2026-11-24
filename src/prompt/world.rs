@@ -117,7 +117,7 @@ pub(super) const SCHEDULE_STATUS_MAX_ENTRIES: usize = 5;
 /// instead of reconstructing it from arrival notices.
 ///
 /// Deliberately carries no results. An outcome is permanent and belongs in the conversation.
-pub(super) fn render_background_section(tasks: &[crate::task::BackgroundTask]) -> String {
+pub(super) fn render_background_section(tasks: &[meka_base::task::BackgroundTask]) -> String {
     let mut out = String::from("[Background]\nTasks still running.\n\n");
     for task in tasks.iter().take(BACKGROUND_INDEX_MAX_ENTRIES) {
         out.push_str(&format!(
@@ -188,16 +188,16 @@ pub(super) const TOOL_INDEX_MAX_ENTRIES: usize = 200;
 
 /// Render the `[Skills]` index: the entries that fit, then a count of those that did not.
 ///
-/// `skills` arrives sorted by `(priority, name)` from [`crate::skills`], so the budget takes a
+/// `skills` arrives sorted by `(priority, name)` from [`meka_base::skills`], so the budget takes a
 /// prefix and what falls off is genuinely the least important rather than whatever sorted late
 /// alphabetically.
 ///
 /// The priority itself is deliberately not rendered; see the field docs on
-/// [`crate::skills::Skill::priority`].
+/// [`meka_base::skills::Skill::priority`].
 pub(super) fn render_skill_section(
     heading: &str,
     skills: &[(String, String)],
-    skipped: &[crate::skills::SkippedSkill],
+    skipped: &[meka_base::skills::SkippedSkill],
     tools: SkillTools,
 ) -> String {
     // The usual header promises an index of things to call. With nothing loadable there is no
@@ -214,7 +214,7 @@ pub(super) fn render_skill_section(
         let line = format!(
             "- **{}**: {}\n",
             name,
-            crate::entry::elide_description_for_index(description)
+            meka_base::entry::elide_description_for_index(description)
         );
         // Always emit at least one entry, for the same reason `[Memory]` does: one pathological
         // description longer than the whole budget should still be visible rather than collapsing
@@ -259,7 +259,7 @@ pub(super) fn render_skill_section(
 /// Memory needs no such paragraph: a memory is a database row, so there is no parse to fail and no
 /// file to be unreadable. Skills stay on files because a `SKILL.md` is a shared spec other clients
 /// read.
-pub(super) fn render_unreadable_skills(skipped: &[crate::skills::SkippedSkill]) -> String {
+pub(super) fn render_unreadable_skills(skipped: &[meka_base::skills::SkippedSkill]) -> String {
     if skipped.is_empty() {
         return String::new();
     }
@@ -361,7 +361,7 @@ pub(super) fn render_memory_section(
     let listable: Vec<&MemoryIndexEntry> = memories
         .iter()
         .filter(|entry| {
-            entry.load != crate::memory::Load::Search
+            entry.load != meka_base::memory::Load::Search
                 && !entry.expired
                 && !inlined.contains(entry.name.as_str())
         })
@@ -477,7 +477,7 @@ pub(super) fn render_memory_section(
     // anything else in the context saying so.
     let search_only = memories
         .iter()
-        .filter(|entry| entry.load == crate::memory::Load::Search && !entry.expired)
+        .filter(|entry| entry.load == meka_base::memory::Load::Search && !entry.expired)
         .count();
     let expired = memories.iter().filter(|entry| entry.expired).count();
     out.push_str(&render_unlisted(search_only, expired, tools));
@@ -490,12 +490,12 @@ fn index_line(entry: &MemoryIndexEntry, now: std::time::SystemTime) -> String {
         "- **{}** (p{}, {}{}): {}\n",
         entry.name,
         entry.priority,
-        crate::memory::render_age(entry.created, now),
+        meka_base::memory::render_age(entry.created, now),
         match entry.expires {
-            Some(expires) => format!(", {}", crate::memory::render_expiry(expires, now)),
+            Some(expires) => format!(", {}", meka_base::memory::render_expiry(expires, now)),
             None => String::new(),
         },
-        crate::entry::elide_description_for_index(&entry.description)
+        meka_base::entry::elide_description_for_index(&entry.description)
     )
 }
 
@@ -635,18 +635,18 @@ fn render_demoted_list(
 /// One inline memory's bullet: name, age, deadline and description, the body's heading.
 ///
 /// The description is elided like every other index line. Descriptions are deliberately not
-/// bounded at parse time (see `crate::entry::elide_description_for_index`), so an unbounded one
+/// bounded at parse time (see `meka_base::entry::elide_description_for_index`), so an unbounded one
 /// here would let a single memory spend the band on its description alone.
 fn standing_line(entry: &MemoryIndexEntry, now: std::time::SystemTime) -> String {
     format!(
         "- **{}** ({}{}): {}\n",
         entry.name,
-        crate::memory::render_age(entry.created, now),
+        meka_base::memory::render_age(entry.created, now),
         match entry.expires {
-            Some(expires) => format!(", {}", crate::memory::render_expiry(expires, now)),
+            Some(expires) => format!(", {}", meka_base::memory::render_expiry(expires, now)),
             None => String::new(),
         },
-        crate::entry::elide_description_for_index(&entry.description)
+        meka_base::entry::elide_description_for_index(&entry.description)
     )
 }
 
@@ -655,8 +655,8 @@ fn standing_line(entry: &MemoryIndexEntry, now: std::time::SystemTime) -> String
 fn inline_overflow_lead(overflow: &InlineOverflow) -> String {
     format!(
         "Inline memories total {} against the {} budget",
-        crate::text::format_size(overflow.total_bytes),
-        crate::text::format_size(overflow.max_bytes)
+        meka_base::text::format_size(overflow.total_bytes),
+        meka_base::text::format_size(overflow.max_bytes)
     )
 }
 
@@ -1336,7 +1336,7 @@ fn memory_change_line(
         "{} (p{}: {})",
         entry.name,
         entry.priority,
-        crate::entry::elide_description_for_index(&entry.description)
+        meka_base::entry::elide_description_for_index(&entry.description)
     );
     if !entry.tags.is_empty() {
         line.push_str(&format!(" [{}]", entry.tags.join(", ")));
@@ -1346,13 +1346,13 @@ fn memory_change_line(
     }
     // Where the entry now stands: out of the index, past its date, or dated. A memory written as
     // expired is announced as such on the one line it gets.
-    if entry.load == crate::memory::Load::Search {
+    if entry.load == meka_base::memory::Load::Search {
         line.push_str(" (search-only)");
     }
     if let Some(expires) = entry.expires {
         line.push_str(&format!(
             " ({})",
-            crate::memory::render_expiry(expires, std::time::SystemTime::now())
+            meka_base::memory::render_expiry(expires, std::time::SystemTime::now())
         ));
     }
     let counted = line.len();

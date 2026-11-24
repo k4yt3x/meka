@@ -22,13 +22,14 @@ mod status;
 mod tool_params;
 pub(crate) mod tui;
 
+use meka_base::text::{
+    TRUNCATION_MARKER, display_width, elide_to_width, format_token_count, sanitize_to_line,
+    truncate_to_width, wrap_to_width,
+};
+
 use self::tool_params::*;
 pub(crate) use self::{
     history::nudge_direction, output::*, status::*, tool_params::render_whole_params,
-};
-use crate::text::{
-    TRUNCATION_MARKER, display_width, elide_to_width, format_token_count, sanitize_to_line,
-    truncate_to_width, wrap_to_width,
 };
 
 /// Narrowest width at which a line can be composed at all.
@@ -268,12 +269,12 @@ const FIRE_DIRECTION_PROMPT_COLUMNS: usize = 40;
 pub(crate) fn fire_direction(
     schedule_id: &str,
     prompt: &str,
-    late: Option<crate::frontend::FireLateness>,
+    late: Option<meka_base::frontend::FireLateness>,
 ) -> String {
     let short_id = schedule_id
-        .get(..crate::text::ID_PREFIX)
+        .get(..meka_base::text::ID_PREFIX)
         .unwrap_or(schedule_id);
-    let prompt = crate::text::sanitize_to_line(prompt, FIRE_DIRECTION_PROMPT_COLUMNS);
+    let prompt = meka_base::text::sanitize_to_line(prompt, FIRE_DIRECTION_PROMPT_COLUMNS);
     match late {
         Some(late) => {
             // The occurrence being delivered counts among the ones the fire stands in for, as
@@ -282,7 +283,7 @@ pub(crate) fn fire_direction(
             format!(
                 "Schedule {short_id} fired {} late, replacing {occurrences} missed \
                  occurrence{}: {prompt}",
-                crate::schedule::format_late(late.late_by),
+                meka_base::schedule::format_late(late.late_by),
                 if occurrences == 1 { "" } else { "s" }
             )
         }

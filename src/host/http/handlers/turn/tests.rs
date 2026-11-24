@@ -1,5 +1,6 @@
+use meka_base::frontend::{FrontendEvent, Notice};
+
 use super::*;
-use crate::frontend::{FrontendEvent, Notice};
 
 /// One consumer falling behind must not end the turn for a second one that is keeping up.
 /// The lagging receiver is already dropped by the time the decision runs, so the count it
@@ -104,7 +105,7 @@ fn a_reply_carries_its_notices_and_only_a_refusal_its_words() {
     frontend.push_event(FrontendEvent::Notice(Notice::warn("auto-denied tool")));
     let facts = frontend.drain();
     let refused = TurnOutcome {
-        stop_reason: crate::conversation::StopReason::Refusal,
+        stop_reason: meka_base::conversation::StopReason::Refusal,
         refusal_text: Some("policy violation".into()),
     };
     let (refusal, notices) = reply_parts(&refused, &facts);
@@ -113,7 +114,7 @@ fn a_reply_carries_its_notices_and_only_a_refusal_its_words() {
     assert_eq!(notices[0].level, "warn");
     assert_eq!(notices[0].text, "auto-denied tool");
     let (refusal, _) = reply_parts(
-        &TurnOutcome::of(crate::conversation::StopReason::EndTurn),
+        &TurnOutcome::of(meka_base::conversation::StopReason::EndTurn),
         &facts,
     );
     assert_eq!(refusal, None);
@@ -125,14 +126,14 @@ fn a_reply_carries_its_notices_and_only_a_refusal_its_words() {
 /// error.
 #[tokio::test]
 async fn a_turn_whose_row_is_missing_answers_from_its_run() {
-    use crate::turn::{TurnEnding, TurnRecord, TurnSource, TurnStatus, TurnUsage};
+    use meka_base::turn::{TurnEnding, TurnRecord, TurnSource, TurnStatus, TurnUsage};
     let store = crate::store::Store::for_test().await;
     let (session, turn) = (Uuid::new_v4(), Uuid::new_v4());
     let opened = TurnRecord {
         id: turn,
         source: TurnSource::Client,
         started_at: "2026-11-06T00:00:00Z".to_string(),
-        permission: crate::permission::Permission::Read,
+        permission: meka_base::permission::Permission::Read,
         ended_at: None,
         status: None,
         stop_reason: None,
@@ -144,7 +145,7 @@ async fn a_turn_whose_row_is_missing_answers_from_its_run() {
     let frontend = crate::host::http::http_frontend::HttpFrontend::new();
     frontend.push_event(FrontendEvent::TurnEnded {
         turn_id: turn,
-        ending: TurnEnding::succeeded(crate::conversation::StopReason::EndTurn, TurnUsage {
+        ending: TurnEnding::succeeded(meka_base::conversation::StopReason::EndTurn, TurnUsage {
             input_tokens: 7,
             ..Default::default()
         }),
@@ -155,7 +156,7 @@ async fn a_turn_whose_row_is_missing_answers_from_its_run() {
         session,
         turn,
         Some(opened),
-        &TurnOutcome::of(crate::conversation::StopReason::EndTurn),
+        &TurnOutcome::of(meka_base::conversation::StopReason::EndTurn),
         &facts,
     )
     .await
@@ -169,7 +170,7 @@ async fn a_turn_whose_row_is_missing_answers_from_its_run() {
             session,
             turn,
             None,
-            &TurnOutcome::of(crate::conversation::StopReason::EndTurn),
+            &TurnOutcome::of(meka_base::conversation::StopReason::EndTurn),
             &facts
         )
         .await
@@ -187,7 +188,7 @@ async fn a_turn_whose_row_is_missing_answers_from_its_run() {
             session,
             turn,
             TurnSource::Client,
-            crate::permission::Permission::Read,
+            meka_base::permission::Permission::Read,
             "2026-11-06T00:00:00Z",
         )
         .await
@@ -197,7 +198,7 @@ async fn a_turn_whose_row_is_missing_answers_from_its_run() {
         session,
         turn,
         None,
-        &TurnOutcome::of(crate::conversation::StopReason::EndTurn),
+        &TurnOutcome::of(meka_base::conversation::StopReason::EndTurn),
         &facts,
     )
     .await
@@ -210,12 +211,12 @@ async fn a_turn_whose_row_is_missing_answers_from_its_run() {
 async fn resolve(
     images: &[ImageInput],
     vision: bool,
-) -> Result<Vec<crate::image::ImageSource>, ProblemDetail> {
+) -> Result<Vec<meka_base::image::ImageSource>, ProblemDetail> {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = crate::store::Store::open(
         &dir.path().join("meka.db"),
         &Default::default(),
-        crate::clock::Clock::system(),
+        meka_base::clock::Clock::system(),
     )
     .await
     .expect("store");
@@ -370,7 +371,7 @@ async fn resolve_turn_images_falls_back_to_magic_bytes() {
 #[tokio::test]
 async fn resolve_turn_images_rejects_oversized_payloads() {
     use base64::Engine as _;
-    let raw = vec![0u8; crate::image::MAX_IMAGE_RAW_BYTES + 1];
+    let raw = vec![0u8; meka_base::image::MAX_IMAGE_RAW_BYTES + 1];
     let oversized = ImageInput {
         media_type: Some("image/png".to_string()),
         data: Some(base64::engine::general_purpose::STANDARD.encode(&raw)),

@@ -25,14 +25,14 @@ pub(super) struct ResolvedCall<'a> {
     pub(super) name: &'a str,
     pub(super) input: &'a serde_json::Value,
     /// What the model sent when it was not arguments, which refuses the call.
-    pub(super) unparsed: Option<&'a crate::conversation::UnparsedArguments>,
+    pub(super) unparsed: Option<&'a meka_base::conversation::UnparsedArguments>,
 }
 
 /// What announcing a call's end takes that its result block does not hold, kept from its run
 /// until its result is settled; see [`Agent::announce_completions`].
 pub(super) struct PendingCompletion {
     pub(super) name: String,
-    pub(super) metadata: Option<crate::frontend::ToolOutputMetadata>,
+    pub(super) metadata: Option<meka_base::frontend::ToolOutputMetadata>,
 }
 
 /// Which door a resolved call comes through; see [`Agent::run_admitted_call`].
@@ -60,19 +60,19 @@ impl Agent {
         &self,
         name: &str,
         output: &crate::tools::ToolOutput,
-    ) -> Option<crate::conversation::ResultDisplay> {
+    ) -> Option<meka_base::conversation::ResultDisplay> {
         let mut display = match output.frontend_metadata.clone() {
-            Some(metadata @ crate::frontend::ToolOutputMetadata::Diff { .. }) => {
+            Some(metadata @ meka_base::frontend::ToolOutputMetadata::Diff { .. }) => {
                 match tokio::task::spawn_blocking(move || metadata.display()).await {
                     Ok(display) => display,
                     Err(error) => {
                         tracing::warn!("failed to work out the change a call made: {error}");
-                        crate::conversation::ResultDisplay::default()
+                        meka_base::conversation::ResultDisplay::default()
                     }
                 }
             }
             Some(metadata) => metadata.display(),
-            None => crate::conversation::ResultDisplay::default(),
+            None => meka_base::conversation::ResultDisplay::default(),
         };
         if !output.is_error && crate::tools::checklist::changes_the_list(name) {
             display.checklist = Some(self.cells.checklist.get().items);
@@ -489,7 +489,8 @@ impl Agent {
         if !ran {
             return Some(advisory);
         }
-        let first_time = crate::sync::lock(&self.schema_advisories_sent).insert(name.to_string());
+        let first_time =
+            meka_base::sync::lock(&self.schema_advisories_sent).insert(name.to_string());
         first_time.then_some(advisory)
     }
 
@@ -598,12 +599,12 @@ impl Agent {
         };
         let label =
             crate::tools::resolve_primary_param(name, input).unwrap_or_else(|| name.to_string());
-        let task = crate::task::BackgroundTask {
+        let task = meka_base::task::BackgroundTask {
             id: Uuid::new_v4().to_string(),
             session_id,
             tool: name.to_string(),
             label,
-            status: crate::task::TaskStatus::Running,
+            status: meka_base::task::TaskStatus::Running,
             outcome: None,
             scratchpad_entry: None,
             started_at: self.store.clock().now(),
@@ -647,7 +648,7 @@ impl Agent {
 
         // Published for the frontend as well as passed to the tool: a delegated `fs/*` or
         // elicitation must race the token the work runs under, not the session's current turn.
-        // See `crate::frontend::scope_call_cancellation`.
+        // See `meka_base::frontend::scope_call_cancellation`.
         let context = |cancellation: CancellationToken| crate::tools::ToolContext {
             session_id: Some(session_id),
             tool_call_id: Some(tool_call_id.to_string()),
@@ -658,7 +659,7 @@ impl Agent {
         };
         let begun = async {
             use std::ops::ControlFlow;
-            let started = crate::frontend::scope_call_cancellation(
+            let started = meka_base::frontend::scope_call_cancellation(
                 turn_cancellation.clone(),
                 detachable.start(input.clone(), &context(turn_cancellation.clone())),
             )
@@ -672,7 +673,7 @@ impl Agent {
                 // Stopped while it started, by a start step that did not wait on the stop: the
                 // run sees it at once and settles what the start began, as it would inline.
                 Ok(crate::tools::Started::Running(running)) => ControlFlow::Break(
-                    crate::frontend::scope_call_cancellation(
+                    meka_base::frontend::scope_call_cancellation(
                         turn_cancellation.clone(),
                         running.run(context(turn_cancellation.clone())),
                     )
@@ -720,8 +721,10 @@ impl Agent {
             let task_id = task.id.clone();
             let tool_name = task.tool.clone();
             async move {
-                let run =
-                    crate::frontend::scope_call_cancellation(cancellation, running.run(context));
+                let run = meka_base::frontend::scope_call_cancellation(
+                    cancellation,
+                    running.run(context),
+                );
                 // A panic must not escape this task. Nothing awaits its `JoinHandle` outside
                 // `--oneshot`, so an unwind here would skip both the outcome write and the slot
                 // release: the agent would wait forever on a report that is never coming, and the
@@ -778,7 +781,7 @@ impl Agent {
             notice.push_str(" Use `task_cancel` to stop it.");
         }
         crate::tools::ToolOutput {
-            frontend_metadata: Some(crate::frontend::ToolOutputMetadata::BackgroundStarted {
+            frontend_metadata: Some(meka_base::frontend::ToolOutputMetadata::BackgroundStarted {
                 task: task.id,
                 subagent,
             }),
@@ -827,7 +830,9 @@ impl Agent {
                 // completion event is built from what leaves here. How a command ended is a fact
                 // about the failure itself and stays.
                 frontend_metadata: match output.frontend_metadata {
-                    Some(crate::frontend::ToolOutputMetadata::Diff { .. }) if output.is_error => {
+                    Some(meka_base::frontend::ToolOutputMetadata::Diff { .. })
+                        if output.is_error =>
+                    {
                         None
                     }
                     metadata => metadata,
@@ -846,13 +851,13 @@ impl Agent {
 /// the model as the end of its turn, and a wire may reject the empty text block it would be.
 fn said_even_when_empty(name: &str, output: crate::tools::ToolOutput) -> crate::tools::ToolOutput {
     let empty = output.content.iter().all(|item| {
-        matches!(item, crate::conversation::ToolResultContent::Text { text } if crate::text::is_blank(text))
+        matches!(item, meka_base::conversation::ToolResultContent::Text { text } if meka_base::text::is_blank(text))
     });
     if !empty {
         return output;
     }
     crate::tools::ToolOutput {
-        content: vec![crate::conversation::ToolResultContent::Text {
+        content: vec![meka_base::conversation::ToolResultContent::Text {
             text: format!("{name} returned no output."),
         }],
         ..output
@@ -915,9 +920,9 @@ async fn background_outcome(
                     name,
                     content: text,
                 };
-                let notes = crate::conversation::ContentBlock::tool_result_text_content(&notes_of(
-                    &output.content,
-                ));
+                let notes = meka_base::conversation::ContentBlock::tool_result_text_content(
+                    &notes_of(&output.content),
+                );
                 let report = if notes.is_empty() {
                     reference
                 } else {
@@ -929,7 +934,7 @@ async fn background_outcome(
             None => {}
         }
     }
-    let text = crate::conversation::ContentBlock::tool_result_text_content(&output.content);
+    let text = meka_base::conversation::ContentBlock::tool_result_text_content(&output.content);
     let (inline, spilled) = crate::background::split_outcome(&text);
     let entry = match spilled {
         None => None,
@@ -961,7 +966,7 @@ const OUTCOME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_milli
 async fn record_background_outcome(
     store: &crate::store::Store,
     task_id: &str,
-    status: crate::task::TaskStatus,
+    status: meka_base::task::TaskStatus,
     outcome: String,
     scratchpad_entry: Option<String>,
     named_entry: Option<crate::store::background::SavedOutput>,
@@ -1000,7 +1005,7 @@ async fn record_background_outcome(
     if let Err(error) = background
         .finish_background_task(
             task_id,
-            crate::task::TaskStatus::Failed,
+            meka_base::task::TaskStatus::Failed,
             Some(failure),
             None,
         )

@@ -48,7 +48,7 @@ fn size_the_main_thread_stack() {
 /// can: a change to a file the binary is not built from leaves `-dirty` as it was.
 fn embed_git_revision() {
     println!("cargo:rerun-if-env-changed=MEKA_GIT_REVISION");
-    for watched in ["src", "tests", "Cargo.toml", "Cargo.lock"] {
+    for watched in ["src", "crates", "tests", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={watched}");
     }
     if std::path::Path::new(".git/HEAD").is_file() {

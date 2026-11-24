@@ -19,10 +19,10 @@ fn a_server_name_is_held_to_one_set_of_rules() {
 /// The set rule refuses a name the name rule refuses, and a name used twice, naming it.
 #[test]
 fn a_set_of_entries_is_held_to_one_name_each() {
-    let entries = |names: &[&str]| -> Vec<crate::config::McpServerConfig> {
+    let entries = |names: &[&str]| -> Vec<meka_base::config::McpServerConfig> {
         names
             .iter()
-            .map(|name| crate::config::McpServerConfig::for_test(name))
+            .map(|name| meka_base::config::McpServerConfig::for_test(name))
             .collect()
     };
     validate_server_entries(&entries(&["a", "b"])).expect("distinct names pass");
@@ -35,7 +35,7 @@ fn a_set_of_entries_is_held_to_one_name_each() {
         validate_server_name("meka").unwrap_err()
     );
 }
-use crate::text::sanitize_text;
+use meka_base::text::sanitize_text;
 
 #[test]
 fn sanitize_strips_rtl_override() {

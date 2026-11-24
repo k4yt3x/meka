@@ -1,5 +1,6 @@
+use meka_base::conversation::{Event, Message};
+
 use super::*;
-use crate::conversation::{Event, Message};
 
 async fn session_saying(store: &Store, lines: &[&str]) -> Uuid {
     let id = store
@@ -82,7 +83,7 @@ async fn a_nudges_words_are_not_a_persons() {
         .save_event(
             nudged,
             &Event::Append(Message::nudge_message(
-                crate::conversation::NudgeKind::Checklist,
+                meka_base::conversation::NudgeKind::Checklist,
                 "[Checklist: items are still open, so this turn is not over.]\n\nOpen:\n- 1 \
                      (pending): feed the giraffes\n",
             )),
@@ -179,7 +180,7 @@ async fn what_meka_wrote_beside_the_users_words_is_not_indexed() {
                 role: Role::User,
                 content: vec![ContentBlock::Inbox {
                     item_id: None,
-                    class: Some(crate::conversation::InboxClass::Steer),
+                    class: Some(meka_base::conversation::InboxClass::Steer),
                     source: Some("a client".to_string()),
                     body: "the words about egrets".to_string(),
                     text: "[Message from a client, arrived 2026-09-24 12:00 +00:00]\nthe \
@@ -204,7 +205,7 @@ async fn what_meka_wrote_beside_the_users_words_is_not_indexed() {
 /// The words people exchanged are what a session is found by; a tool's output is not.
 #[tokio::test]
 async fn a_session_is_found_by_its_words_and_not_by_a_tool_result() {
-    use crate::conversation::{ContentBlock, Role, ToolResultContent};
+    use meka_base::conversation::{ContentBlock, Role, ToolResultContent};
 
     let store = Store::for_test().await;
     let spoken = session_saying(&store, &["let us talk about giraffes today"]).await;
@@ -502,7 +503,7 @@ fn an_empty_reply_indexes_nothing() {
 /// and names what to do.
 #[test]
 fn the_definition_number_moves_with_the_words() {
-    use crate::conversation::{ContentBlock, Message};
+    use meka_base::conversation::{ContentBlock, Message};
 
     fn digest(input: &str) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -533,7 +534,7 @@ fn the_definition_number_moves_with_the_words() {
                 },
                 ContentBlock::Inbox {
                     item_id: None,
-                    class: Some(crate::conversation::InboxClass::Followup),
+                    class: Some(meka_base::conversation::InboxClass::Followup),
                     source: Some("a client".to_string()),
                     body: "the item".to_string(),
                     text: "[Message from a client, arrived 2026-01-01 00:00 +00:00]\nthe item"
@@ -545,7 +546,7 @@ fn the_definition_number_moves_with_the_words() {
             "assistant",
             blocks(vec![
                 ContentBlock::Thinking {
-                    parts: vec![crate::conversation::ReasoningPart::reasoning("private")],
+                    parts: vec![meka_base::conversation::ReasoningPart::reasoning("private")],
                     opaque: None,
                     provider_fields: None,
                 },
@@ -567,7 +568,7 @@ fn the_definition_number_moves_with_the_words() {
             "tool_results",
             blocks(vec![ContentBlock::ToolResult {
                 tool_use_id: "t1".to_string(),
-                content: vec![crate::conversation::ToolResultContent::Text {
+                content: vec![meka_base::conversation::ToolResultContent::Text {
                     text: "a listing".to_string(),
                 }],
                 is_error: false,
@@ -580,7 +581,7 @@ fn the_definition_number_moves_with_the_words() {
             "user_blocks",
             blocks(vec![
                 ContentBlock::Invocation {
-                    kind: crate::conversation::InvocationKind::Skill,
+                    kind: meka_base::conversation::InvocationKind::Skill,
                     name: "review".to_string(),
                     directive: "the parser".to_string(),
                     text: "the parser\n\nthe skill's body".to_string(),
@@ -598,7 +599,7 @@ fn the_definition_number_moves_with_the_words() {
             // A bare invocation contributes the name it invoked.
             "user_blocks",
             blocks(vec![ContentBlock::Invocation {
-                kind: crate::conversation::InvocationKind::McpPrompt,
+                kind: meka_base::conversation::InvocationKind::McpPrompt,
                 name: "server:prompt".to_string(),
                 directive: String::new(),
                 text: "user: the prompt's words".to_string(),
@@ -608,7 +609,7 @@ fn the_definition_number_moves_with_the_words() {
             // A nudge, Meka's words in a block of their own, which contributes nothing.
             "user_blocks",
             blocks(vec![ContentBlock::Nudge {
-                kind: crate::conversation::NudgeKind::Checklist,
+                kind: meka_base::conversation::NudgeKind::Checklist,
                 text: "[Checklist: items are still open, so this turn is not over.]\n\nOpen:\n- 1 \
                            (pending): the item\n"
                     .to_string(),
@@ -631,9 +632,9 @@ fn the_definition_number_moves_with_the_words() {
                     provider_fields: None,
                 },
                 replaced_count: 2,
-                record: crate::conversation::CompactionRecord {
+                record: meka_base::conversation::CompactionRecord {
                     written_summary: "the summary".to_string(),
-                    ..crate::conversation::CompactionRecord::for_test()
+                    ..meka_base::conversation::CompactionRecord::for_test()
                 },
                 loaded_tools_snapshot: Default::default(),
                 checklist_snapshot: Default::default(),
@@ -677,9 +678,9 @@ async fn an_excerpt_from_a_summary_says_so() {
                     provider_fields: None,
                 },
                 replaced_count: 0,
-                record: crate::conversation::CompactionRecord {
+                record: meka_base::conversation::CompactionRecord {
                     written_summary: "the summary mentions pelicans".to_string(),
-                    ..crate::conversation::CompactionRecord::for_test()
+                    ..meka_base::conversation::CompactionRecord::for_test()
                 },
                 loaded_tools_snapshot: Default::default(),
                 checklist_snapshot: Default::default(),
@@ -724,9 +725,9 @@ fn a_summary_contributes_the_words_it_was_written_with() {
             provider_fields: None,
         },
         replaced_count: 2,
-        record: crate::conversation::CompactionRecord {
+        record: meka_base::conversation::CompactionRecord {
             written_summary: "birds were discussed".to_string(),
-            ..crate::conversation::CompactionRecord::for_test()
+            ..meka_base::conversation::CompactionRecord::for_test()
         },
         loaded_tools_snapshot: Default::default(),
         checklist_snapshot: Default::default(),
