@@ -24,13 +24,13 @@ use meka_base::{
     memory,
     permission::Permission,
 };
+use meka_provider::ToolDefinition;
 use meka_store::memory::{MemoryStore, MemoryView, SearchResults, Terms, WriteRequest};
 
 use super::{
     Tool, ToolOutput,
     util::{optional_str, optional_str_allowing_empty, require_str, string_or_list},
 };
-use crate::provider::ToolDefinition;
 
 /// Turn a store error into the tool's own failure, so the model sees which call failed.
 fn tool_error(tool_name: &str, error: impl std::fmt::Display) -> MekaError {

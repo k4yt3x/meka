@@ -91,11 +91,11 @@ impl Agent {
         &self,
         assistant_message: &Message,
         loaded: &[String],
-        attribution: &crate::provider::Attribution,
+        attribution: &meka_provider::Attribution,
         cancellation: CancellationToken,
     ) -> (
         Vec<ContentBlock>,
-        Vec<crate::provider::ToolDuration>,
+        Vec<meka_provider::ToolDuration>,
         Vec<String>,
         Vec<PendingCompletion>,
     ) {
@@ -180,7 +180,7 @@ impl Agent {
             if !output.is_output {
                 inline_results.push(id.clone());
             }
-            durations.push(crate::provider::ToolDuration {
+            durations.push(meka_provider::ToolDuration {
                 name: name.clone(),
                 elapsed,
             });
@@ -272,7 +272,7 @@ impl Agent {
         &self,
         call: ResolvedCall<'_>,
         loaded: &[String],
-        attribution: &crate::provider::Attribution,
+        attribution: &meka_provider::Attribution,
         cancellation: CancellationToken,
     ) -> crate::tools::ToolOutput {
         let name = call.name;
@@ -332,7 +332,7 @@ impl Agent {
         tool: &Arc<dyn crate::tools::Tool>,
         call: ResolvedCall<'_>,
         loaded: &[String],
-        attribution: &crate::provider::Attribution,
+        attribution: &meka_provider::Attribution,
         cancellation: CancellationToken,
         door: CallDoor,
     ) -> crate::tools::ToolOutput {
@@ -589,7 +589,7 @@ impl Agent {
         name: &str,
         input: &serde_json::Value,
         session_id: Option<Uuid>,
-        attribution: &crate::provider::Attribution,
+        attribution: &meka_provider::Attribution,
         turn_cancellation: CancellationToken,
     ) -> crate::tools::ToolOutput {
         let prompt_id = attribution.prompt_id;

@@ -24,11 +24,10 @@ use meka_base::{
     skills::{self, Skill},
     turn::TurnRecord,
 };
+use meka_mcp::AdvertisedTool;
 use meka_store::{SessionMatch, SessionSummary};
 use serde::Serialize;
 use uuid::Uuid;
-
-use crate::mcp::AdvertisedTool;
 
 /// A session's row: what `meka session list` prints and what `GET /v1/sessions/{id}` answers with,
 /// less the facts only the process holding the session can add (`capabilities`, `turn_in_flight`,

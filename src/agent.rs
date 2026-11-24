@@ -13,16 +13,13 @@ use meka_base::{
     image::ImageSource,
     skills::SkillCache,
 };
+use meka_provider::{CompletionRequest, Provider, ResolvedProfile, StreamEvent, ToolDefinition};
 use meka_store::{Store, memory::MemoryStore};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::{
-    prompt,
-    provider::{CompletionRequest, Provider, ResolvedProfile, StreamEvent, ToolDefinition},
-    tools::ToolRegistry,
-};
+use crate::{prompt, tools::ToolRegistry};
 
 mod compaction;
 mod dispatch;
@@ -74,7 +71,7 @@ pub(crate) struct Agent {
     role: AgentRole,
     /// The MCP manager, held weakly like the materials hold it; `None` where the process has none.
     /// A worker never consults it: see [`Self::mcp_manager`].
-    mcp_manager: Option<std::sync::Weak<crate::mcp::McpClientManager>>,
+    mcp_manager: Option<std::sync::Weak<meka_mcp::McpClientManager>>,
     tool_registry: ToolRegistry,
     /// What keeps the registry following the MCP manager's tool changes, held for as long as this
     /// agent lives, since the manager holds it only weakly. `None` for a worker, whose registry
@@ -150,17 +147,17 @@ pub(crate) struct Agent {
     /// name it. Per-`Agent`, so a sub-agent reports its own last response rather than its
     /// spawner's. Read and written only by the Claude subscription provider, which is the one
     /// backend that puts it on the wire (`cc_prev_req`); every other backend leaves it empty.
-    previous_request: crate::provider::PreviousRequestSlot,
+    previous_request: meka_provider::PreviousRequestSlot,
     /// The message id twin of [`Self::previous_request`], read for
     /// `diagnostics.previous_message_id`.
-    previous_message: crate::provider::PreviousMessageSlot,
+    previous_message: meka_provider::PreviousMessageSlot,
     /// What set the last compaction going, waiting for the conversation's next request to report
     /// it in the context-compacted headers, which is when Claude Code clears its own flag. Set by
     /// the root agent alone, since Claude Code stamps it on the main thread and nowhere else.
-    context_compacted: std::sync::Mutex<Option<crate::provider::CompactionKind>>,
+    context_compacted: std::sync::Mutex<Option<meka_provider::CompactionKind>>,
     /// The main thread's last response and the one before its last compaction, which the root
     /// agent's turns hand their requests and the Claude drivers record into as responses arrive.
-    main_thread: crate::provider::MainThreadResponses,
+    main_thread: meka_provider::MainThreadResponses,
     /// Conversation length at the time of the most recent request the provider *accepted*, or
     /// [`LAST_ACCEPTED_UNKNOWN`] before the first one. Everything appended past it is what a
     /// `MekaError::InvalidRequest` is allowed to blame: the failing request differs from the last
@@ -182,7 +179,7 @@ pub(crate) struct Agent {
     served_by: std::sync::Mutex<Option<ServedBy>>,
     /// Every profile the process configured, for the fallbacks a turn may move to and the breaker
     /// that says which of them failed lately.
-    providers: Arc<crate::provider::ProviderRegistry>,
+    providers: Arc<meka_provider::ProviderRegistry>,
     /// The profiles this turn has already sent its request to, so a turn asks each profile in its
     /// chain at most once; forgotten when the turn's routing ends. See `fallback`.
     profiles_tried: std::sync::Mutex<Vec<String>>,
@@ -292,10 +289,10 @@ impl Agent {
             session_stats: Arc::clone(&materials.session_stats),
             // Fresh per agent: it describes one conversation, and a worker's requests are not its
             // spawner's.
-            previous_request: crate::provider::PreviousRequestSlot::default(),
-            previous_message: crate::provider::PreviousMessageSlot::default(),
+            previous_request: meka_provider::PreviousRequestSlot::default(),
+            previous_message: meka_provider::PreviousMessageSlot::default(),
             context_compacted: std::sync::Mutex::new(None),
-            main_thread: crate::provider::MainThreadResponses::default(),
+            main_thread: meka_provider::MainThreadResponses::default(),
             last_accepted_len: std::sync::atomic::AtomicUsize::new(LAST_ACCEPTED_UNKNOWN),
             served_by: std::sync::Mutex::new(None),
             providers: Arc::clone(&materials.providers),
@@ -391,7 +388,7 @@ impl Agent {
     /// The MCP manager, for the readiness gate and the server instructions in the prompt. `None`
     /// for a worker: its tools were fixed at spawn and it has no `[MCP]` section to fill, so it
     /// neither waits for servers nor describes them.
-    fn mcp_manager(&self) -> Option<Arc<crate::mcp::McpClientManager>> {
+    fn mcp_manager(&self) -> Option<Arc<meka_mcp::McpClientManager>> {
         if self.role.is_worker() {
             return None;
         }
@@ -605,13 +602,13 @@ impl Agent {
     /// How this agent's requests name it when it is a worker: its id from its own session, its
     /// spawner's from the lineage. `None` for the root, and for a worker before its session
     /// exists, which no request precedes.
-    pub(crate) fn worker_identity(&self) -> Option<crate::provider::WorkerIdentity> {
+    pub(crate) fn worker_identity(&self) -> Option<meka_provider::WorkerIdentity> {
         let AgentRole::Worker(lineage) = &self.role else {
             return None;
         };
         let session_id = self.cells.session_id.get()?;
-        Some(crate::provider::WorkerIdentity {
-            agent_id: crate::provider::WorkerIdentity::agent_id_for(session_id),
+        Some(meka_provider::WorkerIdentity {
+            agent_id: meka_provider::WorkerIdentity::agent_id_for(session_id),
             parent_agent_id: lineage.parent_agent_id.clone(),
         })
     }
@@ -700,7 +697,7 @@ impl Agent {
 
     /// Fetch the account's rate-limit usage from the active provider, for the `/usage` command.
     /// `Ok(None)` when the provider has no per-account usage endpoint.
-    pub(crate) async fn fetch_usage(&self) -> Result<Option<crate::provider::AccountUsage>> {
+    pub(crate) async fn fetch_usage(&self) -> Result<Option<meka_provider::AccountUsage>> {
         self.provider().fetch_usage().await
     }
 
@@ -907,20 +904,20 @@ impl Agent {
 
     /// The compaction the next request is the first to follow, if any; see
     /// [`Self::context_compacted`].
-    pub(super) fn take_context_compacted(&self) -> Option<crate::provider::CompactionKind> {
+    pub(super) fn take_context_compacted(&self) -> Option<meka_provider::CompactionKind> {
         meka_base::sync::lock(&self.context_compacted).take()
     }
 
     /// The main thread's records, for a turn's requests to carry; `None` on a worker, whose
     /// responses are never the main thread's.
-    pub(super) fn main_thread(&self) -> Option<crate::provider::MainThreadResponses> {
+    pub(super) fn main_thread(&self) -> Option<meka_provider::MainThreadResponses> {
         self.role.is_root().then(|| self.main_thread.clone())
     }
 
     /// What a compaction about to rewrite the conversation arms: the response the main thread
     /// received since the last one, else what the last one armed and no response has answered
     /// yet. Taken, so a compaction straight after names the same response. `None` on a worker.
-    pub(super) fn take_response_before_compaction(&self) -> Option<crate::provider::MainResponse> {
+    pub(super) fn take_response_before_compaction(&self) -> Option<meka_provider::MainResponse> {
         if !self.role.is_root() {
             return None;
         }
@@ -932,7 +929,7 @@ impl Agent {
     /// Arm what [`Self::take_response_before_compaction`] took, once the compaction is done.
     pub(super) fn arm_response_before_compaction(
         &self,
-        response: Option<crate::provider::MainResponse>,
+        response: Option<meka_provider::MainResponse>,
     ) {
         *meka_base::sync::lock(&self.main_thread.before_compaction) = response;
     }

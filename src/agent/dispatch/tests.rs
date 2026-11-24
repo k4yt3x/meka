@@ -53,7 +53,7 @@ fn a_non_object_input_is_left_alone() {
 /// caller that redirected a refused call still reads why.
 #[tokio::test]
 async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     struct Fixture(&'static str);
 
@@ -124,7 +124,7 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
         .execute_tool_calls(
             &message,
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -142,7 +142,7 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
 /// request until the session is evicted.
 #[tokio::test]
 async fn a_tool_that_panics_is_a_failed_result() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     struct Panicking;
 
@@ -191,7 +191,7 @@ async fn a_tool_that_panics_is_a_failed_result() {
         .execute_tool_calls(
             &call,
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -219,7 +219,7 @@ async fn a_tool_that_panics_is_a_failed_result() {
 /// does cover must dispatch even when the tool is unconfinable.
 #[tokio::test]
 async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_above_it() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     struct Fixture {
         name: &'static str,
@@ -309,7 +309,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
                     unparsed: None,
                 },
                 &[],
-                &crate::provider::Attribution::default(),
+                &meka_provider::Attribution::default(),
                 CancellationToken::new(),
             )
             .await;
@@ -336,7 +336,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
 /// call passes, and the tool never runs on arguments the model did not give.
 #[tokio::test]
 async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_runs() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     struct Fixture(Arc<std::sync::atomic::AtomicBool>);
 
@@ -385,7 +385,7 @@ async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_ru
                 unparsed: Some(&unparsed),
             },
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -405,7 +405,7 @@ async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_ru
 /// to the user whose answer could not matter.
 #[tokio::test]
 async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     struct Fixture;
 
@@ -455,7 +455,7 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
                 unparsed: None,
             },
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -578,7 +578,7 @@ async fn a_failed_call_carries_no_change() {
 /// words `execute` would have used.
 #[tokio::test]
 async fn a_call_the_level_alone_refuses_is_not_asked_about() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let registry = crate::tools::ToolRegistry::new();
     registry
@@ -617,7 +617,7 @@ async fn a_call_the_level_alone_refuses_is_not_asked_about() {
                 unparsed: None,
             },
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -636,7 +636,7 @@ async fn a_call_the_level_alone_refuses_is_not_asked_about() {
 /// silent call this machinery exists to prevent.
 #[tokio::test]
 async fn a_call_that_did_not_run_keeps_its_advisory_slot() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let (agent, _store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
@@ -662,7 +662,7 @@ async fn a_call_that_did_not_run_keeps_its_advisory_slot() {
 /// advisory exists to prevent.
 #[tokio::test]
 async fn a_failed_call_keeps_the_advisory_slot_and_a_successful_one_spends_it() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     async fn send(agent: &Agent, path: &str) -> crate::tools::ToolOutput {
         agent
@@ -674,7 +674,7 @@ async fn a_failed_call_keeps_the_advisory_slot_and_a_successful_one_spends_it() 
                     unparsed: None,
                 },
                 &[],
-                &crate::provider::Attribution::default(),
+                &meka_provider::Attribution::default(),
                 CancellationToken::new(),
             )
             .await
@@ -720,7 +720,7 @@ async fn a_failed_call_keeps_the_advisory_slot_and_a_successful_one_spends_it() 
 /// order, which is only knowable here.
 #[tokio::test]
 async fn a_round_reports_the_duration_of_each_call_in_dispatch_order() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
@@ -759,7 +759,7 @@ async fn a_round_reports_the_duration_of_each_call_in_dispatch_order() {
         .execute_tool_calls(
             &message,
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -777,8 +777,7 @@ async fn a_round_reports_the_duration_of_each_call_in_dispatch_order() {
 #[tokio::test]
 async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
@@ -857,7 +856,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
         .execute_tool_calls(
             &message,
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -885,8 +884,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
 #[tokio::test]
 async fn a_result_records_what_a_screen_draws_of_it() {
     use meka_base::conversation::ResultDisplay;
-
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     struct Reporting {
         name: &'static str,
@@ -990,7 +988,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
         .execute_tool_calls(
             &calls,
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -1036,7 +1034,7 @@ async fn run_and_announce(agent: &Agent, message: &Message) {
         .execute_tool_calls(
             message,
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -1047,7 +1045,7 @@ async fn run_and_announce(agent: &Agent, message: &Message) {
 /// that empties the list announces the empty list, which is what lets a surface clear it.
 #[tokio::test]
 async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let (mut agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
@@ -1171,7 +1169,7 @@ async fn agent_making_calls(
     meka_store::Store,
     Arc<meka_base::frontend::testing::RecordingFrontend>,
 ) {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let mut round = Vec::new();
     for (id, name, input) in calls {
@@ -1483,7 +1481,7 @@ impl crate::tools::Detachable for StartFixture {
 /// An agent holding a [`StartFixture`] that starts as `start`, with background calls on and a
 /// session of its own.
 async fn agent_with_start(start: StartAs) -> (Agent, meka_store::Store, Uuid) {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let registry = crate::tools::ToolRegistry::new();
     registry
@@ -1517,7 +1515,7 @@ async fn a_detached_call_names_the_sub_agent_its_start_step_drives() {
                 unparsed: None,
             },
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             CancellationToken::new(),
         )
         .await;
@@ -1560,7 +1558,7 @@ async fn a_call_its_start_step_refuses_leaves_no_task() {
     for start in [StartAs::Refused, StartAs::Answered] {
         let (agent, store, session_id) = agent_with_start(start).await;
         let input = serde_json::json!({"background": true});
-        let attribution = crate::provider::Attribution::default();
+        let attribution = meka_provider::Attribution::default();
 
         for attempt in 0..2 {
             let output = agent
@@ -1606,7 +1604,7 @@ async fn a_start_step_that_panics_leaves_no_task() {
 
     let (agent, store, session_id) = agent_with_start(StartAs::Panics).await;
     let input = serde_json::json!({"background": true});
-    let attribution = crate::provider::Attribution::default();
+    let attribution = meka_provider::Attribution::default();
     let call = agent.resolve_and_execute_tool(
         ResolvedCall {
             tool_call_id: "call-1",
@@ -1655,7 +1653,7 @@ async fn a_start_step_that_finishes_after_the_stop_is_interrupted_and_leaves_no_
                 unparsed: None,
             },
             &[],
-            &crate::provider::Attribution::default(),
+            &meka_provider::Attribution::default(),
             stop,
         )
         .await;
@@ -1683,7 +1681,7 @@ async fn a_call_stopped_while_it_starts_is_interrupted_and_leaves_no_task() {
     let (agent, store, session_id) = agent_with_start(StartAs::Stopped).await;
     let stop = CancellationToken::new();
     let input = serde_json::json!({"background": true});
-    let attribution = crate::provider::Attribution::default();
+    let attribution = meka_provider::Attribution::default();
     let call = agent.resolve_and_execute_tool(
         ResolvedCall {
             tool_call_id: "call-1",

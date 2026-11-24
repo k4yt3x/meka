@@ -5,15 +5,15 @@ use super::*;
 #[test]
 fn a_rename_reaches_every_running_sub_agent_s_profile() {
     let registry = RunningSubagents::default();
-    let resolved = crate::provider::ResolvedProfile {
-        provider: std::sync::Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new())),
+    let resolved = meka_provider::ResolvedProfile {
+        provider: std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new())),
         profile: "work".to_string(),
         context_window: 0,
         vision: true,
         max_output_tokens: None,
     };
-    let running = crate::provider::PublishedProfile::detached(&resolved);
-    let ended = crate::provider::PublishedProfile::detached(&resolved);
+    let running = meka_provider::PublishedProfile::detached(&resolved);
+    let ended = meka_provider::PublishedProfile::detached(&resolved);
     let _guard = registry.run(Uuid::new_v4(), SubagentRun::Spawned, &running);
     drop(registry.run(Uuid::new_v4(), SubagentRun::Spawned, &ended));
     registry.rename_profile("work", "office");
@@ -31,7 +31,7 @@ fn a_sub_agent_is_running_for_exactly_the_life_of_its_guard() {
     let guard = registry.run(
         child,
         SubagentRun::Spawned,
-        &crate::provider::PublishedProfile::unbound(),
+        &meka_provider::PublishedProfile::unbound(),
     );
     assert!(registry.is_running(child));
     drop(guard);

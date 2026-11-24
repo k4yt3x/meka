@@ -26,8 +26,8 @@ fn only_a_tool_with_a_start_step_detaches() {
     struct Quick;
     #[async_trait::async_trait]
     impl super::Tool for Quick {
-        fn definition(&self) -> crate::provider::ToolDefinition {
-            crate::provider::ToolDefinition::new(
+        fn definition(&self) -> meka_provider::ToolDefinition {
+            meka_provider::ToolDefinition::new(
                 "quick".to_string(),
                 "test".to_string(),
                 serde_json::json!({"type": "object", "properties": {}}),
@@ -406,11 +406,11 @@ async fn registry_with_every_builtin() -> ToolRegistry {
         disabled: None,
         required: None,
     };
-    let manager = crate::mcp::McpClientManager::prepare(
+    let manager = meka_mcp::McpClientManager::prepare(
         &[server],
         None,
         None,
-        crate::mcp::McpClientContext::new(),
+        meka_mcp::McpClientContext::new(),
         meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
@@ -472,7 +472,7 @@ pub(super) async fn tool_registry_for_test_with(
     let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
     ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),

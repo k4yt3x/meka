@@ -54,9 +54,9 @@ pub(crate) struct ReadyResponse {
 /// capability it was explicitly told it could run without: exactly the container-missing-the-binary
 /// case `required` exists to allow. `Pending` doesn't count either, since it resolves on its own
 /// and a probe that flaps during startup is worse than one that waits.
-fn any_required_server_failed(not_connected: &[crate::mcp::NotConnected]) -> bool {
+fn any_required_server_failed(not_connected: &[meka_mcp::NotConnected]) -> bool {
     not_connected.iter().any(|server| {
-        server.required && matches!(server.state, crate::mcp::ServerState::Failed { .. })
+        server.required && matches!(server.state, meka_mcp::ServerState::Failed { .. })
     })
 }
 

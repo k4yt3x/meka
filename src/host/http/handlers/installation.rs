@@ -1928,7 +1928,7 @@ pub(crate) async fn delete_profile(
 // ----- MCP servers -------------------------------------------------------------------------------
 
 /// The manager every MCP door acts on. `meka serve` holds one from startup, servers or none.
-fn mcp_manager(state: &ServerState) -> Result<Arc<crate::mcp::McpClientManager>, ProblemDetail> {
+fn mcp_manager(state: &ServerState) -> Result<Arc<meka_mcp::McpClientManager>, ProblemDetail> {
     state.shared.mcp_manager.clone().ok_or_else(|| {
         ProblemDetail::internal_sanitized("no MCP manager", "the host started without one")
     })
@@ -1936,7 +1936,7 @@ fn mcp_manager(state: &ServerState) -> Result<Arc<crate::mcp::McpClientManager>,
 
 /// One server's entry as the running manager holds it, or the 404 naming the configured ones.
 fn configured_server(
-    manager: &crate::mcp::McpClientManager,
+    manager: &meka_mcp::McpClientManager,
     name: &str,
 ) -> Result<meka_base::config::McpServerConfig, ProblemDetail> {
     let configs = manager.server_configs();
@@ -1969,7 +1969,7 @@ pub(crate) struct McpServerStatus {
 
 async fn server_status(
     state: &ServerState,
-    manager: &crate::mcp::McpClientManager,
+    manager: &meka_mcp::McpClientManager,
     name: &str,
 ) -> Result<McpServerStatus, ProblemDetail> {
     let detail = crate::installation::mcp::server_detail(
@@ -1983,15 +1983,15 @@ async fn server_status(
         Some(entry) => {
             let state = entry.state().await;
             let error = match &state {
-                crate::mcp::ServerState::Failed {
+                meka_mcp::ServerState::Failed {
                     needs: Some(need), ..
                 } => Some(crate::host::http::errors::api_wording(&need.refusal(name))),
-                crate::mcp::ServerState::Failed { error, .. } => Some(error.clone()),
+                meka_mcp::ServerState::Failed { error, .. } => Some(error.clone()),
                 _ => None,
             };
             (state.label().to_string(), error)
         }
-        None => (crate::mcp::ServerState::Disabled.label().to_string(), None),
+        None => (meka_mcp::ServerState::Disabled.label().to_string(), None),
     };
     Ok(McpServerStatus {
         detail,
@@ -2479,7 +2479,7 @@ pub(crate) async fn login_mcp_server(
         false,
         // The flow's own bound: its callback wait starts after discovery, and the connect holds
         // both, so the login outlives neither.
-        crate::mcp::auth::OAUTH_CALLBACK_TIMEOUT + crate::installation::mcp::PROBE_CONNECT_TIMEOUT,
+        meka_mcp::auth::OAUTH_CALLBACK_TIMEOUT + crate::installation::mcp::PROBE_CONNECT_TIMEOUT,
         move |prompt| async move {
             let login_prompt: Arc<dyn meka_base::oauth::LoginPrompt> = Arc::clone(&prompt) as _;
             let grant = crate::installation::mcp::obtain_login(

@@ -112,7 +112,7 @@ fn retryable_error() -> MekaError {
 /// the degraded content was the problem.
 #[tokio::test]
 async fn an_emergency_compaction_undoes_a_pending_repair() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     // The compaction runs a checkpoint turn and then a summary, so it needs more than the one
     // round the retry itself would consume.
@@ -213,7 +213,7 @@ async fn an_emergency_compaction_undoes_a_pending_repair() {
 /// from a conversation the store had never heard of.
 #[tokio::test]
 async fn a_failed_emergency_compaction_still_restores_the_degraded_content() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     // No rounds at all: the checkpoint turn and the summarizer both find the script empty, so
     // the compaction cannot produce a summary and fails.
@@ -386,7 +386,7 @@ fn a_thinking_removal_is_spent_by_a_rejection_and_not_by_an_unjudged_request() {
 
 /// The wait is the length the provider asked for, not the constant.
 ///
-/// [`crate::provider::retry::outage_reprieve`] has its own unit tests, and they pin every
+/// [`meka_provider::retry::outage_reprieve`] has its own unit tests, and they pin every
 /// bound; what none of them can see is whether this function passes it the hint, and the only
 /// end-to-end test that reaches here sends `retry_after: None`.
 ///
@@ -397,7 +397,7 @@ fn a_thinking_removal_is_spent_by_a_rejection_and_not_by_an_unjudged_request() {
 async fn the_reprieve_waits_as_long_as_the_provider_asked() {
     use std::time::Duration;
 
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(Vec::new()));
     let (agent, _store) = agent_for_test(provider).await;
@@ -451,7 +451,7 @@ async fn the_reprieve_waits_as_long_as_the_provider_asked() {
     );
     assert_eq!(
         started.elapsed(),
-        crate::provider::retry::OUTAGE_REPRIEVE,
+        meka_provider::retry::OUTAGE_REPRIEVE,
         "and with no hint it is still the constant, not whatever the last one said"
     );
 }
@@ -464,7 +464,7 @@ async fn the_reprieve_waits_as_long_as_the_provider_asked() {
 /// degrades on the spot; `note_request_accepted` is what makes it available again.
 #[tokio::test(start_paused = true)]
 async fn the_outage_reprieve_is_spent_once_per_stretch_of_failure() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(Vec::new()));
     let (agent, _store) = agent_for_test(provider).await;
@@ -887,7 +887,7 @@ fn no_tier_rewrites_the_prompt_that_opened_the_turn() {
 /// tool while a resume, reading the full log off disk, got it back.
 #[tokio::test]
 async fn a_second_compaction_keeps_the_tools_the_first_one_carried() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let round = || {
         vec![
@@ -937,7 +937,7 @@ async fn a_second_compaction_keeps_the_tools_the_first_one_carried() {
     assert!(
         crate::tools::load_tool::extract_loaded_tool_names_from_events(
             messages.events(),
-            crate::provider::DeferredToolDelivery::Appended
+            meka_provider::DeferredToolDelivery::Appended
         )
         .iter()
         .any(|name| name == "web_fetch"),
@@ -987,7 +987,7 @@ fn a_degraded_load_tool_stays_loaded_in_the_events() {
     assert!(
         crate::tools::load_tool::extract_loaded_tool_names_from_events(
             &events,
-            crate::provider::DeferredToolDelivery::Appended
+            meka_provider::DeferredToolDelivery::Appended
         )
         .iter()
         .any(|name| name == "web_fetch"),
@@ -1149,7 +1149,7 @@ fn should_retry_provider_error_stops_at_retry_cap() {
         should_retry_provider_error(
             &retryable_error(),
             false,
-            crate::provider::retry::MAX_PROVIDER_RETRIES,
+            meka_provider::retry::MAX_PROVIDER_RETRIES,
             std::time::Duration::ZERO,
         ),
         None
@@ -1159,7 +1159,7 @@ fn should_retry_provider_error_stops_at_retry_cap() {
         should_retry_provider_error(
             &retryable_error(),
             false,
-            crate::provider::retry::MAX_PROVIDER_RETRIES - 1,
+            meka_provider::retry::MAX_PROVIDER_RETRIES - 1,
             std::time::Duration::ZERO,
         )
         .is_some()
@@ -1182,7 +1182,7 @@ fn should_retry_provider_error_retries_stream_error_before_output() {
         should_retry_provider_error(
             &stream_error,
             false,
-            crate::provider::retry::MAX_PROVIDER_RETRIES,
+            meka_provider::retry::MAX_PROVIDER_RETRIES,
             std::time::Duration::ZERO,
         ),
         None
@@ -1224,7 +1224,7 @@ fn should_retry_provider_error_ignores_non_retryable_errors() {
 /// the only thing that can be deciding.
 #[test]
 fn should_retry_provider_error_stops_when_the_budget_is_spent() {
-    let under = crate::provider::retry::RETRY_BUDGET - std::time::Duration::from_secs(1);
+    let under = meka_provider::retry::RETRY_BUDGET - std::time::Duration::from_secs(1);
     assert!(
         should_retry_provider_error(&retryable_error(), false, 0, under).is_some(),
         "a sequence still inside its budget carries on"
@@ -1234,7 +1234,7 @@ fn should_retry_provider_error_stops_when_the_budget_is_spent() {
             &retryable_error(),
             false,
             0,
-            crate::provider::retry::RETRY_BUDGET
+            meka_provider::retry::RETRY_BUDGET
         ),
         None,
         "spending the budget exactly is spending it"
@@ -1244,7 +1244,7 @@ fn should_retry_provider_error_stops_when_the_budget_is_spent() {
             &retryable_error(),
             false,
             0,
-            crate::provider::retry::RETRY_BUDGET * 2
+            meka_provider::retry::RETRY_BUDGET * 2
         ),
         None,
         "and overshooting it does not wrap back into retrying"

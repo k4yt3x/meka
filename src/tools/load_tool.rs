@@ -17,6 +17,7 @@ use meka_base::{
     error::{MekaError, Result},
     permission::{Permission, SharedPermission},
 };
+use meka_provider::{DeferredToolDelivery, ToolDefinition, load_door, search_tool_parameters};
 
 use super::{
     Admission, LOAD_TOOL_NAME, SEARCH_TOOL_NAME, TOOL_SEARCH_MAX_RESULTS, Tool, ToolOutput,
@@ -24,7 +25,6 @@ use super::{
     registry::{is_carried_by_wire, not_carried_refusal, wire_delivery},
     util::{require_str, string_or_list},
 };
-use crate::provider::{DeferredToolDelivery, ToolDefinition, load_door, search_tool_parameters};
 
 type ToolSet = Weak<RwLock<super::registry::Registered>>;
 type DeferredSet = Weak<RwLock<HashSet<String>>>;
@@ -40,7 +40,7 @@ pub(super) struct LoadToolTool {
     /// Filled once the registry is attached to an MCP manager. Lets an unfindable name be
     /// explained by its server's state instead of reported as unknown; a server that never
     /// connected registers no tools, so `tool_load` is the first place the agent hears about it.
-    pub(super) mcp_manager: Weak<std::sync::OnceLock<Weak<crate::mcp::McpClientManager>>>,
+    pub(super) mcp_manager: Weak<std::sync::OnceLock<Weak<meka_mcp::McpClientManager>>>,
     /// The registry's `[tools.tool_permissions]` overrides, so a result states the level a call
     /// is judged against, the way `tool_catalog` computes it.
     pub(super) permission_overrides: Arc<HashMap<String, Permission>>,
@@ -50,7 +50,7 @@ pub(super) struct LoadToolTool {
     /// The session's published profile, read at call time as the registry reads it: on a wire that
     /// declares its deferred tools a load answers with references the wire expands, and carries no
     /// schema text of its own.
-    pub(super) profile: Arc<std::sync::OnceLock<crate::provider::PublishedProfile>>,
+    pub(super) profile: Arc<std::sync::OnceLock<meka_provider::PublishedProfile>>,
 }
 
 impl LoadToolTool {

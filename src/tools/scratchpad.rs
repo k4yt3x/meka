@@ -12,6 +12,7 @@ use meka_base::{
     permission::Permission,
     text::format_size,
 };
+use meka_provider::ToolDefinition;
 use meka_store::{ScratchpadEntry, Store};
 use uuid::Uuid;
 
@@ -24,7 +25,6 @@ use super::{
         string_or_list,
     },
 };
-use crate::provider::ToolDefinition;
 
 /// Number of bytes included in the inline preview.
 const PREVIEW_BYTES: usize = 2_000;

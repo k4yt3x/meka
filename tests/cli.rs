@@ -24,7 +24,7 @@ mod support;
 use support::{Install, meka};
 
 /// What an MCP endpoint that wants OAuth answers to an unauthenticated request: the shape
-/// `src/mcp/auth.rs` classifies as `AuthRequired`.
+/// `crates/meka-mcp/src/auth.rs` classifies as `AuthRequired`.
 const AUTH_CHALLENGE: &str = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"mcp\"\r\nContent-Length: \
      0\r\n\r\n";
 

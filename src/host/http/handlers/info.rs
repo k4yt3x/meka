@@ -370,7 +370,7 @@ pub(crate) async fn mcp_reconnect(
     // by sniffing the message for "disabled" makes a status code hostage to a string an upstream
     // server could also produce.
     let state_before = entry.state().await;
-    if matches!(state_before, crate::mcp::ServerState::Pending) {
+    if matches!(state_before, meka_mcp::ServerState::Pending) {
         // Not an error. The startup connector owns every `Pending` entry and is already connecting
         // it, so nothing is wrong and nothing needs doing; reporting the refusal as 502 would tell
         // a dashboard the server had failed when it is merely still starting, which is exactly
@@ -390,7 +390,7 @@ pub(crate) async fn mcp_reconnect(
             // transport failure is upstream (502), the same classification `mcp_tools` gives it.
             // Collapsing both into 422 would tell a client to fix its request when the fix is to
             // start the server.
-            let (kind, status) = if matches!(state_before, crate::mcp::ServerState::Disabled) {
+            let (kind, status) = if matches!(state_before, meka_mcp::ServerState::Disabled) {
                 (ErrorKind::InvalidBody, StatusCode::UNPROCESSABLE_ENTITY)
             } else {
                 (ErrorKind::Provider, StatusCode::BAD_GATEWAY)

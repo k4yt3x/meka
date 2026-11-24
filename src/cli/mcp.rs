@@ -7,6 +7,7 @@ use meka_base::{
     config::{McpAuthConfig, McpServerConfig, McpTransport, ResolvedConfig},
     error::{MekaError, Result},
 };
+use meka_mcp::McpClientContext;
 use meka_store::{Store, TokenStore};
 
 use super::TerminalLogin;
@@ -19,16 +20,15 @@ use crate::{
             server_detail, store_server_secret, usage_err,
         },
     },
-    mcp::McpClientContext,
     view::{McpServerView, McpToolView, McpToolsResponse},
 };
 
 /// `meka mcp list` under a chosen format. The screen's `/mcp` is a picker built on
-/// [`crate::mcp::McpClientManager::server_entry`] instead, so this path is the CLI's alone.
+/// [`meka_mcp::McpClientManager::server_entry`] instead, so this path is the CLI's alone.
 /// `--format json` prints `{"servers": [...]}` and leaves the orphan report on stderr.
 pub(crate) async fn list_servers(
     servers: &[McpServerConfig],
-    manager: Option<&std::sync::Arc<crate::mcp::McpClientManager>>,
+    manager: Option<&std::sync::Arc<meka_mcp::McpClientManager>>,
     token_store: &TokenStore,
     format: crate::cli::OutputFormat,
     stream: crate::render::Stream,
@@ -434,7 +434,7 @@ fn warn_about_dropped_tools(dropped: usize) {
             dropped,
             if dropped == 1 { "" } else { "s" },
             if dropped == 1 { "was" } else { "were" },
-            crate::mcp::MAX_MCP_TOOLS_PER_SERVER,
+            meka_mcp::MAX_MCP_TOOLS_PER_SERVER,
         ));
     }
 }
@@ -699,9 +699,9 @@ enum ProbeOutcome {
 /// Probe the HTTP endpoint, print a one-line hint, and collapse the probe result into a
 /// login-decision summary.
 async fn probe_and_announce(name: &str, url: &str) -> ProbeOutcome {
-    use crate::mcp::auth::McpAuthProbe;
+    use meka_mcp::auth::McpAuthProbe;
 
-    match crate::mcp::auth::probe_http_auth(url).await {
+    match meka_mcp::auth::probe_http_auth(url).await {
         McpAuthProbe::Open => {
             tracing::info!("probe: '{name}' reachable and does not require auth");
             ProbeOutcome::Open

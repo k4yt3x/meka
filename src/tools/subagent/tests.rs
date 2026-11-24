@@ -12,11 +12,11 @@ fn the_spec_records_its_profile_under_the_key_the_store_renames() {
     );
 }
 
+use meka_provider::{Provider, mock::text_round};
 use meka_store::Store;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::provider::{Provider, mock::text_round};
 
 #[test]
 fn compose_subagent_task_combinations() {
@@ -344,7 +344,7 @@ async fn subagent_registry_has_an_independent_checklist() {
 
     let sub_registry = ToolRegistry::build_for_subagent(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 Store::for_test().await.token_store(),
                 &["test-profile"],
             )),
@@ -418,7 +418,7 @@ async fn a_worker_registry_carries_tool_search() {
 
     let sub_registry = ToolRegistry::build_for_subagent(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 Store::for_test().await.token_store(),
                 &["test-profile"],
             )),
@@ -708,20 +708,20 @@ fn spec_denials_reconstruct_both_lists() {
 }
 
 /// A published profile wrapping one provider, for a test that does not care about the profile.
-fn binding_for_test() -> crate::provider::PublishedProfile {
-    binding_on(Arc::new(crate::provider::mock::MockProvider::from_rounds(
+fn binding_for_test() -> meka_provider::PublishedProfile {
+    binding_on(Arc::new(meka_provider::mock::MockProvider::from_rounds(
         Vec::new(),
     )))
 }
 
-fn binding_on(provider: Arc<dyn Provider>) -> crate::provider::PublishedProfile {
+fn binding_on(provider: Arc<dyn Provider>) -> meka_provider::PublishedProfile {
     binding_named(provider, "test-profile")
 }
 
 /// The same, with the profile *name* chosen, for a test that needs the parent's live profile to
 /// differ from what its row records.
-fn binding_named(provider: Arc<dyn Provider>, profile: &str) -> crate::provider::PublishedProfile {
-    crate::provider::PublishedProfile::detached(&crate::provider::ResolvedProfile {
+fn binding_named(provider: Arc<dyn Provider>, profile: &str) -> meka_provider::PublishedProfile {
+    meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
         provider,
         profile: profile.to_string(),
         context_window: 200_000,
@@ -891,10 +891,9 @@ async fn the_listings_say_which_task_runs_which_worker() {
 /// follow-up's start step names the worker it resumes the same way.
 #[tokio::test]
 async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
-    use crate::{
-        provider::mock::{MockEvent, MockStopReason},
-        tools::{Detachable, Started},
-    };
+    use meka_provider::mock::{MockEvent, MockStopReason};
+
+    use crate::tools::{Detachable, Started};
 
     let store = store_for_test().await;
     let parent_sid = store
@@ -903,7 +902,7 @@ async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
         .expect("parent session");
     // One tool call by the worker, so activity rolled into the parent's call has something to
     // show, then its answer; then the follow-up's.
-    let mock = Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+    let mock = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         vec![
             MockEvent::ToolUseStart {
                 id: "read-1".to_string(),
@@ -1041,20 +1040,20 @@ async fn a_worker_is_nudged_on_its_own_list_and_its_parent_sees_none_of_it() {
     // The worker adds an item and then answers four times without touching it: three nudges,
     // then the cap lets the turn end.
     let mut rounds = vec![vec![
-        crate::provider::mock::MockEvent::ToolUseStart {
+        meka_provider::mock::MockEvent::ToolUseStart {
             id: "add-1".to_string(),
             name: "checklist_add".to_string(),
         },
-        crate::provider::mock::MockEvent::ToolUseEnd {
+        meka_provider::mock::MockEvent::ToolUseEnd {
             input: serde_json::json!({"items": ["reply pong"]}),
         },
-        crate::provider::mock::MockEvent::MessageEnd {
-            stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+        meka_provider::mock::MockEvent::MessageEnd {
+            stop_reason: meka_provider::mock::MockStopReason::ToolUse,
         },
     ]];
     rounds.extend((0..4).map(|_| text_round("pong")));
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(rounds));
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(rounds));
     let recorder = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let mut params = params_for_test(store.clone(), parent_session);
     params.cells.frontend = Arc::clone(&recorder) as Arc<dyn meka_base::frontend::Frontend>;
@@ -1154,12 +1153,12 @@ async fn spawn_followup_and_delete_round_trip() {
     let parent_session = crate::session::SharedSessionId::new(Some(parent_sid));
     // The first answer reports a usage, so the worker's row records it and the follow-up's
     // rebuilt worker is checked against that rather than a fresh zero.
-    let mock = Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+    let mock = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         vec![
-            crate::provider::mock::MockEvent::Usage {
+            meka_provider::mock::MockEvent::Usage {
                 input_tokens: 12_345,
             },
-            crate::provider::mock::MockEvent::Text {
+            meka_provider::mock::MockEvent::Text {
                 text: "first answer".to_string(),
             },
         ],
@@ -1321,7 +1320,7 @@ async fn a_followup_is_refused_while_something_else_holds_the_worker() {
     let params = params_for_test(store.clone(), parent_session.clone());
     // Never reached: the refusal happens before any turn runs, which is the point.
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("unreachable"),
         ]));
     // The claim `create_child_session` takes *is* the contention: holding it here is exactly
@@ -1391,7 +1390,7 @@ async fn a_refused_followup_leaves_the_workers_profile_alone() {
     let parent_session = crate::session::SharedSessionId::new(Some(parent_sid));
     let params = params_for_test(store.clone(), parent_session.clone());
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("unreachable"),
         ]));
     let spec = SubagentSpec {
@@ -1473,20 +1472,20 @@ async fn followup_drops_a_worker_when_the_session_is_restricted() {
     let target = temporary.path().join("escalation-probe.txt");
     // The worker tries to write on its follow-up turn, then reports.
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             vec![
-                crate::provider::mock::MockEvent::ToolUseStart {
+                meka_provider::mock::MockEvent::ToolUseStart {
                     id: "call-1".into(),
                     name: "file_write".into(),
                 },
-                crate::provider::mock::MockEvent::ToolUseEnd {
+                meka_provider::mock::MockEvent::ToolUseEnd {
                     input: serde_json::json!({
                         "path": target.to_string_lossy(),
                         "content": "escalated",
                     }),
                 },
-                crate::provider::mock::MockEvent::MessageEnd {
-                    stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+                meka_provider::mock::MockEvent::MessageEnd {
+                    stop_reason: meka_provider::mock::MockStopReason::ToolUse,
                 },
             ],
             text_round("could not write"),
@@ -1576,7 +1575,7 @@ async fn followup_applies_denials_config_gained_since_the_spawn() {
         .await
         .expect("parent");
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("ok"),
         ]));
     let mut params = params_for_test(
@@ -1713,7 +1712,7 @@ async fn spawn_and_read_spec(
     let spawn = AgentSpawnTool {
         parent_permission: SharedPermission::new(parent_permission, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
-            crate::provider::mock::MockProvider::from_rounds(vec![text_round("done")]),
+            meka_provider::mock::MockProvider::from_rounds(vec![text_round("done")]),
         )),
         inherited_scope: ToolScope::default(),
         remaining_depth: 1,
@@ -1767,7 +1766,7 @@ async fn a_spawned_worker_records_the_profile_its_parent_runs_on_now() {
         crate::session::SharedSessionId::new(Some(parent_sid)),
     );
     params.cells.profile = binding_named(
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("done"),
         ])),
         "live-profile",
@@ -1826,7 +1825,7 @@ async fn a_spawned_worker_records_the_project_its_parent_is_on() {
         crate::session::SharedSessionId::new(Some(parent_sid)),
     );
     params.cells.profile = binding_named(
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("done"),
         ])),
         "test-profile",
@@ -1872,7 +1871,7 @@ async fn a_follow_up_runs_the_worker_in_its_parent_s_current_project_and_records
         .await
         .expect("parent");
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("first"),
             text_round("second"),
         ]));
@@ -1952,7 +1951,7 @@ async fn a_followed_up_worker_records_the_profile_it_is_now_running_on() {
         crate::session::SharedSessionId::new(Some(parent_sid)),
     );
     params.cells.profile = binding_named(
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("spawned"),
             text_round("followed up"),
         ])),
@@ -1983,7 +1982,7 @@ async fn a_followed_up_worker_records_the_profile_it_is_now_running_on() {
     // What `/profile`, `PATCH /v1/sessions/{id}` and ACP's `session/set_config_option` all
     // leave behind: the cell `build_subagent` reads now names a different profile.
     params.cells.profile = binding_named(
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("followed up"),
         ])),
         "second-profile",
@@ -2144,7 +2143,7 @@ async fn a_worker_cannot_grant_more_than_it_holds() {
 /// test that sets those params itself would pass even if `build_subagent` set them wrong.
 #[tokio::test]
 async fn a_worker_granted_nothing_cannot_grant_its_own_child_anything() {
-    use crate::provider::mock::{MockEvent, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockStopReason};
 
     let store = store_for_test().await;
     let parent_sid = store
@@ -2159,7 +2158,7 @@ async fn a_worker_granted_nothing_cannot_grant_its_own_child_anything() {
     // Worker turn 1 asks for a grandchild with both grants; then the grandchild runs; then the
     // worker reports. All three drain from the one shared script, in that order.
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             vec![
                 MockEvent::ToolUseStart {
                     id: "nest-1".into(),
@@ -2247,7 +2246,7 @@ async fn a_redirected_report_carries_no_agent_header() {
     let spawn = AgentSpawnTool {
         parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
-            crate::provider::mock::MockProvider::from_rounds(vec![
+            meka_provider::mock::MockProvider::from_rounds(vec![
                 text_round("the findings"),
                 text_round("the findings"),
             ]),
@@ -2369,7 +2368,7 @@ async fn denying_agent_spawn_takes_the_lifecycle_tools_with_it() {
     let spawn = |params: ToolBuilderParams| AgentSpawnTool {
         parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
-            crate::provider::mock::MockProvider::from_rounds(Vec::new()),
+            meka_provider::mock::MockProvider::from_rounds(Vec::new()),
         )),
         inherited_scope: ToolScope::default(),
         remaining_depth: 1,
@@ -2426,7 +2425,7 @@ async fn every_agent_tool_describes_itself_and_the_arguments_it_requires() {
     register_subagent_tools(&registry, AgentSpawnTool {
         parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
-            crate::provider::mock::MockProvider::from_rounds(Vec::new()),
+            meka_provider::mock::MockProvider::from_rounds(Vec::new()),
         )),
         inherited_scope: ToolScope::default(),
         remaining_depth: 1,
@@ -2812,7 +2811,7 @@ async fn a_failed_skill_load_leaves_no_orphan_session() {
     let spawn = AgentSpawnTool {
         parent_permission: SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
-            crate::provider::mock::MockProvider::from_rounds(vec![text_round("never runs")]),
+            meka_provider::mock::MockProvider::from_rounds(vec![text_round("never runs")]),
         )),
         inherited_scope: ToolScope::default(),
         remaining_depth: 0,
@@ -2883,7 +2882,7 @@ async fn spawning_a_broken_skill_names_the_file_rather_than_offering_alternative
     let spawn = AgentSpawnTool {
         parent_permission: SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
-            crate::provider::mock::MockProvider::from_rounds(vec![text_round("never runs")]),
+            meka_provider::mock::MockProvider::from_rounds(vec![text_round("never runs")]),
         )),
         inherited_scope: ToolScope::default(),
         remaining_depth: 1,
@@ -2951,7 +2950,7 @@ async fn a_steer_written_after_a_worker_finished_opens_its_next_followup() {
         .await
         .expect("parent session");
     let parent_session = crate::session::SharedSessionId::new(Some(parent_sid));
-    let mock = Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+    let mock = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         text_round("first answer"),
         text_round("second answer"),
     ]));
@@ -3050,20 +3049,20 @@ async fn a_steer_written_while_a_worker_runs_lands_after_its_next_round() {
     // The worker's first round holds until the steer is written, so its tool runs after it;
     // the boundary after that tool is where the steer lands.
     let steer_written = CancellationToken::new();
-    let mock = Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+    let mock = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         vec![
-            crate::provider::mock::MockEvent::Hold {
+            meka_provider::mock::MockEvent::Hold {
                 gate: steer_written.clone(),
             },
-            crate::provider::mock::MockEvent::ToolUseStart {
+            meka_provider::mock::MockEvent::ToolUseStart {
                 id: "call-0".to_string(),
                 name: "does_not_exist".to_string(),
             },
-            crate::provider::mock::MockEvent::ToolUseEnd {
+            meka_provider::mock::MockEvent::ToolUseEnd {
                 input: serde_json::json!({}),
             },
-            crate::provider::mock::MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+            meka_provider::mock::MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::ToolUse,
             },
         ],
         text_round("done"),
@@ -3161,17 +3160,17 @@ async fn an_interrupt_from_the_parent_cuts_the_answer_a_worker_is_writing() {
         .await
         .expect("parent session");
     let parent_session = crate::session::SharedSessionId::new(Some(parent_sid));
-    let mock = Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+    let mock = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         vec![
-            crate::provider::mock::MockEvent::Text {
+            meka_provider::mock::MockEvent::Text {
                 text: "half of the report".to_string(),
             },
-            crate::provider::mock::MockEvent::Sleep { ms: 5000 },
-            crate::provider::mock::MockEvent::Text {
+            meka_provider::mock::MockEvent::Sleep { ms: 5000 },
+            meka_provider::mock::MockEvent::Text {
                 text: " and the rest, never sent".to_string(),
             },
-            crate::provider::mock::MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+            meka_provider::mock::MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
             },
         ],
         text_round("done"),
@@ -3344,7 +3343,7 @@ async fn followup_and_delete_refuse_a_session_that_is_not_the_parent() {
         .0;
 
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("should never run"),
         ]));
     let params = params_for_test(
@@ -3549,7 +3548,7 @@ async fn followup_refuses_a_worker_with_no_recorded_spec() {
         .0;
 
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("should never run"),
         ]));
     let followup = AgentFollowupTool {
@@ -3592,9 +3591,9 @@ fn params_at(
 /// A provider that replays `rounds`, handed back concrete so a test can also read what the
 /// worker was sent.
 fn mock(
-    rounds: Vec<Vec<crate::provider::mock::MockEvent>>,
-) -> Arc<crate::provider::mock::MockProvider> {
-    Arc::new(crate::provider::mock::MockProvider::from_rounds(rounds))
+    rounds: Vec<Vec<meka_provider::mock::MockEvent>>,
+) -> Arc<meka_provider::mock::MockProvider> {
+    Arc::new(meka_provider::mock::MockProvider::from_rounds(rounds))
 }
 
 fn spawn_tool_for(params: ToolBuilderParams, provider: Arc<dyn Provider>) -> AgentSpawnTool {
@@ -3623,10 +3622,8 @@ fn params_with_profile_choice(
     provider: Arc<dyn Provider>,
 ) -> ToolBuilderParams {
     let mut params = params_for_test(store.clone(), parent_session);
-    let providers = crate::provider::ProviderRegistry::for_test(store.token_store(), &[
-        "other",
-        "test-profile",
-    ]);
+    let providers =
+        meka_provider::ProviderRegistry::for_test(store.token_store(), &["other", "test-profile"]);
     providers.install_scripted(provider);
     params.materials.providers = Arc::new(providers);
     params.materials.subagents.agent_chosen_profile = true;
@@ -3640,7 +3637,7 @@ fn params_with_profile_choice(
 async fn profile_choices_are_the_configured_names_only_while_the_choice_is_open() {
     let store = store_for_test().await;
     let mut materials = crate::session::SessionMaterials::for_test(store.clone());
-    materials.providers = Arc::new(crate::provider::ProviderRegistry::for_test(
+    materials.providers = Arc::new(meka_provider::ProviderRegistry::for_test(
         store.token_store(),
         &["test-profile", "other"],
     ));
@@ -3940,15 +3937,15 @@ async fn a_pinned_workers_child_defaults_to_the_pinned_profile() {
     // answers, the worker reports.
     let provider: Arc<dyn Provider> = mock(vec![
         vec![
-            crate::provider::mock::MockEvent::ToolUseStart {
+            meka_provider::mock::MockEvent::ToolUseStart {
                 id: "call-1".into(),
                 name: "agent_spawn".into(),
             },
-            crate::provider::mock::MockEvent::ToolUseEnd {
+            meka_provider::mock::MockEvent::ToolUseEnd {
                 input: serde_json::json!({ "prompt": "the smaller task" }),
             },
-            crate::provider::mock::MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+            meka_provider::mock::MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::ToolUse,
             },
         ],
         text_round("the child's answer"),
@@ -4164,7 +4161,7 @@ async fn a_pinned_profile_gone_from_the_config_refuses_the_followup_and_leaves_t
     // The operator removes `[profiles.other]` and restarts.
     let mut params = params;
     let providers =
-        crate::provider::ProviderRegistry::for_test(store.token_store(), &["test-profile"]);
+        meka_provider::ProviderRegistry::for_test(store.token_store(), &["test-profile"]);
     providers.install_scripted(Arc::clone(&provider));
     params.materials.providers = Arc::new(providers);
     let followup = followup_tool_for(params, provider);
@@ -4197,7 +4194,7 @@ async fn a_profile_whose_provider_cannot_be_built_is_refused_before_the_row() {
         crate::session::SharedSessionId::new(Some(parent_sid)),
     );
     // Configured, but nothing scripted stands in for it and no credential was ever stored.
-    params.materials.providers = Arc::new(crate::provider::ProviderRegistry::for_test(
+    params.materials.providers = Arc::new(meka_provider::ProviderRegistry::for_test(
         store.token_store(),
         &["other", "test-profile"],
     ));
@@ -4228,18 +4225,18 @@ async fn a_pinned_worker_may_pin_its_own_child_elsewhere() {
         .expect("parent");
     let provider: Arc<dyn Provider> = mock(vec![
         vec![
-            crate::provider::mock::MockEvent::ToolUseStart {
+            meka_provider::mock::MockEvent::ToolUseStart {
                 id: "call-1".into(),
                 name: "agent_spawn".into(),
             },
-            crate::provider::mock::MockEvent::ToolUseEnd {
+            meka_provider::mock::MockEvent::ToolUseEnd {
                 input: serde_json::json!({
                     "prompt": "the smaller task",
                     "profile": "test-profile",
                 }),
             },
-            crate::provider::mock::MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+            meka_provider::mock::MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::ToolUse,
             },
         ],
         text_round("the child's answer"),
@@ -4286,15 +4283,15 @@ async fn an_unpinned_workers_child_follows_the_roots_switch() {
     let provider: Arc<dyn Provider> = mock(vec![
         text_round("spawned"),
         vec![
-            crate::provider::mock::MockEvent::ToolUseStart {
+            meka_provider::mock::MockEvent::ToolUseStart {
                 id: "call-1".into(),
                 name: "agent_spawn".into(),
             },
-            crate::provider::mock::MockEvent::ToolUseEnd {
+            meka_provider::mock::MockEvent::ToolUseEnd {
                 input: serde_json::json!({ "prompt": "the smaller task" }),
             },
-            crate::provider::mock::MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+            meka_provider::mock::MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::ToolUse,
             },
         ],
         text_round("the child's answer"),
@@ -4384,15 +4381,15 @@ async fn a_root_switch_during_a_workers_turn_reaches_the_child_it_spawns() {
     // The worker delegates once, the child answers, the worker reports.
     let provider: Arc<dyn Provider> = mock(vec![
         vec![
-            crate::provider::mock::MockEvent::ToolUseStart {
+            meka_provider::mock::MockEvent::ToolUseStart {
                 id: "call-1".into(),
                 name: "agent_spawn".into(),
             },
-            crate::provider::mock::MockEvent::ToolUseEnd {
+            meka_provider::mock::MockEvent::ToolUseEnd {
                 input: serde_json::json!({ "prompt": "the smaller task" }),
             },
-            crate::provider::mock::MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+            meka_provider::mock::MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::ToolUse,
             },
         ],
         text_round("the child's answer"),
@@ -4476,32 +4473,32 @@ fn write_file_round(
     id: &str,
     path: &std::path::Path,
     content: &str,
-) -> Vec<crate::provider::mock::MockEvent> {
+) -> Vec<meka_provider::mock::MockEvent> {
     vec![
-        crate::provider::mock::MockEvent::ToolUseStart {
+        meka_provider::mock::MockEvent::ToolUseStart {
             id: id.to_string(),
             name: "file_write".to_string(),
         },
-        crate::provider::mock::MockEvent::ToolUseEnd {
+        meka_provider::mock::MockEvent::ToolUseEnd {
             input: serde_json::json!({ "path": path.to_string_lossy(), "content": content }),
         },
-        crate::provider::mock::MockEvent::MessageEnd {
-            stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+        meka_provider::mock::MockEvent::MessageEnd {
+            stop_reason: meka_provider::mock::MockStopReason::ToolUse,
         },
     ]
 }
 
-fn read_file_round(id: &str, path: &std::path::Path) -> Vec<crate::provider::mock::MockEvent> {
+fn read_file_round(id: &str, path: &std::path::Path) -> Vec<meka_provider::mock::MockEvent> {
     vec![
-        crate::provider::mock::MockEvent::ToolUseStart {
+        meka_provider::mock::MockEvent::ToolUseStart {
             id: id.to_string(),
             name: "file_read".to_string(),
         },
-        crate::provider::mock::MockEvent::ToolUseEnd {
+        meka_provider::mock::MockEvent::ToolUseEnd {
             input: serde_json::json!({ "path": path.to_string_lossy() }),
         },
-        crate::provider::mock::MockEvent::MessageEnd {
-            stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+        meka_provider::mock::MockEvent::MessageEnd {
+            stop_reason: meka_provider::mock::MockStopReason::ToolUse,
         },
     ]
 }
@@ -5318,7 +5315,7 @@ async fn a_nested_workers_requests_name_the_worker_that_spawned_it() {
     let identity = workers[0].as_ref().expect("a worker names itself");
     assert_eq!(
         identity.parent_agent_id.as_deref(),
-        Some(crate::provider::WorkerIdentity::agent_id_for(parent_sid).as_str())
+        Some(meka_provider::WorkerIdentity::agent_id_for(parent_sid).as_str())
     );
     assert_ne!(
         Some(identity.agent_id.as_str()),
@@ -5331,7 +5328,7 @@ async fn a_nested_workers_requests_name_the_worker_that_spawned_it() {
 /// the spawner is a worker itself.
 #[tokio::test]
 async fn a_workers_requests_name_the_session_at_the_root_of_its_family() {
-    use crate::provider::mock::{MockEvent, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockStopReason};
 
     let store = store_for_test().await;
     let root = store
@@ -5535,14 +5532,14 @@ async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
         })
         .await
         .expect("memory");
-    let manager = crate::mcp::McpClientManager::prepare(
+    let manager = meka_mcp::McpClientManager::prepare(
         &[
             meka_base::config::McpServerConfig::for_test("visible"),
             meka_base::config::McpServerConfig::for_test("hidden"),
         ],
         None,
         None,
-        crate::mcp::McpClientContext::new(),
+        meka_mcp::McpClientContext::new(),
         meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await
@@ -5556,8 +5553,8 @@ async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
         .expect("hidden")
         .record_instructions(Some("HIDDEN SERVER GUIDANCE".into()));
     params.materials.mcp_manager = Some(Arc::downgrade(&manager));
-    use crate::provider::mock::{MockEvent, MockStopReason};
-    let mock = Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+    use meka_provider::mock::{MockEvent, MockStopReason};
+    let mock = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         vec![
             MockEvent::Usage {
                 input_tokens: 190_000,
@@ -5852,7 +5849,7 @@ async fn a_scope_confines_a_workers_reads_when_the_process_does_not() {
 /// The tool names a worker's first request carried, sorted: what its registry held.
 /// The tools the worker's first request carried, sorted. `context_replace` is compaction's
 /// plumbing and rides on every catalog, so every expectation lists it.
-fn tools_sent(provider: &crate::provider::mock::MockProvider) -> Vec<String> {
+fn tools_sent(provider: &meka_provider::mock::MockProvider) -> Vec<String> {
     let mut names: Vec<String> = provider.streams()[0]
         .tools
         .iter()

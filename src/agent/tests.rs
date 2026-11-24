@@ -1,7 +1,7 @@
 use meka_base::{conversation::ToolResultContent, permission::SharedPermission};
+use meka_provider::PublishedProfile;
 
 use super::*;
-use crate::provider::PublishedProfile;
 
 /// The switch has to reach the collaborators that outlive a turn, not just the agent's own
 /// fields: `agent_spawn` and `context_check` hold the published cell, and a provider cloned
@@ -9,7 +9,7 @@ use crate::provider::PublishedProfile;
 #[tokio::test]
 async fn a_switch_reaches_everything_holding_the_published_binding() {
     let first: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
     let (agent, _store) = agent_for_test(Arc::clone(&first)).await;
     // The agent's own cell, which is what `agent_spawn` and `context_check` hold.
     agent.set_provider(ResolvedProfile {
@@ -25,7 +25,7 @@ async fn a_switch_reaches_everything_holding_the_published_binding() {
     assert_eq!(gauge.load(std::sync::atomic::Ordering::Acquire), 32_000);
 
     let second: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
     agent.set_provider(ResolvedProfile {
         provider: Arc::clone(&second),
         profile: "beta".to_string(),
@@ -65,7 +65,7 @@ pub(super) async fn agent_for_test(provider: Arc<dyn Provider>) -> (Agent, Store
 async fn a_conversation_ahead_of_the_store_is_brought_back_to_it() {
     use meka_base::conversation::{Conversation, Event, Message};
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
     let (agent, store) = agent_for_test(provider).await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -128,7 +128,7 @@ async fn a_conversation_ahead_of_the_store_is_brought_back_to_it() {
 async fn a_rewind_of_a_conversation_ahead_of_its_store_cuts_both_in_one_place() {
     use meka_base::conversation::{Conversation, Event, Message};
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
     let (agent, store) = agent_for_test(provider).await;
     for cut in [RewindCut::Turns(1), RewindCut::Messages(1)] {
         let id = store
@@ -176,7 +176,7 @@ async fn a_rewind_the_store_cannot_take_is_undone_in_memory() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
     let (agent, store) = agent_at_for_test(provider, &path).await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -215,7 +215,7 @@ async fn a_rewind_the_store_cannot_take_is_undone_in_memory() {
 async fn a_rewind_that_takes_every_reply_forgets_the_previous_ids() {
     use meka_base::conversation::{Conversation, Event, Message};
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
     let (agent, store) = agent_for_test(provider).await;
     for (turns, kept) in [(1, true), (2, false)] {
         let id = store
@@ -265,7 +265,7 @@ async fn a_rewind_that_takes_every_reply_forgets_the_previous_ids() {
 #[tokio::test]
 async fn the_auto_compaction_ceiling_is_the_configured_percent_of_the_window() {
     let provider: Arc<dyn Provider> =
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(Vec::new()));
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
     let (mut agent, _manager) = agent_for_test(provider).await;
 
     agent.options.auto_compact = true;

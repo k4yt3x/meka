@@ -2322,8 +2322,9 @@ pub struct ResolvedConfig {
     pub vision: bool,
     pub mcp_servers: Vec<McpServerConfig>,
     /// Parsed [`Permission`] from `[mcp].default_permission`, carried so per-turn tool-permission
-    /// resolution in `src/mcp.rs` doesn't have to re-read the config file. `None` means "no
-    /// `[mcp]` default configured"; resolution falls through to the hardcoded `Unrestricted`.
+    /// resolution in `crates/meka-mcp/src/mcp.rs` doesn't have to re-read the config file. `None`
+    /// means "no `[mcp]` default configured"; resolution falls through to the hardcoded
+    /// `Unrestricted`.
     pub mcp_default_permission: Option<Permission>,
     /// `[mcp].default_required`, `[mcp].deferral` and the `--eager-load-tool` values: settled by
     /// the manager onto each entry it makes, onto what a listing shows

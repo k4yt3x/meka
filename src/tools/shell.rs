@@ -13,9 +13,9 @@ use meka_base::{
     error::{MekaError, Result},
     permission::Permission,
 };
+use meka_provider::ToolDefinition;
 
 use super::{Tool, ToolOutput, util::require_str};
-use crate::provider::ToolDefinition;
 
 /// `timeout_ms` when the caller passes none. Single source of truth for both the parameter unwrap
 /// and the description shown to the agent.

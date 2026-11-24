@@ -13,13 +13,14 @@ use meka_base::{
         admit_within_parent_reach,
     },
 };
+use meka_provider::ToolDefinition;
 use uuid::Uuid;
 
 use super::{
     Tool, ToolOutput, ToolRegistry, ToolScope,
     util::{optional_str, string_or_list},
 };
-use crate::{provider::ToolDefinition, session::AgentOptions};
+use crate::session::AgentOptions;
 
 /// Hard ceiling on sub-agent nesting depth, independent of the tunable `[subagents].max_depth`
 /// budget. Guarantees recursion always terminates even if an agent re-grants `max_depth` at every
@@ -1971,10 +1972,10 @@ pub(crate) async fn worker_binding(
     params: &ToolBuilderParams,
     pinned: Option<&str>,
     tool_name: &'static str,
-) -> Result<crate::provider::ResolvedProfile> {
+) -> Result<meka_provider::ResolvedProfile> {
     match pinned {
         Some(name) => {
-            crate::provider::resolved_profile(&params.materials.providers, name.to_string())
+            meka_provider::resolved_profile(&params.materials.providers, name.to_string())
                 .await
                 .map_err(|error| MekaError::ToolExecution {
                     tool_name: tool_name.to_string(),

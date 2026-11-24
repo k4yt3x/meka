@@ -195,7 +195,7 @@ pub(crate) async fn run_oneshot(
     config: ResolvedConfig,
     store: Store,
     opening: meka_base::conversation::ContentBlock,
-    mcp_manager: Option<Arc<crate::mcp::McpClientManager>>,
+    mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
 ) -> anyhow::Result<()> {
     let config = Arc::new(config);
     // Ahead of everything with a side effect: a run refused for an empty prompt must not have

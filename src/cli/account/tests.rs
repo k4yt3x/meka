@@ -17,13 +17,13 @@ fn a_backend_meka_does_not_know_is_named_with_the_parser_s_refusal() {
 
 #[test]
 fn stats_indent_the_recent_days_under_a_bare_heading() {
-    let stats = crate::provider::UsageStats {
+    let stats = meka_provider::UsageStats {
         lifetime_tokens: Some(1_200_000),
         peak_daily_tokens: None,
         current_streak_days: Some(3),
         longest_streak_days: None,
         first_used: Some("2026-04-01T17:36:16Z".to_string()),
-        daily: vec![crate::provider::DailyUsage {
+        daily: vec![meka_provider::DailyUsage {
             date: "2026-09-10".to_string(),
             tokens: 950,
         }],

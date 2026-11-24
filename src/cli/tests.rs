@@ -656,7 +656,7 @@ model = "m"
         "{provider}\n[mcp]\nstdio_concurrency = 1\nhttp_concurrency = 5\n"
     ));
     resolved.validate().expect("positive limits are fine");
-    let runtime = crate::mcp::McpRuntimeConfig::from_config(&resolved);
+    let runtime = meka_mcp::McpRuntimeConfig::from_config(&resolved);
     assert_eq!(runtime.stdio_concurrency, 1);
     assert_eq!(runtime.http_concurrency, 5);
     for key in ["stdio_concurrency", "http_concurrency"] {

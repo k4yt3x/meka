@@ -15,7 +15,7 @@ use crate::session::CompactRequest;
 /// it is tried only once the cheap answer has failed. The walk resets on every accepted request
 /// and on every compaction ([`TurnRecovery::note_request_accepted`]), so it is spent once per
 /// stretch of consecutive failure, not once per turn. Each entry is a whole retry sequence of
-/// [`crate::provider::retry::MAX_PROVIDER_RETRIES`] + 1 attempts, which is why the list is short.
+/// [`meka_provider::retry::MAX_PROVIDER_RETRIES`] + 1 attempts, which is why the list is short.
 /// `run_turn_degrades_rejected_content_and_continues` and
 /// `a_degrade_that_does_not_help_restores_the_content_and_keeps_the_error` pin the walk.
 pub(super) const DEGRADE_TIERS: [DegradeTier; 2] =
@@ -146,7 +146,7 @@ pub(super) struct TurnRecovery {
     /// Set once the model has been nudged for a user-visible response this turn, so the recovery
     /// fires at most once and can't loop (see [`should_nudge_thinking_only`]).
     pub(super) thinking_only_nudged: bool,
-    /// Whether this turn has already spent its [`crate::provider::retry::OUTAGE_REPRIEVE`]: the
+    /// Whether this turn has already spent its [`meka_provider::retry::OUTAGE_REPRIEVE`]: the
     /// one wait-and-re-send-unchanged that separates a provider having a moment from a
     /// provider that cannot handle this body. Once per turn, on the first rejection that could
     /// be either, because a second would only re-measure what the first already answered.
@@ -431,7 +431,7 @@ impl TurnRecovery {
         // The same hint the retry layer already obeyed twice: waiting less than the provider asked
         // for, on the one decision that removes content, would answer the question with the least
         // evidence.
-        let delay = crate::provider::retry::outage_reprieve(*retry_after);
+        let delay = meka_provider::retry::outage_reprieve(*retry_after);
         tracing::warn!(
             "provider failed every retry ({error}); waiting {delay:?} and re-sending unchanged before \
              degrading this turn's content"
@@ -1056,7 +1056,7 @@ impl Agent {
 /// retryable failure is retryable regardless of prior attempts within the same call.
 ///
 /// `elapsed` is measured from the first attempt, and refuses a further one once the sequence has
-/// been running for [`crate::provider::retry::RETRY_BUDGET`]. That limits cost in a way the attempt
+/// been running for [`meka_provider::retry::RETRY_BUDGET`]. That limits cost in a way the attempt
 /// cap alone does not: an attempt that fails by running out the idle timeout costs 300 seconds, and
 /// three of those is fifteen minutes of waiting on a turn that fails anyway, plus up to three
 /// completions the provider may have generated and billed. It bounds where the next attempt may
@@ -1073,14 +1073,14 @@ pub(super) fn should_retry_provider_error(
     retries: u32,
     elapsed: std::time::Duration,
 ) -> Option<std::time::Duration> {
-    if elapsed >= crate::provider::retry::RETRY_BUDGET {
+    if elapsed >= meka_provider::retry::RETRY_BUDGET {
         return None;
     }
     match error {
         MekaError::RetryableProvider { retry_after, .. }
-            if !content_started && retries < crate::provider::retry::MAX_PROVIDER_RETRIES =>
+            if !content_started && retries < meka_provider::retry::MAX_PROVIDER_RETRIES =>
         {
-            Some(crate::provider::retry::backoff_delay(
+            Some(meka_provider::retry::backoff_delay(
                 retries + 1,
                 *retry_after,
             ))
@@ -1089,9 +1089,9 @@ pub(super) fn should_retry_provider_error(
         // transient: retry it with backoff, but only before any output reached the frontend, so a
         // retry can't double-emit. Mirrors codex's `retry_transport` behavior.
         MekaError::StreamError(_)
-            if !content_started && retries < crate::provider::retry::MAX_PROVIDER_RETRIES =>
+            if !content_started && retries < meka_provider::retry::MAX_PROVIDER_RETRIES =>
         {
-            Some(crate::provider::retry::backoff_delay(retries + 1, None))
+            Some(meka_provider::retry::backoff_delay(retries + 1, None))
         }
         _ => None,
     }

@@ -29,7 +29,7 @@ async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
     let sandbox_capability = meka_base::sandbox::detect();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
@@ -110,7 +110,7 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
     let sandbox_capability = meka_base::sandbox::detect();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
@@ -561,7 +561,7 @@ async fn disabled_stores_register_no_tools() {
     let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
@@ -675,11 +675,11 @@ async fn definitions_active_grows_only_at_the_tail() {
 /// so a request carries every eager tool in its tools array and every deferred one beside it.
 fn declaring_registry() -> ToolRegistry {
     let registry = ToolRegistry::new();
-    registry.publish_profile(&crate::provider::PublishedProfile::detached(
-        &crate::provider::ResolvedProfile {
+    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+        &meka_provider::ResolvedProfile {
             provider: Arc::new(
-                crate::provider::mock::MockProvider::from_rounds(Vec::new())
-                    .delivering(crate::provider::DeferredToolDelivery::Referenced),
+                meka_provider::mock::MockProvider::from_rounds(Vec::new())
+                    .delivering(meka_provider::DeferredToolDelivery::Referenced),
             ),
             profile: "test".to_string(),
             context_window: 1_000,
@@ -872,7 +872,7 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
     let sandbox_capability = meka_base::sandbox::detect();
     let registry = ToolRegistry::build_default(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
@@ -986,7 +986,7 @@ async fn definitions_active_errored_load_stays_hidden() {
 /// tools, whose job the endpoint's own search item does.
 #[tokio::test]
 async fn the_active_set_follows_the_wire_s_delivery() {
-    use crate::provider::DeferredToolDelivery;
+    use meka_provider::DeferredToolDelivery;
     let registry = tool_registry_for_test().await;
     registry.register_deferred_fixture("fixture_alpha");
     let publish = |delivery: DeferredToolDelivery| {
@@ -994,10 +994,9 @@ async fn the_active_set_follows_the_wire_s_delivery() {
             .profile
             .get()
             .expect("the test registry published its cells' profile")
-            .store(&crate::provider::ResolvedProfile {
+            .store(&meka_provider::ResolvedProfile {
                 provider: std::sync::Arc::new(
-                    crate::provider::mock::MockProvider::from_rounds(Vec::new())
-                        .delivering(delivery),
+                    meka_provider::mock::MockProvider::from_rounds(Vec::new()).delivering(delivery),
                 ),
                 profile: "test".to_string(),
                 context_window: 1_000,
@@ -1064,20 +1063,19 @@ async fn the_active_set_follows_the_wire_s_delivery() {
 /// back to riding as deferred declarations.
 #[tokio::test]
 async fn a_set_with_nothing_but_the_plumbing_active_is_declared_outright() {
-    use crate::provider::DeferredToolDelivery;
+    use meka_provider::DeferredToolDelivery;
     let registry = ToolRegistry::new();
     registry.register_deferred_fixture("mcp__probe__fetch");
-    let published =
-        crate::provider::PublishedProfile::detached(&crate::provider::ResolvedProfile {
-            provider: std::sync::Arc::new(
-                crate::provider::mock::MockProvider::from_rounds(Vec::new())
-                    .delivering(DeferredToolDelivery::Referenced),
-            ),
-            profile: "test".to_string(),
-            context_window: 1_000,
-            vision: true,
-            max_output_tokens: None,
-        });
+    let published = meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
+        provider: std::sync::Arc::new(
+            meka_provider::mock::MockProvider::from_rounds(Vec::new())
+                .delivering(DeferredToolDelivery::Referenced),
+        ),
+        profile: "test".to_string(),
+        context_window: 1_000,
+        vision: true,
+        max_output_tokens: None,
+    });
     registry.publish_profile(&published);
     let alone = registry.active_tools(&[]);
     assert_eq!(
@@ -1106,9 +1104,9 @@ async fn a_set_with_nothing_but_the_plumbing_active_is_declared_outright() {
 
     // An appending wire declares such a set outright too: with no `tool_load` in the scope,
     // nothing else could ever make the tool callable.
-    published.store(&crate::provider::ResolvedProfile {
+    published.store(&meka_provider::ResolvedProfile {
         provider: std::sync::Arc::new(
-            crate::provider::mock::MockProvider::from_rounds(Vec::new())
+            meka_provider::mock::MockProvider::from_rounds(Vec::new())
                 .delivering(DeferredToolDelivery::Appended),
         ),
         profile: "test".to_string(),
@@ -1125,9 +1123,9 @@ async fn a_set_with_nothing_but_the_plumbing_active_is_declared_outright() {
             .collect::<Vec<_>>(),
         vec!["context_replace", "mcp__probe__fetch"]
     );
-    published.store(&crate::provider::ResolvedProfile {
+    published.store(&meka_provider::ResolvedProfile {
         provider: std::sync::Arc::new(
-            crate::provider::mock::MockProvider::from_rounds(Vec::new())
+            meka_provider::mock::MockProvider::from_rounds(Vec::new())
                 .delivering(DeferredToolDelivery::Referenced),
         ),
         profile: "test".to_string(),
@@ -1154,7 +1152,7 @@ async fn a_set_with_nothing_but_the_plumbing_active_is_declared_outright() {
 /// and the tool stays registered for the profile the session may move back to.
 #[tokio::test]
 async fn a_name_the_wire_rejects_leaves_the_request_and_the_catalog() {
-    use crate::provider::DeferredToolDelivery;
+    use meka_provider::DeferredToolDelivery;
     let registry = tool_registry_for_test().await;
     registry.register_deferred_fixture("mcp_probe");
     registry.register_deferred_fixture("fixture_alpha");
@@ -1163,9 +1161,9 @@ async fn a_name_the_wire_rejects_leaves_the_request_and_the_catalog() {
             .profile
             .get()
             .expect("the test registry published its cells' profile")
-            .store(&crate::provider::ResolvedProfile {
+            .store(&meka_provider::ResolvedProfile {
                 provider: std::sync::Arc::new(
-                    crate::provider::mock::MockProvider::from_rounds(Vec::new())
+                    meka_provider::mock::MockProvider::from_rounds(Vec::new())
                         .delivering(delivery)
                         .rejecting("mcp_probe")
                         .rejecting("file_read"),
@@ -1249,9 +1247,9 @@ async fn the_discovery_tools_do_not_ride_for_a_deferred_tool_the_wire_rejects() 
         .profile
         .get()
         .expect("the test registry published its cells' profile")
-        .store(&crate::provider::ResolvedProfile {
+        .store(&meka_provider::ResolvedProfile {
             provider: std::sync::Arc::new(
-                crate::provider::mock::MockProvider::from_rounds(Vec::new()).rejecting("mcp_probe"),
+                meka_provider::mock::MockProvider::from_rounds(Vec::new()).rejecting("mcp_probe"),
             ),
             profile: "test".to_string(),
             context_window: 1_000,
@@ -1272,7 +1270,7 @@ async fn the_discovery_tools_do_not_ride_for_a_deferred_tool_the_wire_rejects() 
 /// appending one with the same loads.
 #[tokio::test]
 async fn a_declaring_wire_prices_a_deferred_tool_only_once_loaded() {
-    use crate::provider::DeferredToolDelivery;
+    use meka_provider::DeferredToolDelivery;
     let registry = tool_registry_for_test().await;
     registry.enable_background();
     registry.register_deferred_fixture("mcp__kv__fetch");
@@ -1281,10 +1279,9 @@ async fn a_declaring_wire_prices_a_deferred_tool_only_once_loaded() {
             .profile
             .get()
             .expect("the test registry published its cells' profile")
-            .store(&crate::provider::ResolvedProfile {
+            .store(&meka_provider::ResolvedProfile {
                 provider: std::sync::Arc::new(
-                    crate::provider::mock::MockProvider::from_rounds(Vec::new())
-                        .delivering(delivery),
+                    meka_provider::mock::MockProvider::from_rounds(Vec::new()).delivering(delivery),
                 ),
                 profile: "test".to_string(),
                 context_window: 1_000,
@@ -1634,7 +1631,7 @@ async fn subagent_registry_honors_filter() {
     let shared_session_id = crate::session::SharedSessionId::default();
     let registry = ToolRegistry::build_for_subagent(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
@@ -1718,7 +1715,7 @@ async fn subagent_registry(
     let store = Store::for_test().await;
     ToolRegistry::build_for_subagent(
         &crate::session::SessionMaterials {
-            providers: std::sync::Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
@@ -2045,11 +2042,11 @@ async fn allowed_tools_does_not_reach_the_mcp_meta_tools() {
     // Asserted through `register_all` rather than the predicate alone: the regression this
     // guards was in the wiring (which predicate `register_all` calls), so a test that only
     // exercised `admits_infrastructure` would pass with the wiring wrong.
-    let manager = crate::mcp::McpClientManager::prepare(
+    let manager = meka_mcp::McpClientManager::prepare(
         &[meka_base::config::McpServerConfig::for_test("notes")],
         None,
         None,
-        crate::mcp::McpClientContext::new(),
+        meka_mcp::McpClientContext::new(),
         meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
     )
     .await

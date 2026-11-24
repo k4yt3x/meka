@@ -17,8 +17,8 @@ pub(crate) struct SharedDeps {
     ///
     /// A registry rather than one `Arc<dyn Provider>` because a session records the profile it
     /// runs with, and one `meka serve` may host sessions naming different ones.
-    pub(crate) providers: Arc<crate::provider::ProviderRegistry>,
-    pub(crate) mcp_manager: Option<Arc<crate::mcp::McpClientManager>>,
+    pub(crate) providers: Arc<meka_provider::ProviderRegistry>,
+    pub(crate) mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
     pub(crate) skills: Arc<meka_base::skills::SkillCache>,
     pub(crate) memories: Arc<meka_store::memory::MemoryStore>,
     pub(crate) builtin_filter: meka_base::config::BuiltinToolFilter,
@@ -296,7 +296,7 @@ impl SharedDeps {
         let config_file = read
             .parse_or_err()
             .map_err(|error| Unservable::Parse(error.sentence()))?;
-        crate::mcp::sanitize::validate_server_entries(&config_file.mcp_servers())
+        meka_mcp::sanitize::validate_server_entries(&config_file.mcp_servers())
             .map_err(Unservable::Entry)?;
         if in_full {
             let resolved = meka_base::config::ResolvedConfig::resolve_from(
@@ -417,7 +417,7 @@ impl SharedDeps {
             .mcp_credential_generations()
             .await?;
         let generation = |name: &str| generations.get(name).copied().unwrap_or(0);
-        let running: std::collections::BTreeMap<String, Arc<crate::mcp::ServerEntry>> = manager
+        let running: std::collections::BTreeMap<String, Arc<meka_mcp::ServerEntry>> = manager
             .server_names()
             .into_iter()
             .filter_map(|name| manager.server_entry(&name).map(|entry| (name, entry)))
@@ -567,7 +567,7 @@ pub(crate) async fn apply_recorded_profile(
         return Ok(());
     }
     let profile = recorded.clone();
-    let resolved = crate::provider::resolved_profile(&shared.providers, recorded).await?;
+    let resolved = meka_provider::resolved_profile(&shared.providers, recorded).await?;
     agent.set_provider(resolved);
     tracing::info!("moved session {session_id} onto profile '{profile}'");
     Ok(())
@@ -630,14 +630,14 @@ fn refuse_an_unbuildable_web_client(config: &ResolvedConfig) -> meka_base::error
 pub(crate) async fn build_shared_deps(
     config: Arc<ResolvedConfig>,
     store: Store,
-    mcp_manager: Option<Arc<crate::mcp::McpClientManager>>,
+    mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
 ) -> anyhow::Result<SharedDeps> {
     config.validate()?;
 
     // Nothing is built here. The registry resolves a profile and loads its credential when a
     // session first asks, because which profiles this process will need is a property of the
     // sessions it ends up serving rather than of its configuration.
-    let providers = Arc::new(crate::provider::ProviderRegistry::new(
+    let providers = Arc::new(meka_provider::ProviderRegistry::new(
         &config,
         store.token_store(),
     ));
@@ -650,13 +650,13 @@ pub(crate) async fn build_shared_deps(
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     if let Some(request) = &config.mock_provider {
         let rounds = match &request.script {
-            Some(path) => crate::provider::mock::load_script(path).map_err(|error| {
+            Some(path) => meka_provider::mock::load_script(path).map_err(|error| {
                 anyhow::anyhow!("failed to load the mock provider script: {error}")
             })?,
             None => Vec::new(),
         };
         tracing::info!("MEKA_MOCK_PROVIDER=1: using scripted mock provider");
-        providers.install_scripted(Arc::new(crate::provider::mock::MockProvider::from_rounds(
+        providers.install_scripted(Arc::new(meka_provider::mock::MockProvider::from_rounds(
             rounds,
         )));
     }
@@ -740,7 +740,7 @@ pub(crate) async fn build_shared_deps(
     // so per-session registries built later via `build_session_agent` see the tools as servers
     // come online. Idempotent on second call.
     if let Some(manager) = &mcp_manager {
-        manager.start_connector(crate::mcp::McpRuntimeConfig::from_config(&config));
+        manager.start_connector(meka_mcp::McpRuntimeConfig::from_config(&config));
     }
 
     // A device id the preload wrote is Meka's own write of the file this read saw, so the read
@@ -781,8 +781,8 @@ pub(crate) async fn build_shared_deps(
 /// The order this runs in relative to `start_connector` does not matter. `build_shared_deps` runs
 /// the connector once for ACP and `serve`, before any session exists; the screen runs it after this
 /// returns. Either way every attached registry converges on the same tool set, because
-/// [`crate::mcp::McpClientManager::update_server_tools`] writes the snapshot before fanning out and
-/// [`crate::mcp::McpClientManager::subscribe`] replays the whole of it. What a late attach
+/// [`meka_mcp::McpClientManager::update_server_tools`] writes the snapshot before fanning out and
+/// [`meka_mcp::McpClientManager::subscribe`] replays the whole of it. What a late attach
 /// costs is latency, not state: a session created while a slow server is still connecting sees that
 /// server's tools when it lands.
 pub(crate) async fn assemble_agent(
@@ -828,7 +828,7 @@ pub(crate) async fn assemble_agent(
 /// `GET /v1/sessions/{id}/context` never waits on a turn.
 pub(crate) struct SessionSpec {
     /// Which session this agent serves, or `None` for one that does not exist yet. It decides
-    /// which profile the agent runs on: see `crate::provider::resolve_session_profile`.
+    /// which profile the agent runs on: see `meka_provider::resolve_session_profile`.
     pub(crate) session_id: Option<uuid::Uuid>,
     pub(crate) permission: SharedPermission,
     pub(crate) frontend: Arc<dyn meka_base::frontend::Frontend>,
@@ -882,9 +882,9 @@ pub(crate) async fn build_session_agent(
         project,
     } = spec;
     refuse_a_spawned_session(&shared.store, session_id).await?;
-    let resolved = crate::provider::resolved_profile(
+    let resolved = meka_provider::resolved_profile(
         &shared.providers,
-        crate::provider::profile_for_config(&shared.store, &shared.config, session_id).await?,
+        meka_provider::profile_for_config(&shared.store, &shared.config, session_id).await?,
     )
     .await?;
     // The row's project where there is a row, refused by name when the store no longer has it,
@@ -909,7 +909,7 @@ pub(crate) async fn build_session_agent(
         // is its only writer. This is what makes `/profile` and its two siblings reach
         // `agent_spawn` and the `context_*` gauge instead of moving the agent alone. The window
         // cell comes from the caller, so the host's own gauge *is* this one rather than a copy.
-        crate::provider::PublishedProfile::new(&resolved, context_window),
+        meka_provider::PublishedProfile::new(&resolved, context_window),
         frontend,
         &shared.config.directories,
     );
@@ -941,7 +941,7 @@ pub(crate) async fn build_session_agent(
 fn session_agent_options(
     shared: &SharedDeps,
     directory: &std::path::Path,
-    profile: &crate::provider::ResolvedProfile,
+    profile: &meka_provider::ResolvedProfile,
 ) -> AgentOptions {
     let mut options = shared.agent_options.clone();
     // The standing text as it stands now, not as the process started: a `PUT /v1/instructions`
@@ -973,7 +973,7 @@ fn session_agent_options(
 pub(crate) async fn release_agent(
     agent: &Agent,
     cancel: &CancelCell,
-    mcp_manager: Option<&Arc<crate::mcp::McpClientManager>>,
+    mcp_manager: Option<&Arc<meka_mcp::McpClientManager>>,
 ) -> usize {
     // A release that still finds a turn is one a client asked for (`session/close`, a screen
     // leaving); a shutdown stops every turn as the server's own ahead of releasing anything.
@@ -1047,9 +1047,9 @@ pub(crate) async fn open_session(
 pub(crate) async fn resolve_profile_switch(
     shared: &SharedDeps,
     name: &str,
-) -> anyhow::Result<crate::provider::ResolvedProfile> {
+) -> anyhow::Result<meka_provider::ResolvedProfile> {
     shared.providers.require_profile(name)?;
-    Ok(crate::provider::resolved_profile(&shared.providers, name.to_string()).await?)
+    Ok(meka_provider::resolved_profile(&shared.providers, name.to_string()).await?)
 }
 /// The project a live session is asked to move onto, refused by name when the store has no such
 /// project. The mid-session moves ask this: `/project open`, a resident `PATCH
@@ -1104,7 +1104,7 @@ pub(crate) async fn record_session_change(
 pub(crate) async fn record_profile_switch(
     store: &Store,
     session_id: uuid::Uuid,
-    resolved: &crate::provider::ResolvedProfile,
+    resolved: &meka_provider::ResolvedProfile,
 ) -> anyhow::Result<()> {
     let recorded = store.recorded_profile(session_id).await?;
     if recorded.as_deref() == Some(resolved.profile.as_str()) {
@@ -1157,12 +1157,12 @@ pub(crate) async fn collect_background_outcomes(
 }
 /// Close the MCP servers on the way out.
 ///
-/// [`crate::mcp::McpClientManager::shutdown`] takes `&self`, so this runs regardless of how many
+/// [`meka_mcp::McpClientManager::shutdown`] takes `&self`, so this runs regardless of how many
 /// owners the `Arc` still has. A `try_unwrap` here fails while a session lives, since its registry
 /// holds six tools that each hold the manager, so the graceful path would be unreachable and every
 /// run would end by leaving its stdio children to rmcp's drop guard.
-pub(crate) async fn shutdown_mcp_manager(manager: Arc<crate::mcp::McpClientManager>) {
-    manager.shutdown_within(crate::mcp::SHUTDOWN_BUDGET).await;
+pub(crate) async fn shutdown_mcp_manager(manager: Arc<meka_mcp::McpClientManager>) {
+    manager.shutdown_within(meka_mcp::SHUTDOWN_BUDGET).await;
 }
 /// What `meka -c` / `-r` resolved to, and the settings the resumed session brings with it.
 pub(crate) struct ResumedSession {
@@ -1400,7 +1400,7 @@ pub(crate) fn resume_working_directory(
 /// store authorized the session's gates at the new level.
 pub(crate) async fn commit_resume_repin(
     store: &Store,
-    providers: &crate::provider::ProviderRegistry,
+    providers: &meka_provider::ProviderRegistry,
     session_id: Option<uuid::Uuid>,
     repin: Option<String>,
     project_repin: Option<String>,
@@ -1443,11 +1443,11 @@ pub(crate) async fn record_resume_permission(
 /// before they write: `PATCH /v1/sessions/{id}` and ACP's `session/set_config_option`.
 pub(crate) async fn apply_session_repin(
     store: &Store,
-    providers: &crate::provider::ProviderRegistry,
+    providers: &meka_provider::ProviderRegistry,
     session_id: uuid::Uuid,
     profile: String,
 ) -> anyhow::Result<()> {
-    let resolved = crate::provider::resolved_profile(providers, profile).await?;
+    let resolved = meka_provider::resolved_profile(providers, profile).await?;
     record_profile_switch(store, session_id, &resolved).await?;
     tracing::info!(
         "moved session {session_id} onto profile '{profile}'",

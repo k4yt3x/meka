@@ -1,4 +1,5 @@
 use meka_base::permission::SharedPermission;
+use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 
 use super::*;
 use crate::{
@@ -6,7 +7,6 @@ use crate::{
         agent_for_test, agent_with_registry_for_test, alternating_turns, assistant_message,
         assistant_tool_use, tool_result_message, user_message,
     },
-    provider::mock::{MockEvent, MockProvider, MockStopReason, text_round},
     session::CompactRequest,
 };
 
@@ -21,7 +21,7 @@ fn summary_message(text: String) -> Message {
 
 /// The attempt cap binds, and the counter that enforces it counts up: the cancellation test
 /// never reaches `retries += 1`, and a counter stuck at zero would retry until
-/// [`crate::provider::retry::RETRY_BUDGET`] runs out, with up to a completion billed per
+/// [`meka_provider::retry::RETRY_BUDGET`] runs out, with up to a completion billed per
 /// attempt.
 ///
 /// Four rounds against a cap of three attempts: the fourth would succeed, so a run that reaches
@@ -31,7 +31,7 @@ fn summary_message(text: String) -> Message {
 /// the budget, so the budget cannot fire first and steal the assertion.
 #[tokio::test(start_paused = true)]
 async fn compaction_stops_retrying_at_the_attempt_cap() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let failure = || {
         vec![MockEvent::FailRetryable {
@@ -71,14 +71,14 @@ async fn compaction_stops_retrying_at_the_attempt_cap() {
     );
     assert_eq!(
         mock.completions().len(),
-        usize::try_from(crate::provider::retry::MAX_PROVIDER_RETRIES).unwrap_or(usize::MAX) + 1,
+        usize::try_from(meka_provider::retry::MAX_PROVIDER_RETRIES).unwrap_or(usize::MAX) + 1,
         "one initial attempt plus MAX_PROVIDER_RETRIES, and not one more"
     );
 }
 
 /// The wait between compaction's retries races the caller's token: a bare `tokio::time::sleep`
 /// inside the round would sit out a `Retry-After` of up to
-/// [`crate::provider::retry::RETRY_AFTER_CAP`] once per attempt, once per iteration, making
+/// [`meka_provider::retry::RETRY_AFTER_CAP`] once per attempt, once per iteration, making
 /// compaction the one provider call the user cannot stop.
 ///
 /// The hint is five seconds and the cancel lands a tenth of a second in, so a neutered
@@ -90,7 +90,7 @@ async fn compaction_stops_retrying_at_the_attempt_cap() {
 /// through.
 #[tokio::test]
 async fn a_retry_wait_ends_when_the_turn_is_canceled() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailRetryable {
@@ -1746,7 +1746,7 @@ fn a_long_request_is_quoted_from_both_ends() {
 /// ceiling read a read that never happened.
 #[tokio::test]
 async fn a_checkpoints_reads_leave_no_reservation_behind() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         // The checkpoint turn reads a whole entry, then the checkpoint dies.
@@ -2465,7 +2465,7 @@ async fn the_request_after_a_compaction_reports_it_once() {
 
     assert_eq!(
         agent.take_context_compacted(),
-        Some(crate::provider::CompactionKind::Auto)
+        Some(meka_provider::CompactionKind::Auto)
     );
     assert_eq!(agent.take_context_compacted(), None);
 }
@@ -2481,7 +2481,7 @@ async fn a_compaction_arms_the_response_before_it_for_the_main_requests_after() 
         text_round("after"),
     ]));
     let (agent, store) = agent_with_checkpoint(provider.clone(), true).await;
-    let before = crate::provider::MainResponse {
+    let before = meka_provider::MainResponse {
         message_id: Some("msg_01before".to_string()),
         turn_position: Some(meka_base::stats::TurnPosition {
             prompt_index: 2,
@@ -2712,7 +2712,7 @@ async fn a_compaction_s_requests_name_the_conversation_s_ids_without_moving_them
     );
 
     attribution.record_request_id("req_011compaction");
-    crate::provider::record_message_id(
+    meka_provider::record_message_id(
         attribution.previous_message.as_ref().expect("a copy"),
         "msg_01compaction",
     );
@@ -4121,7 +4121,7 @@ async fn every_compaction_restores_live_state_only_after_its_save_succeeds() {
             .save_scratchpad_entry(session_id, "working-notes", "saved work")
             .await
             .expect("scratchpad");
-        agent.set_provider(crate::provider::ResolvedProfile {
+        agent.set_provider(meka_provider::ResolvedProfile {
             provider: provider.clone(),
             profile: "test-profile".into(),
             context_window: 40_000,

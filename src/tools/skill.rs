@@ -18,6 +18,7 @@ use meka_base::{
     permission::Permission,
     skills::{self, SkillCache},
 };
+use meka_provider::ToolDefinition;
 
 use super::{
     Tool, ToolOutput,
@@ -26,7 +27,6 @@ use super::{
         require_str,
     },
 };
-use crate::provider::ToolDefinition;
 
 pub(super) struct SkillReadTool {
     /// Shared skill cache with the agent. Dispatch reads through `current().await` so the tool

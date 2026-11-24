@@ -95,7 +95,7 @@ impl ReferenceTools {
         let store = store.clone();
         // Built for its profile names only: the listing shows the `profile` choices a session
         // would offer, and nothing here resolves one.
-        let providers = std::sync::Arc::new(crate::provider::ProviderRegistry::new(
+        let providers = std::sync::Arc::new(meka_provider::ProviderRegistry::new(
             config,
             store.token_store(),
         ));
@@ -152,7 +152,7 @@ impl ReferenceTools {
             shared_permission,
             meka_base::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
             meka_base::workspace::SharedRoots::default(),
-            crate::provider::PublishedProfile::unbound(),
+            meka_provider::PublishedProfile::unbound(),
             std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             &config.directories,
         );

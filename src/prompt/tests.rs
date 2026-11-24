@@ -1,4 +1,11 @@
-use meka_base::{memory::Memory, skills::Skill};
+use meka_base::{
+    conversation::{ContentBlock, Message, Role, ToolResultContent},
+    memory::Memory,
+    skills::Skill,
+};
+use meka_provider::testing::{
+    assert_prefix_stable, provider_for_test, strip_cache_control, strip_tool_cache_control,
+};
 use meka_store::{SessionFilter, Store};
 
 use super::*;
@@ -4827,4 +4834,597 @@ async fn list_sessions_title_independent_per_session() {
     assert_eq!(title_of(a), "alpha");
     assert_eq!(title_of(b), "beta");
     assert_eq!(title_of(c), "gamma");
+}
+
+/// Simulates a two-turn conversation where the user toggles the permission level between turns
+/// and verifies that the cacheable prefix (system prompt + tools array + historical messages)
+/// is byte-identical across the toggle. This is the regression guard for Option 1 of the
+/// higher-permission-visibility work; it proves that `/permission <level>` mid-session does
+/// not invalidate the Claude prompt cache.
+///
+/// Covers the full agent request-body assembly:
+///   - [`ToolRegistry::tool_catalog`] / [`ToolRegistry::definitions_active`]
+///   - [`crate::prompt::build_system_prompt`]
+///   - [`crate::prompt::build_turn_context`]
+///   - [`ClaudeSubscriptionProvider::build_request_body`]
+#[tokio::test]
+async fn permission_toggle_preserves_cache_prefix() {
+    use meka_base::permission::{Permission, SharedPermission};
+    use meka_store::Store;
+
+    use crate::{
+        prompt::{TurnContext, build_system_prompt, build_turn_context},
+        tools::ToolRegistry,
+    };
+
+    let store = Store::for_test().await;
+    let shared_permission = SharedPermission::new(
+        Permission::Read,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
+    let shared_session_id = crate::session::SharedSessionId::default();
+    let checklist = meka_base::checklist::SharedChecklist::default();
+    let registry = ToolRegistry::build_default(
+        &crate::session::SessionMaterials {
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
+                store.token_store(),
+                &["test-profile"],
+            )),
+            core: crate::session::CoreMaterials {
+                web_client: meka_base::config::WebClientConfig::default(),
+                sandbox_enabled: true,
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
+                    reason: "test fixture".to_string(),
+                },
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
+                running_subagents: Default::default(),
+                directories: meka_base::paths::Directories::new(None, None),
+            },
+            skills: meka_base::skills::SkillCache::for_root(None),
+            skills_agent_managed: false,
+            memories: meka_store::memory::MemoryStore::detached(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
+            ..crate::session::SessionMaterials::for_test(store)
+        },
+        &crate::session::SessionCells {
+            session_id: shared_session_id,
+            project: Default::default(),
+            checklist,
+            background_tasks: crate::background::BackgroundTasks::default(),
+            ..crate::session::SessionCells::for_test(
+                shared_permission,
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
+            )
+        },
+        &crate::session::AgentOptions::for_test(),
+        crate::tools::subagent::no_children_for_test(),
+    )
+    .expect("default web client config should build cleanly");
+
+    let provider = provider_for_test();
+
+    // The agent builds these once per turn. Neither takes the current permission; that's the
+    // invariant we're testing.
+    let system = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
+    let tools = registry.definitions_active(&[]);
+
+    let u1_text = {
+        let block = build_turn_context(TurnContext {
+            vision: true,
+            one_shot: false,
+            permission: Permission::Read,
+            approvals: false,
+            cwd: std::path::Path::new("."),
+            roots: &[],
+            readable: None,
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            shell_confines_reads: true,
+            directories: &meka_base::paths::Directories::new(None, None),
+            world_state: "",
+            budget: None,
+            turn_retention: None,
+            background: &[],
+            resumed: false,
+        });
+        format!("{}\n\n{}", block, "list files under /tmp")
+    };
+    let messages_t1 = vec![Message::user(&u1_text)];
+    let body_t1 = provider.build_request_body(
+        &system,
+        &messages_t1,
+        &tools,
+        true,
+        &meka_provider::Attribution::default(),
+    );
+
+    // Simulate a `/permission unrestricted` toggle: in real code this happens on a different
+    // thread via `SharedPermission::set`; here we just re-read the catalog and rebuild
+    // everything to prove the outputs don't depend on the live permission state.
+
+    let system_t2 = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
+    let tools_t2 = registry.definitions_active(&[]);
+
+    let u2_text = {
+        let block = build_turn_context(TurnContext {
+            vision: true,
+            one_shot: false,
+            permission: Permission::Unrestricted,
+            approvals: false,
+            cwd: std::path::Path::new("."),
+            roots: &[],
+            readable: None,
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            shell_confines_reads: true,
+            directories: &meka_base::paths::Directories::new(None, None),
+            world_state: "",
+            budget: None,
+            turn_retention: None,
+            background: &[],
+            resumed: false,
+        });
+        format!("{}\n\n{}", block, "now write 'hi' to /tmp/out.txt")
+    };
+    let messages_t2 = vec![
+        Message::user(&u1_text),
+        Message::assistant_text("There are three files in /tmp."),
+        Message::user(&u2_text),
+    ];
+    let body_t2 = provider.build_request_body(
+        &system_t2,
+        &messages_t2,
+        &tools_t2,
+        true,
+        &meka_provider::Attribution::default(),
+    );
+
+    // 1. The system prompt is identical. (Breakpoint 2 cache-hit.)
+    assert_eq!(
+        body_t1["system"], body_t2["system"],
+        "system prompt diverged across /permission toggle: cache prefix invalidated"
+    );
+
+    // 2. The tools array is identical. (Breakpoint 3 cache-hit.) Reuse the existing helper which
+    //    tolerates cache_control movement between the last-tool position across requests.
+    assert_prefix_stable(&body_t1, &body_t2, 1);
+
+    // 3. The turn-1 user message is preserved verbatim in turn-2's history. Historical messages
+    //    must never mutate on toggle; otherwise breakpoint 4 (messages cache) cascades.
+    let t1_msg = strip_cache_control(&body_t1["messages"][0]);
+    let t2_msg0 = strip_cache_control(&body_t2["messages"][0]);
+    assert_eq!(
+        t1_msg, t2_msg0,
+        "turn-1 user message changed after permission toggle"
+    );
+
+    // 4. Sanity: the two user messages do differ in their permission context (fresh content on each
+    //    turn, not cached yet).
+    assert!(u1_text.contains("Level: read."));
+    assert!(u2_text.contains("Level: unrestricted."));
+    assert_ne!(u1_text, u2_text);
+}
+
+/// `tool_load` activation must NOT mutate the cacheable system prompt. This is the regression
+/// guard for the deferred-tool refactor: when the model invokes `tool_load` to expose a
+/// deferred tool's schema, the system prompt block stays byte-identical (so breakpoint 2 cache
+/// hits); the tools array is what grows, append-only, so its prior entries also cache
+/// (breakpoint 3).
+///
+/// Mirrors [`permission_toggle_preserves_cache_prefix`] structurally.
+#[tokio::test]
+async fn load_tool_preserves_system_prompt_cache() {
+    use meka_base::permission::{Permission, SharedPermission};
+    use meka_store::Store;
+
+    use crate::{
+        prompt::{build_system_prompt, build_turn_context},
+        tools::ToolRegistry,
+    };
+
+    let store = Store::for_test().await;
+    let shared_permission = SharedPermission::new(
+        Permission::Unrestricted,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
+    let shared_session_id = crate::session::SharedSessionId::default();
+    let checklist = meka_base::checklist::SharedChecklist::default();
+    let registry = ToolRegistry::build_default(
+        &crate::session::SessionMaterials {
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
+                store.token_store(),
+                &["test-profile"],
+            )),
+            core: crate::session::CoreMaterials {
+                web_client: meka_base::config::WebClientConfig::default(),
+                sandbox_enabled: true,
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
+                    reason: "test fixture".to_string(),
+                },
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
+                running_subagents: Default::default(),
+                directories: meka_base::paths::Directories::new(None, None),
+            },
+            skills: meka_base::skills::SkillCache::for_root(None),
+            skills_agent_managed: false,
+            memories: meka_store::memory::MemoryStore::detached(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
+            ..crate::session::SessionMaterials::for_test(store)
+        },
+        &crate::session::SessionCells {
+            session_id: shared_session_id,
+            project: Default::default(),
+            checklist,
+            background_tasks: crate::background::BackgroundTasks::default(),
+            ..crate::session::SessionCells::for_test(
+                shared_permission,
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
+            )
+        },
+        &crate::session::AgentOptions::for_test(),
+        crate::tools::subagent::no_children_for_test(),
+    )
+    .expect("default web client config should build cleanly");
+    // Register a deferred fixture *after* `build_default` so it lands at the tail of the tools
+    // vector. Loading it later appends to the end of the API tools array, which is the
+    // append-only growth shape the cache prefix invariant relies on.
+    registry.register_deferred_fixture("fixture_deferred");
+
+    let provider = provider_for_test();
+    let system = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
+
+    // Turn 1: empty history, fixture_deferred not yet exposed.
+    let u1_text = {
+        let block = build_turn_context(crate::prompt::TurnContext {
+            vision: true,
+            one_shot: false,
+            permission: Permission::Unrestricted,
+            approvals: false,
+            cwd: std::path::Path::new("."),
+            roots: &[],
+            readable: None,
+            network: meka_base::config::Network::Host,
+            shell_network: meka_base::config::Network::Host,
+            shell_confines_reads: true,
+            directories: &meka_base::paths::Directories::new(None, None),
+            world_state: "",
+            budget: None,
+            turn_retention: None,
+            background: &[],
+            resumed: false,
+        });
+        format!("{}\n\n{}", block, "investigate scratchpad")
+    };
+    let messages_t1 = vec![Message::user(&u1_text)];
+    let tools_t1 = registry.definitions_active(&messages_t1);
+    let body_t1 = provider.build_request_body(
+        &system,
+        &messages_t1,
+        &tools_t1,
+        true,
+        &meka_provider::Attribution::default(),
+    );
+
+    assert!(
+        !tools_t1.iter().any(|t| t.name == "fixture_deferred"),
+        "fixture_deferred should be deferred in turn 1"
+    );
+
+    // Turn 2: the model has called `tool_load` for fixture_deferred, so the next request should
+    // expose its schema.
+    let messages_t2 = vec![
+        Message::user(&u1_text),
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "toolu_1".to_string(),
+                name: "tool_load".to_string(),
+                input: serde_json::json!({"name": "fixture_deferred"}),
+                unparsed: None,
+                provider_fields: None,
+            }],
+            provider_fields: None,
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "toolu_1".to_string(),
+                content: vec![ToolResultContent::Text {
+                    text: "schema available".to_string(),
+                }],
+                is_error: false,
+                display: None,
+            }],
+            provider_fields: None,
+        },
+    ];
+    // System prompt is rebuilt the same way every turn; its content is a function of the
+    // catalog, not the messages, so it must not shift when tool_load is invoked.
+    let system_t2 = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
+    let tools_t2 = registry.definitions_active(&messages_t2);
+    let body_t2 = provider.build_request_body(
+        &system_t2,
+        &messages_t2,
+        &tools_t2,
+        true,
+        &meka_provider::Attribution::default(),
+    );
+
+    // 1. The system prompt is byte-identical. (Breakpoint 2 cache-hit.)
+    assert_eq!(
+        body_t1["system"], body_t2["system"],
+        "system prompt diverged across tool_load invocation: cache prefix invalidated"
+    );
+
+    // 2. The tools array gained fixture_deferred (append-only growth).
+    assert!(
+        tools_t2.iter().any(|t| t.name == "fixture_deferred"),
+        "fixture_deferred should be active in turn 2 after tool_load"
+    );
+    assert_eq!(
+        tools_t2.len(),
+        tools_t1.len() + 1,
+        "tools array should grow by exactly one entry after tool_load"
+    );
+
+    // 3. The prior tools (turn-1 set) are present in turn-2 in the same relative order, i.e., the
+    //    prefix is preserved. Stripping cache_control because the marker moves to the new last
+    //    tool.
+    let tools_arr_t1 =
+        strip_tool_cache_control(body_t1["tools"].as_array().expect("tools array in body_t1"));
+    let tools_arr_t2 =
+        strip_tool_cache_control(body_t2["tools"].as_array().expect("tools array in body_t2"));
+    for (index, tool) in tools_arr_t1.iter().enumerate() {
+        assert_eq!(
+            &tools_arr_t2[index], tool,
+            "tool at index {index} mutated between turns: cache prefix invalidated"
+        );
+    }
+}
+
+/// An MCP server hot-swapping its tools (`tools/list_changed`) is the loudest mid-session
+/// change there is. It legitimately rewrites part of the tools array, but it must not touch the
+/// system prompt: that heads the cached prefix, so a byte moving there would re-cache the whole
+/// conversation on top of the tools-array cost.
+#[tokio::test]
+async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
+    use meka_base::permission::{Permission, SharedPermission};
+    use meka_store::Store;
+
+    use crate::{prompt::build_system_prompt, tools::ToolRegistry};
+
+    let store = Store::for_test().await;
+    let shared_permission = SharedPermission::new(
+        Permission::Unrestricted,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
+    let registry = ToolRegistry::build_default(
+        &crate::session::SessionMaterials {
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
+                store.token_store(),
+                &["test-profile"],
+            )),
+            core: crate::session::CoreMaterials {
+                web_client: meka_base::config::WebClientConfig::default(),
+                sandbox_enabled: true,
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
+                    reason: "test fixture".to_string(),
+                },
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
+                running_subagents: Default::default(),
+                directories: meka_base::paths::Directories::new(None, None),
+            },
+            skills: meka_base::skills::SkillCache::for_root(None),
+            skills_agent_managed: false,
+            memories: meka_store::memory::MemoryStore::detached(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
+            ..crate::session::SessionMaterials::for_test(store)
+        },
+        &crate::session::SessionCells {
+            session_id: crate::session::SharedSessionId::default(),
+            project: Default::default(),
+            checklist: meka_base::checklist::SharedChecklist::default(),
+            background_tasks: crate::background::BackgroundTasks::default(),
+            ..crate::session::SessionCells::for_test(
+                shared_permission,
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
+            )
+        },
+        &crate::session::AgentOptions::for_test(),
+        crate::tools::subagent::no_children_for_test(),
+    )
+    .expect("default web client config should build cleanly");
+    registry.register_deferred_fixture("mcp__fs__old_tool");
+
+    let provider = provider_for_test();
+    let before_system =
+        build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
+    let before_catalog = registry.tool_catalog();
+
+    // The server reconnects and advertises a different tool set.
+    registry.replace_server_tools(
+        "fs",
+        vec![std::sync::Arc::new(crate::tools::FixtureDeferredTool {
+            name: "mcp__fs__new_tool".to_string(),
+        })],
+        &[],
+    );
+
+    let after_system = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
+    let after_catalog = registry.tool_catalog();
+
+    assert_eq!(
+        before_system, after_system,
+        "the system prompt must survive an MCP tool swap: it heads the cached prefix",
+    );
+    assert_ne!(
+        before_catalog, after_catalog,
+        "the swap must actually be visible somewhere, or this test proves nothing",
+    );
+
+    // ...and the change is announced in the block that gets appended instead.
+    let memories: Vec<meka_base::memory::Memory> = Vec::new();
+    let delta = crate::prompt::render_world_state(
+        &crate::prompt::WorldSnapshot::new(
+            &after_catalog,
+            &meka_base::skills::SkillIndex::default(),
+            &memories,
+            &[],
+            &[],
+            chrono::Utc::now(),
+        ),
+        Some(&crate::prompt::WorldSnapshot::new(
+            &before_catalog,
+            &meka_base::skills::SkillIndex::default(),
+            &memories,
+            &[],
+            &[],
+            chrono::Utc::now(),
+        )),
+    );
+    assert!(
+        delta.contains("mcp__fs__new_tool"),
+        "the new tool must be announced; got: {delta}",
+    );
+    assert!(
+        delta.contains("No longer available, do not call: `mcp__fs__old_tool`"),
+        "the withdrawn tool must be retracted, or the model keeps calling it; got: {delta}",
+    );
+
+    // Both request bodies still agree on the cached head.
+    let body_before = provider.build_request_body(
+        &before_system,
+        &[Message::user("hi")],
+        &registry.definitions_active(&[]),
+        true,
+        &meka_provider::Attribution::default(),
+    );
+    let body_after = provider.build_request_body(
+        &after_system,
+        &[Message::user("hi")],
+        &registry.definitions_active(&[]),
+        true,
+        &meka_provider::Attribution::default(),
+    );
+    assert_eq!(body_before["system"], body_after["system"]);
+}
+
+/// Same invariant, but exercises every pairwise permission toggle (16 combinations). Catches
+/// any permission state that sneaks back into the cacheable prefix.
+#[tokio::test]
+async fn permission_independence_all_levels() {
+    use meka_base::permission::{Permission, SharedPermission};
+    use meka_store::Store;
+
+    use crate::{prompt::build_system_prompt, tools::ToolRegistry};
+
+    let store = Store::for_test().await;
+    let shared_permission = SharedPermission::new(
+        Permission::Read,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
+    let shared_session_id = crate::session::SharedSessionId::default();
+    let checklist = meka_base::checklist::SharedChecklist::default();
+    let registry = ToolRegistry::build_default(
+        &crate::session::SessionMaterials {
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
+                store.token_store(),
+                &["test-profile"],
+            )),
+            core: crate::session::CoreMaterials {
+                web_client: meka_base::config::WebClientConfig::default(),
+                sandbox_enabled: true,
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
+                    reason: "test fixture".to_string(),
+                },
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
+                running_subagents: Default::default(),
+                directories: meka_base::paths::Directories::new(None, None),
+            },
+            skills: meka_base::skills::SkillCache::for_root(None),
+            skills_agent_managed: false,
+            memories: meka_store::memory::MemoryStore::detached(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
+            ..crate::session::SessionMaterials::for_test(store)
+        },
+        &crate::session::SessionCells {
+            session_id: shared_session_id,
+            project: Default::default(),
+            checklist,
+            background_tasks: crate::background::BackgroundTasks::default(),
+            ..crate::session::SessionCells::for_test(
+                shared_permission.clone(),
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
+            )
+        },
+        &crate::session::AgentOptions::for_test(),
+        crate::tools::subagent::no_children_for_test(),
+    )
+    .expect("default web client config should build cleanly");
+
+    let provider = provider_for_test();
+    // All four. The property is most load-bearing for `Workspace`: it sits between `read` and
+    // `unrestricted` in the Shift+Tab cycle, so a user reaching `unrestricted` passes through
+    // it and would invalidate the cached prefix on the way if the array moved.
+    let levels = [
+        Permission::None,
+        Permission::Read,
+        Permission::Workspace,
+        Permission::Unrestricted,
+    ];
+
+    let mut bodies = Vec::with_capacity(levels.len());
+    for &level in &levels {
+        shared_permission.set_unchecked(level);
+        let system = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
+        let tools = registry.definitions_active(&[]);
+        let messages = vec![Message::user("hello")];
+        assert!(
+            !tools.is_empty(),
+            "{level} produced no tools, so the pairwise equality below would be vacuous"
+        );
+        bodies.push(provider.build_request_body(
+            &system,
+            &messages,
+            &tools,
+            true,
+            &meka_provider::Attribution::default(),
+        ));
+    }
+
+    // Every pair must agree on the cacheable prefix.
+    for i in 0..bodies.len() {
+        for j in (i + 1)..bodies.len() {
+            assert_eq!(
+                bodies[i]["system"], bodies[j]["system"],
+                "system prompt differs between {:?} and {:?}",
+                levels[i], levels[j]
+            );
+            assert_prefix_stable(&bodies[i], &bodies[j], 1);
+        }
+    }
 }

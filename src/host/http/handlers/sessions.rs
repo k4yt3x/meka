@@ -1195,7 +1195,7 @@ async fn patch_dormant_session(
                 ProblemDetail::for_error(&error, state.config.relay_provider_errors)
             })?;
         let resolved =
-            crate::provider::resolved_profile(&state.shared.providers, profile.to_string())
+            meka_provider::resolved_profile(&state.shared.providers, profile.to_string())
                 .await
                 // Discriminated, not a blanket 422; see the sibling site in `patch_session`.
                 .map_err(|error| {
@@ -1529,7 +1529,7 @@ pub(crate) async fn patch_session(
             // `agent_build_problem` sanitizes into a 500 while a `Config` refusal goes back
             // verbatim, since naming the profile is the whole point.
             Some(
-                crate::provider::resolved_profile(&state.shared.providers, name.to_string())
+                meka_provider::resolved_profile(&state.shared.providers, name.to_string())
                     .await
                     .map_err(|error| {
                         agent_build_problem(

@@ -1,7 +1,7 @@
 //! `meka`: a general-purpose AI agent harness where you describe what you want in natural language
 //! and an LLM-backed agent decides which tools to run.
 //!
-//! The binary wires together: a [`provider`] (Claude or OpenAI), a [`session`] store backed by
+//! The binary wires together: a [`meka_provider`] (Claude or OpenAI), a [`session`] store backed by
 //! SQLite, a [`tools`] registry, an MCP client manager, and a [`host::tui`] screen. The
 //! [`agent`] module owns the per-turn loop that streams provider output and dispatches tool calls.
 
@@ -29,9 +29,7 @@ mod background;
 mod cli;
 mod host;
 mod installation;
-mod mcp;
 mod prompt;
-mod provider;
 mod relay;
 mod render;
 mod runtime;
@@ -231,7 +229,7 @@ fn run_on_runtime(
                                         &file.mcp_servers(),
                                     ))
                                     .sealing_chatgpt_reasoning_at(
-                                        provider::chatgpt_reasoning_origins(
+                                        meka_provider::chatgpt_reasoning_origins(
                                             &file.accounts,
                                             &file.profiles,
                                         ),
@@ -544,7 +542,7 @@ async fn async_main(
                 &meka_base::config::default_permission_on_disk(&config.directories)?.to_string(),
             )
             .binding_mcp_credentials_to(installation::mcp::endpoints_of(&config.mcp_servers))
-            .sealing_chatgpt_reasoning_at(provider::chatgpt_reasoning_origins(
+            .sealing_chatgpt_reasoning_at(meka_provider::chatgpt_reasoning_origins(
                 &config.accounts,
                 &config.profiles,
             ));
@@ -563,11 +561,11 @@ async fn async_main(
         host::sweep_expired(host::RetentionWindows::from_config(&config), &store).await?;
     }
 
-    let mcp_context = mcp::McpClientContext::new();
+    let mcp_context = meka_mcp::McpClientContext::new();
     // `meka serve` holds a manager with no servers too: a server added over its API joins the
     // running manager, which has to exist for that.
     let mcp_manager = if serve_mode || !config.mcp_servers.is_empty() {
-        let manager = mcp::McpClientManager::prepare_with_overlay(
+        let manager = meka_mcp::McpClientManager::prepare_with_overlay(
             &config.mcp_servers,
             config.mcp_overlay.clone(),
             config.mcp_default_permission,

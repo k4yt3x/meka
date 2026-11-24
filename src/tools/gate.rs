@@ -15,7 +15,7 @@ use super::*;
 /// than a prebuilt registry: the registry cannot be shared, because the cwd belongs to the
 /// schedule.
 pub(crate) struct GateToolset {
-    pub(super) mcp: Option<std::sync::Arc<crate::mcp::McpClientManager>>,
+    pub(super) mcp: Option<std::sync::Arc<meka_mcp::McpClientManager>>,
     pub(super) core: crate::session::CoreMaterials,
     /// The read boundary and the network a root session of this process holds, which a probe
     /// holds too: a gate runs on a timer with nobody watching, so it reaches no further than the
@@ -44,7 +44,7 @@ impl std::fmt::Debug for GateToolset {
 }
 impl GateToolset {
     pub(crate) fn new(
-        mcp: Option<std::sync::Arc<crate::mcp::McpClientManager>>,
+        mcp: Option<std::sync::Arc<meka_mcp::McpClientManager>>,
         core: crate::session::CoreMaterials,
         read_boundary: meka_base::workspace::ReadBoundary,
         network: meka_base::config::Network,

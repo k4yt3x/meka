@@ -20,6 +20,7 @@ use meka_base::{
     error::{MekaError, Result},
     permission::Permission,
 };
+use meka_provider::ToolDefinition;
 use meka_store::{SessionFilter, SessionReach, Store};
 use uuid::Uuid;
 
@@ -30,7 +31,6 @@ use super::{
         string_or_list,
     },
 };
-use crate::provider::ToolDefinition;
 
 /// Default number of matches `conversation_search` returns when the caller doesn't set `limit`.
 const DEFAULT_CONVERSATION_SEARCH_LIMIT: usize = 20;

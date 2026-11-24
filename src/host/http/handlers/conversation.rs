@@ -415,7 +415,7 @@ pub(crate) async fn context(
             // Both answer "Meka cannot say", which `window` already encodes; the server default
             // would be a number about a different profile.
             recorded.and_then(|profile| {
-                crate::provider::profile_context_window(&state.shared.providers, &profile)
+                meka_provider::profile_context_window(&state.shared.providers, &profile)
             })
         }
     };

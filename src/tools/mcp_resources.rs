@@ -10,14 +10,12 @@ use meka_base::{
     permission::Permission,
     text::sanitize_text,
 };
+use meka_mcp::{MAX_MCP_DESCRIPTION_CHARS, McpClientManager, truncate};
+use meka_provider::ToolDefinition;
 
 use super::{
     Tool, ToolOutput, ToolScope,
     util::{optional_object, optional_str, require_str},
-};
-use crate::{
-    mcp::{MAX_MCP_DESCRIPTION_CHARS, McpClientManager, truncate},
-    provider::ToolDefinition,
 };
 
 /// Cap on total bytes returned by `mcp_resource_read` across all content chunks from a single
@@ -56,7 +54,7 @@ fn visible_server_entry(
     manager: &McpClientManager,
     tool_scope: &ToolScope,
     server: &str,
-) -> Result<Arc<crate::mcp::ServerEntry>> {
+) -> Result<Arc<meka_mcp::ServerEntry>> {
     if !tool_scope.admits_server(server) {
         return Err(no_such_server(
             tool_name,
@@ -70,7 +68,7 @@ fn visible_server_entry(
 }
 
 /// Servers a listing asks, each by its name.
-type ListedServers = Vec<(String, Arc<crate::mcp::ServerEntry>)>;
+type ListedServers = Vec<(String, Arc<meka_mcp::ServerEntry>)>;
 
 /// The servers a listing asks: the one `server` names, refused as [`visible_server_entry`]
 /// refuses it, or every visible one. `None` when there are none to ask.
@@ -172,7 +170,7 @@ async fn list_resources_of(
     let mut any_error = false;
 
     for (name, entry) in entries {
-        match crate::mcp::list_resources(&entry, &cancellation).await {
+        match meka_mcp::list_resources(&entry, &cancellation).await {
             Ok(resources) => {
                 for resource in resources {
                     let raw = &resource;
@@ -280,11 +278,11 @@ impl crate::tools::Detachable for ReadMcpResourceTool {
 
 /// The resource `uri` as `entry`'s server returns it.
 async fn read_resource_of(
-    entry: Arc<crate::mcp::ServerEntry>,
+    entry: Arc<meka_mcp::ServerEntry>,
     uri: String,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<ToolOutput> {
-    let result = crate::mcp::read_resource(&entry, uri.clone(), &cancellation).await?;
+    let result = meka_mcp::read_resource(&entry, uri.clone(), &cancellation).await?;
 
     let chunks = format_resource_contents(&result.contents, MAX_MCP_RESOURCE_BYTES);
 
@@ -446,7 +444,7 @@ async fn list_prompts_of(
     let mut any_error = false;
 
     for (name, entry) in entries {
-        match crate::mcp::list_prompts(&entry, &cancellation).await {
+        match meka_mcp::list_prompts(&entry, &cancellation).await {
             Ok(prompts) => {
                 for prompt in prompts {
                     let description = prompt.description.unwrap_or_default();
@@ -569,12 +567,12 @@ impl crate::tools::Detachable for GetMcpPromptTool {
 
 /// The prompt `name` as `entry`'s server renders it, a line per message.
 async fn rendered_prompt(
-    entry: Arc<crate::mcp::ServerEntry>,
+    entry: Arc<meka_mcp::ServerEntry>,
     name: String,
     arguments: Option<serde_json::Map<String, serde_json::Value>>,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<ToolOutput> {
-    let result = crate::mcp::get_prompt(&entry, name.clone(), arguments, &cancellation).await?;
+    let result = meka_mcp::get_prompt(&entry, name.clone(), arguments, &cancellation).await?;
 
     // Sanitized before truncation, like every other server-supplied string in this file: it
     // reaches the model and the terminal.
@@ -769,7 +767,7 @@ impl crate::tools::Detachable for SubscribeMcpResourceTool {
         Ok(crate::tools::Started::running(
             None,
             move |context| async move {
-                crate::mcp::subscriptions::subscribe(&entry, uri.clone(), &context.cancellation)
+                meka_mcp::subscriptions::subscribe(&entry, uri.clone(), &context.cancellation)
                     .await
                     .map_err(|error| MekaError::ToolExecution {
                         tool_name: "mcp_resource_subscribe".to_string(),
@@ -843,7 +841,7 @@ impl crate::tools::Detachable for UnsubscribeMcpResourceTool {
         Ok(crate::tools::Started::running(
             None,
             move |context| async move {
-                crate::mcp::subscriptions::unsubscribe(&entry, uri.clone(), &context.cancellation)
+                meka_mcp::subscriptions::unsubscribe(&entry, uri.clone(), &context.cancellation)
                     .await
                     .map_err(|error| MekaError::ToolExecution {
                         tool_name: "mcp_resource_unsubscribe".to_string(),

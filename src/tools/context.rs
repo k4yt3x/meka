@@ -20,18 +20,16 @@ use std::sync::{
 
 use async_trait::async_trait;
 use meka_base::{error::Result, permission::Permission};
+use meka_provider::ToolDefinition;
 use meka_store::Store;
 
 use super::{
     Tool, ToolOutput,
     util::{optional_str, resolve_session_id},
 };
-use crate::{
-    provider::ToolDefinition,
-    session::{
-        CompactRequest, PendingCompaction, SUMMARY_SHAPE, compaction_retained_budget,
-        compaction_verbatim_budget,
-    },
+use crate::session::{
+    CompactRequest, PendingCompaction, SUMMARY_SHAPE, compaction_retained_budget,
+    compaction_verbatim_budget,
 };
 
 /// The summary a checkpoint turn submitted, and what it decided about the tail.
@@ -125,7 +123,7 @@ pub(crate) struct ContextGauge {
     /// A handle rather than a value because a session can move onto another profile mid-run, and a
     /// window frozen when the tools were registered would report the previous profile's size to
     /// the model for the rest of the session. Written by `Agent::set_provider` through
-    /// [`crate::provider::PublishedProfile`].
+    /// [`meka_provider::PublishedProfile`].
     pub(crate) window: Arc<AtomicU64>,
     /// Tokens whole reads have charged for what they returned since `used` was measured; the same
     /// cell as `SessionCells::context_reserved`, cleared with every measurement.

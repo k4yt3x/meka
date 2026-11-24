@@ -15,11 +15,12 @@ use meka_base::{
     error::Result,
     permission::Permission,
 };
+use meka_provider::ToolDefinition;
 use meka_store::Store;
 use uuid::Uuid;
 
 use super::{Tool, ToolOutput, util::resolve_session_id};
-use crate::{provider::ToolDefinition, session::ToolSite};
+use crate::session::ToolSite;
 
 /// Whether a call of `name` can change the list: what the dispatcher watches to announce a change
 /// to the display. `checklist_read` cannot, so it is not here.

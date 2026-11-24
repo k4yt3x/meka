@@ -14,12 +14,12 @@ use meka_base::{
     error::{MekaError, Result},
     permission::Permission,
 };
+use meka_provider::ToolDefinition;
 
 use super::{
     Tool, ToolOutput,
     util::{WalkBudget, WalkStop, optional_str, redirects_to_scratchpad, require_str},
 };
-use crate::provider::ToolDefinition;
 
 /// Inline match cap when the agent isn't redirecting to the scratchpad, and the ceiling an explicit
 /// `limit` is clamped to. Single source of truth for the description and the runtime cap.

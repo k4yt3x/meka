@@ -1,6 +1,6 @@
 //! The registry's view of MCP.
 //!
-//! [`crate::mcp`] is a client: it connects servers, lists what they offer and makes calls. What
+//! [`meka_mcp`] is a client: it connects servers, lists what they offer and makes calls. What
 //! makes a remote tool callable by the model, and what keeps every registry current as servers
 //! connect, refresh and reconnect, lives here, so the client never has to know what a registry is.
 
@@ -8,15 +8,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use meka_base::{error::Result, permission::Permission};
+use meka_mcp::{
+    CallContext, McpClientManager, McpTool, ServerTools, ServerToolsObserver,
+    handler::convert_tool_result_content,
+};
+use meka_provider::ToolDefinition;
 
 use super::{Tool, ToolContext, ToolOutput, ToolRegistry, mcp_resources};
-use crate::{
-    mcp::{
-        CallContext, McpClientManager, McpTool, ServerTools, ServerToolsObserver,
-        handler::convert_tool_result_content,
-    },
-    provider::ToolDefinition,
-};
 
 /// One remote tool as the registry sees it.
 pub(crate) struct McpToolAdapter {

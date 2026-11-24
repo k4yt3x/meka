@@ -153,8 +153,8 @@ fn the_status_block_omits_settings_the_request_does_not_carry() {
 
 #[test]
 fn format_account_usage_is_ansi_free() {
-    let usage = crate::provider::AccountUsage {
-        windows: vec![crate::provider::UsageWindow {
+    let usage = meka_provider::AccountUsage {
+        windows: vec![meka_provider::UsageWindow {
             label: "5-hour (session)".into(),
             used_percent: 23.0,
             resets_at: None,
@@ -173,9 +173,9 @@ fn format_account_usage_is_ansi_free() {
 
 #[test]
 fn format_account_usage_shows_enabled_extra_usage() {
-    let usage = crate::provider::AccountUsage {
+    let usage = meka_provider::AccountUsage {
         windows: vec![],
-        extra_usage: Some(crate::provider::ExtraUsage {
+        extra_usage: Some(meka_provider::ExtraUsage {
             enabled: true,
             utilization: Some(70.0),
             used: Some(3.5),

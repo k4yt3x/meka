@@ -11,12 +11,11 @@ use meka_base::{
     oauth::{Completion, LoginPrompt, Paste, generate_pkce_pair, generate_state},
     paths::Directories,
 };
-use meka_store::{AuthCredential, TokenStore};
-
-use crate::provider::{
+use meka_provider::{
     DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
     DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL,
 };
+use meka_store::{AuthCredential, TokenStore};
 
 /// Claude Code 2.1.284's `MANUAL_REDIRECT_URL`: the hosted page that shows the code the user
 /// pastes back.
@@ -687,7 +686,7 @@ pub(crate) async fn add_account(
     if account.backend == config::Backend::ChatGptSubscription
         && let Some(url) = account.base_url
     {
-        crate::provider::openai::subscription::chatgpt_base_url_shape(url)
+        meka_provider::openai::subscription::chatgpt_base_url_shape(url)
             .map_err(|error| super::refusal(error.to_string()))?;
     }
     refuse_a_credential_of_the_wrong_kind(name, account.backend, credential)?;
@@ -1159,7 +1158,7 @@ async fn exchange_claude_code(
 ) -> anyhow::Result<AuthCredential> {
     // The provider client, so the grant goes to `token_url` and nowhere a redirect points, and
     // the reply is read under the same bound as every other.
-    let client = crate::provider::build_http_client("claude-subscription", |builder| builder)?;
+    let client = meka_provider::build_http_client("claude-subscription", |builder| builder)?;
     let never = tokio_util::sync::CancellationToken::new();
     let response = client
         .post(token_url)
@@ -1232,7 +1231,7 @@ fn build_codex_authorize_url(
         .append_pair("state", state)
         .append_pair(
             "originator",
-            crate::provider::openai::subscription::ORIGINATOR,
+            meka_provider::openai::subscription::ORIGINATOR,
         );
     Ok(url.to_string())
 }
@@ -1447,7 +1446,7 @@ async fn exchange_codex_code(
     );
 
     // The provider client, for the reason `exchange_claude_code` gives.
-    let client = crate::provider::build_http_client("chatgpt-subscription", |builder| builder)?;
+    let client = meka_provider::build_http_client("chatgpt-subscription", |builder| builder)?;
     let never = tokio_util::sync::CancellationToken::new();
     let response = client
         .post(token_url)

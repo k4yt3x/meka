@@ -17,6 +17,7 @@ use meka_base::{
     image::{ImageHandling, ImageSource, classify_extension, prepare_image_payload},
     permission::Permission,
 };
+use meka_provider::ToolDefinition;
 use tokio::io::AsyncReadExt;
 
 use super::{
@@ -27,7 +28,6 @@ use super::{
         truncate_string,
     },
 };
-use crate::provider::ToolDefinition;
 
 /// Record `canonical` as read, stamped with what the file looks like right now.
 ///

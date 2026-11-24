@@ -695,7 +695,7 @@ impl Agent {
         // it would be dropped on exactly those paths, and the record would not say what was done.
         progress: &mut CompactionProgress,
     ) -> Result<CompactionRecord> {
-        let compaction_kind = crate::provider::CompactionKind::from(request.trigger);
+        let compaction_kind = meka_provider::CompactionKind::from(request.trigger);
         // The checkpoint's own reads reserve on the session's gauge, and nothing they return enters
         // the conversation, so the charge is put back whatever the checkpoint's outcome; a failure
         // below would otherwise leave it counting against the next turn's headroom until the next
@@ -922,7 +922,7 @@ impl Agent {
         let loaded_tools_snapshot: std::collections::BTreeSet<String> =
             crate::tools::load_tool::extract_loaded_tool_names_from_events(
                 messages.events(),
-                crate::provider::DeferredToolDelivery::Appended,
+                meka_provider::DeferredToolDelivery::Appended,
             )
             .into_iter()
             .collect();
@@ -1076,19 +1076,19 @@ impl Agent {
     /// compaction is a side query, not a message of the conversation, so what it is answered with
     /// must not become the conversation's previous request or message: the turn after it names
     /// the response the kept tail still ends on, or nothing, which `replace_with_summary` settles.
-    fn compaction_attribution(&self, request: &CompactRequest) -> crate::provider::Attribution {
+    fn compaction_attribution(&self, request: &CompactRequest) -> meka_provider::Attribution {
         let copy_of = |slot: &Arc<std::sync::Mutex<Option<String>>>| {
             Some(Arc::new(std::sync::Mutex::new(
                 meka_base::sync::lock(slot).clone(),
             )))
         };
-        crate::provider::Attribution {
+        meka_provider::Attribution {
             worker: self.worker_identity(),
             previous_request: copy_of(&self.previous_request),
             previous_message: copy_of(&self.previous_message),
             session_id: self.cells.session_id.get(),
             root_session_id: self.root_session_id(),
-            compaction: Some(crate::provider::CompactionKind::from(request.trigger)),
+            compaction: Some(meka_provider::CompactionKind::from(request.trigger)),
             tools_used: self.session_stats.tools_used(),
             ..Default::default()
         }
@@ -1204,7 +1204,7 @@ impl Agent {
                             &active.definitions,
                         )
                         .declaring(&active.deferred_definitions)
-                        .attributed(crate::provider::Attribution {
+                        .attributed(meka_provider::Attribution {
                             tools_used: self.session_stats.tools_used(),
                             ..attribution.clone()
                         }),
@@ -1238,7 +1238,7 @@ impl Agent {
                     Err(error) => return Err(error),
                 }
             };
-            let crate::provider::Completion {
+            let meka_provider::Completion {
                 message: assistant_message,
                 stop,
                 model,
@@ -1516,7 +1516,7 @@ impl Agent {
                     completed => break completed,
                 }
             };
-            let crate::provider::Completion {
+            let meka_provider::Completion {
                 message: summary_message,
                 stop,
                 model,

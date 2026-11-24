@@ -435,7 +435,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
 /// other on any resume onto a non-default profile.
 pub(crate) async fn format_status(
     agent: &Agent,
-    providers: &crate::provider::ProviderRegistry,
+    providers: &meka_provider::ProviderRegistry,
     message_count: usize,
 ) -> String {
     let snap = agent.session_stats_snapshot();

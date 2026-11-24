@@ -13,7 +13,7 @@
 )]
 
 //! End-to-end ACP integration tests. Spawn the real `meka acp` binary with `MEKA_MOCK_PROVIDER=1`
-//! so a scripted [`crate::provider::mock::MockProvider`] drives deterministic `session/prompt`
+//! so a scripted [`meka_provider::mock::MockProvider`] drives deterministic `session/prompt`
 //! round-trips. Tests verify the tool-call lifecycle, permission round-trip, session lifecycle
 //! (load / resume / list / close), slash-skill invocation, set_mode flow, and the `fs/*` delegation
 //! path.

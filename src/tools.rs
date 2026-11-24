@@ -33,12 +33,11 @@ use meka_base::conversation::ContentBlock;
 #[cfg(test)]
 use meka_base::conversation::Message;
 use meka_base::{conversation::ToolResultContent, error::Result, permission::Permission};
+use meka_provider::ToolDefinition;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 pub(crate) use web::build_web_client;
-
-use crate::provider::ToolDefinition;
 
 mod gate;
 mod registry;
@@ -197,7 +196,7 @@ pub(crate) fn take_background_flag(
 
 /// What every door does with a call's arguments before a tool sees them, so no door can forget a
 /// step. A call whose arguments were not a JSON object (see
-/// [`crate::provider::finalize_tool_arguments`]) is refused with the reason, `unparsed` being what
+/// `meka_provider::finalize_tool_arguments`) is refused with the reason, `unparsed` being what
 /// the model sent; a door with no call behind it, the schedule gate, passes `None`. Meka's own
 /// parameters are type-checked, because a wrong type read as absent would be a silent no-op the
 /// model has no way to notice. And `background` is taken out, since it is spliced into the schema
@@ -256,7 +255,7 @@ pub(crate) fn effective_permission(
 /// Done here, on the definitions handed to the provider, rather than declared per-tool the way
 /// `scratchpad` is: one insertion point, config-gated in one place, and it reaches MCP tools too,
 /// which matters because a slow MCP call is exactly the kind worth detaching. That is a deliberate
-/// exception to passing an MCP server's `input_schema` through verbatim (see `crate::mcp`): the
+/// exception to passing an MCP server's `input_schema` through verbatim (see `meka_mcp`): the
 /// property is Meka's own, and [`take_background_flag`] strips it before the adapter forwards the
 /// arguments.
 fn offer_background(parameters: &mut serde_json::Value) -> bool {

@@ -1,17 +1,15 @@
 use std::{sync::Arc, time::Duration};
 
 use meka_base::conversation::{Conversation, StopReason};
+use meka_provider::{
+    ProviderRegistry,
+    mock::{MockEvent, MockProvider, MockStopReason},
+};
 use meka_store::Store;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::{
-    agent::{TurnCancellation, TurnInput, TurnOutcome, tests::build_test_agent_on},
-    provider::{
-        ProviderRegistry,
-        mock::{MockEvent, MockProvider, MockStopReason},
-    },
-};
+use crate::agent::{TurnCancellation, TurnInput, TurnOutcome, tests::build_test_agent_on};
 
 /// A profile `main` with `backup` as its one fallback, each on a scripted provider of its own.
 struct Family {
@@ -74,11 +72,11 @@ async fn family_over_with(
     let backup = Arc::new(backup);
     providers.install_scripted_for(
         "main",
-        Arc::clone(&main) as Arc<dyn crate::provider::Provider>,
+        Arc::clone(&main) as Arc<dyn meka_provider::Provider>,
     );
     providers.install_scripted_for(
         "backup",
-        Arc::clone(&backup) as Arc<dyn crate::provider::Provider>,
+        Arc::clone(&backup) as Arc<dyn meka_provider::Provider>,
     );
     let resolved = resolved_profile(&providers, "main".to_string())
         .await
@@ -397,8 +395,8 @@ struct Probe;
 
 #[async_trait::async_trait]
 impl crate::tools::Tool for Probe {
-    fn definition(&self) -> crate::provider::ToolDefinition {
-        crate::provider::ToolDefinition {
+    fn definition(&self) -> meka_provider::ToolDefinition {
+        meka_provider::ToolDefinition {
             name: "probe_inspect".to_string(),
             description: "probe".to_string(),
             parameters: serde_json::json!({"type": "object", "properties": {}}),
@@ -440,7 +438,7 @@ async fn a_fallback_sends_the_tools_the_serving_wire_carries() {
         .tool_registry
         .publish_profile(&family.agent.cells().profile);
     run(&family).await.expect("the fallback answers");
-    let carried = |streams: Vec<crate::provider::mock::StreamRequest>| -> Vec<String> {
+    let carried = |streams: Vec<meka_provider::mock::StreamRequest>| -> Vec<String> {
         streams
             .last()
             .expect("a request")
@@ -654,20 +652,20 @@ async fn the_chain_exhausted_fails_the_turn_on_the_last_profile() {
 struct StreamingRecorder(std::sync::Mutex<Vec<bool>>);
 
 #[async_trait::async_trait]
-impl crate::provider::Provider for StreamingRecorder {
+impl meka_provider::Provider for StreamingRecorder {
     async fn complete(
         &self,
         request: CompletionRequest<'_>,
         _cancellation: CancellationToken,
-    ) -> Result<crate::provider::Completion> {
+    ) -> Result<meka_provider::Completion> {
         meka_base::sync::lock(&self.0).push(request.streaming);
-        Ok(crate::provider::MessageAccumulator::new().finish())
+        Ok(meka_provider::MessageAccumulator::new().finish())
     }
 
     async fn stream(
         &self,
         _request: CompletionRequest<'_>,
-        _event_sender: tokio::sync::mpsc::Sender<crate::provider::StreamEvent>,
+        _event_sender: tokio::sync::mpsc::Sender<meka_provider::StreamEvent>,
         _cancellation: CancellationToken,
     ) -> Result<()> {
         Ok(())
@@ -680,7 +678,7 @@ impl crate::provider::Provider for StreamingRecorder {
 async fn a_completion_asks_as_the_session_s_turns_do() {
     let recorder = Arc::new(StreamingRecorder::default());
     let (mut agent, _store) = crate::agent::tests::agent_for_test(
-        Arc::clone(&recorder) as Arc<dyn crate::provider::Provider>
+        Arc::clone(&recorder) as Arc<dyn meka_provider::Provider>
     )
     .await;
     let token = CancellationToken::new();

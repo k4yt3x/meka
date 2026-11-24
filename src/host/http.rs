@@ -34,14 +34,11 @@ use meka_base::config::ResolvedConfig;
 use meka_store::Store;
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 
-use crate::{
-    host::http::{
-        auth::AuthRegistry,
-        config::{CorsOrigins, ResolvedServeConfig},
-        errors::{ErrorKind, ProblemDetail},
-        state::ServerState,
-    },
-    mcp,
+use crate::host::http::{
+    auth::AuthRegistry,
+    config::{CorsOrigins, ResolvedServeConfig},
+    errors::{ErrorKind, ProblemDetail},
+    state::ServerState,
 };
 
 /// `[serve]` as `meka serve` runs it, or why it cannot start on it: the one check its startup asks
@@ -86,7 +83,7 @@ async fn wait_for_stdin_to_close() {
 pub(crate) async fn run_serve(
     mut config: ResolvedConfig,
     store: Store,
-    mcp_manager: Option<Arc<mcp::McpClientManager>>,
+    mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
 ) -> anyhow::Result<()> {
     let mut serve = resolve_serve(config.serve.take()).map_err(|error| anyhow::anyhow!(error))?;
     if let Some(bind_override) = config.request.serve_bind_override.take() {
@@ -238,7 +235,7 @@ pub(crate) async fn run_serve(
     // makes closing them matter most. `serve` runs for days and respawns nothing, so its stdio
     // children are the ones most likely to outlive the process.
     if let Some(manager) = &state.shared.mcp_manager {
-        manager.shutdown_within(crate::mcp::SHUTDOWN_BUDGET).await;
+        manager.shutdown_within(meka_mcp::SHUTDOWN_BUDGET).await;
     }
 
     // Flush the SQLite WAL before exit so a quick restart does not pay the replay cost.

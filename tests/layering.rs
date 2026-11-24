@@ -105,7 +105,7 @@ const TOLERATED: &[(&str, &str)] = &[];
 /// module, whatever it is named: the store's own `schedule.rs` is the store's, not the base's
 /// `schedule`, and only this table can say so. A library with a ranked root that is missing here
 /// fails the test, and so does a module listed here that its crate does not hold.
-const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[("store", &[])];
+const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[("store", &[]), ("provider", &[]), ("mcp", &[])];
 
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
 /// tests borrow, whose feature only a dev-dependency turns on.
@@ -848,7 +848,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "a login's token expiry, told on the wall clock",
     ),
     (
-        "src/mcp/resource_updates.rs",
+        "crates/meka-mcp/src/resource_updates.rs",
         "record: when a resource changed",
     ),
     (
@@ -864,7 +864,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: an expiry in a memory's change line",
     ),
     (
-        "src/provider/credential.rs",
+        "crates/meka-provider/src/credential.rs",
         "token expiry arithmetic; the provider layer holds no clock",
     ),
     ("src/relay.rs", "record: a log line's time"),
@@ -971,7 +971,10 @@ const LABELS: &[(&str, &str)] = &[
     ("[Gate output]", "src/prompt.rs"),
     ("[Meka]", "src/host/acp/frontend.rs"),
     ("[Meka warn]", "src/host/acp/frontend.rs"),
-    ("[No message content]", "src/provider/anthropic/shared.rs"),
+    (
+        "[No message content]",
+        "crates/meka-provider/src/anthropic/shared.rs",
+    ),
 ];
 
 /// A label is spelled by the file that renders it and nowhere else, so nothing reads meaning back
@@ -1158,7 +1161,7 @@ const PROCESS_STARTERS: &[(&str, &str)] = &[
         "a schedule's shell gate, through `process::spawn_tree`",
     ),
     (
-        "src/mcp/transport.rs",
+        "crates/meka-mcp/src/transport.rs",
         "a stdio MCP server, which rmcp spawns between `process::prepare` and `process::adopt` in \
          the connector, and the `headers_helper`, through `process::spawn_tree`",
     ),

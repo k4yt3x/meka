@@ -53,9 +53,9 @@ async fn session_for_test(
     store: &Store,
     id: uuid::Uuid,
     servers: &[meka_base::config::McpServerConfig],
-) -> (ResidentSession, Arc<crate::mcp::McpClientManager>) {
-    let context = crate::mcp::McpClientContext::new();
-    let manager = crate::mcp::McpClientManager::prepare(
+) -> (ResidentSession, Arc<meka_mcp::McpClientManager>) {
+    let context = meka_mcp::McpClientContext::new();
+    let manager = meka_mcp::McpClientManager::prepare(
         servers,
         None,
         None,

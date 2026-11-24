@@ -2446,22 +2446,21 @@ dependencies = [
  "clap",
  "crossterm",
  "dirs",
- "eventsource-stream",
  "fast_html2md",
  "futures",
  "glob",
  "grep-regex",
  "grep-searcher",
  "hmac",
- "http",
  "humantime-serde",
  "image",
  "infer",
  "libc",
  "meka-base",
+ "meka-mcp",
+ "meka-provider",
  "meka-store",
  "open",
- "os_info",
  "percent-encoding",
  "pulldown-cmark",
  "ratatui",
@@ -2477,7 +2476,6 @@ dependencies = [
  "subtle",
  "syntect",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
@@ -2536,6 +2534,60 @@ dependencies = [
  "yaml_serde",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "meka-mcp"
+version = "0.96.2"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "futures",
+ "http",
+ "image",
+ "libc",
+ "meka-base",
+ "meka-store",
+ "reqwest",
+ "rmcp",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "meka-provider"
+version = "0.96.2"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "eventsource-stream",
+ "futures",
+ "http",
+ "image",
+ "meka-base",
+ "meka-store",
+ "os_info",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]

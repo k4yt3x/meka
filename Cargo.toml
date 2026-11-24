@@ -108,8 +108,8 @@ private_intra_doc_links = "allow"
 
 [features]
 default = ["serve"]
-mock-provider = ["meka-base/mock-provider"]
-serve = ["dep:axum", "dep:tower-http", "dep:utoipa", "meka-base/serve"]
+mock-provider = ["meka-base/mock-provider", "meka-provider/mock-provider"]
+serve = ["dep:axum", "dep:tower-http", "dep:utoipa", "meka-base/serve", "meka-mcp/serve"]
 
 [dependencies]
 agent-client-protocol = { workspace = true }
@@ -124,7 +124,6 @@ chrono = { workspace = true }
 clap = { workspace = true }
 crossterm = { workspace = true }
 dirs = { workspace = true }
-eventsource-stream = { workspace = true }
 fast_html2md = { workspace = true }
 futures = { workspace = true }
 glob = { workspace = true }
@@ -135,9 +134,10 @@ humantime-serde = { workspace = true }
 image = { workspace = true }
 infer = { workspace = true }
 meka-base = { path = "crates/meka-base" }
+meka-mcp = { path = "crates/meka-mcp" }
+meka-provider = { path = "crates/meka-provider" }
 meka-store = { path = "crates/meka-store" }
 open = { workspace = true }
-os_info = { workspace = true }
 percent-encoding = { workspace = true }
 pulldown-cmark = { workspace = true }
 ratatui = { workspace = true }
@@ -151,7 +151,6 @@ sha2 = { workspace = true }
 strsim = { workspace = true }
 subtle = { workspace = true }
 syntect = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 toml = { workspace = true }
@@ -178,8 +177,9 @@ windows-sys = { workspace = true }
 winres = { workspace = true }
 
 [dev-dependencies]
-http = { workspace = true }
 meka-base = { path = "crates/meka-base", features = ["testing"] }
+meka-mcp = { path = "crates/meka-mcp", features = ["testing"] }
+meka-provider = { path = "crates/meka-provider", features = ["testing"] }
 meka-store = { path = "crates/meka-store", features = ["testing"] }
 reqwest = { workspace = true, features = ["blocking", "json"] }
 rusqlite = { workspace = true }

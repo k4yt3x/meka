@@ -12,6 +12,7 @@ use meka_base::{
     image::{ImageHandling, classify_content_type},
     permission::Permission,
 };
+use meka_provider::ToolDefinition;
 
 use super::{
     Tool, ToolOutput,
@@ -19,7 +20,7 @@ use super::{
         compile_user_regex, optional_object, optional_str, redirects_to_scratchpad, require_str,
     },
 };
-use crate::{provider::ToolDefinition, tools::util::build_image_tool_output};
+use crate::tools::util::build_image_tool_output;
 
 /// The two switches that keep a fetch from an address, and which of them refuses a given one.
 ///

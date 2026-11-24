@@ -79,7 +79,6 @@ use tokio_util::{
 };
 
 use self::{frontend::*, prompt::*, session::*};
-use crate::mcp;
 
 /// An internal error (`-32603`) whose data is `message`.
 pub(super) fn internal_error(message: impl ToString) -> agent_client_protocol::Error {
@@ -216,7 +215,7 @@ fn build_failure_error(
 pub(crate) async fn run_acp(
     config: ResolvedConfig,
     store: Store,
-    mcp_manager: Option<Arc<mcp::McpClientManager>>,
+    mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
 ) -> anyhow::Result<()> {
     // The process default profile's vision flag, for the `image` prompt capability `initialize`
     // advertises before any session exists. Whether a `session/prompt` admits an image is the
@@ -637,7 +636,7 @@ pub(crate) async fn run_acp(
     // The connection has unwound, so nothing will issue another tool call. An editor that quits
     // takes Meka's stdio with it but not the grandchildren Meka spawned, which is what this closes.
     if let Some(manager) = &state.shared.mcp_manager {
-        manager.shutdown_within(crate::mcp::SHUTDOWN_BUDGET).await;
+        manager.shutdown_within(meka_mcp::SHUTDOWN_BUDGET).await;
     }
 
     acp_result.map_err(|error| anyhow::anyhow!("ACP server error: {error}"))

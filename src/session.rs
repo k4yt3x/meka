@@ -72,7 +72,7 @@ impl CoreMaterials {
 #[derive(Clone)]
 pub(crate) struct RunningSubagents {
     /// Each running sub-agent with the cell its profile is published in, which a rename reaches.
-    running: Arc<std::sync::Mutex<HashMap<Uuid, crate::provider::PublishedProfile>>>,
+    running: Arc<std::sync::Mutex<HashMap<Uuid, meka_provider::PublishedProfile>>>,
     /// Every start and end of a run, for a host that announces sub-agents it never sees a
     /// request for: a sub-agent is run by a tool, not by a handler.
     changes: tokio::sync::broadcast::Sender<SubagentChange>,
@@ -113,7 +113,7 @@ impl RunningSubagents {
         &self,
         child: Uuid,
         start: SubagentRun,
-        profile: &crate::provider::PublishedProfile,
+        profile: &meka_provider::PublishedProfile,
     ) -> RunningGuard {
         meka_base::sync::lock(&self.running).insert(child, profile.clone());
         self.announce(SubagentChange { child, run: start });
@@ -188,10 +188,10 @@ pub(crate) struct SessionMaterials {
     pub(crate) store: Store,
     /// Every profile the process configured, so a sub-agent can be built on one its parent
     /// chose rather than the one it is running on.
-    pub(crate) providers: Arc<crate::provider::ProviderRegistry>,
+    pub(crate) providers: Arc<meka_provider::ProviderRegistry>,
     /// The MCP manager, held weakly: it holds every attached registry, which holds the tools that
     /// hold this, and a strong reference would keep a closed session alive until exit.
-    pub(crate) mcp_manager: Option<std::sync::Weak<crate::mcp::McpClientManager>>,
+    pub(crate) mcp_manager: Option<std::sync::Weak<meka_mcp::McpClientManager>>,
     /// The session's counters. Sub-agents share them, so `/status` shows the whole cost.
     pub(crate) session_stats: Arc<meka_base::stats::SessionStats>,
     pub(crate) schedule: meka_base::config::ResolvedScheduleConfig,
@@ -270,7 +270,7 @@ pub(crate) struct SessionCells {
     pub(crate) project: SharedProject,
     pub(crate) checklist: meka_base::checklist::SharedChecklist,
     /// What the session runs on, published so a switch reaches everything holding this.
-    pub(crate) profile: crate::provider::PublishedProfile,
+    pub(crate) profile: meka_provider::PublishedProfile,
     /// Tokens in context after the last provider round; a frontend gauge holds the same cell.
     pub(crate) context_tokens: Arc<std::sync::atomic::AtomicU64>,
     /// Tokens a whole read has charged for what it returned since that round, which the provider
@@ -301,7 +301,7 @@ impl SessionCells {
         permission: meka_base::permission::SharedPermission,
         cwd: meka_base::workspace::SharedCwd,
         roots: meka_base::workspace::SharedRoots,
-        profile: crate::provider::PublishedProfile,
+        profile: meka_provider::PublishedProfile,
         frontend: Arc<dyn meka_base::frontend::Frontend>,
         directories: &meka_base::paths::Directories,
     ) -> Self {
@@ -510,7 +510,7 @@ impl SessionMaterials {
     /// Materials for a test: sandbox off and unavailable, both stores detached, no MCP, no
     /// sub-agents, every subsystem config at its default.
     pub(crate) fn for_test(store: Store) -> Self {
-        let providers = Arc::new(crate::provider::ProviderRegistry::for_test(
+        let providers = Arc::new(meka_provider::ProviderRegistry::for_test(
             store.token_store(),
             &["test-profile"],
         ));
@@ -544,7 +544,7 @@ impl SessionCells {
             permission,
             cwd,
             roots,
-            crate::provider::PublishedProfile::unbound(),
+            meka_provider::PublishedProfile::unbound(),
             frontend,
             &meka_base::paths::Directories::new(None, None),
         )

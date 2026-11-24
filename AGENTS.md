@@ -816,7 +816,8 @@ a type read by `store` and `host` belongs in `store` or below, never in `host`.
 
 Meka is a workspace: the `meka` binary at the root over library crates under `crates/`, one per
 lower layer, each depending only on the ones below it: `meka-base` (the model, the configuration,
-the sandbox, the workspace and the OS utilities) and `meka-store` over it. The crates are Meka's
-own parts, not libraries for anyone else: none is published and none keeps a stable interface,
-since that would need a contract a party outside this repository holds and pins, and none does. A
-program that wants Meka drives it over the HTTP API.
+the sandbox, the workspace and the OS utilities), `meka-store` over it, and `meka-provider` and
+`meka-mcp` side by side over that. The crates are Meka's own parts, not libraries for anyone else:
+none is published and none keeps a stable interface, since that would need a contract a party
+outside this repository holds and pins, and none does. A program that wants Meka drives it over the
+HTTP API.

@@ -189,7 +189,7 @@ pub(super) async fn build_mcp_list_text(shared: &crate::host::SharedDeps) -> Str
             Some(entry) => match entry.state().await {
                 // The name travels and the reason does not: a connector's reason has carried a
                 // spawn command line, which is for the terminal `meka acp` runs in.
-                crate::mcp::ServerState::Failed { .. } => {
+                meka_mcp::ServerState::Failed { .. } => {
                     "failed; the reason is in the Meka log".to_string()
                 }
                 other => other.label().to_string(),

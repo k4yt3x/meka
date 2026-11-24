@@ -4,9 +4,9 @@
 //! A fallback is a substitution for one turn, never a repin. The session's row keeps naming its
 //! profile, [`Agent::restore_named_profile`] puts it back when the turn ends, and the turn's row
 //! records which profile served it. Both profiles sit in the published cell
-//! ([`crate::provider::PublishedProfile`]): a worker spawned mid-turn binds to the named one, and
+//! ([`meka_provider::PublishedProfile`]): a worker spawned mid-turn binds to the named one, and
 //! a repin ends the substitution. A profile that failed over is skipped at the start of later
-//! turns for a cooldown the registry keeps ([`crate::provider::ProviderRegistry::is_unavailable`]),
+//! turns for a cooldown the registry keeps ([`meka_provider::ProviderRegistry::is_unavailable`]),
 //! so an outage is not probed on every turn; when every profile in the chain is skipped the named
 //! one is tried anyway, because something has to probe. The breaker decides only where a turn
 //! starts: a running turn whose profile fails moves to the next profile in its chain it has not
@@ -18,12 +18,12 @@ use meka_base::{
     error::{MekaError, Result},
     frontend::{FrontendEvent, Notice},
 };
+use meka_provider::{
+    CompletionRequest, ResolvedProfile, resolved_profile, retry::fallback_cooldown,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{Agent, recovery::should_retry_provider_error};
-use crate::provider::{
-    CompletionRequest, ResolvedProfile, resolved_profile, retry::fallback_cooldown,
-};
 
 impl Agent {
     /// The fallback serving now, when one is: `Some` while the published profile is not the
@@ -162,7 +162,7 @@ impl Agent {
             .await;
     }
 
-    /// Run [`crate::provider::Provider::complete`] under the same retry policy a streamed turn
+    /// Run [`meka_provider::Provider::complete`] under the same retry policy a streamed turn
     /// gets, so one transient 429 mid-compaction is not terminal, and with the same fallback when
     /// the retries are spent. The provider is read per attempt, so a fallback bound by one
     /// attempt is what the next one sends to. Each attempt asks as the session's turns do:
@@ -189,12 +189,12 @@ impl Agent {
         rebuild: Option<&(dyn Fn() -> crate::tools::ActiveTools + Sync)>,
         cancellation: &CancellationToken,
         attempt_cancellation: &CancellationToken,
-    ) -> Result<crate::provider::Completion> {
+    ) -> Result<meka_provider::Completion> {
         let mut started = tokio::time::Instant::now();
         let mut retries = 0_u32;
         let mut rebuilt: Option<crate::tools::ActiveTools> = None;
         loop {
-            let provider: Arc<dyn crate::provider::Provider> = self.provider();
+            let provider: Arc<dyn meka_provider::Provider> = self.provider();
             let attempt = match &rebuilt {
                 Some(active) => CompletionRequest {
                     tools: &active.definitions,
@@ -226,7 +226,7 @@ impl Agent {
                         }
                         return Err(self.attribute_overflow(error, request.messages));
                     };
-                    let ceiling = crate::provider::retry::MAX_PROVIDER_RETRIES;
+                    let ceiling = meka_provider::retry::MAX_PROVIDER_RETRIES;
                     tracing::warn!(
                         "{what} failed transiently (attempt {attempt}/{ceiling}), retrying in {delay:?}: \
                          {error}",

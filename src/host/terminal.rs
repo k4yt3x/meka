@@ -92,11 +92,11 @@ pub(crate) const INTERRUPT_DRAIN_GRACE: std::time::Duration = std::time::Duratio
 /// How long a one-shot run that a hangup or a termination told to leave has to go out through its
 /// own exit path before it exits where it stands. It covers the turn's unwind (five seconds for the
 /// stopped command's tree to die, its output to drain and the reply to be saved), then
-/// [`BACKGROUND_EXIT_GRACE`] for the background tasks and [`crate::mcp::SHUTDOWN_BUDGET`] for the
+/// [`BACKGROUND_EXIT_GRACE`] for the background tasks and [`meka_mcp::SHUTDOWN_BUDGET`] for the
 /// MCP servers, which bound their own parts of the way out.
 pub(crate) const SIGNALED_EXIT_BOUND: std::time::Duration = std::time::Duration::from_secs(5)
     .saturating_add(BACKGROUND_EXIT_GRACE)
-    .saturating_add(crate::mcp::SHUTDOWN_BUDGET);
+    .saturating_add(meka_mcp::SHUTDOWN_BUDGET);
 /// What the nth Ctrl+C means.
 ///
 /// Split from the handler because the handler cannot be tested: it is a `tokio::spawn` around

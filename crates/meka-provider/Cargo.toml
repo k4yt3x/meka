@@ -1,0 +1,48 @@
+[package]
+name = "meka-provider"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+path = "src/provider.rs"
+
+[features]
+mock-provider = []
+testing = []
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+eventsource-stream = { workspace = true }
+futures = { workspace = true }
+image = { workspace = true }
+meka-base = { path = "../meka-base" }
+meka-store = { path = "../meka-store" }
+os_info = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+async-stream = { workspace = true }
+http = { workspace = true }
+meka-base = { path = "../meka-base", features = ["testing"] }
+meka-store = { path = "../meka-store", features = ["testing"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+toml = { workspace = true }
+
+[lints]
+workspace = true

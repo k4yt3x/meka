@@ -188,32 +188,30 @@ fn read_level() -> SharedPermission {
 }
 
 /// Put the fixture's tools on a wire with `delivery`; both tools share the one cell.
-fn deliver(fixture: &Fixture, delivery: crate::provider::DeferredToolDelivery) {
-    let published =
-        crate::provider::PublishedProfile::detached(&crate::provider::ResolvedProfile {
-            provider: Arc::new(
-                crate::provider::mock::MockProvider::from_rounds(Vec::new()).delivering(delivery),
-            ),
-            profile: "test".to_string(),
-            context_window: 1_000,
-            vision: true,
-            max_output_tokens: None,
-        });
+fn deliver(fixture: &Fixture, delivery: meka_provider::DeferredToolDelivery) {
+    let published = meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
+        provider: Arc::new(
+            meka_provider::mock::MockProvider::from_rounds(Vec::new()).delivering(delivery),
+        ),
+        profile: "test".to_string(),
+        context_window: 1_000,
+        vision: true,
+        max_output_tokens: None,
+    });
     let _already_set = fixture.tool_load.profile.set(published);
 }
 
 /// Put the fixture's tools on a wire that rejects `name`; both tools share the one cell.
 fn reject(fixture: &Fixture, name: &str) {
-    let published =
-        crate::provider::PublishedProfile::detached(&crate::provider::ResolvedProfile {
-            provider: Arc::new(
-                crate::provider::mock::MockProvider::from_rounds(Vec::new()).rejecting(name),
-            ),
-            profile: "test".to_string(),
-            context_window: 1_000,
-            vision: true,
-            max_output_tokens: None,
-        });
+    let published = meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
+        provider: Arc::new(
+            meka_provider::mock::MockProvider::from_rounds(Vec::new()).rejecting(name),
+        ),
+        profile: "test".to_string(),
+        context_window: 1_000,
+        vision: true,
+        max_output_tokens: None,
+    });
     let _already_set = fixture.tool_load.profile.set(published);
 }
 
@@ -312,10 +310,7 @@ async fn a_load_on_a_declaring_wire_answers_with_a_reference_and_no_schema() {
     assert!(references_in(&output).is_empty());
 
     let declaring = build_test_tool(vec![fake_tool("fixture_alpha")], &["fixture_alpha"]);
-    deliver(
-        &declaring,
-        crate::provider::DeferredToolDelivery::Referenced,
-    );
+    deliver(&declaring, meka_provider::DeferredToolDelivery::Referenced);
     let output = declaring
         .tool_load
         .execute(
@@ -343,7 +338,7 @@ async fn a_load_on_a_declaring_wire_answers_with_a_reference_and_no_schema() {
 #[tokio::test]
 async fn a_load_a_reference_cannot_answer_whole_loads_nothing_on_a_declaring_wire() {
     let fixture = build_test_tool(vec![fake_tool("fixture_alpha")], &["fixture_alpha"]);
-    deliver(&fixture, crate::provider::DeferredToolDelivery::Referenced);
+    deliver(&fixture, meka_provider::DeferredToolDelivery::Referenced);
     let output = fixture
         .tool_load
         .execute(
@@ -368,7 +363,7 @@ async fn a_load_a_reference_cannot_answer_whole_loads_nothing_on_a_declaring_wir
         over_the_cap.iter().map(|name| fake_tool(name)).collect(),
         &over_the_cap.iter().map(String::as_str).collect::<Vec<_>>(),
     );
-    deliver(&many, crate::provider::DeferredToolDelivery::Searched);
+    deliver(&many, meka_provider::DeferredToolDelivery::Searched);
     let output = many
         .tool_search
         .execute(
@@ -418,7 +413,7 @@ async fn a_search_on_a_declaring_wire_loads_its_matches_and_names_load_outright(
         "names load nothing where the function is Meka's: the query is required"
     );
 
-    deliver(&fixture, crate::provider::DeferredToolDelivery::Searched);
+    deliver(&fixture, meka_provider::DeferredToolDelivery::Searched);
     let item = fixture.tool_search.definition().parameters;
     assert!(
         item["properties"].get("names").is_some() && item.get("required").is_none(),
@@ -966,7 +961,7 @@ fn extract_loaded_tool_names_pure_appends() {
     ]);
     let loaded = crate::tools::load_tool::extract_loaded_tool_names_from_events(
         log.events(),
-        crate::provider::DeferredToolDelivery::Appended,
+        meka_provider::DeferredToolDelivery::Appended,
     );
     assert!(loaded.iter().any(|name| name == "scratchpad_read"));
 }
@@ -988,7 +983,7 @@ fn extract_loaded_tool_names_preserves_load_order() {
     assert_eq!(
         crate::tools::load_tool::extract_loaded_tool_names_from_events(
             log.events(),
-            crate::provider::DeferredToolDelivery::Appended
+            meka_provider::DeferredToolDelivery::Appended
         ),
         vec!["omega".to_string(), "alpha".to_string()]
     );
@@ -1014,7 +1009,7 @@ fn extract_loaded_tool_names_recovers_snapshot_across_boundary() {
 
     let loaded = crate::tools::load_tool::extract_loaded_tool_names_from_events(
         log.events(),
-        crate::provider::DeferredToolDelivery::Appended,
+        meka_provider::DeferredToolDelivery::Appended,
     );
     assert!(loaded.iter().any(|name| name == "scratchpad_read"));
 }
@@ -1047,7 +1042,7 @@ fn prune_compacted_events_drops_pre_boundary_log() {
     let view_before: Vec<String> = log.as_slice().iter().map(|m| m.text_content()).collect();
     let loaded_before = crate::tools::load_tool::extract_loaded_tool_names_from_events(
         log.events(),
-        crate::provider::DeferredToolDelivery::Appended,
+        meka_provider::DeferredToolDelivery::Appended,
     );
 
     log.prune_compacted_events();
@@ -1059,13 +1054,13 @@ fn prune_compacted_events_drops_pre_boundary_log() {
         loaded_before,
         crate::tools::load_tool::extract_loaded_tool_names_from_events(
             log.events(),
-            crate::provider::DeferredToolDelivery::Appended
+            meka_provider::DeferredToolDelivery::Appended
         )
     );
     assert!(
         crate::tools::load_tool::extract_loaded_tool_names_from_events(
             log.events(),
-            crate::provider::DeferredToolDelivery::Appended
+            meka_provider::DeferredToolDelivery::Appended
         )
         .iter()
         .any(|name| name == "scratchpad_read"),
@@ -1091,7 +1086,7 @@ fn prune_compacted_events_drops_pre_boundary_log() {
 /// the loads after it stand.
 #[test]
 fn extract_loaded_tool_names_reads_references_and_a_declaring_wire_forgets_them_at_a_boundary() {
-    use crate::provider::DeferredToolDelivery;
+    use meka_provider::DeferredToolDelivery;
     let mut log = Conversation::new();
     log.append(Message {
         role: Role::Assistant,
@@ -1188,7 +1183,7 @@ fn extract_loaded_tool_names_pending_use_wiped_at_boundary() {
 
     let loaded = crate::tools::load_tool::extract_loaded_tool_names_from_events(
         log.events(),
-        crate::provider::DeferredToolDelivery::Appended,
+        meka_provider::DeferredToolDelivery::Appended,
     );
     assert!(!loaded.iter().any(|name| name == "scratchpad_read"));
 }
@@ -1251,7 +1246,7 @@ async fn a_resume_reads_from_the_last_boundary_and_sees_the_same_view() {
     assert_eq!(
         crate::tools::load_tool::extract_loaded_tool_names_from_events(
             &view,
-            crate::provider::DeferredToolDelivery::Appended
+            meka_provider::DeferredToolDelivery::Appended
         ),
         vec!["mcp__b__y".to_string()],
         "the boundary carries the loaded tools the dropped rows would have named"
@@ -1272,4 +1267,145 @@ async fn a_resume_reads_from_the_last_boundary_and_sees_the_same_view() {
             .expect("save event");
     }
     assert_eq!(store.load_view_events(plain).await.expect("view").len(), 2);
+}
+
+/// Compaction must not silently drop the deferred-tool active set. Pre-compaction, the model
+/// loads a deferred fixture via `tool_load`; post-compaction, the
+/// `Event::CompactBoundary::loaded_tools_snapshot` must keep the loaded tool in the API tools
+/// array even though the pre-compaction `tool_load` rows have moved below the materialized
+/// view's logical start.
+#[tokio::test]
+async fn compaction_preserves_loaded_tools_active_set() {
+    use meka_base::{
+        conversation::{Conversation, Event},
+        permission::{Permission, SharedPermission},
+    };
+    use meka_store::Store;
+
+    use crate::tools::{ToolRegistry, load_tool::extract_loaded_tool_names_from_events};
+
+    let store = Store::for_test().await;
+    let shared_permission = SharedPermission::new(
+        Permission::Unrestricted,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
+    let shared_session_id = crate::session::SharedSessionId::default();
+    let checklist = meka_base::checklist::SharedChecklist::default();
+    let registry = ToolRegistry::build_default(
+        &crate::session::SessionMaterials {
+            providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
+                store.token_store(),
+                &["test-profile"],
+            )),
+            core: crate::session::CoreMaterials {
+                web_client: meka_base::config::WebClientConfig::default(),
+                sandbox_enabled: true,
+                sandbox_capability: meka_base::sandbox::detect(),
+                sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+                backend_probe: meka_base::sandbox::BackendProbe::Missing {
+                    reason: "test fixture".to_string(),
+                },
+                builtin_filter: meka_base::config::BuiltinToolFilter::default(),
+                write_locks: meka_base::workspace::WriteLocks::default(),
+                running_subagents: Default::default(),
+                directories: meka_base::paths::Directories::new(None, None),
+            },
+            skills: meka_base::skills::SkillCache::for_root(None),
+            skills_agent_managed: false,
+            memories: meka_store::memory::MemoryStore::detached(),
+            schedule: meka_base::config::ResolvedScheduleConfig::default(),
+            background: meka_base::config::ResolvedBackgroundConfig::default(),
+            ..crate::session::SessionMaterials::for_test(store)
+        },
+        &crate::session::SessionCells {
+            session_id: shared_session_id,
+            project: Default::default(),
+            checklist,
+            background_tasks: crate::background::BackgroundTasks::default(),
+            ..crate::session::SessionCells::for_test(
+                shared_permission,
+                meka_base::workspace::cwd_for_test(),
+                meka_base::workspace::roots_for_test(),
+                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
+            )
+        },
+        &crate::session::AgentOptions::for_test(),
+        crate::tools::subagent::no_children_for_test(),
+    )
+    .expect("default web client config should build cleanly");
+    registry.register_deferred_fixture("fixture_deferred");
+
+    // Pre-compaction: load fixture_deferred via tool_load.
+    let mut log = Conversation::new();
+    log.append(Message::user("question 1"));
+    log.append(Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: "u1".to_string(),
+            name: "tool_load".to_string(),
+            input: serde_json::json!({"name": "fixture_deferred"}),
+            unparsed: None,
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    });
+    log.append(Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "u1".to_string(),
+            content: vec![ToolResultContent::Text {
+                text: "loaded".to_string(),
+            }],
+            is_error: false,
+            display: None,
+        }],
+        provider_fields: None,
+    });
+
+    let pre_loaded = extract_loaded_tool_names_from_events(
+        log.events(),
+        meka_provider::DeferredToolDelivery::Appended,
+    );
+    assert!(pre_loaded.iter().any(|name| name == "fixture_deferred"));
+    let pre_tools = registry.definitions_active_with_loaded(&pre_loaded);
+    assert!(pre_tools.iter().any(|t| t.name == "fixture_deferred"));
+
+    // Compact: the snapshot must carry the loaded set forward.
+    log.replace_for_compaction(
+        Message::user("[summary]"),
+        vec![Message::user("question 2")],
+        pre_loaded.iter().cloned().collect(),
+        Default::default(),
+        meka_base::conversation::CompactionRecord::for_test(),
+    );
+
+    // The materialized view shrank, but events are append-only.
+    let post_loaded = extract_loaded_tool_names_from_events(
+        log.events(),
+        meka_provider::DeferredToolDelivery::Appended,
+    );
+    assert!(
+        post_loaded.iter().any(|name| name == "fixture_deferred"),
+        "compaction must preserve the loaded-tools active set via the snapshot"
+    );
+
+    // The active tool set the agent sends to the API still includes fixture_deferred
+    // post-compaction.
+    let post_tools = registry.definitions_active_with_loaded(&post_loaded);
+    assert!(post_tools.iter().any(|t| t.name == "fixture_deferred"));
+
+    // The post-compaction event log must have grown, never shrunk.
+    let boundary_count = log
+        .events()
+        .iter()
+        .filter(|e| matches!(e, Event::CompactBoundary { .. }))
+        .count();
+    assert_eq!(boundary_count, 1);
+    let append_count = log
+        .events()
+        .iter()
+        .filter(|e| matches!(e, Event::Append(_)))
+        .count();
+    // 3 pre-compaction Appends + 1 tail Append = 4.
+    assert_eq!(append_count, 4);
 }

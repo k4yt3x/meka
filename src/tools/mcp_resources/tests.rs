@@ -115,11 +115,9 @@ fn format_resource_contents_under_cap_emits_all_chunks() {
 #[tokio::test]
 async fn mcp_resource_tools_follow_the_install_s_deferral() {
     use meka_base::config::{Deferral, McpServerConfig, McpTransport};
+    use meka_mcp::{McpClientContext, McpClientManager};
 
-    use crate::{
-        mcp::{McpClientContext, McpClientManager},
-        tools::ToolRegistry,
-    };
+    use crate::tools::ToolRegistry;
     for deferral in [Deferral::Eager, Deferral::Hidden] {
         let mut server_config = McpServerConfig::for_test("fixture-srv");
         server_config.transport = McpTransport::Stdio;
@@ -159,11 +157,9 @@ async fn mcp_resource_tools_follow_the_install_s_deferral() {
 #[tokio::test]
 async fn mcp_resource_tools_remain_deferred() {
     use meka_base::config::{McpServerConfig, McpTransport};
+    use meka_mcp::{McpClientContext, McpClientManager};
 
-    use crate::{
-        mcp::{McpClientContext, McpClientManager},
-        tools::ToolRegistry,
-    };
+    use crate::tools::ToolRegistry;
 
     let server_config = McpServerConfig {
         name: "fixture-srv".to_string(),

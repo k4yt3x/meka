@@ -359,7 +359,7 @@ impl ChildSessions for ChildAgents {
 /// the same worker.
 pub(crate) struct WorkerPlacement {
     pub(crate) workspace: WorkerWorkspace,
-    pub(crate) binding: crate::provider::ResolvedProfile,
+    pub(crate) binding: meka_provider::ResolvedProfile,
 }
 
 /// Build the worker described by `spec`: its tool registry, its inherited MCP toolset, its own
@@ -438,7 +438,7 @@ pub(crate) async fn build_subagent(
         session_id: sub_shared_session_id,
         project: crate::session::SharedProject::new(params.cells.project.get()),
         checklist: sub_checklist,
-        profile: crate::provider::PublishedProfile::detached(&binding),
+        profile: meka_provider::PublishedProfile::detached(&binding),
         context_tokens: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         context_reserved: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -570,7 +570,7 @@ pub(crate) async fn build_subagent(
     let parent_agent_id = (spec.absolute_depth >= 2)
         .then(|| params.cells.session_id.get())
         .flatten()
-        .map(crate::provider::WorkerIdentity::agent_id_for);
+        .map(meka_provider::WorkerIdentity::agent_id_for);
     Ok(Agent::new_subagent(
         &params.materials,
         sub_cells,

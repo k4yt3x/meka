@@ -7,12 +7,12 @@ use meka_base::{
     error::{MekaError, Result},
     permission::Permission,
 };
+use meka_provider::ToolDefinition;
 
 use super::{
     Tool, ToolOutput,
     util::{WalkBudget, WalkStop, optional_str, redirects_to_scratchpad, require_str},
 };
-use crate::provider::ToolDefinition;
 
 /// Default inline result cap when the agent isn't redirecting to the scratchpad and didn't pass an
 /// explicit `limit`. Single source of truth for the description and the runtime default.

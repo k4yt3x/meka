@@ -394,8 +394,8 @@ pub fn downscale_to_dim_cap(
 /// Run the classification pipeline end-to-end: reject what does not decode, pass through native
 /// formats, convert the rest to PNG, enforce the byte cap. Provider-agnostic, so it enforces no
 /// per-axis pixel limit: Anthropic's 2000 px multi-image cap is enforced in
-/// `src/provider/anthropic/shared.rs`, where the OpenAI backends do not pay for it. Returns
-/// `(media_type, bytes)`.
+/// `crates/meka-provider/src/anthropic/shared.rs`, where the OpenAI backends do not pay for it.
+/// Returns `(media_type, bytes)`.
 ///
 /// `hint` is what the *source* claimed the format was (a filename extension, an HTTP
 /// `Content-Type`, an MCP server's `mime_type`, a client's declared MIME). It is only consulted

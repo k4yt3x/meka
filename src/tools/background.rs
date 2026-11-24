@@ -14,16 +14,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use meka_base::{error::Result, permission::Permission, task::TaskStatus};
+use meka_provider::ToolDefinition;
 use meka_store::Store;
 
 use super::{
     Tool, ToolOutput,
     util::{require_str, resolve_session_id},
 };
-use crate::{
-    background::{BackgroundTasks, TASK_INDEX_TOOL},
-    provider::ToolDefinition,
-};
+use crate::background::{BackgroundTasks, TASK_INDEX_TOOL};
 
 /// How much of a finished task's output `task_list` shows. Enough to recognize what happened, not
 /// enough to make listing tasks a way to re-read every result.

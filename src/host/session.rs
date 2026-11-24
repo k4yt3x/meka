@@ -274,7 +274,7 @@ impl ResidentSession {
     /// shutdown must not.
     pub(crate) async fn release(
         &self,
-        mcp_manager: Option<&Arc<crate::mcp::McpClientManager>>,
+        mcp_manager: Option<&Arc<meka_mcp::McpClientManager>>,
     ) -> usize {
         release_agent(&self.agent, &self.cancel, mcp_manager).await
     }
@@ -397,7 +397,7 @@ where
     /// blocking would trade a stale row for a hung shutdown.
     pub(crate) async fn release_every(
         &self,
-        mcp_manager: Option<&Arc<crate::mcp::McpClientManager>>,
+        mcp_manager: Option<&Arc<meka_mcp::McpClientManager>>,
     ) -> usize {
         let resident = std::mem::take(&mut *self.0.write().await);
         for entry in resident.values() {

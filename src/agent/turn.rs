@@ -410,7 +410,7 @@ pub(super) fn watch_for_interrupts(
 ///
 /// A free function rather than a method because it reads nothing from the agent, which also makes
 /// the gating decision directly testable.
-pub(super) fn gate_on_required_servers(not_ready: Vec<crate::mcp::NotConnected>) -> Result<()> {
+pub(super) fn gate_on_required_servers(not_ready: Vec<meka_mcp::NotConnected>) -> Result<()> {
     let (required, optional): (Vec<_>, Vec<_>) =
         not_ready.into_iter().partition(|server| server.required);
 
@@ -438,7 +438,7 @@ pub(super) fn gate_on_required_servers(not_ready: Vec<crate::mcp::NotConnected>)
                 // one of them already describes a failure ("failed to spawn process: …"), so
                 // prefixing would render as "failed: failed to …".
                 let detail = match &server.state {
-                    crate::mcp::ServerState::Failed { error, .. } => error.clone(),
+                    meka_mcp::ServerState::Failed { error, .. } => error.clone(),
                     other => other.label().to_string(),
                 };
                 (server.name.clone(), detail)
@@ -991,7 +991,7 @@ struct TurnRun {
     session_id: Uuid,
     turn_id: Uuid,
     cancellation: TurnCancellation,
-    attribution: crate::provider::Attribution,
+    attribution: meka_provider::Attribution,
     system_prompt: Arc<str>,
     user_message: Message,
     recovery: TurnRecovery,
@@ -1000,7 +1000,7 @@ struct TurnRun {
     /// What the previous round ran, for every request until the next round replaces it: a repair
     /// or a mid-turn compaction re-sends the same continuation, which Claude Code reports the
     /// same way.
-    last_round_durations: Vec<crate::provider::ToolDuration>,
+    last_round_durations: Vec<meka_provider::ToolDuration>,
 }
 
 /// What a streaming attempt reported about itself while it ran, read back by the retry policy and
@@ -1012,7 +1012,7 @@ pub(super) struct StreamProgress {
     pub(crate) content_started: bool,
     /// What had streamed when the attempt failed, if anything had: what the provider returned,
     /// which the record keeps whatever the stream did afterwards.
-    pub(crate) partial: Option<crate::provider::PartialReply>,
+    pub(crate) partial: Option<meka_provider::PartialReply>,
     /// The stream was stopped after the provider had answered, so the message returned is what
     /// had arrived by then and not the whole reply. Which token stopped it is the caller's to ask.
     pub(crate) cut: bool,
@@ -1107,7 +1107,7 @@ impl Agent {
         )
         .loading_by_search(
             self.tool_registry.deferred_tool_delivery()
-                == crate::provider::DeferredToolDelivery::Searched,
+                == meka_provider::DeferredToolDelivery::Searched,
         )
         .with_project(self.project());
         // A failed read is not evidence of deletion. Preserve what was known, including across a
@@ -1218,7 +1218,7 @@ impl Agent {
 
     pub(super) fn handle_mcp_not_ready(
         &self,
-        not_ready: Vec<crate::mcp::NotConnected>,
+        not_ready: Vec<meka_mcp::NotConnected>,
     ) -> Result<()> {
         gate_on_required_servers(not_ready)
     }
@@ -1246,9 +1246,9 @@ impl Agent {
         &self,
         origin: meka_base::turn::TurnSource,
         turn_position: Option<meka_base::stats::TurnPosition>,
-    ) -> crate::provider::Attribution {
+    ) -> meka_provider::Attribution {
         let worker = self.role.is_worker();
-        crate::provider::Attribution {
+        meka_provider::Attribution {
             worker: self.worker_identity(),
             prompt_id: Some(self.role.inherited_prompt_id().unwrap_or_else(Uuid::new_v4)),
             previous_request: Some(Arc::clone(&self.previous_request)),
@@ -1896,7 +1896,7 @@ impl Agent {
                 .await;
             unrun = std::mem::take(&mut progress.announced);
 
-            let crate::provider::Completion {
+            let meka_provider::Completion {
                 message: assistant_message,
                 stop,
                 model,
@@ -2392,7 +2392,7 @@ impl Agent {
         run: &mut TurnRun,
         round: &CancellationToken,
         progress: &mut StreamProgress,
-    ) -> (Result<crate::provider::Completion>, Vec<String>) {
+    ) -> (Result<meka_provider::Completion>, Vec<String>) {
         // Whatever a request that never reached this point reported is not about the view this
         // request is built from.
         meka_base::sync::lock(&self.pending_redactions).clear();
@@ -3323,10 +3323,10 @@ impl Agent {
         messages: Arc<[Message]>,
         (mut tools, mut deferred_tools): (Arc<[ToolDefinition]>, Arc<[ToolDefinition]>),
         rebuild: &(dyn Fn() -> crate::tools::ActiveTools + Sync),
-        attribution: crate::provider::Attribution,
+        attribution: meka_provider::Attribution,
         cancellation: CancellationToken,
         progress: &mut StreamProgress,
-    ) -> Result<crate::provider::Completion> {
+    ) -> Result<meka_provider::Completion> {
         let mut retries = 0u32;
         let mut started = tokio::time::Instant::now();
         loop {
@@ -3362,7 +3362,7 @@ impl Agent {
                 ) {
                     Some(delay) => {
                         retries += 1;
-                        let ceiling = crate::provider::retry::MAX_PROVIDER_RETRIES;
+                        let ceiling = meka_provider::retry::MAX_PROVIDER_RETRIES;
                         tracing::warn!(
                             "provider stream failed transiently (attempt {retries}/{ceiling}), \
                              retrying in {delay:?}: {error}"
@@ -3404,10 +3404,10 @@ impl Agent {
         messages: Arc<[Message]>,
         tools: Arc<[ToolDefinition]>,
         deferred_tools: Arc<[ToolDefinition]>,
-        attribution: crate::provider::Attribution,
+        attribution: meka_provider::Attribution,
         cancellation: CancellationToken,
         progress: &mut StreamProgress,
-    ) -> Result<crate::provider::Completion> {
+    ) -> Result<meka_provider::Completion> {
         // Bounded so a provider streaming faster than the renderer consumes can't grow memory
         // without limit. 1024 is far above any realistic in-flight backlog, so backpressure
         // effectively never engages.
@@ -3429,7 +3429,7 @@ impl Agent {
                 .await
         });
 
-        let mut accumulator = crate::provider::MessageAccumulator::new();
+        let mut accumulator = meka_provider::MessageAccumulator::new();
         // Whether the provider has answered at all. A driver emits nothing before `succeeded` has
         // seen a 2xx, except the redaction notice, which the Claude drivers queue before the
         // request is even sent, so any other event is proof the request was judged.

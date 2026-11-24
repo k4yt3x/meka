@@ -1,13 +1,11 @@
 use meka_base::{conversation::ToolResultContent, inbox::InboxState};
+use meka_provider::mock::text_round;
 use meka_store::inbox::{InboxClass, NewInboxItem};
 
 use super::*;
-use crate::{
-    agent::tests::{
-        REJECTION, agent_for_test, agent_that_compacts_for_test, agent_with_registry_for_test,
-        alternating_turns, build_test_agent, image_source, send_file_registry,
-    },
-    provider::mock::text_round,
+use crate::agent::tests::{
+    REJECTION, agent_for_test, agent_that_compacts_for_test, agent_with_registry_for_test,
+    alternating_turns, build_test_agent, image_source, send_file_registry,
 };
 
 /// A tool that enqueues an inbox item for its own session while it runs: the one way to land
@@ -138,7 +136,7 @@ fn a_tool_round_then_done() -> Vec<Vec<MockEvent>> {
                 input: serde_json::json!({}),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+                stop_reason: meka_provider::mock::MockStopReason::ToolUse,
             },
         ],
         text_round("done"),
@@ -1151,7 +1149,7 @@ async fn a_turn_s_row_begins_on_the_store_s_clock() {
     let store =
         Store::with_clock_for_test(meka_base::clock::Clock::following_tokio_for_test(start)).await;
     let agent = build_test_agent(
-        Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+        Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("reply"),
         ])),
         crate::tools::ToolRegistry::new(),
@@ -1309,7 +1307,7 @@ async fn a_turns_position_is_on_every_request_and_on_the_row() {
                 input: serde_json::json!({}),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+                stop_reason: meka_provider::mock::MockStopReason::ToolUse,
             },
         ],
         text_round("ok"),
@@ -1356,8 +1354,8 @@ async fn agent_with_a_tool_on(
         .expect("register memory_read");
     let provider = Arc::new(provider);
     // The wire the registry asks whether a name is carried, as a session's own publishes it.
-    registry.publish_profile(&crate::provider::PublishedProfile::detached(
-        &crate::provider::ResolvedProfile {
+    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+        &meka_provider::ResolvedProfile {
             provider: Arc::clone(&provider) as Arc<dyn Provider>,
             profile: "test".to_string(),
             context_window: 200_000,
@@ -1385,7 +1383,7 @@ fn call_round(name: &str) -> Vec<MockEvent> {
             input: serde_json::json!({"name": "notes"}),
         },
         MockEvent::MessageEnd {
-            stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+            stop_reason: meka_provider::mock::MockStopReason::ToolUse,
         },
     ]
 }
@@ -1535,7 +1533,7 @@ async fn recorded_replies(
 /// called a tool as much as the one that ended the turn, and the turn ends on the last.
 #[tokio::test]
 async fn every_reply_records_how_it_stopped() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
         vec![
             MockEvent::ToolUseStart {
@@ -1596,7 +1594,7 @@ async fn every_reply_records_how_it_stopped() {
 /// with none, and one with words carries them.
 #[tokio::test]
 async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_models_words() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (agent, _provider, store, session_id, frontend) = agent_with_session(vec![
         vec![MockEvent::MessageEnd {
             stop_reason: MockStopReason::Refusal,
@@ -1655,7 +1653,7 @@ async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_mo
 /// record's.
 #[tokio::test]
 async fn an_empty_reply_a_stop_lands_behind_is_recorded() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (agent, _provider, store, session_id, frontend) = agent_with_session(vec![vec![
         MockEvent::Usage { input_tokens: 7 },
         MockEvent::MessageEnd {
@@ -1709,7 +1707,7 @@ async fn an_empty_reply_a_stop_lands_behind_is_recorded() {
 /// shown, so the retry the failure allows still runs.
 #[tokio::test]
 async fn what_a_failed_stream_held_is_never_shown_and_leaves_the_retry() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (agent, _provider, _store, _session_id, frontend) = agent_with_session(vec![
         vec![MockEvent::FailStreamHolding {
             message: "connection reset".to_string(),
@@ -1968,7 +1966,7 @@ async fn drawn_and_recorded(events: Vec<MockEvent>) -> (Vec<String>, Vec<Content
 /// record keeps each part in its place.
 #[tokio::test]
 async fn an_answer_streams_while_the_reasoning_before_it_is_still_open() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (drawn, reply) = drawn_and_recorded(vec![
         MockEvent::ThinkingProgress {
             estimated_tokens: None,
@@ -2013,7 +2011,7 @@ async fn an_answer_streams_while_the_reasoning_before_it_is_still_open() {
 /// over its live row, and the record keeps each part in its place.
 #[tokio::test]
 async fn a_part_that_opens_inside_a_thought_is_drawn_after_the_thought_ends() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (drawn, reply) = drawn_and_recorded(vec![
         MockEvent::ThinkingProgress {
             estimated_tokens: None,
@@ -2066,7 +2064,7 @@ async fn a_part_that_opens_inside_a_thought_is_drawn_after_the_thought_ends() {
 /// never ran and reasoning cut short carries nothing a provider takes back.
 #[tokio::test]
 async fn a_stopped_reply_is_recorded_whole_and_its_context_holds_no_unrun_call() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![vec![
         MockEvent::ThinkingDelta {
             text: "pondering".to_string(),
@@ -2152,7 +2150,7 @@ fn a_reply_with_a_call_then(last: MockEvent) -> Vec<MockEvent> {
 /// its call, where a replay of the log says it; a round that asked for its calls is not said.
 #[tokio::test]
 async fn a_round_cut_at_the_limit_is_said_after_its_calls() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (agent, _provider, _store, _session_id, frontend) = agent_with_session(vec![
         a_reply_with_a_call_then(MockEvent::MessageEnd {
             stop_reason: MockStopReason::MaxTokens,
@@ -2203,7 +2201,7 @@ async fn a_round_cut_at_the_limit_is_said_after_its_calls() {
 /// as a streamed refusal's do.
 #[tokio::test]
 async fn a_whole_reply_s_refusal_is_shown() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (mut agent, _provider, _store, _session_id, frontend) = agent_with_session(vec![vec![
         MockEvent::Refusal {
             text: "I can't help with that.".to_string(),
@@ -2238,7 +2236,7 @@ async fn a_whole_reply_s_refusal_is_shown() {
 /// prompt drew stands.
 #[tokio::test]
 async fn a_prompt_withdrawn_on_a_stop_goes_though_a_reply_was_recorded() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![vec![
         MockEvent::ThinkingDelta {
             text: "pondering".to_string(),
@@ -2385,7 +2383,7 @@ fn a_stalled_answer(first: &str, rest: &str) -> Vec<MockEvent> {
             text: rest.to_string(),
         },
         MockEvent::MessageEnd {
-            stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+            stop_reason: meka_provider::mock::MockStopReason::EndTurn,
         },
     ]
 }
@@ -2413,7 +2411,7 @@ async fn a_cut_stream_leaves_the_last_occupancy_standing() {
                 text: "measured".to_string(),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
             },
         ],
         a_stalled_answer("the first half", " never sent"),
@@ -2613,7 +2611,7 @@ async fn an_interrupt_cuts_a_streaming_answer_and_the_turn_goes_on_with_it() {
 /// is stamped as carried by the nudge's save.
 #[tokio::test]
 async fn a_steer_that_arrives_during_the_nudged_reply_rides_the_nudge() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let (agent, provider, store, session_id, _frontend) = agent_with_session(vec![
         checklist_call_round(
@@ -2686,7 +2684,7 @@ async fn a_steer_that_arrives_during_the_nudged_reply_rides_the_nudge() {
 /// rather than the steer waiting for whichever turn opens next.
 #[tokio::test]
 async fn a_steer_that_arrives_during_the_final_reply_continues_the_turn() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let (agent, provider, store, session_id, _frontend) = agent_with_session(vec![
         vec![
@@ -2762,7 +2760,7 @@ async fn a_steer_that_arrives_during_the_final_reply_continues_the_turn() {
 /// person's, in memory and in the store alike.
 #[tokio::test]
 async fn an_interrupt_during_a_nudge_round_rides_the_nudge() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
         checklist_call_round(
@@ -2858,7 +2856,7 @@ async fn an_interrupt_before_the_provider_answers_joins_the_prompt_it_cut() {
                 text: "late".to_string(),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
             },
         ],
         text_round("carrying on"),
@@ -2947,7 +2945,7 @@ async fn an_interrupt_that_cannot_save_its_prompt_puts_its_outcomes_back() {
                 text: "late".to_string(),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
             },
         ],
         text_round("carrying on"),
@@ -3065,7 +3063,7 @@ async fn a_turn_refused_before_it_opens_puts_its_outcomes_back() {
         )
         .await
         .expect("a profile that reads images runs the turn");
-    agent.set_provider(crate::provider::ResolvedProfile {
+    agent.set_provider(meka_provider::ResolvedProfile {
         provider: provider.clone(),
         profile: "text-only".to_string(),
         context_window: 200_000,
@@ -3137,7 +3135,7 @@ async fn an_interrupt_drops_a_blocking_reply_still_being_generated_and_goes_on()
                 text: "never delivered".to_string(),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
             },
         ],
         text_round("carrying on"),
@@ -3238,7 +3236,7 @@ async fn a_withdrawn_prompt_takes_the_interrupt_that_joined_it_back_too() {
                 text: "late".to_string(),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
             },
         ],
         vec![MockEvent::Fail {
@@ -3318,7 +3316,7 @@ async fn a_prompt_an_interrupt_landed_an_outcome_on_is_kept_when_the_turn_fails(
                 text: "late".to_string(),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
             },
         ],
         vec![MockEvent::Fail {
@@ -3485,7 +3483,7 @@ async fn a_turn_whose_items_were_all_withdrawn_while_it_started_sends_nothing() 
 /// reads images.
 #[tokio::test]
 async fn a_profile_without_vision_is_refused_a_turn_over_a_history_with_images() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let answer = |text: &str| {
         vec![
             MockEvent::Text {
@@ -3510,7 +3508,7 @@ async fn a_profile_without_vision_is_refused_a_turn_over_a_history_with_images()
         .expect("a profile that reads images runs the turn");
     let events_before = store.load_events(session_id).await.expect("events").len();
 
-    let text_only = |vision: bool| crate::provider::ResolvedProfile {
+    let text_only = |vision: bool| meka_provider::ResolvedProfile {
         provider: provider.clone(),
         profile: "text-only".to_string(),
         context_window: 200_000,
@@ -3555,7 +3553,7 @@ async fn a_profile_without_vision_is_refused_a_turn_over_a_history_with_images()
 /// the next refusal rather than skipped for the one after, which destroys more.
 #[tokio::test]
 async fn an_interrupt_does_not_spend_the_degrade_tier_it_cut() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (agent, provider, store, session_id, _frontend) = agent_with_session(vec![
         // Refused: the attachments tier strips the image and retries.
         vec![MockEvent::FailInvalidRequest {
@@ -3670,15 +3668,13 @@ use meka_base::{
     conversation::{Conversation, Message, Role},
     error::MekaError,
 };
+use meka_provider::{
+    Provider,
+    mock::{MockEvent, MockProvider},
+};
 
 use super::PromptRetention;
-use crate::{
-    agent::tests::agent_at_for_test,
-    provider::{
-        Provider,
-        mock::{MockEvent, MockProvider},
-    },
-};
+use crate::agent::tests::agent_at_for_test;
 
 fn unreachable_provider(rounds: usize) -> Arc<MockProvider> {
     Arc::new(MockProvider::from_rounds(
@@ -4039,7 +4035,7 @@ async fn run_a_whole_read(
     usage_before_the_read: u64,
     usage_after: u64,
 ) -> (Agent, Store, Conversation, Uuid) {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -4197,7 +4193,7 @@ async fn run_a_tool_loop(
     occupancy_before_the_turn: Option<u64>,
     usages: &[(u64, bool)],
 ) -> (Arc<MockProvider>, Conversation) {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let mut rounds = Vec::new();
     // An occupancy past the ceiling compacts at the turn's start, before any round: the
@@ -4295,7 +4291,7 @@ async fn a_crossing_is_answered_once_until_a_measurement_reads_under_the_ceiling
 /// of its own, so each is checked, or a summary at one of them would read the task second-hand.
 #[tokio::test]
 async fn a_requested_compaction_inside_a_turn_quotes_the_request() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -4359,7 +4355,7 @@ async fn a_requested_compaction_inside_a_turn_quotes_the_request() {
 
 #[tokio::test]
 async fn a_recovery_from_a_rejected_request_quotes_the_request() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -4419,7 +4415,7 @@ async fn a_recovery_from_a_rejected_request_quotes_the_request() {
 /// request to quote, and must not leave the model an empty heading to puzzle over.
 #[tokio::test]
 async fn a_turn_without_words_quotes_no_request() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -4490,7 +4486,7 @@ async fn a_compaction_before_the_loop_answers_the_first_crossing() {
 /// it must never hold is half a round.
 #[tokio::test]
 async fn a_tool_round_whose_save_fails_still_answers_its_calls_in_memory() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -4580,7 +4576,7 @@ async fn a_tool_round_whose_save_fails_still_answers_its_calls_in_memory() {
 /// turn records counts on one view.
 #[tokio::test]
 async fn the_turn_after_a_failed_save_starts_from_what_the_store_holds() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -4718,7 +4714,7 @@ async fn a_withdrawal_that_cannot_be_saved_leaves_the_prompt_where_it_was() {
 /// of it is degraded again rather than failing every turn after.
 #[tokio::test]
 async fn a_refusal_of_what_a_reload_brought_back_is_degraded_again() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -4795,7 +4791,7 @@ async fn a_refusal_of_what_a_reload_brought_back_is_degraded_again() {
 /// as able to degrade what came back as a reload of its own would.
 #[tokio::test]
 async fn a_reload_outside_a_turn_still_lets_the_next_turn_degrade_what_came_back() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -4865,7 +4861,7 @@ async fn a_reload_outside_a_turn_still_lets_the_next_turn_degrade_what_came_back
 /// accepted before it: an image an earlier turn sent survives a repair aimed at a later one's.
 #[tokio::test]
 async fn a_degrade_after_a_reload_spares_what_was_accepted_before_it() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -4954,7 +4950,7 @@ async fn a_degrade_after_a_reload_spares_what_was_accepted_before_it() {
 /// store.
 #[tokio::test]
 async fn a_nudge_whose_save_fails_leaves_memory_untouched() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -5009,7 +5005,7 @@ async fn a_nudge_whose_save_fails_leaves_memory_untouched() {
 /// conversation with nothing behind it in the store.
 #[tokio::test]
 async fn a_checklist_nudge_whose_save_fails_leaves_memory_untouched() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -5076,8 +5072,7 @@ async fn a_checklist_nudge_whose_save_fails_leaves_memory_untouched() {
 #[tokio::test]
 async fn an_interrupted_round_still_records_its_redaction() {
     use meka_base::conversation::{Event, RedactedImage};
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -5179,7 +5174,7 @@ async fn an_interrupted_round_still_records_its_redaction() {
 /// out. The mock's slept reply stands in for one still being generated.
 #[tokio::test]
 async fn an_interrupt_drops_a_whole_reply_still_being_generated() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         MockEvent::Sleep { ms: 3000 },
@@ -5424,7 +5419,7 @@ async fn a_typed_prompt_survives_the_same_failure() {
 /// message the feature exists to remove) while retracting one Meka had just committed.
 #[tokio::test]
 async fn a_failure_after_a_thinking_only_nudge_withdraws_nothing() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         // A reply with a thinking block and no text: `run_turn` appends the nudge and retries.
@@ -5473,7 +5468,7 @@ async fn a_failure_after_a_thinking_only_nudge_withdraws_nothing() {
 /// would orphan the record of it.
 #[tokio::test]
 async fn a_fire_that_got_as_far_as_a_tool_call_keeps_everything() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -5550,7 +5545,7 @@ async fn agent_recording_for_test(
 /// the streaming path shows as it arrives has to be shown before that nudge's `continue`.
 #[tokio::test]
 async fn a_thinking_only_round_shows_its_thinking_without_streaming() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -5605,7 +5600,7 @@ async fn a_thinking_only_round_shows_its_thinking_without_streaming() {
 /// log. So a turn that works perfectly prints nothing at all.
 #[tokio::test]
 async fn a_turn_that_does_not_stream_still_shows_what_the_model_said() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![MockEvent::Text {
         text: "the answer".to_string(),
@@ -5642,7 +5637,7 @@ async fn a_turn_that_does_not_stream_still_shows_what_the_model_said() {
 /// check behind it: the second would fail the same way, at the same cost.
 #[tokio::test]
 async fn a_failed_turn_start_compaction_is_not_tried_twice() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::Fail {
@@ -5696,7 +5691,7 @@ async fn a_failed_turn_start_compaction_is_not_tried_twice() {
 /// the line it would not loop, just fire one turn early, forever, invisibly.
 #[tokio::test]
 async fn the_reactive_compaction_fires_above_the_ceiling_and_not_at_it() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let round = || {
         vec![
@@ -5767,7 +5762,7 @@ async fn the_reactive_compaction_fires_above_the_ceiling_and_not_at_it() {
 /// single message, which is the one shape the splitter cannot produce a summary from.
 #[tokio::test]
 async fn a_single_message_conversation_is_never_auto_compacted() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         MockEvent::Text {
@@ -5813,8 +5808,7 @@ async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
         conversation::Event,
         turn::{TurnEnding, TurnUsage},
     };
-
-    use crate::provider::mock::{MockProvider, text_round};
+    use meka_provider::mock::{MockProvider, text_round};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         text_round("the summary"),
@@ -5955,7 +5949,7 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
     registry
         .register(Arc::new(MemoryReadFixture))
         .expect("register memory_read");
-    let provider = Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
+    let provider = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         text_round("first"),
         text_round("second"),
     ]));
@@ -6060,7 +6054,7 @@ impl crate::tools::Tool for MemoryReadFixture {
 /// Recording the attribution the mock provider saw is the only way to see it from a test.
 #[tokio::test]
 async fn a_streamed_request_knows_which_prompt_it_serves() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![MockEvent::Text {
         text: "ok".to_string(),
@@ -6094,7 +6088,7 @@ async fn a_streamed_request_knows_which_prompt_it_serves() {
 /// the cache affinity, and a second turn keyed to a prefix the cache filed under nothing.
 #[tokio::test]
 async fn a_new_sessions_first_request_names_the_session_the_turn_created() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![MockEvent::Text {
         text: "ok".to_string(),
@@ -6140,7 +6134,7 @@ async fn a_new_sessions_first_request_names_the_session_the_turn_created() {
 /// are the only way to see the second part.
 #[tokio::test]
 async fn an_overflow_it_cannot_compact_away_surfaces_instead_of_looping() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         MockEvent::FailContextOverflow {
@@ -6209,7 +6203,7 @@ async fn agent_on_a_capped_profile(
     auto_compact: bool,
 ) -> (Agent, Store) {
     let store = Store::for_test().await;
-    let providers = Arc::new(crate::provider::ProviderRegistry::for_test_over(
+    let providers = Arc::new(meka_provider::ProviderRegistry::for_test_over(
         [("work".to_string(), meka_base::config::AccountConfig {
             backend: "openai-responses".to_string(),
             ..Default::default()
@@ -6228,7 +6222,7 @@ async fn agent_on_a_capped_profile(
         store.token_store(),
     ));
     providers.install_scripted_for("capped", provider);
-    let resolved = crate::provider::resolved_profile(&providers, "capped".to_string())
+    let resolved = meka_provider::resolved_profile(&providers, "capped".to_string())
         .await
         .expect("the profile resolves");
     let mut agent = crate::agent::tests::build_test_agent_on(
@@ -6246,8 +6240,8 @@ async fn agent_on_a_capped_profile(
 }
 
 /// A round that measures `input_tokens` in context and calls a tool, so the turn asks again.
-fn a_round_measuring(input_tokens: u64) -> Vec<crate::provider::mock::MockEvent> {
-    use crate::provider::mock::{MockEvent, MockStopReason};
+fn a_round_measuring(input_tokens: u64) -> Vec<meka_provider::mock::MockEvent> {
+    use meka_provider::mock::{MockEvent, MockStopReason};
     vec![
         MockEvent::Usage { input_tokens },
         MockEvent::ToolUseStart {
@@ -6264,8 +6258,8 @@ fn a_round_measuring(input_tokens: u64) -> Vec<crate::provider::mock::MockEvent>
 }
 
 /// A provider's rejection for length, as OpenRouter words one over the output cap.
-fn a_rejection_for_length() -> crate::provider::mock::MockEvent {
-    crate::provider::mock::MockEvent::FailContextOverflow {
+fn a_rejection_for_length() -> meka_provider::mock::MockEvent {
+    meka_provider::mock::MockEvent::FailContextOverflow {
         message: "This endpoint's maximum context length is 1000000 tokens. However, you \
                       requested about 1100000 tokens (200000 of text input, 900000 in the output)."
             .to_string(),
@@ -6277,7 +6271,7 @@ fn a_rejection_for_length() -> crate::provider::mock::MockEvent {
 /// would destroy detail and the next stretch would be rejected the same way.
 #[tokio::test]
 async fn a_rejection_the_profile_s_output_cap_explains_fails_the_turn_without_compacting() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         a_round_measuring(200_000),
@@ -6327,7 +6321,7 @@ async fn a_rejection_the_profile_s_output_cap_explains_fails_the_turn_without_co
 /// still fits beside, or a conversation past the ceiling leave it the conversation's.
 #[tokio::test]
 async fn a_rejection_for_length_is_the_cap_s_only_where_the_cap_explains_it() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     for (cap, measured, blamed) in [
         (Some(900_000), 200_000, true),
@@ -6367,7 +6361,7 @@ async fn a_rejection_for_length_is_the_cap_s_only_where_the_cap_explains_it() {
 /// request sent: the cap explains a rejection there too.
 #[tokio::test]
 async fn a_request_with_nothing_measured_is_sized_by_what_it_sent() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         a_rejection_for_length(),
@@ -6399,7 +6393,7 @@ async fn a_request_with_nothing_measured_is_sized_by_what_it_sent() {
 /// cap too, whatever asked for it.
 #[tokio::test]
 async fn a_compaction_rejected_over_the_output_cap_names_the_cap() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         a_rejection_for_length(),
@@ -6446,7 +6440,7 @@ async fn a_compaction_rejected_over_the_output_cap_names_the_cap() {
 /// would pay to re-send the images by hand.
 #[tokio::test]
 async fn a_notice_before_a_dropped_stream_does_not_disable_the_retry() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         // An advisory, then the connection drops with nothing user-visible emitted.
@@ -6501,7 +6495,7 @@ async fn a_notice_before_a_dropped_stream_does_not_disable_the_retry() {
 /// answered, never dropped as a call nothing will run.
 #[tokio::test]
 async fn a_call_left_open_at_a_clean_end_is_shown_and_answered_not_dropped() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -6553,7 +6547,7 @@ async fn a_call_left_open_at_a_clean_end_is_shown_and_answered_not_dropped() {
 /// a stream that fails after one has put nothing on screen a retry would show twice.
 #[tokio::test]
 async fn an_unread_part_before_a_dropped_stream_does_not_disable_the_retry() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -6596,7 +6590,7 @@ async fn an_unread_part_before_a_dropped_stream_does_not_disable_the_retry() {
 /// never got past its arguments, while the call the retry brought runs and is not dropped.
 #[tokio::test]
 async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -6665,8 +6659,7 @@ async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
 #[tokio::test]
 async fn a_retried_attempt_reporting_the_same_redaction_is_counted_and_shown_once() {
     use meka_base::conversation::RedactedImage;
-
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let redaction = || MockEvent::Redaction {
         images: 1,
@@ -6723,7 +6716,7 @@ async fn a_retried_attempt_reporting_the_same_redaction_is_counted_and_shown_onc
 /// provider sends, because the provider is cached per profile and serves every session on it.
 #[tokio::test]
 async fn a_redaction_notice_is_counted_on_the_sessions_stats() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         MockEvent::Redaction {
@@ -6762,7 +6755,7 @@ async fn a_redaction_notice_is_counted_on_the_sessions_stats() {
 /// turn that never finished.
 #[tokio::test]
 async fn a_failed_turn_keeps_the_usage_its_rounds_reported() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -6816,8 +6809,7 @@ async fn a_failed_turn_keeps_the_usage_its_rounds_reported() {
 #[tokio::test]
 async fn a_turn_stores_its_context_and_its_words_as_two_blocks() {
     use meka_base::conversation::Event;
-
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![text_round("ok")]));
     let (agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
@@ -6909,8 +6901,7 @@ fn the_summarizer_truncates_a_tool_call_s_long_arguments() {
 #[tokio::test]
 async fn a_redaction_is_recorded_once_and_the_next_request_sends_the_placeholder() {
     use meka_base::conversation::{Event, RedactedImage};
-
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -7026,7 +7017,7 @@ async fn a_redaction_is_recorded_once_and_the_next_request_sends_the_placeholder
 /// stream: sub-agents and auto-compaction run this way.
 #[tokio::test]
 async fn a_redaction_reported_without_a_stream_is_counted_too() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         MockEvent::Redaction {
@@ -7064,7 +7055,7 @@ async fn a_redaction_reported_without_a_stream_is_counted_too() {
 /// keep `recover_from_context_overflow` from being called there.
 #[tokio::test]
 async fn an_overflow_it_can_compact_away_is_compacted_and_retried_once() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         // The turn's first request: too large.
@@ -7145,7 +7136,7 @@ async fn an_overflow_it_can_compact_away_is_compacted_and_retried_once() {
 /// record.
 #[tokio::test]
 async fn a_stop_during_an_emergency_summary_ends_the_call_and_the_turn() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let gate = CancellationToken::new();
     let provider = Arc::new(MockProvider::from_rounds(vec![
@@ -7226,7 +7217,7 @@ async fn a_stop_during_an_emergency_summary_ends_the_call_and_the_turn() {
 /// this way is retried and leaves no trace in the conversation for a later turn to resend.
 #[tokio::test]
 async fn run_turn_retries_a_call_that_never_answered() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailRetryable {
@@ -7281,7 +7272,7 @@ async fn run_turn_retries_a_call_that_never_answered() {
 /// turn, and the repair must be persisted so a resume doesn't walk back into it.
 #[tokio::test]
 async fn run_turn_degrades_rejected_content_and_continues() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailInvalidRequest {
@@ -7343,8 +7334,7 @@ async fn run_turn_degrades_rejected_content_and_continues() {
 #[tokio::test]
 async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_its_thinking() {
     use meka_base::conversation::OpaqueReasoning;
-
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
     let provider = Arc::new(MockProvider::from_rounds(vec![
         thinking_round("the first reasoning", "the first answer"),
         vec![MockEvent::FailInvalidRequest {
@@ -7485,7 +7475,7 @@ async fn a_rejection_right_after_a_switch_is_not_degraded_and_says_how_to_go_on(
             .await
             .expect("the first turn");
         if switched {
-            agent.set_provider(crate::provider::ResolvedProfile {
+            agent.set_provider(meka_provider::ResolvedProfile {
                 provider: provider.clone(),
                 profile: "other".to_string(),
                 context_window: 200_000,
@@ -7537,7 +7527,7 @@ async fn a_switch_after_a_compaction_that_kept_no_turn_is_no_switch() {
         )
         .await
         .expect("the compaction");
-    agent.set_provider(crate::provider::ResolvedProfile {
+    agent.set_provider(meka_provider::ResolvedProfile {
         provider: provider.clone(),
         profile: "other".to_string(),
         context_window: 200_000,
@@ -7581,7 +7571,7 @@ async fn a_model_change_within_one_process_is_a_switch() {
         MockProvider::from_rounds(vec![rejected(), text_round("without the image")])
             .naming_model("model-b"),
     );
-    agent.set_provider(crate::provider::ResolvedProfile {
+    agent.set_provider(meka_provider::ResolvedProfile {
         provider: changed.clone(),
         profile: "test-profile".to_string(),
         context_window: 200_000,
@@ -7613,7 +7603,7 @@ async fn an_outage_right_after_a_switch_takes_the_reprieve_then_degrades() {
     rounds.extend(one_spent_retry_sequence());
     rounds.push(text_round("I could not see that image."));
     let other = Arc::new(MockProvider::from_rounds(rounds));
-    agent.set_provider(crate::provider::ResolvedProfile {
+    agent.set_provider(meka_provider::ResolvedProfile {
         provider: other.clone(),
         profile: "other".to_string(),
         context_window: 200_000,
@@ -7659,7 +7649,7 @@ async fn a_sub_agent_s_rejection_right_after_a_switch_says_nothing() {
     ask(&agent, &mut messages, "first", Vec::new())
         .await
         .expect("the first turn");
-    agent.set_provider(crate::provider::ResolvedProfile {
+    agent.set_provider(meka_provider::ResolvedProfile {
         provider: provider.clone(),
         profile: "other".to_string(),
         context_window: 200_000,
@@ -7697,13 +7687,13 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let renamed = crate::agent::tests::build_test_agent_on(
         crate::session::SessionMaterials {
-            providers: Arc::new(crate::provider::ProviderRegistry::for_test(
+            providers: Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["renamed"],
             )),
             ..crate::session::SessionMaterials::for_test(store.clone())
         },
-        crate::provider::ResolvedProfile {
+        meka_provider::ResolvedProfile {
             provider: provider.clone(),
             profile: "renamed".to_string(),
             context_window: 200_000,
@@ -7749,7 +7739,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let resumed = crate::agent::tests::build_test_agent_on(
         crate::session::SessionMaterials::for_test(store.clone()),
-        crate::provider::ResolvedProfile {
+        meka_provider::ResolvedProfile {
             provider: provider.clone(),
             profile: "other".to_string(),
             context_window: 200_000,
@@ -7783,7 +7773,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
 /// store keeps no trace of the attempt, and the turn is not retried a third time.
 #[tokio::test]
 async fn a_rejection_the_removal_does_not_answer_puts_the_thinking_back() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
     let rejection = || {
         vec![MockEvent::FailInvalidRequest {
             message: meka_base::error::THINKING_BINDING_REJECTION_FOR_TEST.to_string(),
@@ -7832,8 +7822,8 @@ async fn a_rejection_the_removal_does_not_answer_puts_the_thinking_back() {
 }
 
 /// A round that thinks under a Claude signature and then answers.
-fn thinking_round(thinking: &str, answer: &str) -> Vec<crate::provider::mock::MockEvent> {
-    use crate::provider::mock::{MockEvent, MockStopReason};
+fn thinking_round(thinking: &str, answer: &str) -> Vec<meka_provider::mock::MockEvent> {
+    use meka_provider::mock::{MockEvent, MockStopReason};
     vec![
         MockEvent::ThinkingDelta {
             text: thinking.to_string(),
@@ -7865,8 +7855,7 @@ fn carries_claude_thinking(messages: &[Message]) -> bool {
 #[tokio::test]
 async fn a_stop_before_the_provider_answers_vindicates_nothing() {
     use meka_base::conversation::Event;
-
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailInvalidRequest {
             message: REJECTION.to_string(),
@@ -7929,8 +7918,8 @@ async fn a_stop_before_the_provider_answers_vindicates_nothing() {
 ///
 /// `retry_after_secs: Some(0)` is honored verbatim by `backoff_delay`, so a test using this
 /// spends no wall clock proving something about classification.
-fn failed_with_a_five_hundred() -> Vec<crate::provider::mock::MockEvent> {
-    vec![crate::provider::mock::MockEvent::FailRetryable {
+fn failed_with_a_five_hundred() -> Vec<meka_provider::mock::MockEvent> {
+    vec![meka_provider::mock::MockEvent::FailRetryable {
         message: "API returned status 500 Internal Server Error: {\"error\":\"An exception \
                       occurred while loading IMAGE data at index 21\"}"
             .to_string(),
@@ -7940,11 +7929,11 @@ fn failed_with_a_five_hundred() -> Vec<crate::provider::mock::MockEvent> {
 
 /// Every request one `run_streaming` call makes before it gives up.
 ///
-/// Derived, not written out, so raising [`crate::provider::retry::MAX_PROVIDER_RETRIES`]
+/// Derived, not written out, so raising [`meka_provider::retry::MAX_PROVIDER_RETRIES`]
 /// lengthens the scripts below rather than silently making them assert the ordinary retry path
 /// instead.
-fn one_spent_retry_sequence() -> Vec<Vec<crate::provider::mock::MockEvent>> {
-    (0..=crate::provider::retry::MAX_PROVIDER_RETRIES)
+fn one_spent_retry_sequence() -> Vec<Vec<meka_provider::mock::MockEvent>> {
+    (0..=meka_provider::retry::MAX_PROVIDER_RETRIES)
         .map(|_| failed_with_a_five_hundred())
         .collect()
 }
@@ -7961,7 +7950,7 @@ fn one_spent_retry_sequence() -> Vec<Vec<crate::provider::mock::MockEvent>> {
 /// about what happens after it, not about how long it is.
 #[tokio::test(start_paused = true)]
 async fn a_five_hundred_outliving_its_retries_degrades_rather_than_stranding_the_session() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     // Two sequences: the original request, then the reprieve's re-send of the same body. Only
     // once both have failed does the turn conclude the content is the problem.
@@ -8026,7 +8015,7 @@ async fn a_five_hundred_outliving_its_retries_degrades_rather_than_stranding_the
 /// success answers the *unmodified* request and the image is still there.
 #[tokio::test(start_paused = true)]
 async fn an_outage_that_ends_costs_a_wait_rather_than_the_turn_s_attachment() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let mut rounds = one_spent_retry_sequence();
     rounds.push(vec![
@@ -8083,7 +8072,7 @@ async fn an_outage_that_ends_costs_a_wait_rather_than_the_turn_s_attachment() {
 /// behaviors: eleven requests if the second reprieve fires, eight if it does not.
 #[tokio::test(start_paused = true)]
 async fn a_reprieve_that_worked_is_available_again_later_in_the_turn() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     // A tool round first, so the outages that follow have a tool exchange to degrade. Without
     // one, `repair_rejected_content` finds no tier and fails the turn before the reprieve is
@@ -8150,7 +8139,7 @@ async fn a_reprieve_that_worked_is_available_again_later_in_the_turn() {
 /// spent, so even the rewind hint stays quiet.
 #[tokio::test]
 async fn a_turn_that_compacted_on_the_way_in_can_still_degrade() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         // The proactive compaction's summarizer.
@@ -8230,7 +8219,7 @@ async fn a_turn_that_compacted_on_the_way_in_can_still_degrade() {
 /// never theirs.
 #[tokio::test(start_paused = true)]
 async fn a_degrade_that_does_not_help_restores_the_content_and_keeps_the_error() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     // Three full sequences and no more: the original request, the reprieve's unchanged re-send,
     // and the one carrying `Attachments`. The window here is a prompt with an attachment and no
@@ -8282,7 +8271,7 @@ async fn a_degrade_that_does_not_help_restores_the_content_and_keeps_the_error()
 /// pair without a fixture tool to register.
 #[tokio::test]
 async fn a_refused_text_only_tool_round_recovers_without_spending_a_tier_on_attachments() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -8356,7 +8345,7 @@ async fn a_refused_text_only_tool_round_recovers_without_spending_a_tier_on_atta
 /// would be advice to destroy the wrong thing.
 #[tokio::test]
 async fn the_rewind_hint_is_earned_by_a_tier_that_did_not_help() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
 
     async fn hinted(attachments: Vec<ImageSource>) -> bool {
         let refused = || {
@@ -8399,7 +8388,7 @@ async fn the_rewind_hint_is_earned_by_a_tier_that_did_not_help() {
 /// false: the read tracker is gone and any MCP server has reconnected.
 #[tokio::test]
 async fn resumed_conversation_is_told_once() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let round = || {
         vec![
@@ -8477,7 +8466,7 @@ async fn resumed_conversation_is_told_once() {
 /// `world_state_rollback` has beside it.
 #[tokio::test]
 async fn resume_notice_is_not_repeated_after_a_failed_turn() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -8557,7 +8546,7 @@ async fn resume_notice_is_not_repeated_after_a_failed_turn() {
 /// A rejection that degrading doesn't fix must cost one round trip and nothing else.
 #[tokio::test]
 async fn run_turn_restores_content_when_the_repair_does_not_help() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailInvalidRequest {
@@ -8606,7 +8595,7 @@ async fn run_turn_restores_content_when_the_repair_does_not_help() {
 /// never fires again for the rest of the session.
 #[tokio::test]
 async fn recovery_still_fires_after_the_conversation_is_rewound() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let text_round = |text: &str| {
         vec![
@@ -8658,8 +8647,8 @@ async fn recovery_still_fires_after_the_conversation_is_rewound() {
     );
 }
 
-fn send_file_round(input: serde_json::Value) -> Vec<crate::provider::mock::MockEvent> {
-    use crate::provider::mock::{MockEvent, MockStopReason};
+fn send_file_round(input: serde_json::Value) -> Vec<meka_provider::mock::MockEvent> {
+    use meka_provider::mock::{MockEvent, MockStopReason};
     vec![
         MockEvent::ToolUseStart {
             id: "call-1".to_string(),
@@ -8677,7 +8666,7 @@ fn send_file_round(input: serde_json::Value) -> Vec<crate::provider::mock::MockE
 /// may still ask for it after the session moved.
 #[tokio::test]
 async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(
         MockProvider::from_rounds(vec![
@@ -8694,9 +8683,9 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
         .rejecting("mcp__bridge__send_file"),
     );
     let registry = send_file_registry();
-    registry.publish_profile(&crate::provider::PublishedProfile::detached(
-        &crate::provider::ResolvedProfile {
-            provider: Arc::clone(&provider) as Arc<dyn crate::provider::Provider>,
+    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+        &meka_provider::ResolvedProfile {
+            provider: Arc::clone(&provider) as Arc<dyn meka_provider::Provider>,
             profile: "test".to_string(),
             context_window: 200_000,
             vision: true,
@@ -8741,7 +8730,7 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
 /// result has to say so, because the call itself succeeds and there is no error to read.
 #[tokio::test]
 async fn blind_deferred_call_is_told_what_it_omitted() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         send_file_round(serde_json::json!({"path": "/tmp/a.png"})),
@@ -8792,7 +8781,7 @@ async fn blind_deferred_call_is_told_what_it_omitted() {
 /// indicator's row.
 #[tokio::test]
 async fn a_silent_thinking_block_announces_that_it_ended() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         // No `ThinkingDelta`: the block produces a signature and nothing readable, which is
@@ -8845,7 +8834,7 @@ async fn a_silent_thinking_block_announces_that_it_ended() {
 /// quietly stops carrying across tool calls.
 #[tokio::test]
 async fn a_turn_records_the_opaque_reasoning_it_was_handed() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         MockEvent::ThinkingDelta {
@@ -8909,7 +8898,7 @@ async fn a_turn_records_the_opaque_reasoning_it_was_handed() {
 /// indicator keeps its line open and the error message prints onto that row.
 #[tokio::test]
 async fn a_failed_stream_closes_out_thinking() {
-    use crate::provider::mock::{MockEvent, MockProvider};
+    use meka_provider::mock::{MockEvent, MockProvider};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![MockEvent::Fail {
         message: "Overloaded".to_string(),
@@ -8940,7 +8929,7 @@ async fn a_failed_stream_closes_out_thinking() {
 /// the other, so emitting both would erase a line and then commit nothing.
 #[tokio::test]
 async fn a_thinking_block_with_text_reports_only_the_block() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![
         MockEvent::ThinkingDelta {
@@ -8993,7 +8982,7 @@ async fn a_thinking_block_with_text_reports_only_the_block() {
 /// already written.
 #[tokio::test]
 async fn a_tool_call_announces_composition_before_dispatch() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -9188,7 +9177,7 @@ async fn finished_background_task(agent: &Agent, store: &Store) -> meka_base::ta
 /// as an inline call's would be, and the report points at the entry.
 #[tokio::test]
 async fn a_background_call_saves_its_output_where_it_asked() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -9232,7 +9221,7 @@ async fn a_background_call_saves_its_output_where_it_asked() {
 /// acknowledgement.
 #[tokio::test]
 async fn a_background_call_whose_tool_keeps_its_result_inline_is_not_redirected() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -9292,7 +9281,7 @@ async fn a_background_call_whose_tool_keeps_its_result_inline_is_not_redirected(
 /// work finishing anyway writes nothing there.
 #[tokio::test]
 async fn a_stopped_background_call_leaves_the_entry_it_named_alone() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let gate = Arc::new(tokio::sync::Notify::new());
     let provider = Arc::new(MockProvider::from_rounds(vec![
@@ -9352,7 +9341,7 @@ async fn a_stopped_background_call_leaves_the_entry_it_named_alone() {
 /// A finished task whose outcome write fails once is recorded on the retry.
 #[tokio::test]
 async fn a_background_outcome_write_is_retried_once() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -9377,7 +9366,7 @@ async fn a_background_outcome_write_is_retried_once() {
 /// next session open, which tells the model the work died when it finished.
 #[tokio::test]
 async fn a_background_task_whose_outcome_cannot_be_recorded_is_marked_failed() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("meka.db");
@@ -9472,7 +9461,7 @@ impl crate::tools::Tool for AwaitFinished {
 /// pool, so a later turn reads it, rather than being stamped delivered and held by nothing.
 #[tokio::test]
 async fn an_outcome_whose_round_fails_to_save_is_offered_again() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         background_round("cargo test"),
@@ -9542,7 +9531,7 @@ async fn an_outcome_whose_round_fails_to_save_is_offered_again() {
 /// reached by carries nothing.
 #[tokio::test]
 async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         background_round("cargo test"),
@@ -9845,8 +9834,8 @@ async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
     assert_eq!(announced, stored);
 }
 
-fn background_round(command: &str) -> Vec<crate::provider::mock::MockEvent> {
-    use crate::provider::mock::{MockEvent, MockStopReason};
+fn background_round(command: &str) -> Vec<meka_provider::mock::MockEvent> {
+    use meka_provider::mock::{MockEvent, MockStopReason};
     vec![
         MockEvent::ToolUseStart {
             id: "call-1".to_string(),
@@ -9865,7 +9854,7 @@ fn background_round(command: &str) -> Vec<crate::provider::mock::MockEvent> {
 /// than a result.
 #[tokio::test]
 async fn a_background_call_returns_a_handle_and_ends_the_turn() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         background_round("sleep 600"),
@@ -9920,7 +9909,7 @@ async fn a_background_call_returns_a_handle_and_ends_the_turn() {
 /// whose row had not landed when the stop recorded the rest.
 #[tokio::test]
 async fn a_signaled_task_records_the_stop_from_its_own_outcome() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         background_round("sleep 600"),
@@ -9962,7 +9951,7 @@ async fn a_signaled_task_records_the_stop_from_its_own_outcome() {
 /// avoid, and the refusal tells the model to reissue the call plainly.
 #[tokio::test]
 async fn background_is_refused_when_the_installation_disabled_it() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let registry = crate::tools::ToolRegistry::new();
     registry
@@ -10023,7 +10012,7 @@ async fn background_is_refused_when_the_installation_disabled_it() {
 /// this test stands in for, is what takes it.
 #[tokio::test]
 async fn a_finished_task_is_recorded_for_delivery_once() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         background_round("cargo test"),
@@ -10082,7 +10071,7 @@ async fn a_finished_task_is_recorded_for_delivery_once() {
 /// found undelivered rather than claimed by a round boundary.
 #[tokio::test]
 async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     struct PanicFixture(Arc<tokio::sync::Notify>);
 
@@ -10150,7 +10139,7 @@ async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
 /// whether to wait or run the call in the foreground.
 #[tokio::test]
 async fn the_task_ceiling_refuses_with_something_actionable() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         background_round("sleep 1"),
@@ -10194,7 +10183,7 @@ async fn the_task_ceiling_refuses_with_something_actionable() {
 /// never advertised the key.
 #[tokio::test]
 async fn the_background_flag_never_reaches_the_tool() {
-    use crate::provider::mock::MockProvider;
+    use meka_provider::mock::MockProvider;
 
     struct RecordingFixture(Arc<std::sync::Mutex<Option<serde_json::Value>>>);
 
@@ -10260,7 +10249,7 @@ async fn the_background_flag_never_reaches_the_tool() {
 /// transcript accounting for it; here they are told, and the retry is theirs to make.
 #[tokio::test]
 async fn a_wrong_typed_background_flag_refuses_the_call() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
@@ -10339,7 +10328,7 @@ async fn a_wrong_typed_background_flag_refuses_the_call() {
 /// Once the model has loaded the schema, the same call is its own business.
 #[tokio::test]
 async fn loaded_tool_call_gets_no_advisory() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let registry = send_file_registry();
     let provider = Arc::new(MockProvider::from_rounds(vec![
@@ -10406,7 +10395,7 @@ async fn loaded_tool_call_gets_no_advisory() {
 /// degrade, so it must fail immediately rather than spend a retry.
 #[tokio::test]
 async fn run_turn_does_not_retry_a_rejection_with_nothing_to_degrade() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailInvalidRequest {
@@ -10445,7 +10434,7 @@ async fn run_turn_does_not_retry_a_rejection_with_nothing_to_degrade() {
 /// moment their attachment disappears. The notice is the one place they are certainly looking.
 #[tokio::test]
 async fn the_degrade_notice_says_where_the_original_went() {
-    use crate::provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![MockEvent::FailInvalidRequest {
@@ -10549,11 +10538,11 @@ fn only_non_blank_text_counts_as_visible() {
     );
 }
 
-fn not_connected(name: &str, required: bool) -> crate::mcp::NotConnected {
-    crate::mcp::NotConnected {
+fn not_connected(name: &str, required: bool) -> meka_mcp::NotConnected {
+    meka_mcp::NotConnected {
         name: name.to_string(),
         required,
-        state: crate::mcp::ServerState::Failed {
+        state: meka_mcp::ServerState::Failed {
             error: "boom".to_string(),
             at: std::time::Instant::now(),
             needs: None,
@@ -10592,10 +10581,10 @@ fn required_server_gates_the_turn() {
         other => panic!("expected McpTurnGated, got {other:?}"),
     }
     assert!(
-        gate_on_required_servers(vec![crate::mcp::NotConnected {
+        gate_on_required_servers(vec![meka_mcp::NotConnected {
             name: "slow".to_string(),
             required: true,
-            state: crate::mcp::ServerState::Pending,
+            state: meka_mcp::ServerState::Pending,
         }])
         .expect_err("pending required server still gates")
         .to_string()
@@ -10680,7 +10669,7 @@ fn a_thinking_only_round_is_nudged_once() {
 /// a tool round, since a cap applied only at the turn's start would pass a single-request test.
 #[tokio::test]
 async fn every_request_of_a_turn_carries_the_whole_conversation() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -10739,7 +10728,7 @@ async fn execution_context_tracks_the_profile_and_host_without_unavailable_task_
     agent.cells.permission.set_approvals(true);
     let mut conversation = Conversation::new();
     for vision in [false, true] {
-        agent.set_provider(crate::provider::ResolvedProfile {
+        agent.set_provider(meka_provider::ResolvedProfile {
             provider: provider.clone(),
             profile: "test-profile".into(),
             context_window: 200_000,
@@ -10824,12 +10813,12 @@ fn checklist_call_round(id: &str, name: &str, input: serde_json::Value) -> Vec<M
         },
         MockEvent::ToolUseEnd { input },
         MockEvent::MessageEnd {
-            stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+            stop_reason: meka_provider::mock::MockStopReason::ToolUse,
         },
     ]
 }
 
-fn answer_round(text: &str, stop_reason: crate::provider::mock::MockStopReason) -> Vec<MockEvent> {
+fn answer_round(text: &str, stop_reason: meka_provider::mock::MockStopReason) -> Vec<MockEvent> {
     vec![
         MockEvent::Text {
             text: text.to_string(),
@@ -10861,7 +10850,7 @@ fn nudges_in(messages: &Conversation) -> usize {
 
 #[test]
 fn the_checklist_rule_binds_a_normal_end_with_open_items_under_the_cap() {
-    use crate::provider::StopReason;
+    use meka_provider::StopReason;
 
     assert!(should_nudge_checklist(false, &StopReason::EndTurn, 1, 0, 0));
     assert!(should_nudge_checklist(
@@ -10915,7 +10904,7 @@ fn the_checklist_rule_binds_a_normal_end_with_open_items_under_the_cap() {
 /// turn is still going.
 #[tokio::test]
 async fn a_reply_that_leaves_an_item_open_is_nudged_until_the_item_is_disposed_of() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         checklist_call_round(
@@ -10968,7 +10957,7 @@ async fn a_reply_that_leaves_an_item_open_is_nudged_until_the_item_is_disposed_o
 /// notice saying so; a tool round in between starts the count over.
 #[tokio::test]
 async fn the_cap_ends_a_turn_that_answers_the_nudge_three_times_without_a_tool() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         checklist_call_round(
@@ -11027,7 +11016,7 @@ async fn the_cap_ends_a_turn_that_answers_the_nudge_three_times_without_a_tool()
 /// A deferral is the honest way to stop: it does not hold the turn, and the nudge never fires.
 #[tokio::test]
 async fn a_deferred_item_does_not_hold_the_turn() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         checklist_call_round(
@@ -11069,8 +11058,7 @@ async fn a_deferred_item_does_not_hold_the_turn() {
 #[tokio::test]
 async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         checklist_call_round(
@@ -11184,8 +11172,7 @@ async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
 #[tokio::test]
 async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         // Turn 1: defer on the running task and stop, which is allowed.
@@ -11296,8 +11283,7 @@ async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
 #[tokio::test]
 async fn a_report_turn_reads_the_item_deferred_on_its_task_as_open_again() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11475,8 +11461,7 @@ fn complete_round(id: &str, item: u64) -> Vec<MockEvent> {
 #[tokio::test]
 async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_wait_on() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let mut deferral = vec![MockEvent::Sleep { ms: 300 }];
     deferral.extend(defer_round("edit-1", 1, "1a2b3c4d"));
@@ -11550,8 +11535,7 @@ async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_w
 #[tokio::test]
 async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_nothing_yet() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let (agent, store, session_id, frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11648,8 +11632,7 @@ async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_noth
 #[tokio::test]
 async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_moves_off_it() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let (agent, store, session_id, frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11744,8 +11727,7 @@ async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_move
 async fn an_item_on_a_task_that_was_canceled_or_interrupted_reopens_on_the_prompt_the_report_rides()
 {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     for (how, ended) in [
         (Some(TaskStatus::Canceled), "was canceled"),
@@ -11820,8 +11802,7 @@ async fn an_item_on_a_task_that_was_canceled_or_interrupted_reopens_on_the_promp
 #[tokio::test]
 async fn only_the_items_on_the_tasks_that_reported_reopen() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11896,8 +11877,7 @@ async fn only_the_items_on_the_tasks_that_reported_reopen() {
 #[tokio::test]
 async fn a_batch_of_reports_reopens_every_item_on_them() {
     use meka_base::task::TaskStatus;
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
         checklist_call_round(
@@ -11966,7 +11946,7 @@ async fn a_batch_of_reports_reopens_every_item_on_them() {
 /// ends it after nine, and the notice names that bound.
 #[tokio::test]
 async fn a_tool_round_between_every_two_nudges_does_not_buy_more_than_nine_in_a_turn() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let mut rounds = vec![checklist_call_round(
         "add-1",
@@ -12102,7 +12082,7 @@ async fn a_list_read_back_is_announced_only_when_it_has_items_to_show() {
 /// A stop with its own outcome is never answered with the list: the turn ends on its own terms.
 #[tokio::test]
 async fn a_token_limit_stop_is_not_nudged() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         checklist_call_round(
@@ -12141,8 +12121,7 @@ async fn a_token_limit_stop_is_not_nudged() {
 #[tokio::test]
 async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
     use meka_base::conversation::{Event, Role};
-
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         answer_round("Still on it.", MockStopReason::EndTurn),
@@ -12535,7 +12514,7 @@ fn call(id: &str, name: &str, input: serde_json::Value) -> Vec<MockEvent> {
 fn tool_round(calls: Vec<Vec<MockEvent>>) -> Vec<MockEvent> {
     let mut round: Vec<MockEvent> = calls.into_iter().flatten().collect();
     round.push(MockEvent::MessageEnd {
-        stop_reason: crate::provider::mock::MockStopReason::ToolUse,
+        stop_reason: meka_provider::mock::MockStopReason::ToolUse,
     });
     round
 }
@@ -12640,7 +12619,7 @@ async fn a_steer_typed_on_the_screen_replays_as_drawn() {
 /// lists and the nudge are drawn where a replay draws them.
 #[tokio::test]
 async fn a_checklist_and_its_nudge_replay_as_drawn() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let provider = Arc::new(MockProvider::from_rounds(vec![
         checklist_call_round(
             "add-1",
@@ -13061,7 +13040,7 @@ async fn a_batch_s_checklist_and_a_steer_behind_it_replay_as_drawn() {
 /// then the steer, as a replay of the nudge's message draws them.
 #[tokio::test]
 async fn a_steer_riding_a_nudge_replays_as_drawn() {
-    use crate::provider::mock::MockStopReason;
+    use meka_provider::mock::MockStopReason;
     let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
         checklist_call_round(
             "add-1",
@@ -13130,7 +13109,7 @@ async fn an_interrupt_that_joins_its_prompt_replays_as_drawn() {
                 text: "late".to_string(),
             },
             MockEvent::MessageEnd {
-                stop_reason: crate::provider::mock::MockStopReason::EndTurn,
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
             },
         ],
         text_round("carrying on"),

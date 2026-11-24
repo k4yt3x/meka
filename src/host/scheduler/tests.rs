@@ -429,20 +429,18 @@ async fn an_item_put_off_after_a_failed_turn_is_offered_once_the_store_s_clock_p
     let (session_id, session) = held_session(&store).await;
     // The upstream is out of quota: a failure waiting can change, so the driver puts the item
     // off rather than giving it up.
-    session
-        .agent
-        .set_provider(crate::provider::ResolvedProfile {
-            provider: Arc::new(crate::provider::mock::MockProvider::from_rounds(vec![
-                vec![crate::provider::mock::MockEvent::FailExhausted {
-                    message: "out of quota".to_string(),
-                    resets_after_secs: None,
-                }],
-            ])),
-            profile: "test-profile".to_string(),
-            context_window: 200_000,
-            vision: false,
-            max_output_tokens: None,
-        });
+    session.agent.set_provider(meka_provider::ResolvedProfile {
+        provider: Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![vec![
+            meka_provider::mock::MockEvent::FailExhausted {
+                message: "out of quota".to_string(),
+                resets_after_secs: None,
+            },
+        ]])),
+        profile: "test-profile".to_string(),
+        context_window: 200_000,
+        vision: false,
+        max_output_tokens: None,
+    });
     let inbox = store.inbox_store();
     let enqueued = inbox
         .enqueue(

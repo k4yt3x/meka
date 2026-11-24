@@ -1,5 +1,6 @@
+use meka_mcp::{NotConnected, ServerState};
+
 use super::*;
-use crate::mcp::{NotConnected, ServerState};
 
 fn failed(name: &str, required: bool) -> NotConnected {
     NotConnected {

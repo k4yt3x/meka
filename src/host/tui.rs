@@ -30,7 +30,7 @@ pub(crate) async fn run_interactive(
     store: Store,
     token_store: TokenStore,
     opening: Option<meka_base::conversation::ContentBlock>,
-    mcp_manager: Option<Arc<crate::mcp::McpClientManager>>,
+    mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
 ) -> anyhow::Result<()> {
     let config = Arc::new(config);
     // Where the shell was. Kept apart from the per-session `cwd` below because the two part
@@ -202,7 +202,7 @@ pub(crate) async fn run_interactive(
             screen_logs.release();
             crate::render::render_error(&error);
             let gone = match session_id {
-                Some(id) => crate::provider::recorded_profile_is_gone(&store, &config, id).await,
+                Some(id) => meka_provider::recorded_profile_is_gone(&store, &config, id).await,
                 None => false,
             };
             let move_to = config

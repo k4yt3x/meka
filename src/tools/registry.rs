@@ -25,8 +25,8 @@ impl ToolRegistry {
         Self::new_with_filter_and_scope(BuiltinToolFilter::default(), tool_scope)
     }
 }
-use crate::provider::DeferredToolDelivery;
-pub(crate) use crate::provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME, is_discovery_tool};
+use meka_provider::DeferredToolDelivery;
+pub(crate) use meka_provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME, is_discovery_tool};
 /// Most tools one `tool_load` call will render. A batch past this is more likely a model loading a
 /// whole server speculatively than a task that genuinely needs them all, and each schema is
 /// unbounded in size.
@@ -306,7 +306,7 @@ pub(crate) fn stale_scope_entries(
 /// How the wire of the session that published `profile` carries deferred tools. A cell no session
 /// published to (a test's, a gate probe's) appends, like a wire with no declaration of its own.
 pub(super) fn wire_delivery(
-    profile: &std::sync::OnceLock<crate::provider::PublishedProfile>,
+    profile: &std::sync::OnceLock<meka_provider::PublishedProfile>,
 ) -> DeferredToolDelivery {
     profile
         .get()
@@ -318,7 +318,7 @@ pub(super) fn wire_delivery(
 /// registered and every door that would carry, show, load or run it asks here, per request. A
 /// cell no session published to carries everything.
 pub(super) fn is_carried_by_wire(
-    profile: &std::sync::OnceLock<crate::provider::PublishedProfile>,
+    profile: &std::sync::OnceLock<meka_provider::PublishedProfile>,
     name: &str,
 ) -> bool {
     !profile
@@ -525,8 +525,8 @@ pub(crate) struct ToolRegistry {
     /// The scope built during `register_core_tools`, so the session-scoped pass can hand the same
     /// one to `scratchpad_save_file` without re-deriving it from a different set of inputs.
     pub(super) write_scope: Arc<std::sync::RwLock<Option<meka_base::workspace::WriteScope>>>,
-    /// Built-in allow/block-list. MCP tools have their own per-server filtering in `src/mcp.rs`
-    /// and bypass this.
+    /// Built-in allow/block-list. MCP tools have their own per-server filtering in
+    /// `crates/meka-mcp/src/mcp.rs` and bypass this.
     pub(super) builtin_filter: Arc<BuiltinToolFilter>,
     /// The sub-agent's tool scope, unrestricted on the root agent's registry. Unlike
     /// `builtin_filter` this covers MCP tools too, and is read back out by
@@ -542,7 +542,7 @@ pub(crate) struct ToolRegistry {
     /// `tool_load` and `Agent::resolve_and_execute_tool` read it to distinguish "no such tool"
     /// from "that tool's server isn't connected". `Weak` because the manager owns the registry
     /// list, not the other way round.
-    pub(super) mcp_manager: Arc<std::sync::OnceLock<std::sync::Weak<crate::mcp::McpClientManager>>>,
+    pub(super) mcp_manager: Arc<std::sync::OnceLock<std::sync::Weak<meka_mcp::McpClientManager>>>,
     /// Whether the `background` property is spliced into the schemas this registry hands the
     /// provider. Off leaves it out entirely rather than refusing it at dispatch: a parameter the
     /// model can see but cannot use is worse than one it cannot see.
@@ -551,7 +551,7 @@ pub(crate) struct ToolRegistry {
     /// Read per request rather than copied, so a profile switch is one store into the cell and
     /// nothing to keep in step. Unset on a registry no session published to (a test's, a gate
     /// probe's), which appends.
-    pub(super) profile: Arc<std::sync::OnceLock<crate::provider::PublishedProfile>>,
+    pub(super) profile: Arc<std::sync::OnceLock<meka_provider::PublishedProfile>>,
     /// Scratchpad entries a parent lent this session read-only, recorded by the session-scoped
     /// pass so the turn's universal `scratchpad` parameter refuses them like the tools do. Empty
     /// on the root agent's registry.
@@ -895,7 +895,7 @@ impl ToolRegistry {
     /// [`crate::tools::mcp_adapter::attach_session_registry`] (session registries) and
     /// [`crate::tools::mcp_adapter::install_on_worker_registry`] (sub-agent registries); a second
     /// call is ignored, since a registry is only ever wired to one manager.
-    pub(crate) fn set_mcp_manager(&self, manager: std::sync::Weak<crate::mcp::McpClientManager>) {
+    pub(crate) fn set_mcp_manager(&self, manager: std::sync::Weak<meka_mcp::McpClientManager>) {
         // `set` fails only when the slot is already filled, which is the documented no-op.
         let _already_set = self.mcp_manager.set(manager);
     }
@@ -904,7 +904,7 @@ impl ToolRegistry {
     ///
     /// The registry is the right place to ask "which manager owns these tools": a sub-agent's
     /// [`crate::agent::Agent`] has no `mcp_manager` of its own, but its registry does.
-    pub(crate) fn mcp_manager(&self) -> Option<Arc<crate::mcp::McpClientManager>> {
+    pub(crate) fn mcp_manager(&self) -> Option<Arc<meka_mcp::McpClientManager>> {
         self.mcp_manager.get()?.upgrade()
     }
 
@@ -935,7 +935,7 @@ impl ToolRegistry {
 
     /// Hand the registry the session's published profile; see [`Self::profile`]. A second call is
     /// ignored, since every session's registries share one cell.
-    pub(crate) fn publish_profile(&self, profile: &crate::provider::PublishedProfile) {
+    pub(crate) fn publish_profile(&self, profile: &meka_provider::PublishedProfile) {
         // `set` fails only when the slot is already filled, which is the documented no-op.
         let _already_set = self.profile.set(profile.clone());
     }

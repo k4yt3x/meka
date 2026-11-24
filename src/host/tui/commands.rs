@@ -15,7 +15,7 @@ use meka_base::{conversation, skills, streams::capture};
 use meka_store::Store;
 
 use super::frontend::Ui;
-use crate::{agent, cli, mcp, provider, render};
+use crate::{agent, cli, render};
 
 /// What answering a command needs from the host loop.
 pub(crate) struct HostCommandContext<'a> {
@@ -29,9 +29,9 @@ pub(crate) struct HostCommandContext<'a> {
     pub(crate) admission: crate::host::Admission,
     pub(crate) config: &'a meka_base::config::ResolvedConfig,
     pub(crate) ui: &'a Ui,
-    pub(crate) mcp_manager: &'a Option<Arc<mcp::McpClientManager>>,
+    pub(crate) mcp_manager: &'a Option<Arc<meka_mcp::McpClientManager>>,
     pub(crate) messages: &'a mut conversation::Conversation,
-    pub(crate) providers: &'a Arc<provider::ProviderRegistry>,
+    pub(crate) providers: &'a Arc<meka_provider::ProviderRegistry>,
     /// `/fork` moves the session the loop is serving, so this is the loop's own cell.
     pub(crate) session_id: &'a mut Option<uuid::Uuid>,
     pub(crate) session_lock: &'a meka_store::SessionLockSlot,
@@ -340,16 +340,16 @@ pub(crate) async fn answer(
                         .and_then(|manager| manager.server_entry(&server.name));
                     let state = match entry {
                         Some(entry) => match entry.state().await {
-                            crate::mcp::ServerState::Failed {
+                            meka_mcp::ServerState::Failed {
                                 needs: Some(need), ..
                             } => {
                                 format!("failed: {}", screen_sentence(&need.refusal(&server.name)))
                             }
-                            crate::mcp::ServerState::Failed { error, .. } => format!(
+                            meka_mcp::ServerState::Failed { error, .. } => format!(
                                 "failed: {}",
                                 meka_base::text::sanitize_to_line(&error, usize::MAX)
                             ),
-                            state @ crate::mcp::ServerState::Connected { .. } => {
+                            state @ meka_mcp::ServerState::Connected { .. } => {
                                 match entry.protocol_version().await {
                                     Some(version) => format!("{}, MCP {version}", state.label()),
                                     None => state.label().to_string(),
@@ -380,7 +380,7 @@ pub(crate) async fn answer(
                     .reconnect_server(&server, config.mcp_connect_timeout)
                     .await
                 {
-                    Ok(mcp::ServerState::Connected { .. }) => {
+                    Ok(meka_mcp::ServerState::Connected { .. }) => {
                         ui.note(format!("Connected to '{server}'"));
                     }
                     Ok(state) => ui.reply(format!(
@@ -480,28 +480,26 @@ pub(crate) async fn answer(
                 break 'prompt;
             };
             // Map positional args to the declared prompt argument names.
-            let arg_names = match mcp::list_prompts(
-                &entry,
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            {
-                Ok(prompts) => prompts
-                    .into_iter()
-                    .find(|prompt| prompt.name == prompt_name)
-                    .and_then(|prompt| prompt.arguments)
-                    .map(|declared| {
-                        declared
-                            .into_iter()
-                            .map(|argument| argument.name)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-                Err(error) => {
-                    ui.reply(error.to_string());
-                    Vec::new()
-                }
-            };
+            let arg_names =
+                match meka_mcp::list_prompts(&entry, &tokio_util::sync::CancellationToken::new())
+                    .await
+                {
+                    Ok(prompts) => prompts
+                        .into_iter()
+                        .find(|prompt| prompt.name == prompt_name)
+                        .and_then(|prompt| prompt.arguments)
+                        .map(|declared| {
+                            declared
+                                .into_iter()
+                                .map(|argument| argument.name)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default(),
+                    Err(error) => {
+                        ui.reply(error.to_string());
+                        Vec::new()
+                    }
+                };
             let mut arguments: Option<serde_json::Map<String, serde_json::Value>> = None;
             if !arg_names.is_empty() {
                 let mut map = serde_json::Map::new();
@@ -512,7 +510,7 @@ pub(crate) async fn answer(
                 }
                 arguments = Some(map);
             }
-            match mcp::get_prompt(
+            match meka_mcp::get_prompt(
                 &entry,
                 prompt_name.clone(),
                 arguments,
@@ -1272,7 +1270,7 @@ fn screen_sentence(error: &meka_base::error::MekaError) -> String {
 /// file after a login or a logout brings to the file's, else the entries it started on.
 fn served_servers(
     config: &meka_base::config::ResolvedConfig,
-    manager: Option<&mcp::McpClientManager>,
+    manager: Option<&meka_mcp::McpClientManager>,
 ) -> Vec<meka_base::config::McpServerConfig> {
     match manager {
         Some(manager) => manager.server_configs(),

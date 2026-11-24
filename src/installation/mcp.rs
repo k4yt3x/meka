@@ -8,13 +8,11 @@ use meka_base::{
     error::{MekaError, Result},
     paths::Directories,
 };
+use meka_mcp::{McpClientContext, McpClientManager};
 use meka_store::TokenStore;
 
 use super::Patch;
-use crate::{
-    mcp::{McpClientContext, McpClientManager},
-    view::{McpServerDetail, McpServerView},
-};
+use crate::view::{McpServerDetail, McpServerView};
 
 /// `config.toml` holds something this command cannot work with.
 fn config_err(message: impl Into<String>) -> MekaError {
@@ -44,7 +42,7 @@ pub(crate) fn require_server<'a>(
 }
 
 /// The endpoint `config`'s credentials are bound to and presented at: its `url` with every
-/// `${VAR}` expanded as a connect expands it, in [`crate::mcp::auth::canonical_endpoint`]'s
+/// `${VAR}` expanded as a connect expands it, in [`meka_mcp::auth::canonical_endpoint`]'s
 /// form; empty for a stdio server, which holds none. Refused when this process's environment
 /// leaves a reference in the `url` unresolved: a binding made from the literal would hold the
 /// credential for a URL no connect reaches, for good.
@@ -64,9 +62,9 @@ fn resolved_endpoint(config: &McpServerConfig) -> std::result::Result<String, St
     };
     let expansion = meka_base::config::expand_env_vars(url, |name| std::env::var(name).ok());
     if expansion.missing.is_empty() && expansion.malformed.is_empty() {
-        return Ok(crate::mcp::auth::canonical_endpoint(&expansion.text));
+        return Ok(meka_mcp::auth::canonical_endpoint(&expansion.text));
     }
-    Err(crate::mcp::expand::Unresolved {
+    Err(meka_mcp::expand::Unresolved {
         names: expansion.missing,
         malformed: expansion.malformed,
         ..Default::default()
@@ -111,13 +109,13 @@ pub(crate) async fn server_detail(
         };
         if url
             .as_deref()
-            .is_none_or(|url| crate::mcp::auth::presentable(kind, &stored.endpoint, url))
+            .is_none_or(|url| meka_mcp::auth::presentable(kind, &stored.endpoint, url))
         {
             credentials.push(kind.label());
         } else {
             credentials_for_another_endpoint.push(crate::view::CredentialElsewhereView {
                 kind: kind.label(),
-                stored_for: crate::mcp::auth::endpoint_origin(&stored.endpoint),
+                stored_for: meka_mcp::auth::endpoint_origin(&stored.endpoint),
             });
         }
     }
@@ -208,7 +206,7 @@ pub(crate) async fn connect_alone(
         directories,
     )
     .await?;
-    manager.start_connector(crate::mcp::McpRuntimeConfig {
+    manager.start_connector(meka_mcp::McpRuntimeConfig {
         connect_timeout,
         stdio_concurrency: 1,
         http_concurrency: 1,
@@ -217,7 +215,7 @@ pub(crate) async fn connect_alone(
     let connected = if let Some(entry) = manager.server_entry(&config.name) {
         matches!(
             &*entry.state.read().await,
-            crate::mcp::ServerState::Connected { .. }
+            meka_mcp::ServerState::Connected { .. }
         )
     } else {
         false
@@ -230,7 +228,7 @@ pub(crate) async fn connect_alone(
 /// other failure is in the log the connector wrote.
 pub(crate) async fn probe_failure(manager: &McpClientManager, name: &str) -> MekaError {
     if let Some(entry) = manager.server_entry(name)
-        && let crate::mcp::ServerState::Failed {
+        && let meka_mcp::ServerState::Failed {
             needs: Some(need), ..
         } = entry.state().await
     {
@@ -250,7 +248,7 @@ pub(crate) async fn logout_server(
     servers: &[McpServerConfig],
     token_store: &TokenStore,
     name: &str,
-) -> Result<crate::mcp::auth::Revocation> {
+) -> Result<meka_mcp::auth::Revocation> {
     // A credential no entry claims is this door's to clear too, so the name is unknown only when
     // neither side has it.
     if require_server(servers, name).is_err() && !token_store.has_mcp_credentials(name).await? {
@@ -262,7 +260,7 @@ pub(crate) async fn logout_server(
     }
     // Read ahead of the clear it outlives: whatever grant is stored under the name, presented
     // to the server or not, is one nothing will use again.
-    let revocation = crate::mcp::auth::stored_revocation(token_store, name).await?;
+    let revocation = meka_mcp::auth::stored_revocation(token_store, name).await?;
 
     // Named, because the kinds are not equally replaceable: an OAuth bundle is reobtained by
     // logging in again, while a bearer or a client secret was typed by the user and Meka is now its
@@ -379,7 +377,7 @@ async fn login_flow(
         None,
         token_store,
         context,
-        crate::mcp::auth::OAUTH_CALLBACK_TIMEOUT + PROBE_CONNECT_TIMEOUT,
+        meka_mcp::auth::OAUTH_CALLBACK_TIMEOUT + PROBE_CONNECT_TIMEOUT,
         directories,
     )
     .await?;
@@ -393,7 +391,7 @@ async fn login_flow(
     } else {
         let recorded = match entry {
             Some(entry) => match entry.state().await {
-                crate::mcp::ServerState::Failed { error, .. } => Some(error),
+                meka_mcp::ServerState::Failed { error, .. } => Some(error),
                 _ => None,
             },
             None => None,
@@ -658,7 +656,7 @@ pub(crate) struct ServerSecrets {
 /// manager holds an entry to, asked ahead of the write so the file never holds an entry the next
 /// start refuses.
 fn validate_server_name(name: &str) -> Result<()> {
-    crate::mcp::sanitize::validate_server_name(name).map_err(usage_err)
+    meka_mcp::sanitize::validate_server_name(name).map_err(usage_err)
 }
 
 /// Refuse an entry whose keys do not fit its transport: the rule `resolve_add_args` applies to
@@ -859,7 +857,7 @@ pub(crate) async fn edit_server(
     changes: &ServerChanges,
     token_store: &TokenStore,
     directories: &Directories,
-) -> Result<(McpServerConfig, crate::mcp::auth::Revocation)> {
+) -> Result<(McpServerConfig, meka_mcp::auth::Revocation)> {
     // Read ahead of the lock, which is never held across an await (see `ConfigFileLock`); the
     // rule it feeds is asked under the lock, of the entry as it stands then.
     let bearer_stored = token_store
@@ -1131,14 +1129,14 @@ async fn store_changed_secrets(
     original: &McpServerConfig,
     changes: &SecretChanges<'_>,
     token_store: &TokenStore,
-) -> Result<crate::mcp::auth::Revocation> {
+) -> Result<meka_mcp::auth::Revocation> {
     let bundle = token_store
         .load_mcp_credentials(name, meka_store::McpCredentialKind::OAuth)
         .await?;
     let clears_the_bundle = bundle.is_some_and(|bundle| {
         config.auth != original.auth
             || changes.endpoint.is_some_and(|endpoint| {
-                !crate::mcp::auth::presentable(
+                !meka_mcp::auth::presentable(
                     meka_store::McpCredentialKind::OAuth,
                     &bundle.endpoint,
                     endpoint,
@@ -1146,9 +1144,9 @@ async fn store_changed_secrets(
             })
     });
     let revocation = if clears_the_bundle {
-        crate::mcp::auth::stored_revocation(token_store, name).await?
+        meka_mcp::auth::stored_revocation(token_store, name).await?
     } else {
-        crate::mcp::auth::Revocation::none()
+        meka_mcp::auth::Revocation::none()
     };
     for (change, kind) in [
         (changes.auth_token, meka_store::McpCredentialKind::Bearer),
@@ -1377,7 +1375,7 @@ pub(crate) fn same_entry(a: &McpServerConfig, b: &McpServerConfig) -> bool {
 
 /// Whether two entries make the same connection: one entry, by [`same_entry`], once the keys the
 /// connection is not made from are set aside. Those are the server's tool policy, which a running
-/// server takes in place ([`crate::mcp::McpClientManager::reconfigure_server`]), so a permission
+/// server takes in place ([`meka_mcp::McpClientManager::reconfigure_server`]), so a permission
 /// or a tool list changed over HTTP does not restart a process holding state.
 pub(crate) fn same_connection(a: &McpServerConfig, b: &McpServerConfig) -> bool {
     same_entry(&connection_of(a), &connection_of(b))
@@ -1522,7 +1520,7 @@ async fn purge_server(
     name: &str,
     token_store: &TokenStore,
     directories: &Directories,
-) -> Result<(Purged, crate::mcp::auth::Revocation)> {
+) -> Result<(Purged, meka_mcp::auth::Revocation)> {
     // Probed under a short guard, dropped before the awaits below, for the reason `ConfigFileLock`
     // gives; the removal asks again under its own.
     let known = {
@@ -1538,7 +1536,7 @@ async fn purge_server(
         )));
     }
 
-    let revocation = crate::mcp::auth::stored_revocation(token_store, name).await?;
+    let revocation = meka_mcp::auth::stored_revocation(token_store, name).await?;
     token_store.clear_mcp_credentials(name).await?;
     if !configured {
         return Ok((Purged::CredentialsOnly, revocation));
@@ -1615,7 +1613,7 @@ pub(crate) async fn remove_server(
     name: &str,
     token_store: &TokenStore,
     directories: &Directories,
-) -> Result<crate::mcp::auth::Revocation> {
+) -> Result<meka_mcp::auth::Revocation> {
     let (purged, revocation) = purge_server(name, token_store, directories).await?;
     match purged {
         Purged::Server(path) => {

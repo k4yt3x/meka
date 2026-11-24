@@ -160,7 +160,7 @@ async fn run_add(
             // Meka's own value is the right one for almost everybody.
             let prompt = format!(
                 "API base URL [{}]: ",
-                crate::provider::default_base_url(backend)
+                meka_provider::default_base_url(backend)
             );
             let input = prompt_line(&prompt)?;
             (!input.is_empty()).then_some(input)
@@ -174,7 +174,7 @@ async fn run_add(
     if backend == config::Backend::ChatGptSubscription
         && let Some(url) = base_url.as_deref()
     {
-        crate::provider::openai::subscription::chatgpt_base_url_shape(url)?;
+        meka_provider::openai::subscription::chatgpt_base_url_shape(url)?;
     }
 
     let settings = settings_flags;
@@ -640,7 +640,7 @@ impl AuthStatus {
 struct UsageOutput<'a> {
     account: &'a str,
     #[serde(flatten)]
-    usage: &'a crate::provider::AccountUsage,
+    usage: &'a meka_provider::AccountUsage,
 }
 
 #[derive(serde::Serialize)]
@@ -648,7 +648,7 @@ struct WhoamiOutput<'a> {
     account: &'a str,
     backend: &'a str,
     auth: AuthStatus,
-    identity: Option<crate::provider::AccountIdentity>,
+    identity: Option<meka_provider::AccountIdentity>,
 }
 
 // ----- `meka account usage` / `whoami` / `stats` ------------------------------------------------
@@ -702,7 +702,7 @@ async fn run_introspection(
         &config.accounts,
         &config.profiles,
     )?;
-    let registry = crate::provider::ProviderRegistry::new(&config, store.token_store());
+    let registry = meka_provider::ProviderRegistry::new(&config, store.token_store());
     let (provider, backend) = registry.resolve_account(&account).await?;
 
     match view {
@@ -832,7 +832,7 @@ fn account_to_ask(
 struct StatsOutput<'a> {
     account: &'a str,
     #[serde(flatten)]
-    stats: &'a crate::provider::UsageStats,
+    stats: &'a meka_provider::UsageStats,
 }
 
 /// `meka account stats` as `label: value` lines, the recent days indented under a bare `recent:`

@@ -25,6 +25,7 @@ use meka_base::{
     permission::Permission,
     schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
 };
+use meka_provider::ToolDefinition;
 use meka_store::Store;
 use uuid::Uuid;
 
@@ -32,7 +33,6 @@ use super::{
     Tool, ToolOutput,
     util::{optional_object, optional_str, require_str, resolve_session_id},
 };
-use crate::provider::ToolDefinition;
 
 /// Shared by all three tools.
 pub(super) struct ScheduleContext {
