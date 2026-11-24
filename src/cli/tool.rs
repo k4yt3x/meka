@@ -157,6 +157,7 @@ impl ReferenceTools {
             &materials,
             &cells,
             &crate::session::AgentOptions::from_config(config, false, None, None),
+            std::sync::Arc::new(crate::runtime::children::ChildAgents),
         )?;
         // Both conditions that remove the whole family, asked the way `build_default` asks them.
         // A per-name `[tools]` entry is a separate question, applied per tool.

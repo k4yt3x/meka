@@ -1558,6 +1558,7 @@ impl ToolRegistry {
         materials: &SessionMaterials,
         cells: &SessionCells,
         options: &crate::session::AgentOptions,
+        children: Arc<dyn super::subagent::ChildSessions>,
     ) -> Result<Self> {
         let registry = Self::new_with_filter(materials.core.builtin_filter.clone());
         registry.publish_profile(&cells.profile);
@@ -1616,6 +1617,7 @@ impl ToolRegistry {
                     memory_access: crate::config::MemoryAccess::Write,
                     config_scope: config_scope.clone(),
                     parent_options: options.clone(),
+                    children,
                 },
                 inherited_scope: config_scope,
                 remaining_depth: materials.subagents.max_depth,
@@ -1789,6 +1791,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("registry builds");
 
@@ -1868,6 +1871,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("registry builds");
 
@@ -2317,6 +2321,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("default web client config should build cleanly");
 
@@ -2626,6 +2631,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("registry builds");
 

@@ -779,7 +779,12 @@ pub(crate) async fn assemble_agent(
     cells: SessionCells,
     agent_options: AgentOptions,
 ) -> anyhow::Result<Agent> {
-    let tool_registry = ToolRegistry::build_default(&materials, &cells, &agent_options)?;
+    let tool_registry = ToolRegistry::build_default(
+        &materials,
+        &cells,
+        &agent_options,
+        Arc::new(crate::runtime::children::ChildAgents),
+    )?;
     // Attached so the MCP connector and tools/list_changed handler propagate updates into this
     // session's registry, and so it picks up whatever has already been discovered.
     let subscription = match materials

@@ -9,6 +9,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use crate::permission::Permission;
+
 /// Per-session working directory, shared by reference between the agent, every file-touching tool,
 /// the screen prompt, the `/cd` slash command, and the per-turn environment-context block.
 /// `std::sync::RwLock` (rather than `tokio::sync::RwLock`) so the synchronous screen prompt can
@@ -721,6 +723,92 @@ pub(crate) fn additional_readable_directories(
             .filter(|directory| !is_within_roots(directory, &workspace))
             .collect(),
     )
+}
+
+/// What the scope lines describe: a session's or a worker's directories at its level, the values
+/// every door holds in its cells.
+pub(crate) struct ScopeLines<'a> {
+    pub(crate) permission: Permission,
+    pub(crate) cwd: &'a std::path::Path,
+    /// The additional workspace directories as held; the lines name the usable ones.
+    pub(crate) roots: &'a [std::path::PathBuf],
+    /// The additional readable directories, or `None` when reads reach everywhere.
+    pub(crate) readable: Option<&'a [std::path::PathBuf]>,
+    /// What `web_fetch` may reach: the configured setting, held in-process.
+    pub(crate) network: crate::config::Network,
+    /// What the shell holds, which its backend may narrow from `network`
+    /// (`sandbox::held_network`); stated beside it where the two differ.
+    pub(crate) shell_network: crate::config::Network,
+}
+
+/// The lines that state a scope, in the environment block's own form: a capitalized key with its
+/// value on the line, and a list introduced by a sentence ending in a colon with one entry per
+/// line indented two spaces. One formatter for the block and for the spawn and follow-up result,
+/// so a parent reads its worker's scope in the words it reads its own.
+///
+/// Each heading is true at every level, which is what lets the form be one: the workspace is
+/// writable at `workspace`, read-only at `read` and searched at every level, and the readable
+/// directories are read at every level that confines reads. The workspace line is omitted when
+/// there is nothing beyond the working directory, since the model acts on nothing there, while
+/// the readable line says `none`, which tells it reads are confined and reach nothing beyond the
+/// workspace. The readable line is omitted at `unrestricted`, where nothing confines reads, and
+/// nothing is stated at `none`, where nothing reads. The system directories are stated nowhere
+/// here: they are the same on every turn, and the directories listed are what the model has to keep
+/// to. The network is stated only where something is cut off, since the host's network is what
+/// every session has unless told otherwise; at `unrestricted` the cut holds `web_fetch` alone,
+/// since nothing sandboxes the shell there, and the line says so. Where the shell's backend holds
+/// the setting as another value, the line names each tool's own, so the model is not told the
+/// shell reaches what it does not.
+pub(crate) fn render_scope_lines(scope: &ScopeLines<'_>) -> String {
+    if scope.permission == Permission::None {
+        return String::new();
+    }
+    let mut lines = format!("Working directory: {}\n", scope.cwd.display());
+    let workspace = crate::workspace::additional_workspace_directories(scope.cwd, scope.roots);
+    if !workspace.is_empty() {
+        push_directory_list(&mut lines, "Additional workspace directories", &workspace);
+    }
+    if scope.permission != Permission::Unrestricted {
+        match scope.readable {
+            Some(readable) => {
+                push_directory_list(&mut lines, "Additional readable directories", readable);
+            }
+            None => lines.push_str("Additional readable directories: anywhere\n"),
+        }
+    }
+    let host = crate::config::Network::Host;
+    let (network, shell) = (scope.network, scope.shell_network);
+    if scope.permission == Permission::Unrestricted {
+        if network != host {
+            lines.push_str(&format!("Network: {network} (web_fetch)\n"));
+        }
+    } else if shell == network {
+        if network != host {
+            lines.push_str(&format!("Network: {network} (shell and web_fetch)\n"));
+        }
+    } else {
+        let mut parts = Vec::new();
+        if network != host {
+            parts.push(format!("{network} (web_fetch)"));
+        }
+        if shell != host {
+            parts.push(format!("{shell} (shell)"));
+        }
+        lines.push_str(&format!("Network: {}\n", parts.join(", ")));
+    }
+    lines
+}
+
+/// `heading: none` on one line, or the heading as a sentence over the entries.
+fn push_directory_list(lines: &mut String, heading: &str, directories: &[std::path::PathBuf]) {
+    if directories.is_empty() {
+        lines.push_str(&format!("{heading}: none\n"));
+        return;
+    }
+    lines.push_str(&format!("{heading}:\n"));
+    for directory in directories {
+        lines.push_str(&format!("  {}\n", directory.display()));
+    }
 }
 
 /// The read boundary of a session, the counterpart of [`WriteScope`]: the one definition of where
@@ -3459,5 +3547,52 @@ mod tests {
             &[top.join("system")],
         );
         assert_eq!(roots, vec![work, docs, top.join("system")]);
+    }
+
+    /// The network line is stated only where something is cut off; at `unrestricted`, where
+    /// nothing confines the shell, it names the tool the cut still withholds; and where the
+    /// shell's backend holds the setting as another value, each tool's own is named.
+    #[test]
+    fn the_scope_lines_state_the_network_only_when_it_is_cut_off() {
+        use crate::config::Network;
+        let cwd = std::path::Path::new("/work");
+        let lines = |permission, network, shell_network| {
+            render_scope_lines(&ScopeLines {
+                permission,
+                cwd,
+                roots: &[],
+                readable: None,
+                network,
+                shell_network,
+            })
+        };
+        assert!(
+            lines(Permission::Workspace, Network::None, Network::None)
+                .ends_with("Network: none (shell and web_fetch)\n")
+        );
+        assert!(!lines(Permission::Workspace, Network::Host, Network::Host).contains("Network:"));
+        assert!(
+            lines(Permission::Unrestricted, Network::None, Network::Host)
+                .ends_with("Network: none (web_fetch)\n")
+        );
+        assert!(lines(Permission::Read, Network::None, Network::None).contains("Network: none"));
+        assert!(
+            lines(Permission::Read, Network::Remote, Network::Remote)
+                .ends_with("Network: remote (shell and web_fetch)\n")
+        );
+        // A backend that holds `remote` as `none`, and the restricted token, which holds `none`
+        // as the host for a command: the line names what each tool reaches.
+        assert!(
+            lines(Permission::Read, Network::Remote, Network::None)
+                .ends_with("Network: remote (web_fetch), none (shell)\n")
+        );
+        assert!(
+            lines(Permission::Read, Network::None, Network::Host)
+                .ends_with("Network: none (web_fetch)\n")
+        );
+        assert!(
+            lines(Permission::Unrestricted, Network::Remote, Network::Host)
+                .ends_with("Network: remote (web_fetch)\n")
+        );
     }
 }

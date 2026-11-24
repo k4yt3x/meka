@@ -3195,6 +3195,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("default web client config should build cleanly");
 
@@ -3362,6 +3363,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("default web client config should build cleanly");
         // Register a deferred fixture *after* `build_default` so it lands at the tail of the tools
@@ -3537,6 +3539,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("default web client config should build cleanly");
         registry.register_deferred_fixture("mcp__fs__old_tool");
@@ -3674,6 +3677,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("default web client config should build cleanly");
         registry.register_deferred_fixture("fixture_deferred");
@@ -3807,6 +3811,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("default web client config should build cleanly");
 

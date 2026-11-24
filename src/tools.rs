@@ -1829,6 +1829,7 @@ mod tests {
                 )
             },
             &crate::session::AgentOptions::for_test(),
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("default web client config should build cleanly")
     }

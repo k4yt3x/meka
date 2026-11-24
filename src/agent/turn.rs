@@ -7831,6 +7831,7 @@ mod tests {
             },
             agent.cells(),
             &agent.options,
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("registry");
         let session_id = store
@@ -8074,6 +8075,7 @@ mod tests {
             },
             agent.cells(),
             &agent.options,
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("registry");
         let session_id = store
@@ -13094,6 +13096,7 @@ mod tests {
             },
             agent.cells(),
             &agent.options,
+            crate::tools::subagent::no_children_for_test(),
         )
         .expect("the production registry");
         agent

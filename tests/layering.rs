@@ -37,6 +37,8 @@ const RANKS: &[(&str, u32)] = &[
     // The installation's editor: the doors both surfaces write `config.toml` and the credential
     // rows through, below them so neither prompts nor bodies reach it.
     ("installation", 3),
+    // The layer that owns sessions, between the hosts and the agent.
+    ("runtime", 4),
     // Presentation, reached only from the layers that own a terminal.
     ("relay", 2),
     ("render", 4),
@@ -92,10 +94,6 @@ const RANKS: &[(&str, u32)] = &[
 /// Edges that exist today and are scheduled to go. Each is one file's use of a module at or above
 /// its own rank.
 const TOLERATED: &[(&str, &str)] = &[];
-
-/// Edges that point up by design and stay: the sub-agent tool builds an agent, so it is the one
-/// place below `agent` that must name it.
-const BY_DESIGN: &[(&str, &str)] = &[("src/tools/subagent.rs", "agent")];
 
 fn source_files(directory: &Path, into: &mut Vec<PathBuf>) {
     let entries = fs::read_dir(directory).expect("read a source directory");
@@ -346,7 +344,7 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
     files.sort();
 
     let ranks: BTreeMap<&str, u32> = RANKS.iter().copied().collect();
-    let allowed: BTreeSet<(&str, &str)> = TOLERATED.iter().chain(BY_DESIGN).copied().collect();
+    let allowed: BTreeSet<(&str, &str)> = TOLERATED.iter().copied().collect();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     let mut violations = Vec::new();
 
@@ -392,7 +390,7 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
         }
     }
 
-    for (file, module) in TOLERATED.iter().chain(BY_DESIGN) {
+    for (file, module) in TOLERATED {
         if !seen.contains(&((*file).to_string(), (*module).to_string())) {
             violations.push(format!(
                 "{file} does not name crate::{module}; remove it from the tolerated list"

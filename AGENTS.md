@@ -785,16 +785,19 @@ above `mcp`: a prompt belongs to `cli`, a request body to `host`, the door to ne
 that serves the file, every write of the installation runs through `SharedDeps::write_installation`,
 the door deciding on the parse it hands over, and a browser login commits through it.
 
-`host` and `cli` both call `agent`, which calls `tools`, which calls `provider` and `mcp`, which
-call `store`. `mcp` publishes its tools and never names a registry; `tools/mcp_adapter.rs` is where
+`host` and `cli` call `runtime`, the layer that owns sessions, and `agent`; `runtime` calls `agent`,
+which calls `tools`, which calls `provider` and `mcp`, which call `store`. A tool that needs the
+layer above it calls a port defined beside the tools and implemented there: `agent_spawn` and
+`agent_followup` start and resume a worker through `tools::subagent::ChildSessions`, which `runtime`
+implements. `mcp` publishes its tools and never names a registry; `tools/mcp_adapter.rs` is where
 they become `Tool`s. `render` is reached only from `host`, `cli` and the frontend implementations;
 `streams` is the leaf that writes stderr for everyone.
 
 `tests/layering.rs` ranks every top-level module (0 at the top) and lets a `crate::<module>` edge
 point only at a strictly greater rank, further down the tree, so siblings cannot name each other.
-Its tolerated list is empty; one edge is by design, `tools/subagent` reaching up to `agent`, because
-a sub-agent is an agent. A new module fails the test until it is placed. Put new code where its
-callers already are: a type read by `store` and `host` belongs in `store` or below, never in `host`.
+Its tolerated list is empty, and no edge points up by design. A new module fails the test until it
+is placed. Put new code where its callers already are: a type read by `store` and `host` belongs in
+`store` or below, never in `host`.
 
 Meka ships as one crate. The provider layer serves Meka's own wires and is not a library: the
 Messages driver and the Claude subscription driver share one wire module, and the harness reads

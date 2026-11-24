@@ -554,11 +554,10 @@ impl Agent {
             // A sub-agent has no `[Scheduled]` section: the schedules belong to the parent's
             // session, and `new_subagent` gives it a session of its own.
             gate_tools: None,
-            // Deliberately not inherited. Instructions are installation-wide and describe the
-            // root agent; a worker handed a task by another agent is not that agent. The
-            // sub-agent's system prompt is built by
-            // `crate::tools::subagent::build_subagent_system_prompt` and skills are the reusable
-            // worker-instruction unit.
+            // Deliberately not inherited. Instructions are installation-wide and describe the root
+            // agent; a worker handed a task by another agent is not that agent. What builds the
+            // worker writes its system prompt (`build_subagent_system_prompt`), and skills are the
+            // reusable worker-instruction unit.
             user_instructions: None,
             user_instructions_count: 0,
             // Follows the parent because the flag is the one lever a user has for an endpoint that
