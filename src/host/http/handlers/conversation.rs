@@ -13,7 +13,7 @@
 //!
 //! Rewind alone also has a path for a session that is *not* resident, which writes the store
 //! directly instead of reviving anything, and so guards that same hazard with the on-disk
-//! `lock_session` that `meka session rewind` has always used for it (`src/session/cli.rs`). That is
+//! `lock_session` that `meka session rewind` has always used for it (`src/cli/session.rs`). That is
 //! what lets a rewind reach a sub-agent's transcript, which no other operation here can.
 
 use axum::{
@@ -23,26 +23,24 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use meka_tools::session::CompactRequest;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        handlers::{
-            messages::{
-                HistoryItem, check_if_match, context_view, conversation_etag,
-                conversation_position, history_item,
-            },
-            sessions::turn_in_flight_conflict,
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    handlers::{
+        messages::{
+            HistoryItem, check_if_match, context_view, conversation_etag, conversation_position,
+            history_item,
         },
-        reattach::{ensure_session_loaded, require_session_exists},
-        scope,
-        sse::SseEventType,
-        state::ServerState,
+        sessions::turn_in_flight_conflict,
     },
-    session::CompactRequest,
+    reattach::{ensure_session_loaded, require_session_exists},
+    scope,
+    sse::SseEventType,
+    state::ServerState,
 };
 
 #[derive(Debug, Deserialize, ToSchema, Default)]

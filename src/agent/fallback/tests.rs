@@ -83,13 +83,13 @@ async fn family_over_with(
         .expect("main resolves");
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let agent = build_test_agent_on(
-        crate::session::SessionMaterials {
+        meka_tools::session::SessionMaterials {
             providers: Arc::clone(&providers),
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         resolved,
         frontend.clone(),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     );
     let session = store
         .create_session(None, "main".to_string())
@@ -288,15 +288,15 @@ async fn the_named_profile_coming_back_after_a_fallback_is_no_switch() {
         assert_eq!(last_turn_profile(&family).await.as_deref(), Some("backup"));
         family.providers.mark_available("main");
         let next = build_test_agent_on(
-            crate::session::SessionMaterials {
+            meka_tools::session::SessionMaterials {
                 providers: Arc::clone(&family.providers),
-                ..crate::session::SessionMaterials::for_test(family.store.clone())
+                ..meka_tools::session::SessionMaterials::for_test(family.store.clone())
             },
             resolved_profile(&family.providers, "main".to_string())
                 .await
                 .expect("main resolves"),
             family.frontend.clone(),
-            crate::tools::ToolRegistry::new(),
+            meka_tools::ToolRegistry::new(),
         );
         next.cells().session_id.set(family.session);
         let agent = if next_process {
@@ -394,7 +394,7 @@ async fn a_rejection_a_fallback_serves_is_not_degraded_and_names_no_switch() {
 struct Probe;
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for Probe {
+impl meka_tools::Tool for Probe {
     fn definition(&self) -> meka_provider::ToolDefinition {
         meka_provider::ToolDefinition {
             name: "probe_inspect".to_string(),
@@ -413,9 +413,9 @@ impl crate::tools::Tool for Probe {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        _context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
-        Ok(crate::tools::ToolOutput::text("probed".to_string(), false))
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        Ok(meka_tools::ToolOutput::text("probed".to_string(), false))
     }
 }
 

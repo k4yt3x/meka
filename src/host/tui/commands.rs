@@ -198,7 +198,7 @@ pub(crate) async fn answer(
             },
         },
         SlashCommand::Compact(instructions) => {
-            let request = crate::session::CompactRequest {
+            let request = meka_tools::session::CompactRequest {
                 trigger: meka_base::conversation::CompactionTrigger::Manual,
                 instructions: instructions
                     .as_deref()

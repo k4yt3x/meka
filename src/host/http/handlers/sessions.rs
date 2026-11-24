@@ -987,7 +987,7 @@ pub(crate) fn announce_deletion(state: &ServerState, removed: &[Uuid]) {
 /// No handler sees those: a sub-agent is run by a tool, not by a request, so the registry that
 /// answers `turn_in_flight` for it is what announces them.
 pub(crate) async fn announce_subagent_runs(state: ServerState) {
-    use crate::session::{SubagentChange, SubagentRun};
+    use meka_tools::session::{SubagentChange, SubagentRun};
     let mut changes = state.shared.running_subagents.subscribe();
     // What this task has told the feed is running, so a lag is repaired by comparing it with the
     // registry rather than left as a sub-agent the feed believes is still in flight.
@@ -1899,11 +1899,8 @@ pub(crate) async fn delete_session(
         // failed to remove.
         if let (Some(entry), Some(manager)) = (removed.as_ref(), state.shared.mcp_manager.as_ref())
         {
-            crate::tools::mcp_adapter::detach_session_registry(
-                manager,
-                entry.agent.tool_registry(),
-            )
-            .await;
+            meka_tools::mcp_adapter::detach_session_registry(manager, entry.agent.tool_registry())
+                .await;
         }
         return Err(match error {
             locked @ meka_base::error::MekaError::SessionLocked(_) => {

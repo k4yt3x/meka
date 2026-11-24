@@ -153,7 +153,7 @@ pub(crate) struct ScreenLaunch {
     /// answers read and move.
     pub(crate) agent: super::SharedAgent,
     /// The sub-agents running in this process, for the status row.
-    pub(crate) running_subagents: crate::session::RunningSubagents,
+    pub(crate) running_subagents: meka_tools::session::RunningSubagents,
     pub(crate) cancel: crate::host::CancelCell,
     pub(crate) send_class: InboxClass,
     pub(crate) mouse: bool,

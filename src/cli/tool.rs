@@ -2,8 +2,9 @@
 
 use meka_base::{config::ResolvedConfig, error::MekaError, permission::SharedPermission};
 use meka_store::Store;
+use meka_tools::ToolRegistry;
 
-use crate::{tools::ToolRegistry, view::ToolDefinitionView};
+use crate::view::ToolDefinitionView;
 
 /// The columns of both tool tables, `meka tool list` and `meka mcp tools`: they answer the same
 /// questions about a tool and are read side by side. The name is what the reader retypes into
@@ -88,7 +89,7 @@ impl ReferenceTools {
             config.builtin_disabled_tools.clone(),
             config.builtin_tool_permissions.clone(),
         );
-        crate::tools::warn_on_stale_builtin_tool_config(&filter);
+        meka_tools::warn_on_stale_builtin_tool_config(&filter);
 
         // Built with no filter so the catalog carries every tool's hardcoded level; the real
         // filter is overlaid for status and source.
@@ -115,8 +116,8 @@ impl ReferenceTools {
             ),
             meka_base::sandbox::WarnContext::ToolListing,
         );
-        let materials = crate::session::SessionMaterials {
-            core: crate::session::CoreMaterials::from_config(
+        let materials = meka_tools::session::SessionMaterials {
+            core: meka_tools::session::CoreMaterials::from_config(
                 config,
                 meka_base::config::BuiltinToolFilter::default(),
                 &sandbox,
@@ -148,7 +149,7 @@ impl ReferenceTools {
                 ..config.subagents.clone()
             },
         };
-        let cells = crate::session::SessionCells::new(
+        let cells = meka_tools::session::SessionCells::new(
             shared_permission,
             meka_base::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
             meka_base::workspace::SharedRoots::default(),
@@ -159,15 +160,15 @@ impl ReferenceTools {
         let registry = ToolRegistry::build_default(
             &materials,
             &cells,
-            &crate::session::AgentOptions::from_config(config, false, None, None),
+            &meka_tools::session::AgentOptions::from_config(config, false, None, None),
             std::sync::Arc::new(crate::runtime::children::ChildAgents),
         )?;
         // Both conditions that remove the whole family, asked the way `build_default` asks them.
         // A per-name `[tools]` entry is a separate question, applied per tool.
         let agent_family_registered =
-            crate::tools::subagent::agent_tools_registered(&filter, config.subagents.max_depth);
+            meka_tools::subagent::agent_tools_registered(&filter, config.subagents.max_depth);
         // Withheld from every session on `none`, asked the same way.
-        let web_fetch_registered = crate::tools::web::web_fetch_registered(config.network);
+        let web_fetch_registered = meka_tools::web::web_fetch_registered(config.network);
         Ok(Self {
             registry,
             filter,
@@ -199,7 +200,7 @@ impl ReferenceTools {
         let override_entry = self.filter.permission_overrides.get(&name).copied();
         let enabled = self.filter.admits(&name)
             && (self.agent_family_registered
-                || !crate::tools::subagent::AGENT_TOOL_NAMES.contains(&name.as_str()))
+                || !meka_tools::subagent::AGENT_TOOL_NAMES.contains(&name.as_str()))
             && (self.web_fetch_registered || name != "web_fetch");
         crate::view::ConfiguredToolView {
             tool: crate::view::ToolView::new(
@@ -224,7 +225,7 @@ impl ReferenceTools {
         let definition = self.registry.get(name).map(|tool| tool.definition());
         let (Some(entry), Some(definition)) = (entry, definition) else {
             let hint =
-                crate::tools::did_you_mean_hint(name, catalog.iter().map(|entry| entry.0.as_str()));
+                meka_tools::did_you_mean_hint(name, catalog.iter().map(|entry| entry.0.as_str()));
             let remedy = if hint.is_empty() {
                 "; list them with `meka tool list`".to_string()
             } else {

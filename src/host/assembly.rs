@@ -40,7 +40,7 @@ pub(crate) struct SharedDeps {
     pub(crate) write_locks: meka_base::workspace::WriteLocks,
     /// Shared by every session this host builds, so the host can say which sub-agents are in a
     /// turn.
-    pub(crate) running_subagents: crate::session::RunningSubagents,
+    pub(crate) running_subagents: meka_tools::session::RunningSubagents,
     /// Holds each write of the installation together with the read that serves the file after
     /// it: the file's own lock is released between an edit and its serving, and two writes
     /// interleaved across it would leave the manager running an entry the file no longer states,
@@ -478,9 +478,9 @@ pub(crate) fn warn_on_stale_tool_config(
     config: &ResolvedConfig,
     builtin_filter: &meka_base::config::BuiltinToolFilter,
 ) {
-    crate::tools::warn_on_stale_builtin_tool_config(builtin_filter);
-    crate::tools::warn_on_stale_subagent_config(
-        &crate::tools::ToolScope::new(
+    meka_tools::warn_on_stale_builtin_tool_config(builtin_filter);
+    meka_tools::warn_on_stale_subagent_config(
+        &meka_tools::ToolScope::new(
             config.subagents.disabled_servers.clone(),
             config.subagents.disabled_tools.clone(),
         ),
@@ -509,7 +509,7 @@ pub(crate) fn warn_on_stale_tool_config(
 /// Nothing about a previous release is encoded here: a sub-agent session must not be driven this
 /// way on a store Meka created a minute ago, and the check reads the same column either way.
 ///
-/// [`crate::tools::subagent`]'s `agent_followup` is unaffected. It goes through `build_subagent`,
+/// [`meka_tools::subagent`]'s `agent_followup` is unaffected. It goes through `build_subagent`,
 /// which reads the spec and clamps the level against the parent's live one, and is the only thing
 /// that can reconstruct what the sub-agent was spawned with.
 ///
@@ -616,9 +616,9 @@ pub(crate) async fn apply_recorded_bindings(
 /// per session, as whatever that host reports a registry failure as, which on `serve` hands the
 /// operator's path to a remote caller. Asked at startup and of every file served.
 fn refuse_an_unbuildable_web_client(config: &ResolvedConfig) -> meka_base::error::Result<()> {
-    crate::tools::build_web_client(
+    meka_tools::build_web_client(
         &config.web_client,
-        crate::tools::web::web_fetch_refuses_own_addresses(config.network),
+        meka_tools::web::web_fetch_refuses_own_addresses(config.network),
     )
     .map(|_| ())
 }
@@ -710,7 +710,7 @@ pub(crate) async fn build_shared_deps(
     // gate's tool probe is answered by the process that picks the schedule up, not by the session
     // that wrote it.
     let gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>> =
-        Some(Arc::new(crate::tools::GateToolset::new(
+        Some(Arc::new(meka_tools::GateToolset::new(
             mcp_manager.clone(),
             CoreMaterials::from_config(&config, builtin_filter.clone(), &sandbox),
             read_boundary.clone(),
@@ -767,7 +767,7 @@ pub(crate) async fn build_shared_deps(
         builtin_filter,
         agent_options,
         write_locks: meka_base::workspace::WriteLocks::default(),
-        running_subagents: crate::session::RunningSubagents::default(),
+        running_subagents: meka_tools::session::RunningSubagents::default(),
         installation_doors: Arc::new(tokio::sync::Mutex::new(())),
         whole_read,
         serve_also: Arc::new(std::sync::OnceLock::new()),
@@ -804,8 +804,7 @@ pub(crate) async fn assemble_agent(
         .and_then(std::sync::Weak::upgrade)
     {
         Some(manager) => Some(
-            crate::tools::mcp_adapter::attach_session_registry(&manager, tool_registry.clone())
-                .await,
+            meka_tools::mcp_adapter::attach_session_registry(&manager, tool_registry.clone()).await,
         ),
         None => None,
     };
@@ -915,7 +914,7 @@ pub(crate) async fn build_session_agent(
     );
     cells.context_tokens = context_tokens;
     cells.context_overhead = context_overhead;
-    cells.project = crate::session::SharedProject::new(project);
+    cells.project = meka_tools::session::SharedProject::new(project);
     // The process's read boundary, before the tools that judge by it are registered.
     cells.read_boundary = shared.read_boundary.clone();
     cells.read_only_roots = read_only_roots;
@@ -988,7 +987,7 @@ pub(crate) async fn release_agent(
         )
         .await;
     if let Some(manager) = mcp_manager {
-        crate::tools::mcp_adapter::detach_session_registry(manager, agent.tool_registry()).await;
+        meka_tools::mcp_adapter::detach_session_registry(manager, agent.tool_registry()).await;
     }
     stopped
 }

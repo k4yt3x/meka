@@ -480,7 +480,7 @@ fn withheld_for_scope(reason: Option<String>, reveal_command: bool) -> Option<St
 ///
 /// A schedule belongs to a root session, and this endpoint is the only door that could plant one
 /// elsewhere: a sub-agent has no `schedule_*` tools by construction
-/// ([`crate::tools::ToolRegistry::build_for_subagent`] passes no schedule config).
+/// ([`meka_tools::ToolRegistry::build_for_subagent`] passes no schedule config).
 ///
 /// **The authority escalation is closed a level down**, by
 /// [`crate::host::refuse_a_spawned_session`]: both agent builders refuse a session that records a

@@ -557,7 +557,8 @@ pub fn gate_withheld_reason(
 /// Where a gate's [`GateProbe::Tool`] call is dispatched.
 ///
 /// A trait rather than a concrete handle so `schedule` does not take a dependency on the tool and
-/// MCP stacks, which would be circular. `src/tools.rs` supplies the implementation.
+/// MCP stacks, which would be circular. `crates/meka-tools/src/tools.rs` supplies the
+/// implementation.
 #[async_trait::async_trait]
 pub trait GateTools: Send + Sync + std::fmt::Debug {
     /// Look up a tool by the name the model would use, and report the permission it currently

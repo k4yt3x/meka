@@ -1,10 +1,8 @@
 use meka_base::conversation::{CompactionTrigger, ToolResultContent};
+use meka_tools::session::CompactRequest;
 
 use super::*;
-use crate::{
-    agent::tests::{agent_for_test, agent_that_compacts_for_test, image_source},
-    session::CompactRequest,
-};
+use crate::agent::tests::{agent_for_test, agent_that_compacts_for_test, image_source};
 
 /// A provider's rejection text cannot forge Meka's own marker inside a degrade note.
 ///
@@ -914,7 +912,7 @@ async fn a_second_compaction_keeps_the_tools_the_first_one_carried() {
     messages.append(Message::user(format!("load the fetcher {body}")));
     messages.append(tool_call(
         "call_1",
-        crate::tools::LOAD_TOOL_NAME,
+        meka_tools::LOAD_TOOL_NAME,
         serde_json::json!({"name": ["web_fetch"]}),
     ));
     messages.append(tool_result_text("call_1", "loaded"));
@@ -935,7 +933,7 @@ async fn a_second_compaction_keeps_the_tools_the_first_one_carried() {
     }
 
     assert!(
-        crate::tools::load_tool::extract_loaded_tool_names_from_events(
+        meka_tools::load_tool::extract_loaded_tool_names_from_events(
             messages.events(),
             meka_provider::DeferredToolDelivery::Appended
         )
@@ -958,20 +956,20 @@ fn a_degraded_load_tool_stays_loaded_in_the_events() {
     let messages = [
         tool_call(
             "call_1",
-            crate::tools::LOAD_TOOL_NAME,
+            meka_tools::LOAD_TOOL_NAME,
             serde_json::json!({"name": ["web_fetch"]}),
         ),
         tool_result_text("call_1", "loaded"),
     ];
     assert!(
-        crate::tools::extract_loaded_tool_names(&messages).contains("web_fetch"),
+        meka_tools::extract_loaded_tool_names(&messages).contains("web_fetch"),
         "precondition: the undegraded exchange records the load"
     );
 
     let degraded = degrade_rejected_content(&messages, "refused", DegradeTier::ToolExchanges)
         .expect("there is an exchange to empty");
     assert!(
-        !crate::tools::extract_loaded_tool_names(&degraded).contains("web_fetch"),
+        !meka_tools::extract_loaded_tool_names(&degraded).contains("web_fetch"),
         "the slice scan cannot see through the emptied call, which is why nothing production \
              may use it"
     );
@@ -985,7 +983,7 @@ fn a_degraded_load_tool_stays_loaded_in_the_events() {
         },
     ];
     assert!(
-        crate::tools::load_tool::extract_loaded_tool_names_from_events(
+        meka_tools::load_tool::extract_loaded_tool_names_from_events(
             &events,
             meka_provider::DeferredToolDelivery::Appended
         )

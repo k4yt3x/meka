@@ -698,7 +698,7 @@ of every existing session, so get a name right at introduction. A rename anyway 
 
 - a `**Breaking:**` changelog line;
 - `BUILTIN_TOOL_NAMES` (sorted), `MCP_META_TOOL_NAMES` and `builtin_primary_param` in
-  `src/tools.rs`; a tool is shown by its real name on every surface, the way MCP tools are, so there
+  `crates/meka-tools/src/tools.rs`; a tool is shown by its real name on every surface, the way MCP tools are, so there
   is no display alias to update;
 - the stored data it reaches: the calls in every session's history, the `denied_tools` and
   `allowed_tools` of every sub-agent spec and the tool on every background task row, each converted
@@ -715,7 +715,7 @@ themselves leaves a resumed model with only the preamble to point it at the new 
 
 ## Tool arguments
 
-Every tool reads its arguments by five rules, through the readers in `src/tools/util.rs`, never a
+Every tool reads its arguments by five rules, through the readers in `crates/meka-tools/src/util.rs`, never a
 raw `input.get(...)`. A model that fills every field it was shown sends `""` where it has nothing
 to say, which a strict schema spells `null`; both mean the field was left out, and no standard
 defines a blank, so Meka does, once.
@@ -747,10 +747,10 @@ defines a blank, so Meka does, once.
 
 A tool that parses through a serde struct carries the string rule with `#[serde(default,
 deserialize_with = "meka_base::text::deserialize_blank_as_none")]` on each optional string.
-`tests/layering.rs::tool_arguments_are_read_through_the_shared_readers` fails on a raw read anywhere
-in `src/tools` outside the two functions its ledger names, both of which read recorded calls among
-others and must tolerate what history holds; a new raw read is a new reader to write, not a ledger
-entry to add.
+`tests/layering.rs::tool_arguments_are_read_through_the_shared_readers` fails on a raw read in any
+tool's file under `crates/meka-tools/src` outside the two functions its ledger names, both of which
+read recorded calls among others and must tolerate what history holds; a new raw read is a new
+reader to write, not a ledger entry to add.
 
 ## Background calls
 
@@ -816,8 +816,8 @@ a type read by `store` and `host` belongs in `store` or below, never in `host`.
 
 Meka is a workspace: the `meka` binary at the root over library crates under `crates/`, one per
 lower layer, each depending only on the ones below it: `meka-base` (the model, the configuration,
-the sandbox, the workspace and the OS utilities), `meka-store` over it, and `meka-provider` and
-`meka-mcp` side by side over that. The crates are Meka's own parts, not libraries for anyone else:
-none is published and none keeps a stable interface, since that would need a contract a party
-outside this repository holds and pins, and none does. A program that wants Meka drives it over the
-HTTP API.
+the sandbox, the workspace and the OS utilities), `meka-store` over it, `meka-provider` and
+`meka-mcp` side by side over that, and `meka-tools` over both. The crates are Meka's own parts, not
+libraries for anyone else: none is published and none keeps a stable interface, since that would
+need a contract a party outside this repository holds and pins, and none does. A program that wants
+Meka drives it over the HTTP API.

@@ -2,9 +2,9 @@
 //! settles to. Everything here runs under a held session lock.
 
 use meka_base::{conversation::PromptRetention, turn::CancelReason};
+use meka_tools::session::CompactRequest;
 
 use super::*;
-use crate::session::CompactRequest;
 
 /// How an [`Agent::run_turn`] invocation finished cleanly: the class of its last reply's stop, and
 /// on a refusal the model's own words. A stop is `Err(MekaError::Interrupted)` instead, so the
@@ -237,7 +237,7 @@ impl TurnInput {
     /// Fold claimed outcomes in ahead of the prompt. A prompt carrying outcomes is kept whatever
     /// its own retention says, because the rows exist nowhere else once stamped.
     pub(crate) fn riding(mut self, outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
-        self.retention = crate::background::retention_carrying(&outcomes, self.retention);
+        self.retention = meka_tools::background::retention_carrying(&outcomes, self.retention);
         self.riding = outcomes;
         self
     }
@@ -280,11 +280,13 @@ impl TurnInput {
     /// assume a turn opens with exactly one.
     fn report(&self) -> Option<ContentBlock> {
         let (tasks, text) = match &self.prompt {
-            Prompt::Outcomes(outcomes) => (outcomes, crate::background::render_outcomes(outcomes)),
+            Prompt::Outcomes(outcomes) => {
+                (outcomes, meka_tools::background::render_outcomes(outcomes))
+            }
             Prompt::Sent(_) if self.riding.is_empty() => return None,
             Prompt::Sent(_) => (
                 &self.riding,
-                crate::background::render_outcomes_riding(&self.riding),
+                meka_tools::background::render_outcomes_riding(&self.riding),
             ),
         };
         Some(ContentBlock::BackgroundReport {
@@ -847,8 +849,8 @@ impl Arrivals {
         items: Vec<meka_base::inbox::InboxItem>,
         outcomes: Vec<meka_base::task::BackgroundTask>,
     ) -> Self {
-        let report =
-            (!outcomes.is_empty()).then(|| crate::background::render_outcomes_mid_turn(&outcomes));
+        let report = (!outcomes.is_empty())
+            .then(|| meka_tools::background::render_outcomes_mid_turn(&outcomes));
         Self {
             items,
             outcomes,
@@ -1644,7 +1646,7 @@ impl Agent {
         // Taken before the block is built, since the block is where it lands. A freshly spawned
         // sub-agent never sees it (its conversation is empty, so `from_events` never set it), but a
         // followed-up one does, and that is deliberate: it really is running against a fresh
-        // registry and a fresh read tracker. See `crate::tools::subagent::AgentFollowupTool`.
+        // registry and a fresh read tracker. See `meka_tools::subagent::AgentFollowupTool`.
         let resumed = messages.take_resumed_notice();
 
         let context_block = self
@@ -2172,7 +2174,7 @@ impl Agent {
             if !has_tool_calls {
                 let state = self.cells.checklist.get();
                 let reported =
-                    crate::tools::checklist::reported_tasks(&self.store, session_id, &state).await;
+                    meka_tools::checklist::reported_tasks(&self.store, session_id, &state).await;
                 let open = state.open_items(&reported).len();
                 if should_nudge_checklist(
                     has_tool_calls,
@@ -2362,7 +2364,7 @@ impl Agent {
         // no task to report and pays no query per round. The turn is running, so the readiness
         // question the hosts' claim asks first is answered.
         let outcomes = if self.background_enabled() {
-            crate::background::claim_outcomes_now(&self.store, session_id).await
+            meka_tools::background::claim_outcomes_now(&self.store, session_id).await
         } else {
             Vec::new()
         };
@@ -2374,8 +2376,8 @@ impl Agent {
     pub(super) fn request_tools(
         &self,
         events: &[meka_base::conversation::Event],
-    ) -> (Vec<String>, crate::tools::ActiveTools) {
-        let loaded = crate::tools::load_tool::extract_loaded_tool_names_from_events(
+    ) -> (Vec<String>, meka_tools::ActiveTools) {
+        let loaded = meka_tools::load_tool::extract_loaded_tool_names_from_events(
             events,
             self.tool_registry.deferred_tool_delivery(),
         );
@@ -2618,7 +2620,7 @@ impl Agent {
             .await;
         run.last_round_durations = tool_durations;
 
-        if let Err(error) = crate::tools::scratchpad::save_explicit_scratchpad_results(
+        if let Err(error) = meka_tools::scratchpad::save_explicit_scratchpad_results(
             &self.store,
             session_id,
             &self.tool_registry.inherited_scratchpad_names(),
@@ -2634,7 +2636,7 @@ impl Agent {
         // Take the per-turn hints. This both snapshots them for the call below and clears them,
         // so a long session doesn't accumulate entries for tool calls that already ran.
         let hints_snapshot = std::mem::take(&mut *self.scratchpad_hints.write().await);
-        if let Err(error) = crate::tools::scratchpad::persist_oversized_results(
+        if let Err(error) = meka_tools::scratchpad::persist_oversized_results(
             &self.store,
             session_id,
             assistant_message,
@@ -3255,8 +3257,10 @@ impl Agent {
                 // An outcome that joined makes the prompt the only copy of its report, so the
                 // prompt is kept whatever its retention said, as one an outcome rides from the
                 // start is.
-                recovery.retention =
-                    crate::background::retention_carrying(arrivals.outcomes(), recovery.retention);
+                recovery.retention = meka_tools::background::retention_carrying(
+                    arrivals.outcomes(),
+                    recovery.retention,
+                );
             }
             (None, false) => {
                 let arrived = Message {
@@ -3322,7 +3326,7 @@ impl Agent {
         system_prompt: Arc<str>,
         messages: Arc<[Message]>,
         (mut tools, mut deferred_tools): (Arc<[ToolDefinition]>, Arc<[ToolDefinition]>),
-        rebuild: &(dyn Fn() -> crate::tools::ActiveTools + Sync),
+        rebuild: &(dyn Fn() -> meka_tools::ActiveTools + Sync),
         attribution: meka_provider::Attribution,
         cancellation: CancellationToken,
         progress: &mut StreamProgress,
@@ -3493,7 +3497,7 @@ impl Agent {
                     id: id.clone(),
                     name: name.clone(),
                     input: input.clone(),
-                    display_summary: crate::tools::resolve_primary_param(name, input),
+                    display_summary: meka_tools::resolve_primary_param(name, input),
                     unparsed: None,
                 }),
                 // A malformed call arrived. The accumulator keeps a `ToolUse` block with `{}` for

@@ -511,7 +511,7 @@ async fn held_session(store: &Store) -> (uuid::Uuid, HeldSession) {
         .create_session(None, "test-profile".to_string())
         .await
         .expect("a session");
-    let cells = crate::session::SessionCells::for_test(
+    let cells = meka_tools::session::SessionCells::for_test(
         meka_base::permission::SharedPermission::new(
             meka_base::permission::Permission::Unrestricted,
             meka_base::permission::EnabledPermissions::ALL,
@@ -521,9 +521,9 @@ async fn held_session(store: &Store) -> (uuid::Uuid, HeldSession) {
         std::sync::Arc::new(meka_base::frontend::SilentFrontend),
     );
     let agent = crate::host::assemble_agent(
-        crate::session::SessionMaterials::for_test(store.clone()),
+        meka_tools::session::SessionMaterials::for_test(store.clone()),
         cells,
-        crate::session::AgentOptions::for_test(),
+        meka_tools::session::AgentOptions::for_test(),
     )
     .await
     .expect("the agent builds");

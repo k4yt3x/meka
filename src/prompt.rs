@@ -28,7 +28,7 @@ use self::world::*;
 
 /// A tool's entry in the catalog rendered into the per-turn `<context>` block. Tuple:
 /// `(name, description, required_permission, is_deferred)`. Produced by
-/// [`crate::tools::ToolRegistry::tool_catalog`].
+/// [`meka_tools::ToolRegistry::tool_catalog`].
 pub(crate) type ToolCatalogEntry = (String, String, Permission, bool);
 
 /// The tools a prompt may recommend, including deferred tools whose schemas can be loaded.
@@ -66,8 +66,9 @@ impl AvailableTools {
     }
 }
 
-/// Names of the seven built-in MCP-resource helper tools (defined in `src/tools/mcp_resources.rs`).
-/// Used to group deferred entries into the `MCP resource tools` subsection of `[Tool discovery]`.
+/// Names of the seven built-in MCP-resource helper tools (defined in
+/// `crates/meka-tools/src/mcp_resources.rs`). Used to group deferred entries into the `MCP resource
+/// tools` subsection of `[Tool discovery]`.
 ///
 /// Enumerated rather than matched on their shared `mcp_` prefix: a server tool is
 /// `mcp__<server>__<tool>`, so a `starts_with("mcp_")` test would swallow every MCP server's tools
@@ -327,7 +328,7 @@ const MEMORY_SEARCH_TOOL: &str = "memory_search";
 const SKILL_SEARCH_TOOL: &str = "skill_search";
 const TOOL_SEARCH_TOOL: &str = SEARCH_TOOL_NAME;
 const SCHEDULE_INDEX_TOOL: &str = "schedule_list";
-const TASK_INDEX_TOOL: &str = crate::background::TASK_INDEX_TOOL;
+const TASK_INDEX_TOOL: &str = meka_tools::background::TASK_INDEX_TOOL;
 
 /// Longest schedule prompt shown in the `[Scheduled]` index before it is elided. A prompt can be
 /// paragraphs; the index only has to be recognizable enough to prevent a duplicate.
@@ -870,9 +871,9 @@ fn detect_os_description() -> Option<String> {
 /// **Every field is fixed for the lifetime of a session**, which is the point. The system prompt
 /// is the head of the cached prefix, and prompt caching is prefix-based, so a single byte changing
 /// here re-caches the tools array and the entire conversation behind it. The fields come from
-/// [`crate::session::AgentOptions`], which is constructed once and never rebuilt, and from which
-/// built-in tools the session registered, settled by the `[tools]` filter and a spawn's denials
-/// before its first turn.
+/// [`meka_tools::session::AgentOptions`], which is constructed once and never rebuilt, and from
+/// which built-in tools the session registered, settled by the `[tools]` filter and a spawn's
+/// denials before its first turn.
 ///
 /// The tool catalog, skills and MCP server instructions do not live here, because all three can
 /// change mid-session and this is sent once. They travel in the per-turn `<context>` block via

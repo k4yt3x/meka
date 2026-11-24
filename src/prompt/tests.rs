@@ -4851,26 +4851,24 @@ async fn list_sessions_title_independent_per_session() {
 async fn permission_toggle_preserves_cache_prefix() {
     use meka_base::permission::{Permission, SharedPermission};
     use meka_store::Store;
+    use meka_tools::ToolRegistry;
 
-    use crate::{
-        prompt::{TurnContext, build_system_prompt, build_turn_context},
-        tools::ToolRegistry,
-    };
+    use crate::prompt::{TurnContext, build_system_prompt, build_turn_context};
 
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
         Permission::Read,
         meka_base::permission::EnabledPermissions::ALL,
     );
-    let shared_session_id = crate::session::SharedSessionId::default();
+    let shared_session_id = meka_tools::session::SharedSessionId::default();
     let checklist = meka_base::checklist::SharedChecklist::default();
     let registry = ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+        &meka_tools::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
-            core: crate::session::CoreMaterials {
+            core: meka_tools::session::CoreMaterials {
                 web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: meka_base::sandbox::detect(),
@@ -4888,22 +4886,22 @@ async fn permission_toggle_preserves_cache_prefix() {
             memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
-            ..crate::session::SessionMaterials::for_test(store)
+            ..meka_tools::session::SessionMaterials::for_test(store)
         },
-        &crate::session::SessionCells {
+        &meka_tools::session::SessionCells {
             session_id: shared_session_id,
             project: Default::default(),
             checklist,
-            background_tasks: crate::background::BackgroundTasks::default(),
-            ..crate::session::SessionCells::for_test(
+            background_tasks: meka_tools::background::BackgroundTasks::default(),
+            ..meka_tools::session::SessionCells::for_test(
                 shared_permission,
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
                 std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
-        &crate::session::AgentOptions::for_test(),
-        crate::tools::subagent::no_children_for_test(),
+        &meka_tools::session::AgentOptions::for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("default web client config should build cleanly");
 
@@ -5022,26 +5020,24 @@ async fn permission_toggle_preserves_cache_prefix() {
 async fn load_tool_preserves_system_prompt_cache() {
     use meka_base::permission::{Permission, SharedPermission};
     use meka_store::Store;
+    use meka_tools::ToolRegistry;
 
-    use crate::{
-        prompt::{build_system_prompt, build_turn_context},
-        tools::ToolRegistry,
-    };
+    use crate::prompt::{build_system_prompt, build_turn_context};
 
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
         Permission::Unrestricted,
         meka_base::permission::EnabledPermissions::ALL,
     );
-    let shared_session_id = crate::session::SharedSessionId::default();
+    let shared_session_id = meka_tools::session::SharedSessionId::default();
     let checklist = meka_base::checklist::SharedChecklist::default();
     let registry = ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+        &meka_tools::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
-            core: crate::session::CoreMaterials {
+            core: meka_tools::session::CoreMaterials {
                 web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: meka_base::sandbox::detect(),
@@ -5059,22 +5055,22 @@ async fn load_tool_preserves_system_prompt_cache() {
             memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
-            ..crate::session::SessionMaterials::for_test(store)
+            ..meka_tools::session::SessionMaterials::for_test(store)
         },
-        &crate::session::SessionCells {
+        &meka_tools::session::SessionCells {
             session_id: shared_session_id,
             project: Default::default(),
             checklist,
-            background_tasks: crate::background::BackgroundTasks::default(),
-            ..crate::session::SessionCells::for_test(
+            background_tasks: meka_tools::background::BackgroundTasks::default(),
+            ..meka_tools::session::SessionCells::for_test(
                 shared_permission,
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
                 std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
-        &crate::session::AgentOptions::for_test(),
-        crate::tools::subagent::no_children_for_test(),
+        &meka_tools::session::AgentOptions::for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("default web client config should build cleanly");
     // Register a deferred fixture *after* `build_default` so it lands at the tail of the tools
@@ -5202,8 +5198,9 @@ async fn load_tool_preserves_system_prompt_cache() {
 async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
     use meka_base::permission::{Permission, SharedPermission};
     use meka_store::Store;
+    use meka_tools::ToolRegistry;
 
-    use crate::{prompt::build_system_prompt, tools::ToolRegistry};
+    use crate::prompt::build_system_prompt;
 
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
@@ -5211,12 +5208,12 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
         meka_base::permission::EnabledPermissions::ALL,
     );
     let registry = ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+        &meka_tools::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
-            core: crate::session::CoreMaterials {
+            core: meka_tools::session::CoreMaterials {
                 web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: meka_base::sandbox::detect(),
@@ -5234,22 +5231,22 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
             memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
-            ..crate::session::SessionMaterials::for_test(store)
+            ..meka_tools::session::SessionMaterials::for_test(store)
         },
-        &crate::session::SessionCells {
-            session_id: crate::session::SharedSessionId::default(),
+        &meka_tools::session::SessionCells {
+            session_id: meka_tools::session::SharedSessionId::default(),
             project: Default::default(),
             checklist: meka_base::checklist::SharedChecklist::default(),
-            background_tasks: crate::background::BackgroundTasks::default(),
-            ..crate::session::SessionCells::for_test(
+            background_tasks: meka_tools::background::BackgroundTasks::default(),
+            ..meka_tools::session::SessionCells::for_test(
                 shared_permission,
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
                 std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
-        &crate::session::AgentOptions::for_test(),
-        crate::tools::subagent::no_children_for_test(),
+        &meka_tools::session::AgentOptions::for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("default web client config should build cleanly");
     registry.register_deferred_fixture("mcp__fs__old_tool");
@@ -5262,7 +5259,7 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
     // The server reconnects and advertises a different tool set.
     registry.replace_server_tools(
         "fs",
-        vec![std::sync::Arc::new(crate::tools::FixtureDeferredTool {
+        vec![std::sync::Arc::new(meka_tools::FixtureDeferredTool {
             name: "mcp__fs__new_tool".to_string(),
         })],
         &[],
@@ -5333,23 +5330,24 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
 async fn permission_independence_all_levels() {
     use meka_base::permission::{Permission, SharedPermission};
     use meka_store::Store;
+    use meka_tools::ToolRegistry;
 
-    use crate::{prompt::build_system_prompt, tools::ToolRegistry};
+    use crate::prompt::build_system_prompt;
 
     let store = Store::for_test().await;
     let shared_permission = SharedPermission::new(
         Permission::Read,
         meka_base::permission::EnabledPermissions::ALL,
     );
-    let shared_session_id = crate::session::SharedSessionId::default();
+    let shared_session_id = meka_tools::session::SharedSessionId::default();
     let checklist = meka_base::checklist::SharedChecklist::default();
     let registry = ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+        &meka_tools::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["test-profile"],
             )),
-            core: crate::session::CoreMaterials {
+            core: meka_tools::session::CoreMaterials {
                 web_client: meka_base::config::WebClientConfig::default(),
                 sandbox_enabled: true,
                 sandbox_capability: meka_base::sandbox::detect(),
@@ -5367,22 +5365,22 @@ async fn permission_independence_all_levels() {
             memories: meka_store::memory::MemoryStore::detached(),
             schedule: meka_base::config::ResolvedScheduleConfig::default(),
             background: meka_base::config::ResolvedBackgroundConfig::default(),
-            ..crate::session::SessionMaterials::for_test(store)
+            ..meka_tools::session::SessionMaterials::for_test(store)
         },
-        &crate::session::SessionCells {
+        &meka_tools::session::SessionCells {
             session_id: shared_session_id,
             project: Default::default(),
             checklist,
-            background_tasks: crate::background::BackgroundTasks::default(),
-            ..crate::session::SessionCells::for_test(
+            background_tasks: meka_tools::background::BackgroundTasks::default(),
+            ..meka_tools::session::SessionCells::for_test(
                 shared_permission.clone(),
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
                 std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
-        &crate::session::AgentOptions::for_test(),
-        crate::tools::subagent::no_children_for_test(),
+        &meka_tools::session::AgentOptions::for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("default web client config should build cleanly");
 

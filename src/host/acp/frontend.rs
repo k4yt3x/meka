@@ -646,7 +646,7 @@ impl Frontend for AcpFrontend {
                 let id = {
                     let mut call_ids = meka_base::sync::lock(&self.call_ids);
                     let sent = call_ids.open(&id);
-                    if crate::tools::subagent::runs_a_worker(&name) {
+                    if meka_tools::subagent::runs_a_worker(&name) {
                         call_ids.await_worker(&id, &sent);
                     }
                     sent
@@ -1334,7 +1334,7 @@ pub(super) fn notice_update(
 /// which a command line is not.
 pub(super) fn background_report_call(task: &meka_base::task::BackgroundTask) -> ToolCall {
     let is_command = tool_kind_for(&task.tool) == ToolKind::Execute;
-    let label = crate::background::shown_label(task);
+    let label = meka_tools::background::shown_label(task);
     let mut content = vec![if is_command {
         console_content_block(&label)
     } else {
@@ -1359,7 +1359,7 @@ pub(super) fn background_report_call(task: &meka_base::task::BackgroundTask) -> 
     };
     ToolCall::new(
         format!("background/{}", task.id),
-        crate::background::report_direction(std::slice::from_ref(task)),
+        meka_tools::background::report_direction(std::slice::from_ref(task)),
     )
     .kind(ToolKind::Other)
     .status(status)
@@ -1377,12 +1377,12 @@ pub(super) fn background_report_calls(
     known: &[meka_base::task::BackgroundTask],
     task_ids: &[String],
 ) -> Vec<ToolCall> {
-    let tasks = crate::background::reported_tasks(known, task_ids);
+    let tasks = meka_tools::background::reported_tasks(known, task_ids);
     if tasks.is_empty() {
         return vec![
             ToolCall::new(
                 format!("background/{}", task_ids.join("+")),
-                crate::background::replayed_report_direction(known, task_ids),
+                meka_tools::background::replayed_report_direction(known, task_ids),
             )
             .kind(ToolKind::Other)
             .status(ToolCallStatus::Completed),
@@ -2087,7 +2087,7 @@ pub(super) fn checkpoint_call(
     )>,
     cwd: &SharedCwd,
 ) -> ToolCall {
-    let display_summary = crate::tools::resolve_primary_param(name, input);
+    let display_summary = meka_tools::resolve_primary_param(name, input);
     let call = ToolCall::new(id, tool_call_title(name, display_summary.as_deref()))
         .kind(tool_kind_for(name))
         .locations(tool_locations(name, input, cwd))
@@ -2385,7 +2385,7 @@ pub(super) fn replay_session_updates(
                     after_thought = false;
                     let locations = tool_locations(name, input, cwd);
                     // Match the live path's rich title, which is read off the call alone.
-                    let display_summary = crate::tools::resolve_primary_param(name, input);
+                    let display_summary = meka_tools::resolve_primary_param(name, input);
                     let title = tool_call_title(name, display_summary.as_deref());
                     let id = meka_base::sync::lock(call_ids).open(id);
                     let call = ToolCall::new(id.clone(), title)

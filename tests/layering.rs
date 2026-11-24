@@ -105,7 +105,12 @@ const TOLERATED: &[(&str, &str)] = &[];
 /// module, whatever it is named: the store's own `schedule.rs` is the store's, not the base's
 /// `schedule`, and only this table can say so. A library with a ranked root that is missing here
 /// fails the test, and so does a module listed here that its crate does not hold.
-const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[("store", &[]), ("provider", &[]), ("mcp", &[])];
+const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[
+    ("store", &[]),
+    ("provider", &[]),
+    ("mcp", &[]),
+    ("tools", &["session", "background"]),
+];
 
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
 /// tests borrow, whose feature only a dev-dependency turns on.
@@ -782,7 +787,7 @@ fn production_code_reads_meka_variables_only_where_the_ledger_says() {
 /// [`ENVIRONMENT_READERS`]: an entry that stops being true fails the test too.
 const WALL_CLOCK_READERS: &[(&str, &str)] = &[
     (
-        "src/background.rs",
+        "crates/meka-tools/src/background.rs",
         "display: how long a task ran, and the time a report's header shows",
     ),
     (
@@ -881,11 +886,11 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "a frozen migration step, which is never edited",
     ),
     (
-        "src/tools/memory.rs",
+        "crates/meka-tools/src/memory.rs",
         "display: age captions in what a memory tool returns",
     ),
     (
-        "src/tools/schedule.rs",
+        "crates/meka-tools/src/schedule.rs",
         "display: how far off a schedule's next fire is",
     ),
 ];
@@ -1031,18 +1036,18 @@ fn a_label_is_spelled_only_where_it_is_rendered() {
     );
 }
 
-/// Where a tool may read a call's arguments without the shared readers in `src/tools/util.rs`:
-/// the file, the one function in it that may, and why. A function that stops reading raw fails
-/// the test too.
+/// Where a tool may read a call's arguments without the shared readers in
+/// `crates/meka-tools/src/util.rs`: the file, the one function in it that may, and why. A function
+/// that stops reading raw fails the test too.
 const RAW_ARGUMENT_READERS: &[(&str, &str, &str)] = &[
     (
-        "src/tools/registry.rs",
+        "crates/meka-tools/src/registry.rs",
         "requested_tool_names",
         "reads recorded calls as well as live ones, so what is not a name is dropped rather than \
          refused; a blank one is dropped by `text::is_blank` on the spot",
     ),
     (
-        "src/tools/scratchpad.rs",
+        "crates/meka-tools/src/scratchpad.rs",
         "requested_entry",
         "reads the carrier's name off a recorded call or a live one whose argument types were \
          checked at admission, so what is not a name is dropped; a blank one is excluded by \
@@ -1050,16 +1055,33 @@ const RAW_ARGUMENT_READERS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// An argument is read through the readers in `src/tools/util.rs` everywhere but inside the
-/// functions [`RAW_ARGUMENT_READERS`] names, so blank means "left out" and a wrong type is refused
-/// by one definition rather than one per tool. Matched on the spellings a raw read takes: any
-/// `.get(...)` or `["field"]` on a value named `input`, ending in `input`, or `arguments`, and
+/// An argument is read through the readers in `crates/meka-tools/src/util.rs` everywhere but inside
+/// the functions [`RAW_ARGUMENT_READERS`] names, so blank means "left out" and a wrong type is
+/// refused by one definition rather than one per tool. Matched on the spellings a raw read takes:
+/// any `.get(...)` or `["field"]` on a value named `input`, ending in `input`, or `arguments`, and
 /// `.get(...)` on any value chained into `as_str` or read as a number or a boolean.
 #[test]
 fn tool_arguments_are_read_through_the_shared_readers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // The tools' own files: the tools crate's but for its root and the modules it holds beside
+    // the root, which were never the tools'.
+    let tools = root.join("crates/meka-tools/src");
+    let beside = BESIDE_THE_ROOT
+        .iter()
+        .find(|(module, _)| *module == "tools")
+        .map_or(&[][..], |(_, beside)| *beside);
     let mut files = Vec::new();
-    production_files(&root.join("src/tools"), &mut files);
+    production_files(&tools, &mut files);
+    files.retain(|path| {
+        let inside = path
+            .strip_prefix(&tools)
+            .expect("a path under the tools crate's src/")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let first = inside.split('/').next().expect("a non-empty path");
+        let module = first.strip_suffix(".rs").unwrap_or(first);
+        inside != "tools.rs" && !beside.contains(&module)
+    });
     files.sort();
 
     let raw_read = regex::Regex::new(
@@ -1075,7 +1097,7 @@ fn tool_arguments_are_read_through_the_shared_readers() {
             .expect("a path under the manifest directory")
             .to_string_lossy()
             .replace('\\', "/");
-        if relative == "src/tools/util.rs" {
+        if relative == "crates/meka-tools/src/util.rs" {
             continue;
         }
         let source = fs::read_to_string(path).expect("read a source file");
@@ -1146,7 +1168,7 @@ fn tool_arguments_are_read_through_the_shared_readers() {
 /// does not reach is a command that can take Meka down with it.
 const PROCESS_STARTERS: &[(&str, &str)] = &[
     (
-        "src/tools/shell.rs",
+        "crates/meka-tools/src/shell.rs",
         "`shell_execute`, through `process::spawn_tree_with_pre_exec` on Unix and \
          `process::spawn_tree` on Windows",
     ),

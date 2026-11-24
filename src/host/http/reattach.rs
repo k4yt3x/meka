@@ -9,8 +9,8 @@
 //! [`ensure_session_loaded`] which falls through to reconstruction.
 //!
 //! Permission and per-session capabilities are persisted on the `sessions` row
-//! (`src/session.rs::SessionSummary`), so a session created with `permission = "read"` re-attaches
-//! with `permission = "read"`, not the process default.
+//! (`crates/meka-tools/src/session.rs::SessionSummary`), so a session created with `permission =
+//! "read"` re-attaches with `permission = "read"`, not the process default.
 
 use std::sync::{Arc, RwLock};
 

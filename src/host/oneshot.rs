@@ -363,8 +363,8 @@ pub(crate) async fn run_oneshot(
 
     // A resume inherits whatever the last process left undelivered, and this turn is the only one
     // this run has. Joined to the prompt rather than appended as its own message, for the reason
-    // `crate::background::render_outcomes_riding` gives. The collection *after* the turn stays: it
-    // reports what finished while this turn ran, which no turn is left to carry.
+    // `meka_tools::background::render_outcomes_riding` gives. The collection *after* the turn
+    // stays: it reports what finished while this turn ran, which no turn is left to carry.
     let outcomes = if config.background.enabled {
         collect_background_outcomes(&agent, &store, session_id).await
     } else {
@@ -492,13 +492,13 @@ pub(crate) async fn run_oneshot(
         // Ungated, unlike the claim before the turn: this one is printed for the human on the way
         // out, so whether a turn could start is not a question about it.
         let outcomes = match session_id {
-            Some(id) => crate::background::claim_outcomes_now(&store, id).await,
+            Some(id) => meka_tools::background::claim_outcomes_now(&store, id).await,
             None => Vec::new(),
         };
         if !outcomes.is_empty() {
             // Printed rather than delivered as a turn: the agent's answer has already been given
             // and the process is on its way out, so this is for the human reading the output.
-            meka_base::streams::write_stderr(crate::background::render_outcomes(&outcomes));
+            meka_base::streams::write_stderr(meka_tools::background::render_outcomes(&outcomes));
         }
     }
 

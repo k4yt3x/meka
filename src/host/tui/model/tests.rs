@@ -910,7 +910,7 @@ fn a_resumed_call_reads_as_the_live_one() {
             .as_ref()
             .map(ToolOutputMetadata::display)
             .unwrap_or_default();
-        if crate::tools::checklist::changes_the_list(name) {
+        if meka_tools::checklist::changes_the_list(name) {
             display.checklist = Some(listed.clone());
         }
         display.recorded()
@@ -923,7 +923,7 @@ fn a_resumed_call_reads_as_the_live_one() {
             id: id.clone(),
             name: (*name).into(),
             input: input.clone(),
-            display_summary: crate::tools::resolve_primary_param(name, input),
+            display_summary: meka_tools::resolve_primary_param(name, input),
             unparsed: None,
         });
         live.apply(FrontendEvent::ToolCallOutputDelta {

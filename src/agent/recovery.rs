@@ -2,9 +2,9 @@
 //! each tier applies, and the retry policy.
 
 use meka_base::conversation::CompactionTrigger;
+use meka_tools::session::CompactRequest;
 
 use super::*;
-use crate::session::CompactRequest;
 
 /// What a turn is willing to destroy of its own content in order to get a request accepted, least
 /// damaging first. A tier that failed is undone before the next is tried, and running off the end
@@ -1032,7 +1032,8 @@ impl Agent {
             .cells
             .context_occupancy()
             .max(self.cells.estimate_context_tokens(sent));
-        let ceiling = crate::session::context_ceiling(window, self.options.context_ceiling_percent);
+        let ceiling =
+            meka_tools::session::context_ceiling(window, self.options.context_ceiling_percent);
         match cap {
             Some(cap) if window > 0 && size <= ceiling && size.saturating_add(cap) > window => {
                 MekaError::OutputCapTooLarge {

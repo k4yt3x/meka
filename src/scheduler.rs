@@ -1019,7 +1019,7 @@ pub(crate) fn json_is_non_empty(value: &serde_json::Value) -> bool {
     }
 }
 /// Build the platform's shell invocation for a gate, mirroring what `shell_execute` does on its
-/// unsandboxed path (`crate::tools::shell`).
+/// unsandboxed path (`meka_tools::shell`).
 pub(crate) fn gate_command_builder(command: &str) -> tokio::process::Command {
     #[cfg(windows)]
     {

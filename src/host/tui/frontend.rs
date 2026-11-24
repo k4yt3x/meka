@@ -162,19 +162,19 @@ pub(crate) enum HostEvent {
     /// rather than the loop's id, so a change made just before a `/resume` is recorded on the
     /// session it was made on.
     PermissionChanged {
-        session: crate::session::SharedSessionId,
+        session: meka_tools::session::SharedSessionId,
         level: meka_base::permission::Permission,
     },
     /// The user toggled whether calls above the level are submitted for approval, on `session`
     /// as for [`Self::PermissionChanged`].
     ApprovalsChanged {
-        session: crate::session::SharedSessionId,
+        session: meka_tools::session::SharedSessionId,
         approvals: bool,
     },
     /// The user moved the working directory of `session`, as for [`Self::PermissionChanged`],
     /// which is where the next resume opens and where a scheduled tool gate is re-checked.
     CwdChanged {
-        session: crate::session::SharedSessionId,
+        session: meka_tools::session::SharedSessionId,
         path: std::path::PathBuf,
     },
     /// Leave. `interrupted` marks the ladder's third press, which exits 130 as an interrupted run

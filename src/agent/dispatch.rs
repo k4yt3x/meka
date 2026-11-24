@@ -59,7 +59,7 @@ impl Agent {
     pub(super) async fn result_display(
         &self,
         name: &str,
-        output: &crate::tools::ToolOutput,
+        output: &meka_tools::ToolOutput,
     ) -> Option<meka_base::conversation::ResultDisplay> {
         let mut display = match output.frontend_metadata.clone() {
             Some(metadata @ meka_base::frontend::ToolOutputMetadata::Diff { .. }) => {
@@ -74,7 +74,7 @@ impl Agent {
             Some(metadata) => metadata.display(),
             None => meka_base::conversation::ResultDisplay::default(),
         };
-        if !output.is_error && crate::tools::checklist::changes_the_list(name) {
+        if !output.is_error && meka_tools::checklist::changes_the_list(name) {
             display.checklist = Some(self.cells.checklist.get().items);
         }
         display.recorded()
@@ -84,7 +84,7 @@ impl Agent {
     /// model has actually seen from one made blind; see [`Self::schema_advisory`]. The third value
     /// names the calls whose result the `scratchpad` redirect leaves inline: a word about the call
     /// rather than the tool's output, or a result its tool keeps there; see
-    /// [`crate::tools::ToolOutput::is_output`]. The fourth is what announcing each call's end takes
+    /// [`meka_tools::ToolOutput::is_output`]. The fourth is what announcing each call's end takes
     /// beside its result, in the order of the results, for [`Self::announce_completions`] once they
     /// are settled.
     pub(super) async fn execute_tool_calls(
@@ -115,7 +115,7 @@ impl Agent {
                 if !self.options.streaming {
                     let display_summary = unparsed
                         .is_none()
-                        .then(|| crate::tools::resolve_primary_param(name, input))
+                        .then(|| meka_tools::resolve_primary_param(name, input))
                         .flatten();
                     self.cells
                         .frontend
@@ -158,7 +158,7 @@ impl Agent {
                     Ok(output) => output,
                     Err(_) => {
                         tracing::error!("tool '{name}' panicked");
-                        crate::tools::ToolOutput::text(
+                        meka_tools::ToolOutput::text(
                             format!("The tool '{name}' panicked while running."),
                             true,
                         )
@@ -184,7 +184,7 @@ impl Agent {
                 name: name.clone(),
                 elapsed,
             });
-            if output.spill_hint != crate::tools::SpillHint::default() {
+            if output.spill_hint != meka_tools::SpillHint::default() {
                 self.scratchpad_hints
                     .write()
                     .await
@@ -209,8 +209,8 @@ impl Agent {
     /// Announce the end of each of a round's calls, in the order the model wrote them, with what
     /// its settled result holds, so every surface is told what the conversation records; then the
     /// checklist once, if a `checklist_*` call changed it. `results` are the round's results once
-    /// [`crate::tools::scratchpad::save_explicit_scratchpad_results`] and
-    /// [`crate::tools::scratchpad::persist_oversized_results`] have settled them, and `pending`
+    /// [`meka_tools::scratchpad::save_explicit_scratchpad_results`] and
+    /// [`meka_tools::scratchpad::persist_oversized_results`] have settled them, and `pending`
     /// what [`Self::execute_tool_calls`] kept beside each, in the same order. Called before the
     /// next request is sent, so ACP's `tool_call_update` reaches the editor before the next
     /// reply's text streams.
@@ -230,7 +230,7 @@ impl Agent {
             else {
                 continue;
             };
-            if crate::tools::checklist::changes_the_list(&name) {
+            if meka_tools::checklist::changes_the_list(&name) {
                 checklist_fired = true;
             }
             self.cells
@@ -274,7 +274,7 @@ impl Agent {
         loaded: &[String],
         attribution: &meka_provider::Attribution,
         cancellation: CancellationToken,
-    ) -> crate::tools::ToolOutput {
+    ) -> meka_tools::ToolOutput {
         let name = call.name;
         let Some(tool) = self.tool_registry.get(name) else {
             // A tool from a server that never connected was never registered, so it lands here.
@@ -291,19 +291,19 @@ impl Agent {
                 && let Some(manager) = self.tool_registry.mcp_manager()
                 && let Some(reason) = manager.unavailable_tool_reason(name).await
             {
-                return crate::tools::ToolOutput::text(reason, true);
+                return meka_tools::ToolOutput::text(reason, true);
             }
             // Namespaced MCP names are long and easy to mangle, and the commonest slip is dropping
             // the `mcp__<server>__` prefix entirely, which no amount of re-reading the catalog
             // fixes if the reply is a bare "unknown".
             let registered = self.tool_registry.registered_tool_names();
-            let hint = crate::tools::did_you_mean_hint(name, registered.iter().map(String::as_str));
-            return crate::tools::ToolOutput::text(format!("Unknown tool: '{name}'.{hint}"), true);
+            let hint = meka_tools::did_you_mean_hint(name, registered.iter().map(String::as_str));
+            return meka_tools::ToolOutput::text(format!("Unknown tool: '{name}'.{hint}"), true);
         };
         // Registered but not on this wire: a model that saw the schema on an earlier profile may
         // still ask for it after the session moved.
         if !self.tool_registry.is_carried(name) {
-            return crate::tools::ToolOutput::text(crate::tools::not_carried_refusal(name), true);
+            return meka_tools::ToolOutput::text(meka_tools::not_carried_refusal(name), true);
         }
 
         self.run_admitted_call(
@@ -329,13 +329,13 @@ impl Agent {
     /// would have to keep it.
     pub(super) async fn run_admitted_call(
         &self,
-        tool: &Arc<dyn crate::tools::Tool>,
+        tool: &Arc<dyn meka_tools::Tool>,
         call: ResolvedCall<'_>,
         loaded: &[String],
         attribution: &meka_provider::Attribution,
         cancellation: CancellationToken,
         door: CallDoor,
-    ) -> crate::tools::ToolOutput {
+    ) -> meka_tools::ToolOutput {
         let ResolvedCall {
             tool_call_id,
             name,
@@ -357,16 +357,16 @@ impl Agent {
             .unwrap_or_else(|| tool.required_permission());
         let permission = self.cells.permission.get();
         let admission = match door {
-            CallDoor::Dispatch | CallDoor::Checkpoint => crate::tools::admit_tool_call(
+            CallDoor::Dispatch | CallDoor::Checkpoint => meka_tools::admit_tool_call(
                 name,
                 required,
                 permission,
                 self.cells.permission.approvals(),
                 tool.runs_outside_confinement(),
             ),
-            CallDoor::CheckpointSubmission => crate::tools::Admission::Run,
+            CallDoor::CheckpointSubmission => meka_tools::Admission::Run,
         };
-        if let crate::tools::Admission::Refuse(refusal) = admission {
+        if let meka_tools::Admission::Refuse(refusal) = admission {
             return *refusal;
         }
         // Scope the id across both dispatch paths, so a tool that has to correlate itself with the
@@ -382,7 +382,7 @@ impl Agent {
         let schema = &definition.parameters;
 
         let (input, detach) =
-            match crate::tools::admit_arguments(&**tool, &definition, input, unparsed) {
+            match meka_tools::admit_arguments(&**tool, &definition, input, unparsed) {
                 Ok(admitted) => admitted,
                 Err(refusal) => return refusal,
             };
@@ -404,7 +404,7 @@ impl Agent {
             return refusal;
         }
 
-        if matches!(admission, crate::tools::Admission::Ask) {
+        if matches!(admission, meka_tools::Admission::Ask) {
             // The same rule for the tool's own doors: an approved call runs at the level, so a
             // refusal the level already decides (the shell with nothing to confine it, a write
             // outside the roots) is returned here rather than asked about and then made anyway.
@@ -444,7 +444,7 @@ impl Agent {
             )
             .await
         } else {
-            Self::run_tool(&**tool, input, crate::tools::ToolContext {
+            Self::run_tool(&**tool, input, meka_tools::ToolContext {
                 session_id,
                 tool_call_id: Some(tool_call_id.to_string()),
                 prompt_id: attribution.prompt_id,
@@ -485,7 +485,7 @@ impl Agent {
     ) -> Option<String> {
         let blind =
             self.tool_registry.is_deferred(name) && !loaded.iter().any(|entry| entry == name);
-        let advisory = crate::tools::schema_disagreement(name, input, schema, blind)?;
+        let advisory = meka_tools::schema_disagreement(name, input, schema, blind)?;
         if !ran {
             return Some(advisory);
         }
@@ -507,8 +507,8 @@ impl Agent {
         input: &serde_json::Value,
         detach: bool,
         cancellation: &CancellationToken,
-    ) -> Option<crate::tools::ToolOutput> {
-        let primary_param = crate::tools::resolve_primary_param(name, input);
+    ) -> Option<meka_tools::ToolOutput> {
+        let primary_param = meka_tools::resolve_primary_param(name, input);
         let outcome = self
             .cells
             .frontend
@@ -523,11 +523,11 @@ impl Agent {
             .await;
         match outcome {
             PermissionOutcome::Allow => None,
-            PermissionOutcome::Deny => Some(crate::tools::ToolOutput::text(
+            PermissionOutcome::Deny => Some(meka_tools::ToolOutput::text(
                 "User denied tool execution.".to_string(),
                 true,
             )),
-            PermissionOutcome::Canceled => Some(crate::tools::ToolOutput::text(
+            PermissionOutcome::Canceled => Some(meka_tools::ToolOutput::text(
                 "Approval request was canceled.".to_string(),
                 true,
             )),
@@ -540,14 +540,14 @@ impl Agent {
     ///
     /// One predicate for the two doors that ask it, the approval prompt and the start itself, so
     /// the user is never asked about a call that cannot detach. The slot check here is a
-    /// preview: [`crate::background::BackgroundTasks::try_reserve`] is the atomic
+    /// preview: [`meka_tools::background::BackgroundTasks::try_reserve`] is the atomic
     /// claim, and both refuse in the same words.
     pub(super) async fn admit_detach(
         &self,
         session_id: Option<Uuid>,
-    ) -> std::result::Result<Uuid, crate::tools::ToolOutput> {
+    ) -> std::result::Result<Uuid, meka_tools::ToolOutput> {
         let Some(session_id) = session_id else {
-            return Err(crate::tools::ToolOutput::text(
+            return Err(meka_tools::ToolOutput::text(
                 "Error: background calls need a session to report back into. Run this one \
                  normally, without `background`."
                     .to_string(),
@@ -555,7 +555,7 @@ impl Agent {
             ));
         };
         if self.background_max_tasks == 0 {
-            return Err(crate::tools::ToolOutput::text(
+            return Err(meka_tools::ToolOutput::text(
                 "Error: background calls are disabled on this installation. Run this one normally, \
                  without `background`."
                     .to_string(),
@@ -583,22 +583,22 @@ impl Agent {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn start_background_call(
         &self,
-        tool: &Arc<dyn crate::tools::Tool>,
-        detachable: &dyn crate::tools::Detachable,
+        tool: &Arc<dyn meka_tools::Tool>,
+        detachable: &dyn meka_tools::Detachable,
         tool_call_id: &str,
         name: &str,
         input: &serde_json::Value,
         session_id: Option<Uuid>,
         attribution: &meka_provider::Attribution,
         turn_cancellation: CancellationToken,
-    ) -> crate::tools::ToolOutput {
+    ) -> meka_tools::ToolOutput {
         let prompt_id = attribution.prompt_id;
         let session_id = match self.admit_detach(session_id).await {
             Ok(session_id) => session_id,
             Err(refusal) => return refusal,
         };
         let label =
-            crate::tools::resolve_primary_param(name, input).unwrap_or_else(|| name.to_string());
+            meka_tools::resolve_primary_param(name, input).unwrap_or_else(|| name.to_string());
         let task = meka_base::task::BackgroundTask {
             id: Uuid::new_v4().to_string(),
             session_id,
@@ -640,7 +640,7 @@ impl Agent {
             // Hand the slot back, or a failed start would shrink the ceiling for the session's
             // lifetime.
             self.cells.background_tasks.forget(&task.id).await;
-            return crate::tools::ToolOutput::text(
+            return meka_tools::ToolOutput::text(
                 format!("Error: could not record the background task: {error}"),
                 true,
             );
@@ -649,7 +649,7 @@ impl Agent {
         // Published for the frontend as well as passed to the tool: a delegated `fs/*` or
         // elicitation must race the token the work runs under, not the session's current turn.
         // See `meka_base::frontend::scope_call_cancellation`.
-        let context = |cancellation: CancellationToken| crate::tools::ToolContext {
+        let context = |cancellation: CancellationToken| meka_tools::ToolContext {
             session_id: Some(session_id),
             tool_call_id: Some(tool_call_id.to_string()),
             prompt_id,
@@ -665,21 +665,19 @@ impl Agent {
             )
             .await;
             match started {
-                Ok(crate::tools::Started::Running(running))
-                    if !turn_cancellation.is_cancelled() =>
-                {
+                Ok(meka_tools::Started::Running(running)) if !turn_cancellation.is_cancelled() => {
                     ControlFlow::Continue(running)
                 }
                 // Stopped while it started, by a start step that did not wait on the stop: the
                 // run sees it at once and settles what the start began, as it would inline.
-                Ok(crate::tools::Started::Running(running)) => ControlFlow::Break(
+                Ok(meka_tools::Started::Running(running)) => ControlFlow::Break(
                     meka_base::frontend::scope_call_cancellation(
                         turn_cancellation.clone(),
                         running.run(context(turn_cancellation.clone())),
                     )
                     .await,
                 ),
-                Ok(crate::tools::Started::Answered(output)) => ControlFlow::Break(Ok(output)),
+                Ok(meka_tools::Started::Answered(output)) => ControlFlow::Break(Ok(output)),
                 Err(error) => ControlFlow::Break(Err(error)),
             }
         };
@@ -711,7 +709,7 @@ impl Agent {
             tracing::warn!("failed to record the sub-agent of task {task_id}: {error}");
         }
 
-        let requested_entry = crate::tools::scratchpad::requested_entry(input).map(str::to_string);
+        let requested_entry = meka_tools::scratchpad::requested_entry(input).map(str::to_string);
         let inherited_names = self.tool_registry.inherited_scratchpad_names();
         let context = context(cancellation.clone());
         let join = tokio::spawn({
@@ -735,7 +733,7 @@ impl Agent {
                     Ok(result) => Self::tool_result(&*tool, result),
                     Err(_) => {
                         tracing::error!("background task {task_id} panicked");
-                        crate::tools::ToolOutput::text(
+                        meka_tools::ToolOutput::text(
                             "The tool panicked while running in the background.".to_string(),
                             true,
                         )
@@ -767,7 +765,7 @@ impl Agent {
         });
         self.cells.background_tasks.attach(&task.id, join).await;
 
-        let mut notice = crate::background::started_notice(task.short_id(), &task.label);
+        let mut notice = meka_tools::background::started_notice(task.short_id(), &task.label);
         if let Some(subagent) = subagent {
             notice.push_str(&format!(" It runs sub-agent {subagent}."));
             if self.tool_registry.get("agent_steer").is_some() {
@@ -780,12 +778,12 @@ impl Agent {
         if self.tool_registry.get("task_cancel").is_some() {
             notice.push_str(" Use `task_cancel` to stop it.");
         }
-        crate::tools::ToolOutput {
+        meka_tools::ToolOutput {
             frontend_metadata: Some(meka_base::frontend::ToolOutputMetadata::BackgroundStarted {
                 task: task.id,
                 subagent,
             }),
-            ..crate::tools::ToolOutput::text(notice, false)
+            ..meka_tools::ToolOutput::text(notice, false)
         }
     }
 
@@ -806,24 +804,24 @@ impl Agent {
     /// Invoke a tool and turn what it returned into the output the model reads; see
     /// [`Self::tool_result`].
     pub(super) async fn run_tool(
-        tool: &dyn crate::tools::Tool,
+        tool: &dyn meka_tools::Tool,
         input: &serde_json::Value,
-        context: crate::tools::ToolContext,
-    ) -> crate::tools::ToolOutput {
+        context: meka_tools::ToolContext,
+    ) -> meka_tools::ToolOutput {
         Self::tool_result(tool, tool.execute(input.clone(), context).await)
     }
 
     /// Turn what `tool` returned into the output the model reads, marking the tool's output
-    /// ([`crate::tools::ToolOutput::is_output`]): a result it returned, or a failure it reports
+    /// ([`meka_tools::ToolOutput::is_output`]): a result it returned, or a failure it reports
     /// when it says its failures are its output, unless it keeps its result inline. This is the one
     /// door a tool's result comes through, inline, from a start step that refused, and from a run
     /// in the background, so the mark is set here and nowhere else.
     pub(super) fn tool_result(
-        tool: &dyn crate::tools::Tool,
-        result: Result<crate::tools::ToolOutput>,
-    ) -> crate::tools::ToolOutput {
+        tool: &dyn meka_tools::Tool,
+        result: Result<meka_tools::ToolOutput>,
+    ) -> meka_tools::ToolOutput {
         match result {
-            Ok(output) => said_even_when_empty(&tool.definition().name, crate::tools::ToolOutput {
+            Ok(output) => said_even_when_empty(&tool.definition().name, meka_tools::ToolOutput {
                 is_output: !tool.keeps_result_inline()
                     && (!output.is_error || tool.reports_failure_as_output()),
                 // A failed call changed nothing, whatever it reports, and every frontend's
@@ -840,23 +838,23 @@ impl Agent {
                 ..output
             }),
             Err(MekaError::Interrupted) => {
-                crate::tools::ToolOutput::text("Tool execution interrupted.".to_string(), true)
+                meka_tools::ToolOutput::text("Tool execution interrupted.".to_string(), true)
             }
-            Err(error) => crate::tools::ToolOutput::from_error(&error),
+            Err(error) => meka_tools::ToolOutput::from_error(&error),
         }
     }
 }
 
 /// A result with nothing in it, said as one: an empty result at the end of a request reads to
 /// the model as the end of its turn, and a wire may reject the empty text block it would be.
-fn said_even_when_empty(name: &str, output: crate::tools::ToolOutput) -> crate::tools::ToolOutput {
+fn said_even_when_empty(name: &str, output: meka_tools::ToolOutput) -> meka_tools::ToolOutput {
     let empty = output.content.iter().all(|item| {
         matches!(item, meka_base::conversation::ToolResultContent::Text { text } if meka_base::text::is_blank(text))
     });
     if !empty {
         return output;
     }
-    crate::tools::ToolOutput {
+    meka_tools::ToolOutput {
         content: vec![meka_base::conversation::ToolResultContent::Text {
             text: format!("{name} returned no output."),
         }],
@@ -866,8 +864,8 @@ fn said_even_when_empty(name: &str, output: crate::tools::ToolOutput) -> crate::
 
 /// The refusal for a session whose background tasks are at the ceiling, worded once for the
 /// preview in [`Agent::admit_detach`] and the claim in [`Agent::start_background_call`].
-fn background_limit_refusal(max_tasks: usize) -> crate::tools::ToolOutput {
-    crate::tools::ToolOutput::text(
+fn background_limit_refusal(max_tasks: usize) -> meka_tools::ToolOutput {
+    meka_tools::ToolOutput::text(
         format!(
             "Error: {max_tasks} background tasks are already running, which is the limit. Wait for \
              one to report, cancel one with `task_cancel`, or run this call without `background`."
@@ -888,7 +886,7 @@ async fn background_outcome(
     session_id: Uuid,
     task_id: &str,
     tool_name: &str,
-    mut output: crate::tools::ToolOutput,
+    mut output: meka_tools::ToolOutput,
     requested_entry: Option<&str>,
     inherited_names: &[String],
 ) -> (
@@ -896,12 +894,12 @@ async fn background_outcome(
     Option<String>,
     Option<meka_store::background::SavedOutput>,
 ) {
-    use crate::tools::scratchpad::{Redirect, notes_of, redirect, save_images, spill};
+    use meka_tools::scratchpad::{Redirect, notes_of, redirect, save_images, spill};
     let wanted = output
         .spill_hint
         .name
         .clone()
-        .unwrap_or_else(|| crate::background::spill_entry_name(task_id, tool_name));
+        .unwrap_or_else(|| meka_tools::background::spill_entry_name(task_id, tool_name));
     if let Err(error) = save_images(store, session_id, &mut output.content, &wanted).await {
         tracing::warn!(
             "background task {task_id}: failed to save an image to the scratchpad: {error}"
@@ -935,7 +933,7 @@ async fn background_outcome(
         }
     }
     let text = meka_base::conversation::ContentBlock::tool_result_text_content(&output.content);
-    let (inline, spilled) = crate::background::split_outcome(&text);
+    let (inline, spilled) = meka_tools::background::split_outcome(&text);
     let entry = match spilled {
         None => None,
         Some(full) => match spill(store, session_id, &full, wanted).await {

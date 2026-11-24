@@ -17,7 +17,7 @@ struct EnqueueWhileRunning {
 }
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for EnqueueWhileRunning {
+impl meka_tools::Tool for EnqueueWhileRunning {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "enqueue_while_running".to_string(),
@@ -34,8 +34,8 @@ impl crate::tools::Tool for EnqueueWhileRunning {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
         let session_id = context.session_id.expect("a tool runs inside a session");
         self.store
             .inbox_store()
@@ -46,7 +46,7 @@ impl crate::tools::Tool for EnqueueWhileRunning {
                 self.body,
             )?)
             .await?;
-        Ok(crate::tools::ToolOutput::text("ran".to_string(), false))
+        Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
     }
 }
 
@@ -89,7 +89,7 @@ struct FireWhileRunning {
 }
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for FireWhileRunning {
+impl meka_tools::Tool for FireWhileRunning {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "fire_while_running".to_string(),
@@ -106,8 +106,8 @@ impl crate::tools::Tool for FireWhileRunning {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
         let session_id = context.session_id.expect("a tool runs inside a session");
         let id = self
             .store
@@ -120,7 +120,7 @@ impl crate::tools::Tool for FireWhileRunning {
             .await?
             .item_id;
         *self.planted.lock().expect("the slot") = Some(id);
-        Ok(crate::tools::ToolOutput::text("ran".to_string(), false))
+        Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
     }
 }
 
@@ -150,7 +150,7 @@ async fn agent_that_enqueues_while_running(
 ) -> (Agent, Arc<MockProvider>, Store) {
     let provider = Arc::new(MockProvider::from_rounds(rounds));
     let store = Store::for_test().await;
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(EnqueueWhileRunning {
             store: store.clone(),
@@ -263,9 +263,9 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
         store: store.clone(),
         planted: std::sync::Mutex::new(None),
     });
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
-        .register(Arc::clone(&tool) as Arc<dyn crate::tools::Tool>)
+        .register(Arc::clone(&tool) as Arc<dyn meka_tools::Tool>)
         .expect("register the test tool");
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
@@ -1152,7 +1152,7 @@ async fn a_turn_s_row_begins_on_the_store_s_clock() {
         Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("reply"),
         ])),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
         &store,
     );
     let session = store
@@ -1348,7 +1348,7 @@ async fn agent_with_a_tool(
 async fn agent_with_a_tool_on(
     provider: MockProvider,
 ) -> (Agent, Arc<MockProvider>, Store, uuid::Uuid) {
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(MemoryReadFixture))
         .expect("register memory_read");
@@ -3041,7 +3041,7 @@ async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<meka_base::task
         )
         .await
         .expect("finish");
-    let claimed = crate::background::claim_outcomes_now(store, session_id).await;
+    let claimed = meka_tools::background::claim_outcomes_now(store, session_id).await;
     assert_eq!(claimed.len(), 1, "claimed");
     claimed
 }
@@ -4064,22 +4064,22 @@ async fn run_a_whole_read(
     ]));
     let (mut agent, store) = agent_with_registry_for_test(
         provider as Arc<dyn Provider>,
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     )
     .await;
     agent.options.auto_compact = true;
     agent.set_context_window_for_test(200_000);
     // The production registry over the agent's own cells, which is where the read tool's
     // gauge comes from.
-    agent.tool_registry = crate::tools::ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+        &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
         &agent.options,
-        crate::tools::subagent::no_children_for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("registry");
     let session_id = store
@@ -4311,15 +4311,15 @@ async fn a_requested_compaction_inside_a_turn_quotes_the_request() {
     ]));
     let (mut agent, store) =
         agent_that_compacts_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
-    agent.tool_registry = crate::tools::ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+        &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
         &agent.options,
-        crate::tools::subagent::no_children_for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("registry");
     let session_id = store
@@ -5269,7 +5269,7 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
     .await
     .expect("open");
     let memories = store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(MemoryReadFixture))
         .expect("register memory_read");
@@ -5536,7 +5536,7 @@ async fn agent_recording_for_test(
 ) -> (Agent, Arc<meka_base::frontend::testing::RecordingFrontend>) {
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let (mut agent, _store) =
-        agent_with_registry_for_test(provider, crate::tools::ToolRegistry::new()).await;
+        agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await;
     agent.cells.frontend = frontend.clone();
     (agent, frontend)
 }
@@ -5945,7 +5945,7 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
 
     // The index only renders when something can open it, so the registry has to carry a tool by
     // that name. A fixture rather than the real one, which lives in a private module.
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(MemoryReadFixture))
         .expect("register memory_read");
@@ -6019,7 +6019,7 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
 struct MemoryReadFixture;
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for MemoryReadFixture {
+impl meka_tools::Tool for MemoryReadFixture {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "memory_read".to_string(),
@@ -6040,9 +6040,9 @@ impl crate::tools::Tool for MemoryReadFixture {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        _context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
-        Ok(crate::tools::ToolOutput::text(String::new(), false))
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        Ok(meka_tools::ToolOutput::text(String::new(), false))
     }
 }
 
@@ -6226,13 +6226,13 @@ async fn agent_on_a_capped_profile(
         .await
         .expect("the profile resolves");
     let mut agent = crate::agent::tests::build_test_agent_on(
-        crate::session::SessionMaterials {
+        meka_tools::session::SessionMaterials {
             providers,
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         resolved,
         Arc::new(meka_base::frontend::SilentFrontend),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     );
     agent.options.auto_compact = auto_compact;
     agent.options.context_ceiling_percent = 85;
@@ -6420,7 +6420,9 @@ async fn a_compaction_rejected_over_the_output_cap_names_the_cap() {
     let error = agent
         .compact_session(
             &mut messages,
-            crate::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual),
+            meka_tools::session::CompactRequest::new(
+                meka_base::conversation::CompactionTrigger::Manual,
+            ),
             CancellationToken::new(),
         )
         .await
@@ -7522,7 +7524,9 @@ async fn a_switch_after_a_compaction_that_kept_no_turn_is_no_switch() {
     agent
         .compact_session(
             &mut messages,
-            crate::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual),
+            meka_tools::session::CompactRequest::new(
+                meka_base::conversation::CompactionTrigger::Manual,
+            ),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -7686,12 +7690,12 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
     ]));
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let renamed = crate::agent::tests::build_test_agent_on(
-        crate::session::SessionMaterials {
+        meka_tools::session::SessionMaterials {
             providers: Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
                 &["renamed"],
             )),
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         meka_provider::ResolvedProfile {
             provider: provider.clone(),
@@ -7701,7 +7705,7 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
             max_output_tokens: None,
         },
         frontend.clone(),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     );
     renamed.cells().session_id.set(session_id);
     let mut messages =
@@ -7738,7 +7742,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
     let provider = Arc::new(MockProvider::from_rounds(vec![rejected(), rejected()]));
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let resumed = crate::agent::tests::build_test_agent_on(
-        crate::session::SessionMaterials::for_test(store.clone()),
+        meka_tools::session::SessionMaterials::for_test(store.clone()),
         meka_provider::ResolvedProfile {
             provider: provider.clone(),
             profile: "other".to_string(),
@@ -7747,7 +7751,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
             max_output_tokens: None,
         },
         frontend.clone(),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     );
     resumed.cells().session_id.set(session_id);
     let mut messages =
@@ -8716,7 +8720,7 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
         })
         .collect();
     assert!(
-        results.contains(&crate::tools::not_carried_refusal("mcp__bridge__send_file")),
+        results.contains(&meka_tools::not_carried_refusal("mcp__bridge__send_file")),
         "{results}"
     );
     assert!(
@@ -9043,7 +9047,7 @@ async fn a_tool_call_announces_composition_before_dispatch() {
 struct SlowFixture;
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for SlowFixture {
+impl meka_tools::Tool for SlowFixture {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "shell_execute".to_string(),
@@ -9066,8 +9070,8 @@ impl crate::tools::Tool for SlowFixture {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
         let cancellation = context.cancellation.clone();
         cancellation.cancelled().await;
         Err(MekaError::Interrupted)
@@ -9078,7 +9082,7 @@ impl crate::tools::Tool for SlowFixture {
 struct QuickFixture;
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for QuickFixture {
+impl meka_tools::Tool for QuickFixture {
     fn definition(&self) -> ToolDefinition {
         SlowFixture.definition()
     }
@@ -9090,23 +9094,20 @@ impl crate::tools::Tool for QuickFixture {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        _context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
-        Ok(crate::tools::ToolOutput::text(
-            "42 passed".to_string(),
-            false,
-        ))
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        Ok(meka_tools::ToolOutput::text("42 passed".to_string(), false))
     }
 }
 
 async fn background_agent(
     provider: Arc<dyn Provider>,
-    tool: Arc<dyn crate::tools::Tool>,
+    tool: Arc<dyn meka_tools::Tool>,
 ) -> (Agent, Store) {
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.enable_background();
     registry
-        .register(Arc::new(crate::tools::DetachableForTest(tool)))
+        .register(Arc::new(meka_tools::DetachableForTest(tool)))
         .expect("register fixture");
     let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
     agent.enable_background_for_test(2);
@@ -9116,13 +9117,13 @@ async fn background_agent(
 /// [`background_agent`] against a store on disk, for a test that has to break it from outside.
 async fn background_agent_at(
     provider: Arc<dyn Provider>,
-    tool: Arc<dyn crate::tools::Tool>,
+    tool: Arc<dyn meka_tools::Tool>,
     path: &std::path::Path,
 ) -> (Agent, Store) {
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.enable_background();
     registry
-        .register(Arc::new(crate::tools::DetachableForTest(tool)))
+        .register(Arc::new(meka_tools::DetachableForTest(tool)))
         .expect("register fixture");
     let store = Store::open(path, &Default::default(), meka_base::clock::Clock::system())
         .await
@@ -9204,8 +9205,7 @@ async fn a_background_call_saves_its_output_where_it_asked() {
     assert_eq!(
         task.outcome.as_deref(),
         Some(
-            crate::tools::scratchpad::build_scratchpad_reference("suite", "42 passed".len())
-                .as_str()
+            meka_tools::scratchpad::build_scratchpad_reference("suite", "42 passed".len()).as_str()
         ),
         "the report says where the output went, and not the output: {task:?}"
     );
@@ -9244,20 +9244,20 @@ async fn a_background_call_whose_tool_keeps_its_result_inline_is_not_redirected(
         text_round("started it"),
     ]));
     let (agent, store) = background_agent(provider, Arc::new(QuickFixture)).await;
-    let production = crate::tools::ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+    let production = meka_tools::ToolRegistry::build_default(
+        &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
         &agent.options,
-        crate::tools::subagent::no_children_for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("the production registry");
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::DetachableForTest(
+        .register(Arc::new(meka_tools::DetachableForTest(
             production
                 .get("scratchpad_write")
                 .expect("scratchpad_write"),
@@ -9390,7 +9390,7 @@ async fn a_background_task_whose_outcome_cannot_be_recorded_is_marked_failed() {
 struct GatedFixture(Arc<tokio::sync::Notify>);
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for GatedFixture {
+impl meka_tools::Tool for GatedFixture {
     fn definition(&self) -> ToolDefinition {
         SlowFixture.definition()
     }
@@ -9402,13 +9402,10 @@ impl crate::tools::Tool for GatedFixture {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        _context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
         self.0.notified().await;
-        Ok(crate::tools::ToolOutput::text(
-            "42 passed".to_string(),
-            false,
-        ))
+        Ok(meka_tools::ToolOutput::text("42 passed".to_string(), false))
     }
 }
 
@@ -9420,7 +9417,7 @@ struct AwaitFinished {
 }
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for AwaitFinished {
+impl meka_tools::Tool for AwaitFinished {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "await_finished".to_string(),
@@ -9437,8 +9434,8 @@ impl crate::tools::Tool for AwaitFinished {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
         let session_id = context.session_id.expect("a session");
         self.gate.notify_one();
         for _ in 0..500 {
@@ -9449,7 +9446,7 @@ impl crate::tools::Tool for AwaitFinished {
                 .await
                 .expect("list");
             if !ready.is_empty() {
-                return Ok(crate::tools::ToolOutput::text("waited".to_string(), false));
+                return Ok(meka_tools::ToolOutput::text("waited".to_string(), false));
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -9481,10 +9478,10 @@ async fn an_outcome_whose_round_fails_to_save_is_offered_again() {
     ]));
     let gate = Arc::new(tokio::sync::Notify::new());
     let store = Store::for_test().await;
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.enable_background();
     registry
-        .register(Arc::new(crate::tools::DetachableForTest(Arc::new(
+        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
             GatedFixture(gate.clone()),
         ))))
         .expect("register the gated fixture");
@@ -9551,10 +9548,10 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
     ]));
     let gate = Arc::new(tokio::sync::Notify::new());
     let store = Store::for_test().await;
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.enable_background();
     registry
-        .register(Arc::new(crate::tools::DetachableForTest(Arc::new(
+        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
             GatedFixture(gate.clone()),
         ))))
         .expect("register the gated fixture");
@@ -9953,9 +9950,9 @@ async fn a_signaled_task_records_the_stop_from_its_own_outcome() {
 async fn background_is_refused_when_the_installation_disabled_it() {
     use meka_provider::mock::MockProvider;
 
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
-        .register(Arc::new(crate::tools::DetachableForTest(Arc::new(
+        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
             QuickFixture,
         ))))
         .expect("register fixture");
@@ -10044,7 +10041,7 @@ async fn a_finished_task_is_recorded_for_delivery_once() {
     assert_eq!(ready[0].status, meka_base::task::TaskStatus::Completed);
     assert_eq!(ready[0].outcome.as_deref(), Some("42 passed"));
 
-    let rendered = crate::background::render_outcomes(&ready);
+    let rendered = meka_tools::background::render_outcomes(&ready);
     assert!(rendered.contains("42 passed"), "{rendered}");
     assert!(rendered.contains("cargo test"), "{rendered}");
 
@@ -10076,7 +10073,7 @@ async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
     struct PanicFixture(Arc<tokio::sync::Notify>);
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for PanicFixture {
+    impl meka_tools::Tool for PanicFixture {
         fn definition(&self) -> ToolDefinition {
             SlowFixture.definition()
         }
@@ -10088,8 +10085,8 @@ async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
             self.0.notified().await;
             panic!("tool exploded");
         }
@@ -10102,7 +10099,7 @@ async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
     let gate = Arc::new(tokio::sync::Notify::new());
     let (agent, store) = background_agent(
         provider,
-        Arc::new(PanicFixture(gate.clone())) as Arc<dyn crate::tools::Tool>,
+        Arc::new(PanicFixture(gate.clone())) as Arc<dyn meka_tools::Tool>,
     )
     .await;
 
@@ -10188,7 +10185,7 @@ async fn the_background_flag_never_reaches_the_tool() {
     struct RecordingFixture(Arc<std::sync::Mutex<Option<serde_json::Value>>>);
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for RecordingFixture {
+    impl meka_tools::Tool for RecordingFixture {
         fn definition(&self) -> ToolDefinition {
             SlowFixture.definition()
         }
@@ -10200,13 +10197,13 @@ async fn the_background_flag_never_reaches_the_tool() {
         async fn execute(
             &self,
             input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
             *self
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(input);
-            Ok(crate::tools::ToolOutput::text("ok".to_string(), false))
+            Ok(meka_tools::ToolOutput::text("ok".to_string(), false))
         }
     }
 
@@ -10217,7 +10214,7 @@ async fn the_background_flag_never_reaches_the_tool() {
     ]));
     let (agent, _store) = background_agent(
         provider,
-        Arc::new(RecordingFixture(Arc::clone(&seen))) as Arc<dyn crate::tools::Tool>,
+        Arc::new(RecordingFixture(Arc::clone(&seen))) as Arc<dyn meka_tools::Tool>,
     )
     .await;
 
@@ -10256,7 +10253,7 @@ async fn a_wrong_typed_background_flag_refuses_the_call() {
     struct WitnessFixture(Arc<std::sync::atomic::AtomicBool>);
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for WitnessFixture {
+    impl meka_tools::Tool for WitnessFixture {
         fn definition(&self) -> ToolDefinition {
             SlowFixture.definition()
         }
@@ -10268,10 +10265,10 @@ async fn a_wrong_typed_background_flag_refuses_the_call() {
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
             self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(crate::tools::ToolOutput::text("ok".to_string(), false))
+            Ok(meka_tools::ToolOutput::text("ok".to_string(), false))
         }
     }
 
@@ -10293,7 +10290,7 @@ async fn a_wrong_typed_background_flag_refuses_the_call() {
     ]));
     let (agent, _store) = background_agent(
         provider,
-        Arc::new(WitnessFixture(Arc::clone(&ran))) as Arc<dyn crate::tools::Tool>,
+        Arc::new(WitnessFixture(Arc::clone(&ran))) as Arc<dyn meka_tools::Tool>,
     )
     .await;
 
@@ -10335,7 +10332,7 @@ async fn loaded_tool_call_gets_no_advisory() {
         vec![
             MockEvent::ToolUseStart {
                 id: "load-1".to_string(),
-                name: crate::tools::LOAD_TOOL_NAME.to_string(),
+                name: meka_tools::LOAD_TOOL_NAME.to_string(),
             },
             MockEvent::ToolUseEnd {
                 input: serde_json::json!({"name": "mcp__bridge__send_file"}),
@@ -10719,7 +10716,7 @@ async fn execution_context_tracks_the_profile_and_host_without_unavailable_task_
         text_round("first"),
         text_round("second"),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.enable_background();
     let (mut agent, _store) = agent_with_registry_for_test(provider.clone(), registry).await;
     agent.options.one_shot = true;
@@ -10781,7 +10778,7 @@ fn register_checklist_tools(agent: &Agent, store: &Store) {
     let checklist = agent.cells.checklist.clone();
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistAddTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
             checklist: checklist.clone(),
             store: store.clone(),
             site: agent.cells.site(),
@@ -10789,7 +10786,7 @@ fn register_checklist_tools(agent: &Agent, store: &Store) {
         .expect("register");
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistEditTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistEditTool {
             checklist: checklist.clone(),
             store: store.clone(),
             site: agent.cells.site(),
@@ -10797,7 +10794,7 @@ fn register_checklist_tools(agent: &Agent, store: &Store) {
         .expect("register");
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistReadTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistReadTool {
             checklist,
             store: store.clone(),
             site: agent.cells.site(),
@@ -12420,7 +12417,7 @@ async fn assert_replays_as_drawn(
 struct Echo;
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for Echo {
+impl meka_tools::Tool for Echo {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "echo".to_string(),
@@ -12440,9 +12437,9 @@ impl crate::tools::Tool for Echo {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
-        Ok(crate::tools::ToolOutput::text(
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        Ok(meka_tools::ToolOutput::text(
             format!("echoed {}", input["text"]),
             false,
         ))
@@ -12457,7 +12454,7 @@ struct ScreenSteer {
 }
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for ScreenSteer {
+impl meka_tools::Tool for ScreenSteer {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "screen_steer".to_string(),
@@ -12474,8 +12471,8 @@ impl crate::tools::Tool for ScreenSteer {
     async fn execute(
         &self,
         _input: serde_json::Value,
-        context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
         let session_id = context.session_id.expect("a tool runs inside a session");
         let enqueued = self
             .store
@@ -12497,7 +12494,7 @@ impl crate::tools::Tool for ScreenSteer {
                 delivered: false,
                 ran_under: RanUnder::Pending,
             });
-        Ok(crate::tools::ToolOutput::text("ran".to_string(), false))
+        Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
     }
 }
 
@@ -12540,7 +12537,7 @@ async fn thinking_calls_and_answers_replay_as_drawn() {
         text_round("Both said."),
         text_round("Second answer."),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.register(Arc::new(Echo)).expect("register");
     let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
     let live = watch(&mut agent);
@@ -12555,10 +12552,10 @@ async fn thinking_calls_and_answers_replay_as_drawn() {
 async fn a_report_and_a_steer_at_a_boundary_replay_as_drawn() {
     let gate = Arc::new(tokio::sync::Notify::new());
     let store = Store::for_test().await;
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.enable_background();
     registry
-        .register(Arc::new(crate::tools::DetachableForTest(Arc::new(
+        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
             GatedFixture(gate.clone()),
         ))))
         .expect("register");
@@ -12600,7 +12597,7 @@ async fn a_steer_typed_on_the_screen_replays_as_drawn() {
         tool_round(vec![call("c1", "screen_steer", serde_json::json!({}))]),
         text_round("With the tests."),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     let mut agent = build_test_agent(provider, registry, &store);
     let live = watch(&mut agent);
     agent
@@ -12651,7 +12648,7 @@ async fn a_followup_replays_as_drawn() {
         text_round("First."),
         text_round("Second."),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.register(Arc::new(Echo)).expect("register");
     let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
     let live = watch(&mut agent);
@@ -12707,7 +12704,9 @@ async fn a_compaction_between_turns_replays_as_drawn() {
     agent
         .compact_session(
             &mut messages,
-            crate::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual),
+            meka_tools::session::CompactRequest::new(
+                meka_base::conversation::CompactionTrigger::Manual,
+            ),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -12881,7 +12880,9 @@ async fn every_compaction_is_spent_on_a_turn_row() {
     agent
         .compact_session(
             &mut messages,
-            crate::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual),
+            meka_tools::session::CompactRequest::new(
+                meka_base::conversation::CompactionTrigger::Manual,
+            ),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -13008,7 +13009,7 @@ async fn a_fire_and_an_invocation_replay_as_drawn() {
 #[tokio::test]
 async fn a_batch_s_checklist_and_a_steer_behind_it_replay_as_drawn() {
     let store = Store::for_test().await;
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(EnqueueWhileRunning {
             store: store.clone(),

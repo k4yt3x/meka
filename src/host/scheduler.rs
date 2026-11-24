@@ -13,12 +13,10 @@ use meka_base::{
     task::BackgroundTask,
 };
 use meka_store::Store;
+use meka_tools::background::only_what_was_won;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    background::only_what_was_won,
-    host::{ResidentSession, Sessions, claim_undelivered_outcomes},
-};
+use crate::host::{ResidentSession, Sessions, claim_undelivered_outcomes};
 
 /// Who started a turn, for the host's own accounting: `serve` names it on the session feed's
 /// `turn.started`, and the hosts that run an out-of-band turn name it to their hooks.

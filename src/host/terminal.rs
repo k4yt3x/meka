@@ -176,7 +176,7 @@ async fn wait_for_hangup_or_termination() {
 pub(crate) fn install_interrupt_handler(
     cancel: crate::host::CancelCell,
     store: Store,
-    tasks: impl Fn() -> crate::background::BackgroundTasks + Send + Sync + 'static,
+    tasks: impl Fn() -> meka_tools::background::BackgroundTasks + Send + Sync + 'static,
     announce: impl Fn(&str) + Send + Sync + 'static,
     leave: impl Fn() + Send + Sync + 'static,
     leave_on_signal: impl Fn() + Send + Sync + 'static,
@@ -295,7 +295,7 @@ pub(crate) async fn compact_interruptible(
     agent: &Agent,
     session_id: &mut Option<uuid::Uuid>,
     messages: &mut meka_base::conversation::Conversation,
-    request: crate::session::CompactRequest,
+    request: meka_tools::session::CompactRequest,
 ) -> meka_base::error::Result<meka_base::conversation::CompactionRecord> {
     let cancellation = crate::agent::TurnCancellation::new();
     let _published = publish_for_interrupts(cancel, admission, cancellation.clone());

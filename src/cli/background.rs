@@ -50,7 +50,7 @@ fn show_lines(
             "tool",
             meka_base::text::sanitize_to_line(&task.tool, usize::MAX),
         ),
-        ("elapsed", crate::background::format_elapsed(task, now)),
+        ("elapsed", meka_tools::background::format_elapsed(task, now)),
         (
             "started",
             meka_base::text::format_timestamp(task.started_at, meka_base::text::Precision::Seconds),

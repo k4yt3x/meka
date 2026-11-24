@@ -15,11 +15,12 @@ use meka_base::{
 };
 use meka_provider::{CompletionRequest, Provider, ResolvedProfile, StreamEvent, ToolDefinition};
 use meka_store::{Store, memory::MemoryStore};
+use meka_tools::ToolRegistry;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::{prompt, tools::ToolRegistry};
+use crate::prompt;
 
 mod compaction;
 mod dispatch;
@@ -27,9 +28,10 @@ mod fallback;
 mod recovery;
 mod turn;
 
+use meka_tools::session::{AgentOptions, SessionCells};
+
 pub(crate) use self::{compaction::compaction_refusal, turn::*};
 use self::{compaction::*, recovery::*};
-use crate::session::{AgentOptions, SessionCells};
 
 /// What a request went to: the profile, and the model it named where that is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +78,7 @@ pub(crate) struct Agent {
     /// What keeps the registry following the MCP manager's tool changes, held for as long as this
     /// agent lives, since the manager holds it only weakly. `None` for a worker, whose registry
     /// takes the tools once at its spawn, and where the process has no manager.
-    mcp_subscription: Option<crate::tools::mcp_adapter::McpSubscription>,
+    mcp_subscription: Option<meka_tools::mcp_adapter::McpSubscription>,
     store: Store,
     options: AgentOptions,
     /// Last checklist state pushed to the frontend, so a `checklist_*` call that changes nothing
@@ -123,7 +125,7 @@ pub(crate) struct Agent {
     /// MCP adapter wants an oversized output persisted under, or that the tool sized the result to
     /// the context itself. Taken by the turn loop each round for `persist_oversized_results`.
     scratchpad_hints:
-        Arc<tokio::sync::RwLock<std::collections::HashMap<String, crate::tools::SpillHint>>>,
+        Arc<tokio::sync::RwLock<std::collections::HashMap<String, meka_tools::SpillHint>>>,
     /// Tools that have already been the subject of a [`Self::schema_advisory`]. Held rather than
     /// re-sent, because the advisory lives on in the conversation and a second copy teaches
     /// nothing while costing context on every later call.
@@ -241,7 +243,7 @@ impl AgentRole {
 
 impl Agent {
     pub(crate) fn new(
-        materials: &crate::session::SessionMaterials,
+        materials: &meka_tools::session::SessionMaterials,
         cells: SessionCells,
         tool_registry: ToolRegistry,
         options: AgentOptions,
@@ -308,7 +310,7 @@ impl Agent {
     /// Keep the registry following the MCP manager for as long as this agent lives.
     pub(crate) fn hold_mcp_subscription(
         &mut self,
-        subscription: crate::tools::mcp_adapter::McpSubscription,
+        subscription: meka_tools::mcp_adapter::McpSubscription,
     ) {
         self.mcp_subscription = Some(subscription);
     }
@@ -418,7 +420,7 @@ impl Agent {
     }
 
     /// Point the occupancy gauge at a cell a test can read, the way a host's frontend gauge does
-    /// through [`crate::session::SessionCells`].
+    /// through [`meka_tools::session::SessionCells`].
     #[cfg(test)]
     pub(crate) fn set_context_tokens_for_test(&mut self, cell: Arc<std::sync::atomic::AtomicU64>) {
         self.cells.context_tokens = cell;
@@ -447,8 +449,9 @@ impl Agent {
             return None;
         }
         let window = self.context_window();
-        (window > 0)
-            .then(|| crate::session::context_ceiling(window, self.options.context_ceiling_percent))
+        (window > 0).then(|| {
+            meka_tools::session::context_ceiling(window, self.options.context_ceiling_percent)
+        })
     }
 
     /// Publish what is in context now: to the cell the gauges read, to the frontend as a
@@ -534,14 +537,14 @@ impl Agent {
     /// without an attached manager because the adapters delegate through `Arc<ServerEntry>`
     /// directly, and the paths that do need the manager (`tool_load`, the unknown-tool
     /// explanation) reach it through the registry, which
-    /// [`crate::tools::mcp_adapter::install_on_worker_registry`] wires up.
+    /// [`meka_tools::mcp_adapter::install_on_worker_registry`] wires up.
     pub(crate) fn new_subagent(
-        materials: &crate::session::SessionMaterials,
+        materials: &meka_tools::session::SessionMaterials,
         // The worker's own cells. Its profile is a detached cell seeded from its binding: what the
         // parent runs on *now*, or the profile its spawn call named. It inherits the window with
         // the provider rather than from `parent_options`, which is a clone frozen when the session
         // was assembled and cannot hear about a switch.
-        cells: crate::session::SessionCells,
+        cells: meka_tools::session::SessionCells,
         tool_registry: ToolRegistry,
         parent_options: &AgentOptions,
         sub_system_prompt: String,
@@ -883,7 +886,7 @@ impl Agent {
         &self,
         conversation: &meka_base::conversation::Conversation,
     ) {
-        let state = crate::tools::checklist::replay_checklist(conversation);
+        let state = meka_tools::checklist::replay_checklist(conversation);
         self.cells.checklist.replace(state.clone());
         let changed = {
             let mut last = self.last_rendered_checklist.write().await;
@@ -946,7 +949,7 @@ impl Agent {
         self.session_stats
             .record_tools_used([meka_base::stats::ToolUsed {
                 name: name.to_string(),
-                mcp: crate::tools::server_of_tool(name).is_some(),
+                mcp: meka_tools::server_of_tool(name).is_some(),
             }]);
     }
 
@@ -980,7 +983,7 @@ impl Agent {
     }
 
     /// The shared registry, for the screen's `/task` command and its Ctrl+C handling.
-    pub(crate) fn background_tasks(&self) -> crate::background::BackgroundTasks {
+    pub(crate) fn background_tasks(&self) -> meka_tools::background::BackgroundTasks {
         self.cells.background_tasks.clone()
     }
 

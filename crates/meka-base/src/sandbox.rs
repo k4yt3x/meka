@@ -657,7 +657,7 @@ fn fallback_warning(backend: SandboxBackend, fallback_from: Option<&PassedOver>)
 
 /// Human-readable reason a backend probe failed, or `None` when the probe is `Ok`. Used by both the
 /// startup `warn!` path ([`warn_if_sandbox_issues`]) and the lazy hard-error path in
-/// `src/tools/shell.rs` so the two surfaces stay in sync.
+/// `crates/meka-tools/src/shell.rs` so the two surfaces stay in sync.
 pub fn backend_unavailable_reason(probe: &BackendProbe) -> Option<String> {
     match probe {
         BackendProbe::Ok(_) => None,

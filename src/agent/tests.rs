@@ -50,13 +50,13 @@ pub(super) async fn agent_at_for_test(
         .await
         .expect("open");
     (
-        build_test_agent(provider, crate::tools::ToolRegistry::new(), &store),
+        build_test_agent(provider, meka_tools::ToolRegistry::new(), &store),
         store,
     )
 }
 
 pub(super) async fn agent_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
-    agent_with_registry_for_test(provider, crate::tools::ToolRegistry::new()).await
+    agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await
 }
 
 /// A round the store failed to save is in memory alone; before a rewind counts on either
@@ -309,7 +309,7 @@ async fn the_auto_compaction_ceiling_is_the_configured_percent_of_the_window() {
 /// that the guard short-circuits.
 pub(super) async fn agent_that_compacts_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
     let (mut agent, store) =
-        agent_with_registry_for_test(provider, crate::tools::ToolRegistry::new()).await;
+        agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await;
     agent.options.auto_compact = true;
     agent.set_context_window_for_test(200_000);
     (agent, store)
@@ -317,7 +317,7 @@ pub(super) async fn agent_that_compacts_for_test(provider: Arc<dyn Provider>) ->
 
 pub(super) async fn agent_with_registry_for_test(
     provider: Arc<dyn Provider>,
-    registry: crate::tools::ToolRegistry,
+    registry: meka_tools::ToolRegistry,
 ) -> (Agent, Store) {
     let store = Store::for_test().await;
     let agent = build_test_agent(provider, registry, &store);
@@ -327,11 +327,11 @@ pub(super) async fn agent_with_registry_for_test(
 /// The agent every test harness here builds, separated so one can hand it a different store.
 pub(super) fn build_test_agent(
     provider: Arc<dyn Provider>,
-    registry: crate::tools::ToolRegistry,
+    registry: meka_tools::ToolRegistry,
     store: &Store,
 ) -> Agent {
     build_test_agent_on(
-        crate::session::SessionMaterials::for_test(store.clone()),
+        meka_tools::session::SessionMaterials::for_test(store.clone()),
         ResolvedProfile {
             provider,
             profile: "test-profile".to_string(),
@@ -347,10 +347,10 @@ pub(super) fn build_test_agent(
 /// [`build_test_agent`] over the materials, the profile and the frontend a test chooses: the
 /// one constructor behind every harness, so a test on another registry builds the same agent.
 pub(super) fn build_test_agent_on(
-    materials: crate::session::SessionMaterials,
+    materials: meka_tools::session::SessionMaterials,
     resolved: ResolvedProfile,
     frontend: Arc<dyn meka_base::frontend::Frontend>,
-    registry: crate::tools::ToolRegistry,
+    registry: meka_tools::ToolRegistry,
 ) -> Agent {
     let options = AgentOptions {
         streaming: true,
@@ -369,12 +369,12 @@ pub(super) fn build_test_agent_on(
         system_prompt_override: Some("test".to_string()),
     };
     Agent::new(
-        &crate::session::SessionMaterials {
+        &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
             ..materials
         },
-        crate::session::SessionCells::new(
+        meka_tools::session::SessionCells::new(
             SharedPermission::new(
                 meka_base::permission::Permission::Read,
                 meka_base::permission::EnabledPermissions::ALL,
@@ -407,7 +407,7 @@ pub(super) const REJECTION: &str = "API returned status 400 Bad Request: the ima
 pub(super) struct SendFileFixture;
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for SendFileFixture {
+impl meka_tools::Tool for SendFileFixture {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "mcp__bridge__send_file".to_string(),
@@ -435,25 +435,25 @@ impl crate::tools::Tool for SendFileFixture {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
         // One path that fails, so a test can tell a call that ran and failed from one that
         // never ran: the two are treated differently by the schema advisory's bookkeeping.
         if input.get("path").and_then(serde_json::Value::as_str) == Some("/missing.png") {
-            return Ok(crate::tools::ToolOutput::text(
+            return Ok(meka_tools::ToolOutput::text(
                 "No such file: /missing.png".to_string(),
                 true,
             ));
         }
-        Ok(crate::tools::ToolOutput::text(
+        Ok(meka_tools::ToolOutput::text(
             "Sent (message id 1)".to_string(),
             false,
         ))
     }
 }
 
-pub(super) fn send_file_registry() -> crate::tools::ToolRegistry {
-    let registry = crate::tools::ToolRegistry::new();
+pub(super) fn send_file_registry() -> meka_tools::ToolRegistry {
+    let registry = meka_tools::ToolRegistry::new();
     registry.register_load_tool_for_test();
     registry
         .register(Arc::new(SendFileFixture))

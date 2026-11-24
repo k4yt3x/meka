@@ -7,7 +7,7 @@ use crate::agent::tests::{SendFileFixture, agent_with_registry_for_test, send_fi
 fn an_empty_result_says_it_returned_nothing() {
     let said = said_even_when_empty(
         "mcp__drive__sync",
-        crate::tools::ToolOutput::text(String::new(), true),
+        meka_tools::ToolOutput::text(String::new(), true),
     );
     assert!(said.is_error);
     assert!(matches!(
@@ -17,7 +17,7 @@ fn an_empty_result_says_it_returned_nothing() {
     ));
     let kept = said_even_when_empty(
         "file_read",
-        crate::tools::ToolOutput::text("words".to_string(), false),
+        meka_tools::ToolOutput::text("words".to_string(), false),
     );
     assert!(matches!(
         kept.content.as_slice(),
@@ -58,7 +58,7 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
     struct Fixture(&'static str);
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Fixture {
+    impl meka_tools::Tool for Fixture {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: self.0.to_string(),
@@ -79,13 +79,13 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
             match self.0 {
                 "command" | "complaining" => {
-                    Ok(crate::tools::ToolOutput::text("failed".to_string(), true))
+                    Ok(meka_tools::ToolOutput::text("failed".to_string(), true))
                 }
-                "succeeding" => Ok(crate::tools::ToolOutput::text("done".to_string(), false)),
+                "succeeding" => Ok(meka_tools::ToolOutput::text("done".to_string(), false)),
                 _ => Err(meka_base::error::MekaError::ToolExecution {
                     tool_name: self.0.to_string(),
                     message: "refused".to_string(),
@@ -94,7 +94,7 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
         }
     }
 
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     let names = ["command", "complaining", "succeeding", "refusing"];
     for name in names {
         registry
@@ -147,7 +147,7 @@ async fn a_tool_that_panics_is_a_failed_result() {
     struct Panicking;
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Panicking {
+    impl meka_tools::Tool for Panicking {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: "panicking".to_string(),
@@ -164,13 +164,13 @@ async fn a_tool_that_panics_is_a_failed_result() {
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
             panic!("the fixture panics")
         }
     }
 
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(Panicking))
         .expect("registration");
@@ -228,7 +228,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
     }
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Fixture {
+    impl meka_tools::Tool for Fixture {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: self.name.to_string(),
@@ -249,16 +249,16 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
-            Ok(crate::tools::ToolOutput::text(
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
+            Ok(meka_tools::ToolOutput::text(
                 "dispatched".to_string(),
                 false,
             ))
         }
     }
 
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     for (name, required, unconfinable) in [
         (
             "mcp__x__unrestricted",
@@ -341,7 +341,7 @@ async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_ru
     struct Fixture(Arc<std::sync::atomic::AtomicBool>);
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Fixture {
+    impl meka_tools::Tool for Fixture {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: "read_thing".to_string(),
@@ -358,15 +358,15 @@ async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_ru
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
             self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(crate::tools::ToolOutput::text("ran".to_string(), false))
+            Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
         }
     }
 
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(Fixture(Arc::clone(&ran))))
         .expect("registration");
@@ -410,7 +410,7 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
     struct Fixture;
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Fixture {
+    impl meka_tools::Tool for Fixture {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: "write_thing".to_string(),
@@ -427,15 +427,15 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
-            Ok(crate::tools::ToolOutput::text("ran".to_string(), false))
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
+            Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
         }
     }
 
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
-        .register(Arc::new(crate::tools::DetachableForTest(Arc::new(Fixture))))
+        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(Fixture))))
         .expect("registration");
     // Deliberately no `enable_background`: the ceiling is zero, as on a default installation.
     let (mut agent, _store) =
@@ -479,7 +479,7 @@ async fn a_failed_call_carries_no_change() {
     }
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Fixture {
+    impl meka_tools::Tool for Fixture {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: "change_thing".to_string(),
@@ -496,10 +496,10 @@ async fn a_failed_call_carries_no_change() {
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
             Ok(
-                crate::tools::ToolOutput::text("ran".to_string(), self.fails).with_metadata(
+                meka_tools::ToolOutput::text("ran".to_string(), self.fails).with_metadata(
                     meka_base::frontend::ToolOutputMetadata::Diff {
                         path: None,
                         old_text: Some("before".to_string()),
@@ -510,7 +510,7 @@ async fn a_failed_call_carries_no_change() {
         }
     }
 
-    let context = || crate::tools::ToolContext::for_test(CancellationToken::new());
+    let context = || meka_tools::ToolContext::for_test(CancellationToken::new());
     let failed = Agent::run_tool(&Fixture { fails: true }, &serde_json::json!({}), context()).await;
     assert!(failed.is_error);
     assert!(
@@ -525,7 +525,7 @@ async fn a_failed_call_carries_no_change() {
     struct Exited;
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Exited {
+    impl meka_tools::Tool for Exited {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: "exit_thing".to_string(),
@@ -542,10 +542,10 @@ async fn a_failed_call_carries_no_change() {
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
             Ok(
-                crate::tools::ToolOutput::text("exit 7".to_string(), true).with_metadata(
+                meka_tools::ToolOutput::text("exit 7".to_string(), true).with_metadata(
                     meka_base::frontend::ToolOutputMetadata::CommandExit {
                         exit_code: Some(7),
                         signal: None,
@@ -580,9 +580,9 @@ async fn a_failed_call_carries_no_change() {
 async fn a_call_the_level_alone_refuses_is_not_asked_about() {
     use meka_provider::mock::MockProvider;
 
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
-        .register(Arc::new(crate::tools::shell::ExecuteCommandTool {
+        .register(Arc::new(meka_tools::shell::ExecuteCommandTool {
             scope: meka_base::workspace::WriteScope::unconfined(),
             #[cfg(windows)]
             windows_grants: Arc::new(meka_base::sandbox::windows::WindowsGrants::default()),
@@ -592,7 +592,7 @@ async fn a_call_the_level_alone_refuses_is_not_asked_about() {
                 reason: "test fixture".to_string(),
             },
             sandbox_enabled: false,
-            site: crate::session::ToolSite::for_test()
+            site: meka_tools::session::ToolSite::for_test()
                 .with_permission(meka_base::permission::SharedPermission::new(
                     meka_base::permission::Permission::Read,
                     meka_base::permission::EnabledPermissions::ALL,
@@ -644,7 +644,7 @@ async fn a_call_that_did_not_run_keeps_its_advisory_slot() {
     )
     .await;
     let name = "mcp__bridge__send_file";
-    let schema = crate::tools::Tool::definition(&SendFileFixture).parameters;
+    let schema = meka_tools::Tool::definition(&SendFileFixture).parameters;
     let input = serde_json::json!({"path": "/tmp/a.png"});
 
     let denied = agent.schema_advisory(name, &input, &schema, &[], false);
@@ -664,7 +664,7 @@ async fn a_call_that_did_not_run_keeps_its_advisory_slot() {
 async fn a_failed_call_keeps_the_advisory_slot_and_a_successful_one_spends_it() {
     use meka_provider::mock::MockProvider;
 
-    async fn send(agent: &Agent, path: &str) -> crate::tools::ToolOutput {
+    async fn send(agent: &Agent, path: &str) -> meka_tools::ToolOutput {
         agent
             .resolve_and_execute_tool(
                 ResolvedCall {
@@ -724,12 +724,12 @@ async fn a_round_reports_the_duration_of_each_call_in_dispatch_order() {
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     )
     .await;
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistAddTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
             checklist: agent.cells.checklist.clone(),
             store: store.clone(),
             site: agent.cells.site(),
@@ -781,7 +781,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     )
     .await;
     let session_id = store
@@ -809,7 +809,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
         .expect("a task");
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistAddTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
             checklist: agent.cells.checklist.clone(),
             store: store.clone(),
             site: agent.cells.site(),
@@ -817,7 +817,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
         .expect("registration");
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistEditTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistEditTool {
             checklist: agent.cells.checklist.clone(),
             store: store.clone(),
             site: agent.cells.site(),
@@ -893,7 +893,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
     }
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for Reporting {
+    impl meka_tools::Tool for Reporting {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: self.name.to_string(),
@@ -910,18 +910,16 @@ async fn a_result_records_what_a_screen_draws_of_it() {
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> meka_base::error::Result<crate::tools::ToolOutput> {
-            Ok(
-                crate::tools::ToolOutput::text("out".to_string(), self.fails)
-                    .with_metadata(self.metadata.clone()),
-            )
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
+            Ok(meka_tools::ToolOutput::text("out".to_string(), self.fails)
+                .with_metadata(self.metadata.clone()))
         }
     }
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     )
     .await;
     agent
@@ -951,7 +949,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
         .expect("registration");
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistAddTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
             checklist: agent.cells.checklist.clone(),
             store: store.clone(),
             site: agent.cells.site(),
@@ -1049,12 +1047,12 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
 
     let (mut agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
-        crate::tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::new(),
     )
     .await;
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistAddTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
             checklist: agent.cells.checklist.clone(),
             store: store.clone(),
             site: agent.cells.site(),
@@ -1062,7 +1060,7 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
         .expect("registration");
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistReadTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistReadTool {
             checklist: agent.cells.checklist.clone(),
             store: store.clone(),
             site: agent.cells.site(),
@@ -1070,10 +1068,10 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
         .expect("registration");
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistEditTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistEditTool {
             checklist: agent.cells.checklist.clone(),
             store: store.clone(),
-            site: crate::session::ToolSite::for_test(),
+            site: meka_tools::session::ToolSite::for_test(),
         }))
         .expect("registration");
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
@@ -1129,7 +1127,7 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
 struct Echo;
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for Echo {
+impl meka_tools::Tool for Echo {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "echo".to_string(),
@@ -1149,13 +1147,13 @@ impl crate::tools::Tool for Echo {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _context: crate::tools::ToolContext,
-    ) -> meka_base::error::Result<crate::tools::ToolOutput> {
+        _context: meka_tools::ToolContext,
+    ) -> meka_base::error::Result<meka_tools::ToolOutput> {
         let said = match input["size"].as_u64() {
             Some(size) => "x".repeat(usize::try_from(size).expect("a size")),
             None => input["say"].as_str().unwrap_or_default().to_string(),
         };
-        Ok(crate::tools::ToolOutput::text(said, false))
+        Ok(meka_tools::ToolOutput::text(said, false))
     }
 }
 
@@ -1192,7 +1190,7 @@ async fn agent_making_calls(
             stop_reason: MockStopReason::EndTurn,
         },
     ];
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry.register(Arc::new(Echo)).expect("registration");
     let (mut agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![round, answer])),
@@ -1310,15 +1308,15 @@ async fn a_round_s_call_whose_tool_keeps_its_result_inline_is_not_redirected() {
         ),
     ])
     .await;
-    agent.tool_registry = crate::tools::ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+        &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
         &agent.options,
-        crate::tools::subagent::no_children_for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("the production registry");
     agent
@@ -1373,7 +1371,7 @@ async fn a_round_announces_its_ends_in_the_order_written_and_the_checklist_after
     .await;
     agent
         .tool_registry
-        .register(Arc::new(crate::tools::checklist::ChecklistAddTool {
+        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
             checklist: agent.cells.checklist.clone(),
             store,
             site: agent.cells.site(),
@@ -1418,7 +1416,7 @@ enum StartAs {
 struct StartFixture(StartAs);
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for StartFixture {
+impl meka_tools::Tool for StartFixture {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "start_fixture".to_string(),
@@ -1432,43 +1430,44 @@ impl crate::tools::Tool for StartFixture {
         meka_base::permission::Permission::Read
     }
 
-    fn as_detachable(&self) -> Option<&dyn crate::tools::Detachable> {
+    fn as_detachable(&self) -> Option<&dyn meka_tools::Detachable> {
         Some(self)
     }
 
     async fn execute(
         &self,
         input: serde_json::Value,
-        context: crate::tools::ToolContext,
-    ) -> meka_base::error::Result<crate::tools::ToolOutput> {
-        crate::tools::start_and_run(self, input, context).await
+        context: meka_tools::ToolContext,
+    ) -> meka_base::error::Result<meka_tools::ToolOutput> {
+        meka_tools::start_and_run(self, input, context).await
     }
 }
 
 #[async_trait::async_trait]
-impl crate::tools::Detachable for StartFixture {
+impl meka_tools::Detachable for StartFixture {
     async fn start(
         &self,
         _input: serde_json::Value,
-        context: &crate::tools::ToolContext,
-    ) -> meka_base::error::Result<crate::tools::Started> {
+        context: &meka_tools::ToolContext,
+    ) -> meka_base::error::Result<meka_tools::Started> {
         match self.0 {
-            StartAs::Running(subagent) => Ok(crate::tools::Started::running(
+            StartAs::Running(subagent) => Ok(meka_tools::Started::running(
                 subagent,
                 |context| async move {
                     if context.cancellation.is_cancelled() {
                         return Err(MekaError::Interrupted);
                     }
-                    Ok(crate::tools::ToolOutput::text("done".to_string(), false))
+                    Ok(meka_tools::ToolOutput::text("done".to_string(), false))
                 },
             )),
             StartAs::Refused => Err(MekaError::ToolExecution {
                 tool_name: "start_fixture".to_string(),
                 message: "refused at the start".to_string(),
             }),
-            StartAs::Answered => Ok(crate::tools::Started::Answered(
-                crate::tools::ToolOutput::text("refused at the start".to_string(), true),
-            )),
+            StartAs::Answered => Ok(meka_tools::Started::Answered(meka_tools::ToolOutput::text(
+                "refused at the start".to_string(),
+                true,
+            ))),
             StartAs::Stopped => {
                 context.cancellation.cancelled().await;
                 Err(MekaError::Interrupted)
@@ -1483,7 +1482,7 @@ impl crate::tools::Detachable for StartFixture {
 async fn agent_with_start(start: StartAs) -> (Agent, meka_store::Store, Uuid) {
     use meka_provider::mock::MockProvider;
 
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StartFixture(start)))
         .expect("registration");
@@ -1756,7 +1755,7 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         data: "iVBORw0KGgo=".to_string(),
     };
     let output =
-        |content: Vec<ToolResultContent>, hint: crate::tools::SpillHint| crate::tools::ToolOutput {
+        |content: Vec<ToolResultContent>, hint: meka_tools::SpillHint| meka_tools::ToolOutput {
             content,
             is_output: true,
             spill_hint: hint,
@@ -1776,7 +1775,7 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
             vec![text("a shot: "), ToolResultContent::Image {
                 source: image.clone(),
             }],
-            crate::tools::SpillHint::under("mcp_kv_shot".to_string()),
+            meka_tools::SpillHint::under("mcp_kv_shot".to_string()),
         ),
         None,
         &[],
@@ -1794,7 +1793,7 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         .expect("the image's entry");
     assert_eq!(saved, "iVBORw0KGgo=", "its base64 bytes");
 
-    let long = "x".repeat(crate::background::OUTCOME_INLINE_BYTES + 10);
+    let long = "x".repeat(meka_tools::background::OUTCOME_INLINE_BYTES + 10);
     let (outcome, spilled, _) = background_outcome(
         &store,
         session_id,
@@ -1802,30 +1801,27 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         "mcp__kv__fetch",
         output(
             vec![text(&long)],
-            crate::tools::SpillHint::under("mcp_kv_fetch".to_string()),
+            meka_tools::SpillHint::under("mcp_kv_fetch".to_string()),
         ),
         None,
         &[],
     )
     .await;
-    assert_eq!(outcome.len(), crate::background::OUTCOME_INLINE_BYTES);
+    assert_eq!(outcome.len(), meka_tools::background::OUTCOME_INLINE_BYTES);
     assert_eq!(spilled.as_deref(), Some("mcp_kv_fetch"));
     let (outcome, spilled, _) = background_outcome(
         &store,
         session_id,
         task,
         "shell_execute",
-        output(
-            vec![text(&long)],
-            crate::tools::SpillHint::sized_to_context(),
-        ),
+        output(vec![text(&long)], meka_tools::SpillHint::sized_to_context()),
         None,
         &[],
     )
     .await;
     assert_eq!(
         outcome.len(),
-        crate::background::OUTCOME_INLINE_BYTES,
+        meka_tools::background::OUTCOME_INLINE_BYTES,
         "the report's bound, below what the tool sized to"
     );
     assert!(spilled.is_some());
@@ -1835,7 +1831,7 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         session_id,
         task,
         "shell_execute",
-        output(vec![text(&long)], crate::tools::SpillHint::default()),
+        output(vec![text(&long)], meka_tools::SpillHint::default()),
         Some("parent-notes"),
         &["parent-notes".to_string()],
     )
@@ -1853,7 +1849,7 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         session_id,
         task,
         "shell_execute",
-        output(vec![text("built")], crate::tools::SpillHint::default()),
+        output(vec![text("built")], meka_tools::SpillHint::default()),
         Some("build-log"),
         &[],
     )

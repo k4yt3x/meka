@@ -1564,7 +1564,7 @@ impl Transcript {
                 self.close_streams();
                 self.push_left_to_replay(Item::Notice {
                     level: NoticeLevel::Info,
-                    text: crate::background::report_direction(&tasks),
+                    text: meka_tools::background::report_direction(&tasks),
                 });
             }
             // The message a turn opens with, whichever door opened it. The person's own words are
@@ -1605,7 +1605,7 @@ impl Transcript {
                             lateness_of(&late, position),
                         )),
                         ContentBlock::BackgroundReport { .. } => {
-                            Item::note(crate::background::report_direction(&outcomes))
+                            Item::note(meka_tools::background::report_direction(&outcomes))
                         }
                         // A command line is not echoed when it is typed, so what it invoked is
                         // said here, as a replay says it, with the words typed with it under it.
@@ -1999,7 +1999,7 @@ impl Transcript {
 
     /// The stage direction for a replayed report, from the tasks the screen has read.
     fn replayed_report_direction(&self, task_ids: &[String]) -> String {
-        crate::background::replayed_report_direction(&self.background_tasks, task_ids)
+        meka_tools::background::replayed_report_direction(&self.background_tasks, task_ids)
     }
 
     /// The items a run of log events shows, the way a resume shows them: what each side said, the
@@ -2630,7 +2630,7 @@ pub(super) fn keep_tail(text: &mut String, keep: usize) {
 /// declared to replace one parameter's text with another's is described by the two, numbered
 /// within them, since the file around them is not recorded.
 fn change_from_input(name: &str, input: &serde_json::Value) -> Option<Change> {
-    let &[old, new] = crate::tools::builtin_change_params(name) else {
+    let &[old, new] = meka_tools::builtin_change_params(name) else {
         return None;
     };
     let text = |key: &str| input.get(key)?.as_str();

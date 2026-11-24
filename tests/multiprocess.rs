@@ -722,10 +722,10 @@ fn two_servers_do_not_both_claim_one_scheduled_occurrence() {
 
 /// Two processes opening one unmigrated store at the same time.
 ///
-/// The in-process version of this lives in `src/session.rs` and drives two tasks on one runtime,
-/// which cannot see what two real processes do to each other's schema lock. Applying the migration
-/// twice is the failure: the second pass would try to add columns the first one just added, and
-/// `ALTER TABLE ... ADD COLUMN` is not idempotent.
+/// The in-process version of this lives in `crates/meka-tools/src/session.rs` and drives two tasks
+/// on one runtime, which cannot see what two real processes do to each other's schema lock.
+/// Applying the migration twice is the failure: the second pass would try to add columns the first
+/// one just added, and `ALTER TABLE ... ADD COLUMN` is not idempotent.
 ///
 /// The store is rewound to the shape a 0.42 release left, stamp included, so both processes find
 /// work waiting rather than racing over nothing. The rewind covers what the replay reads by name:

@@ -10,20 +10,18 @@ use meka_base::{
     conversation::Conversation,
     error::{MekaError, Result},
 };
-use uuid::Uuid;
-
-use crate::{
-    agent::Agent,
+use meka_tools::{
+    ToolRegistry,
     session::AgentOptions,
-    tools::{
-        ToolRegistry,
-        subagent::{
-            AgentSpawnTool, ChildEnding, ChildSessions, ChildTerms, SUBAGENT_ABSOLUTE_MAX_DEPTH,
-            StartedChild, SubagentSpec, ToolBuilderParams, WorkerWorkspace,
-            register_subagent_tools, worker_binding,
-        },
+    subagent::{
+        AgentSpawnTool, ChildEnding, ChildSessions, ChildTerms, SUBAGENT_ABSOLUTE_MAX_DEPTH,
+        StartedChild, SubagentSpec, ToolBuilderParams, WorkerWorkspace, register_subagent_tools,
+        worker_binding,
     },
 };
+use uuid::Uuid;
+
+use crate::agent::Agent;
 
 /// [`ChildSessions`] as workers built by [`build_subagent`] and run inside the call that asked for
 /// them.
@@ -37,7 +35,7 @@ impl ChildSessions for ChildAgents {
         parent_session: Uuid,
         terms: ChildTerms,
         task: meka_base::conversation::ContentBlock,
-        call: &crate::tools::ToolContext,
+        call: &meka_tools::ToolContext,
     ) -> Result<StartedChild> {
         let turn = crate::agent::TurnInput::sent(vec![task], Vec::new()).map_err(|empty| {
             MekaError::ToolExecution {
@@ -134,13 +132,13 @@ impl ChildSessions for ChildAgents {
         // than in the run, so a listing made the moment a detached call returns says so too.
         let running = parent.materials.core.running_subagents.run(
             sub_session_id,
-            crate::session::SubagentRun::Spawned,
+            meka_tools::session::SubagentRun::Spawned,
             &sub_agent.cells().profile,
         );
         Ok(StartedChild {
             id: sub_session_id,
             run: Box::new(
-                move |context: crate::tools::ToolContext| -> BoxFuture<'static, ChildEnding> {
+                move |context: meka_tools::ToolContext| -> BoxFuture<'static, ChildEnding> {
                     Box::pin(async move {
                         // Bound rather than discarded, so they last the whole of the worker's turn.
                         let _sub_session_lock = sub_session_lock;
@@ -181,7 +179,7 @@ impl ChildSessions for ChildAgents {
         child: Uuid,
         terms: ChildTerms,
         prompt: String,
-        call: &crate::tools::ToolContext,
+        call: &meka_tools::ToolContext,
     ) -> Result<StartedChild> {
         let turn = crate::agent::TurnInput::from_parts(prompt, Vec::new()).map_err(|empty| {
             MekaError::ToolExecution {
@@ -264,7 +262,7 @@ impl ChildSessions for ChildAgents {
         // After the build, for the reason `agent_spawn` registers after its own.
         let running = parent.materials.core.running_subagents.run(
             child,
-            crate::session::SubagentRun::Resumed,
+            meka_tools::session::SubagentRun::Resumed,
             &sub_agent.cells().profile,
         );
 
@@ -328,7 +326,7 @@ impl ChildSessions for ChildAgents {
         Ok(StartedChild {
             id: child,
             run: Box::new(
-                move |context: crate::tools::ToolContext| -> BoxFuture<'static, ChildEnding> {
+                move |context: meka_tools::ToolContext| -> BoxFuture<'static, ChildEnding> {
                     Box::pin(async move {
                         // Bound rather than discarded, so they last the whole of the worker's turn.
                         let _worker_lock = worker_lock;
@@ -357,9 +355,9 @@ impl ChildSessions for ChildAgents {
 /// Where a worker runs: the workspace its door resolved and the profile it is bound to, from
 /// [`worker_binding`]. One value because the door decides both before the build, and they describe
 /// the same worker.
-pub(crate) struct WorkerPlacement {
-    pub(crate) workspace: WorkerWorkspace,
-    pub(crate) binding: meka_provider::ResolvedProfile,
+struct WorkerPlacement {
+    workspace: WorkerWorkspace,
+    binding: meka_provider::ResolvedProfile,
 }
 
 /// Build the worker described by `spec`: its tool registry, its inherited MCP toolset, its own
@@ -375,7 +373,7 @@ pub(crate) struct WorkerPlacement {
 /// `params` supplies the *ambient* collaborators (provider, caches, store, frontend) and
 /// `spec` supplies every restriction. `params.memory_access` is deliberately not read here: the
 /// spec's copy is authoritative, because config may have changed since the spawn.
-pub(crate) async fn build_subagent(
+async fn build_subagent(
     params: &ToolBuilderParams,
     spec: &SubagentSpec,
     placement: WorkerPlacement,
@@ -384,7 +382,7 @@ pub(crate) async fn build_subagent(
     tool_name: &'static str,
     // The call that spawns the worker: its tool-use id, so the worker's own tool calls roll up
     // into that call's display, and the prompt it answers, so the worker's requests bill to it.
-    call: &crate::tools::ToolContext,
+    call: &meka_tools::ToolContext,
 ) -> Result<Agent> {
     let WorkerPlacement { workspace, binding } = placement;
     // The parent's live handle, not a snapshot of its level. Taking a `Permission` here is what
@@ -411,7 +409,7 @@ pub(crate) async fn build_subagent(
     // Empty here; the worker's first turn reads it back from its own conversation, so a
     // follow-up still owes what the worker left open.
     let sub_checklist = meka_base::checklist::SharedChecklist::default();
-    let sub_shared_session_id = crate::session::SharedSessionId::new(Some(sub_session_id));
+    let sub_shared_session_id = meka_tools::session::SharedSessionId::new(Some(sub_session_id));
     // Wrap so approval prompts surface in the parent's UI while emits stay silent (the sub-agent's
     // output flows back as the result of the call that asked for it, not as live notifications).
     // The one exception is the sub-agent's tool calls, which are rolled up into that call's own
@@ -428,7 +426,7 @@ pub(crate) async fn build_subagent(
     // worker has no prompt gauge and no session entry watching it, and it never switches, so
     // nothing outside needs the handle. The write fence and the shell sandbox are both built from
     // `roots` by `register_core_tools`, so a bounded worker's boundary is what these cells say.
-    let sub_cells = crate::session::SessionCells {
+    let sub_cells = meka_tools::session::SessionCells {
         permission: sub_shared_perm.clone(),
         cwd: workspace.cwd,
         roots: workspace.roots,
@@ -436,18 +434,18 @@ pub(crate) async fn build_subagent(
         read_boundary: workspace.read_boundary,
         network: workspace.network,
         session_id: sub_shared_session_id,
-        project: crate::session::SharedProject::new(params.cells.project.get()),
+        project: meka_tools::session::SharedProject::new(params.cells.project.get()),
         checklist: sub_checklist,
         profile: meka_provider::PublishedProfile::detached(&binding),
         context_tokens: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         context_reserved: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        background_tasks: crate::background::BackgroundTasks::default(),
+        background_tasks: meka_tools::background::BackgroundTasks::default(),
         frontend: sub_frontend,
         // Fresh per worker for the same reason the id is: a lock belongs to the session that
         // was created, and every agent creates at most its own.
         session_lock: meka_store::SessionLockSlot::default(),
-        pending_compaction: crate::session::PendingCompaction::default(),
+        pending_compaction: meka_tools::session::PendingCompaction::default(),
     };
 
     // A follow-up rebuilds the worker over a row that recorded what the provider last measured
@@ -459,7 +457,7 @@ pub(crate) async fn build_subagent(
     let sub_registry = ToolRegistry::build_for_subagent(
         &params.materials,
         &sub_cells,
-        crate::tools::RegistryScope {
+        meka_tools::RegistryScope {
             tool_scope: tool_scope.clone(),
             memory_access,
             parent_session_id: if spec.inherited_scratchpad.is_empty() {
@@ -487,7 +485,7 @@ pub(crate) async fn build_subagent(
         // Upgrade only if the manager is still alive. If the parent's `meka acp` process is
         // mid-shutdown, the Arc may already be gone. Skip silently.
         if let Some(manager) = weak.upgrade() {
-            crate::tools::mcp_adapter::install_on_worker_registry(&manager, &sub_registry).await;
+            meka_tools::mcp_adapter::install_on_worker_registry(&manager, &sub_registry).await;
         }
     }
 
@@ -503,7 +501,7 @@ pub(crate) async fn build_subagent(
     if allow_nested_spawn {
         let child_params = ToolBuilderParams {
             materials: params.materials.clone(),
-            cells: crate::session::SessionCells {
+            cells: meka_tools::session::SessionCells {
                 // A pinned worker's children default to its pinned profile, so the choice holds
                 // through the subtree. Otherwise the *parent's* handle, not a snapshot of what it
                 // currently holds: a switch the user makes later must reach the whole subtree's
@@ -587,7 +585,7 @@ pub(crate) async fn build_subagent(
 
 /// A worker's role and granted standing instructions. Live state uses the same per-turn renderer as
 /// the root.
-pub(crate) fn build_subagent_system_prompt(
+fn build_subagent_system_prompt(
     inputs: crate::prompt::SystemPromptInputs<'_>,
     available: &crate::prompt::AvailableTools,
     inherited_scratchpad: &[String],
@@ -622,3 +620,6 @@ pub(crate) fn build_subagent_system_prompt(
     }
     prompt
 }
+
+#[cfg(test)]
+mod tests;

@@ -764,7 +764,7 @@ fn a_refused_default_is_deferred_only_where_the_profile_comes_later() {
     assert!(config.validate_default_profile().is_ok());
 }
 
-/// The registry gating is tested in `crate::tools`, but nothing joined the two: a key that
+/// The registry gating is tested in `meka_tools`, but nothing joined the two: a key that
 /// never reaches `ResolvedConfig` leaves the tools correctly gated on a flag that is always
 /// false, and every test on either side still passes.
 #[test]
@@ -993,7 +993,7 @@ model = "m"
         resolved.context_ceiling_percent,
         DEFAULT_CONTEXT_CEILING_PERCENT
     );
-    let options = crate::session::AgentOptions::from_config(&resolved, false, None, None);
+    let options = meka_tools::session::AgentOptions::from_config(&resolved, false, None, None);
     assert_eq!(
         options.context_ceiling_percent,
         DEFAULT_CONTEXT_CEILING_PERCENT
@@ -1006,7 +1006,7 @@ model = "m"
     assert_eq!(resolved.context_ceiling_percent, 50);
     resolved.validate().expect("50 is in range");
     assert_eq!(
-        crate::session::AgentOptions::from_config(&resolved, false, None, None)
+        meka_tools::session::AgentOptions::from_config(&resolved, false, None, None)
             .context_ceiling_percent,
         50
     );
@@ -1014,7 +1014,7 @@ model = "m"
     let resolved = resolve_with_config(&format!(
         "{usable}[session]\nauto_compact = false\ncontext_ceiling_percent = 50\n"
     ));
-    let options = crate::session::AgentOptions::from_config(&resolved, false, None, None);
+    let options = meka_tools::session::AgentOptions::from_config(&resolved, false, None, None);
     assert!(!options.auto_compact);
     assert_eq!(
         options.context_ceiling_percent, 50,

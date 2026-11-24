@@ -335,3 +335,39 @@ async fn delete_with_no_selector_explains_itself() {
     assert!(text.contains("--older-than-days"), "{text}");
     assert!(text.contains("--all"), "{text}");
 }
+
+/// One id being refused must not cost the user the rest of the list.
+///
+/// Each id on the command line is a separate request, and a session another Meka has open is a
+/// refusal about that one. Returning at the first refusal would skip every id after it and
+/// swallow the count of what had been deleted on the way.
+#[tokio::test]
+async fn a_refused_session_does_not_abandon_the_rest_of_the_list() {
+    let manager = Store::for_test().await;
+    let held = manager
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create");
+    let after = manager
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create");
+    let _lock = manager
+        .lock_session(held)
+        .expect("another process holds it");
+
+    let outcome = delete_sessions(&manager, &[held, after], false, None).await;
+
+    assert!(
+        outcome.is_err(),
+        "a refusal the user named has to reach the exit code"
+    );
+    assert!(
+        manager.session_exists(held).await.expect("exists"),
+        "the conversation somebody is having survives"
+    );
+    assert!(
+        !manager.session_exists(after).await.expect("exists"),
+        "and the id listed after it is still deleted rather than skipped"
+    );
+}

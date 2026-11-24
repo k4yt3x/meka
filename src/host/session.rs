@@ -141,7 +141,7 @@ pub(crate) async fn claim_undelivered_outcomes(
     if !scheduler::a_turn_can_carry_them(agent).await {
         return Vec::new();
     }
-    crate::background::claim_outcomes_now(store, session_id).await
+    meka_tools::background::claim_outcomes_now(store, session_id).await
 }
 /// Why a turn was not admitted: the process already runs as many as its host allows.
 #[derive(Debug)]

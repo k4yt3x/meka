@@ -1,13 +1,11 @@
 use meka_base::permission::SharedPermission;
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
+use meka_tools::session::CompactRequest;
 
 use super::*;
-use crate::{
-    agent::tests::{
-        agent_for_test, agent_with_registry_for_test, alternating_turns, assistant_message,
-        assistant_tool_use, tool_result_message, user_message,
-    },
-    session::CompactRequest,
+use crate::agent::tests::{
+    agent_for_test, agent_with_registry_for_test, alternating_turns, assistant_message,
+    assistant_tool_use, tool_result_message, user_message,
 };
 
 /// A compaction's message as the boundary records it.
@@ -313,7 +311,7 @@ struct StubTool {
 }
 
 #[async_trait::async_trait]
-impl crate::tools::Tool for StubTool {
+impl meka_tools::Tool for StubTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name.clone(),
@@ -332,16 +330,13 @@ impl crate::tools::Tool for StubTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        context: crate::tools::ToolContext,
-    ) -> Result<crate::tools::ToolOutput> {
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
         self.calls
             .lock()
             .expect("calls")
             .push((context.session_id, input));
-        Ok(crate::tools::ToolOutput::text(
-            "stub ran".to_string(),
-            false,
-        ))
+        Ok(meka_tools::ToolOutput::text("stub ran".to_string(), false))
     }
 }
 
@@ -367,9 +362,9 @@ async fn a_checkpoint_tool_is_told_its_session_and_gets_admitted_arguments() {
         replace_round("summary", None),
     ]));
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
-        .register(Arc::new(crate::tools::DetachableForTest(Arc::new(
+        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
             StubTool {
                 name: "memory_write".to_string(),
                 calls: calls.clone(),
@@ -427,7 +422,7 @@ async fn a_checkpoint_round_names_the_tools_its_earlier_rounds_called() {
         ],
         replace_round("summary", None),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "memory_write".to_string(),
@@ -488,7 +483,7 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         ],
         replace_round("what I was doing", None),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "memory_write".to_string(),
@@ -595,7 +590,7 @@ async fn a_compaction_that_fails_leaves_its_rounds_on_record() {
             stop_reason: MockStopReason::EndTurn,
         }],
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "memory_write".to_string(),
@@ -724,7 +719,7 @@ async fn a_checkpoint_record_keeps_every_call_and_result_as_they_happened() {
             stop_reason: MockStopReason::ToolUse,
         },
     ]]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "memory_write".to_string(),
@@ -798,7 +793,7 @@ async fn the_checkpoint_request_carries_the_turns_catalog_and_images() {
     let provider = Arc::new(MockProvider::from_rounds(vec![replace_round(
         "summary", None,
     )]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "shell_execute".to_string(),
@@ -868,7 +863,7 @@ async fn a_call_outside_the_allow_list_is_refused_at_dispatch() {
         ],
         replace_round("summary", None),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "shell_execute".to_string(),
@@ -963,7 +958,7 @@ async fn a_checkpoint_call_that_names_an_entry_saves_its_output_there() {
         "file_search",
         serde_json::json!({"regex": "TODO", "scratchpad": "kept"}),
     ));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "file_search".to_string(),
@@ -1015,9 +1010,9 @@ async fn a_checkpoint_call_that_names_a_lent_entry_keeps_its_output_and_says_why
     ));
     // A sub-agent's registry, the one kind a parent lends entries to. It holds no memory tools
     // at this level, so the stub takes the name.
-    let registry = crate::tools::ToolRegistry::build_for_subagent(
-        &crate::session::SessionMaterials::for_test(Store::for_test().await),
-        &crate::session::SessionCells::for_test(
+    let registry = meka_tools::ToolRegistry::build_for_subagent(
+        &meka_tools::session::SessionMaterials::for_test(Store::for_test().await),
+        &meka_tools::session::SessionCells::for_test(
             meka_base::permission::SharedPermission::new(
                 meka_base::permission::Permission::Read,
                 meka_base::permission::EnabledPermissions::ALL,
@@ -1026,8 +1021,8 @@ async fn a_checkpoint_call_that_names_a_lent_entry_keeps_its_output_and_says_why
             meka_base::workspace::roots_for_test(),
             Arc::new(meka_base::frontend::SilentFrontend),
         ),
-        crate::tools::RegistryScope {
-            tool_scope: crate::tools::ToolScope::default(),
+        meka_tools::RegistryScope {
+            tool_scope: meka_tools::ToolScope::default(),
             memory_access: meka_base::config::MemoryAccess::None,
             parent_session_id: None,
             inherited_scratchpad_names: vec!["lent".to_string()],
@@ -1084,16 +1079,16 @@ async fn a_checkpoint_call_whose_tool_keeps_its_result_inline_is_not_redirected(
         serde_json::json!({"name": "x", "content": "the real content", "scratchpad": "x"}),
     ));
     let (mut agent, store) =
-        agent_with_registry_and_checkpoint(provider, crate::tools::ToolRegistry::new()).await;
-    agent.tool_registry = crate::tools::ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+        agent_with_registry_and_checkpoint(provider, meka_tools::ToolRegistry::new()).await;
+    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+        &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
         &agent.options,
-        crate::tools::subagent::no_children_for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("the production registry");
     let mut messages = conversation();
@@ -1145,7 +1140,7 @@ async fn a_summary_handed_in_with_a_scratchpad_argument_overwrites_no_entry() {
         },
     ]]));
     let (agent, store) =
-        agent_with_registry_and_checkpoint(provider, crate::tools::ToolRegistry::new()).await;
+        agent_with_registry_and_checkpoint(provider, meka_tools::ToolRegistry::new()).await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -1181,7 +1176,7 @@ async fn a_summary_handed_in_with_a_scratchpad_argument_overwrites_no_entry() {
 
 async fn agent_with_registry_and_checkpoint(
     provider: Arc<dyn Provider>,
-    registry: crate::tools::ToolRegistry,
+    registry: meka_tools::ToolRegistry,
 ) -> (Agent, Store) {
     let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
     agent.options.compact_checkpoint = true;
@@ -1450,7 +1445,7 @@ async fn a_compaction_copies_the_open_checklist_into_the_summary_and_onto_the_bo
         "{summary}"
     );
     assert_eq!(
-        crate::tools::checklist::replay_checklist(&messages),
+        meka_tools::checklist::replay_checklist(&messages),
         live,
         "the boundary and the kept tail replay to the list as it stood, task included"
     );
@@ -1665,7 +1660,7 @@ async fn a_compaction_whose_kept_tail_holds_checklist_calls_does_not_apply_them_
         "the boundary holds the list as of the head, before the tail's add: {boundary:?}"
     );
     assert_eq!(
-        crate::tools::checklist::replay_checklist(&messages),
+        meka_tools::checklist::replay_checklist(&messages),
         before,
         "the replay from the boundary over the kept tail is the live list"
     );
@@ -1772,15 +1767,15 @@ async fn a_checkpoints_reads_leave_no_reservation_behind() {
     ]));
     let (mut agent, store) =
         agent_with_checkpoint(Arc::clone(&provider) as Arc<dyn Provider>, true).await;
-    agent.tool_registry = crate::tools::ToolRegistry::build_default(
-        &crate::session::SessionMaterials {
+    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+        &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
-            ..crate::session::SessionMaterials::for_test(store.clone())
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         agent.cells(),
         &agent.options,
-        crate::tools::subagent::no_children_for_test(),
+        meka_tools::subagent::no_children_for_test(),
     )
     .expect("registry");
     let session_id = store
@@ -3300,8 +3295,10 @@ fn the_tail_keeps_the_whole_verbatim_budget_when_there_is_nothing_to_copy() {
     let (head, tail, retained) = split_and_retain(view, Kept::Recent, true, Some(prompt), window);
 
     assert!(retained.is_empty(), "{retained:?}");
-    let (_, full_tail) =
-        compute_compaction_split(view, crate::session::compaction_verbatim_budget(window));
+    let (_, full_tail) = compute_compaction_split(
+        view,
+        meka_tools::session::compaction_verbatim_budget(window),
+    );
     assert_eq!(tail.len(), full_tail.len());
     let (_, cut_tail) = compute_compaction_split(view, compaction_tail_budget(window));
     assert!(tail.len() > cut_tail.len(), "the tail was cut for nothing");
@@ -3326,7 +3323,7 @@ fn copying_messages_takes_its_share_from_the_tail() {
     assert_eq!(head.len() + tail.len(), view.len());
     assert_eq!(
         compaction_retained_budget(window) + compaction_tail_budget(window),
-        crate::session::compaction_verbatim_budget(window)
+        meka_tools::session::compaction_verbatim_budget(window)
     );
 }
 
@@ -3419,7 +3416,7 @@ async fn a_checkpoint_reports_each_memory_it_wrote_or_edited_once() {
         call("call-3", "memory_edit", "b"),
         replace_round("summary", None),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     for name in ["memory_write", "memory_edit"] {
         registry
             .register(Arc::new(StubTool {
@@ -3471,7 +3468,7 @@ async fn approvals_are_honored_inside_the_checkpoint() {
     // A registry that actually holds `memory_write`, so the call resolves and reaches the
     // gate. Against an empty registry it would fall through to "not available during a
     // checkpoint" and the test would assert nothing.
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "memory_write".to_string(),
@@ -3532,7 +3529,7 @@ async fn the_checkpoint_reads_the_permission_at_each_call() {
         ],
         replace_round("summary after a refusal", None),
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "memory_write".to_string(),
@@ -3579,7 +3576,7 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
     struct RefusedAtLevel;
 
     #[async_trait::async_trait]
-    impl crate::tools::Tool for RefusedAtLevel {
+    impl meka_tools::Tool for RefusedAtLevel {
         fn definition(&self) -> ToolDefinition {
             ToolDefinition {
                 name: "memory_write".to_string(),
@@ -3597,16 +3594,16 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
             &self,
             level: meka_base::permission::Permission,
             _input: &serde_json::Value,
-        ) -> Option<crate::tools::ToolOutput> {
+        ) -> Option<meka_tools::ToolOutput> {
             (level != meka_base::permission::Permission::Unrestricted)
-                .then(|| crate::tools::ToolOutput::text("refused at this level".to_string(), true))
+                .then(|| meka_tools::ToolOutput::text("refused at this level".to_string(), true))
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _context: crate::tools::ToolContext,
-        ) -> Result<crate::tools::ToolOutput> {
+            _context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
             panic!("a call refused at the level must not run");
         }
     }
@@ -3628,7 +3625,7 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
     ]));
     // Would allow, so a prompt that reached it would run the tool and hit the panic above.
     let frontend = Arc::new(RecordingFrontend::with_permission(PermissionOutcome::Allow));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(RefusedAtLevel))
         .expect("register fixture");
@@ -3680,7 +3677,7 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
             message: "the summarizer failed".to_string(),
         }],
     ]));
-    let registry = crate::tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::new();
     registry
         .register(Arc::new(StubTool {
             name: "memory_write".to_string(),

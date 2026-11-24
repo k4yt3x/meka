@@ -124,19 +124,15 @@ chrono = { workspace = true }
 clap = { workspace = true }
 crossterm = { workspace = true }
 dirs = { workspace = true }
-fast_html2md = { workspace = true }
 futures = { workspace = true }
-glob = { workspace = true }
-grep-regex = { workspace = true }
-grep-searcher = { workspace = true }
 hmac = { workspace = true }
 humantime-serde = { workspace = true }
 image = { workspace = true }
-infer = { workspace = true }
 meka-base = { path = "crates/meka-base" }
 meka-mcp = { path = "crates/meka-mcp" }
 meka-provider = { path = "crates/meka-provider" }
 meka-store = { path = "crates/meka-store" }
+meka-tools = { path = "crates/meka-tools" }
 open = { workspace = true }
 percent-encoding = { workspace = true }
 pulldown-cmark = { workspace = true }
@@ -148,7 +144,6 @@ rmcp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-strsim = { workspace = true }
 subtle = { workspace = true }
 syntect = { workspace = true }
 tokio = { workspace = true }
@@ -170,9 +165,6 @@ yaml_serde = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true }
-
 [target.'cfg(windows)'.build-dependencies]
 winres = { workspace = true }
 
@@ -181,6 +173,7 @@ meka-base = { path = "crates/meka-base", features = ["testing"] }
 meka-mcp = { path = "crates/meka-mcp", features = ["testing"] }
 meka-provider = { path = "crates/meka-provider", features = ["testing"] }
 meka-store = { path = "crates/meka-store", features = ["testing"] }
+meka-tools = { path = "crates/meka-tools", features = ["testing"] }
 reqwest = { workspace = true, features = ["blocking", "json"] }
 rusqlite = { workspace = true }
 tempfile = { workspace = true }

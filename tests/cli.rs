@@ -237,7 +237,7 @@ fn mcp_list_with_empty_config_prints_no_servers_and_exits_zero() {
 /// The `agent_*` family is four rows on stdout like everything else, read from
 /// `agent_tool_catalog`: the listing builds a real registry, and those tools carry an `Arc<dyn
 /// Provider>` it has no credential for, so without that catalog they would be a sentence on stderr.
-/// This is the wiring the unit tests in `src/tools/subagent.rs` cannot see.
+/// This is the wiring the unit tests in `crates/meka-tools/src/subagent.rs` cannot see.
 #[test]
 fn tool_list_puts_the_agent_family_in_the_table() {
     let install = Install::new();

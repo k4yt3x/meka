@@ -186,13 +186,13 @@ impl Agent {
         request: CompletionRequest<'_>,
         // The tools to send once a fallback binds another profile, whose wire may carry another
         // set, or carry its deferred tools another way; `None` for a request that carries none.
-        rebuild: Option<&(dyn Fn() -> crate::tools::ActiveTools + Sync)>,
+        rebuild: Option<&(dyn Fn() -> meka_tools::ActiveTools + Sync)>,
         cancellation: &CancellationToken,
         attempt_cancellation: &CancellationToken,
     ) -> Result<meka_provider::Completion> {
         let mut started = tokio::time::Instant::now();
         let mut retries = 0_u32;
-        let mut rebuilt: Option<crate::tools::ActiveTools> = None;
+        let mut rebuilt: Option<meka_tools::ActiveTools> = None;
         loop {
             let provider: Arc<dyn meka_provider::Provider> = self.provider();
             let attempt = match &rebuilt {

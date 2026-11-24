@@ -7,12 +7,12 @@ use meka_base::{
     },
     text::quote_lines,
 };
-
-use super::*;
-use crate::session::{
+use meka_tools::session::{
     CompactRequest, SUMMARY_SHAPE, compaction_retained_budget, compaction_tail_budget,
     compaction_verbatim_budget,
 };
+
+use super::*;
 
 /// The heading a compaction's message opens on, above the summary, so the model reads what
 /// follows as a summary of turns it no longer sees rather than as the person's words.
@@ -407,7 +407,7 @@ struct CompactionProgress {
 /// Cap a checkpoint tool result at the size a normal turn would allow inline.
 ///
 /// A normal turn spills anything larger to the scratchpad
-/// ([`crate::tools::scratchpad::persist_oversized_results`]), but that runs in `run_turn` and the
+/// ([`meka_tools::scratchpad::persist_oversized_results`]), but that runs in `run_turn` and the
 /// checkpoint loop is not a turn. Without a bound here the checkpoint would be the one place in
 /// Meka where a tool result enters the conversation at unlimited size, and it would do so at the
 /// worst possible moment: the window is near full, which is why compaction is running at all. A
@@ -800,7 +800,7 @@ impl Agent {
         // applied twice. Taken here, before the summarizer consumes the head.
         let checklist_snapshot = {
             let (baseline, _) = messages.checklist_baseline();
-            crate::tools::checklist::replay_checklist_over(baseline, &to_summarize)
+            meka_tools::checklist::replay_checklist_over(baseline, &to_summarize)
         };
 
         // The first of the places a fired token ends an automatic compaction; the summarizer's
@@ -847,7 +847,7 @@ impl Agent {
         // as it stood before the tail.
         let live_checklist = self.cells.checklist.get();
         let reported =
-            crate::tools::checklist::reported_tasks(&self.store, session_id, &live_checklist).await;
+            meka_tools::checklist::reported_tasks(&self.store, session_id, &live_checklist).await;
 
         let mut context_message = format!("{COMPACTION_SUMMARY_PREFIX}\n\n{}", summary_text.trim());
         // Before the request section, so the message reads in the order things happened: what was
@@ -920,7 +920,7 @@ impl Agent {
         // on a declaring wire forgets the snapshot at the boundary anyway, and a session moved
         // onto an appending profile later needs every load the log knows.
         let loaded_tools_snapshot: std::collections::BTreeSet<String> =
-            crate::tools::load_tool::extract_loaded_tool_names_from_events(
+            meka_tools::load_tool::extract_loaded_tool_names_from_events(
                 messages.events(),
                 meka_provider::DeferredToolDelivery::Appended,
             )
@@ -1142,7 +1142,7 @@ impl Agent {
         // prefix is the turn's and the prompt cache holds. The checkpoint's allow-list is narrower
         // and is enforced at dispatch, through `admitted`.
         let rebuild = || self.request_tools(messages.events()).1;
-        let admitted: std::collections::HashMap<String, Arc<dyn crate::tools::Tool>> = self
+        let admitted: std::collections::HashMap<String, Arc<dyn meka_tools::Tool>> = self
             .tool_registry
             .checkpoint_tools(
                 self.cells.permission.get(),
@@ -1335,7 +1335,7 @@ impl Agent {
                     }
                     // Names the constraint rather than reporting the tool as missing, which would
                     // read as "Meka has no such tool" and invite the model to look for a synonym.
-                    None => crate::tools::ToolOutput::text(
+                    None => meka_tools::ToolOutput::text(
                         format!(
                             "'{name}' is not available during a checkpoint. A checkpoint can save what \
                              already happened, not do more work. Save what must last, then call \
@@ -1360,8 +1360,8 @@ impl Agent {
                 // entry holds the output whole.
                 let mut content = output.content;
                 if output.is_output
-                    && let Some(entry) = crate::tools::scratchpad::requested_entry(&input)
-                    && let Err(error) = crate::tools::scratchpad::save_to_named_entry(
+                    && let Some(entry) = meka_tools::scratchpad::requested_entry(&input)
+                    && let Err(error) = meka_tools::scratchpad::save_to_named_entry(
                         &self.store,
                         session_id,
                         &self.tool_registry.inherited_scratchpad_names(),

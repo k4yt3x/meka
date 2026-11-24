@@ -110,10 +110,10 @@ pub(super) fn bwrap_on_path() -> Option<std::path::PathBuf> {
 }
 /// Run a `bwrap … /bin/true` smoke test with a short timeout.
 ///
-/// It opens its sandbox with the flags a command's argv in `src/tools/shell.rs` opens one with
-/// (`--new-session`, `--die-with-parent`, `--proc /proc` and the `--unshare-*` set) over the root
-/// of a command that reads everywhere, `--ro-bind / /`, so a kernel that quietly rejects (say)
-/// `--unshare-cgroup-try` or `--die-with-parent` fails the probe rather than the first
+/// It opens its sandbox with the flags a command's argv in `crates/meka-tools/src/shell.rs` opens
+/// one with (`--new-session`, `--die-with-parent`, `--proc /proc` and the `--unshare-*` set) over
+/// the root of a command that reads everywhere, `--ro-bind / /`, so a kernel that quietly rejects
+/// (say) `--unshare-cgroup-try` or `--die-with-parent` fails the probe rather than the first
 /// `shell_execute`. It mounts nothing else a command gets: no `--dev /dev`, no tmpfs masks, no
 /// binds, and not the empty root of a command whose reads are confined. `--unshare-net` is added on
 /// top so the probe stays self-contained (no outbound DNS / network calls), even though a command

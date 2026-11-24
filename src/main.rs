@@ -1,9 +1,10 @@
 //! `meka`: a general-purpose AI agent harness where you describe what you want in natural language
 //! and an LLM-backed agent decides which tools to run.
 //!
-//! The binary wires together: a [`meka_provider`] (Claude or OpenAI), a [`session`] store backed by
-//! SQLite, a [`tools`] registry, an MCP client manager, and a [`host::tui`] screen. The
-//! [`agent`] module owns the per-turn loop that streams provider output and dispatches tool calls.
+//! The binary wires together: a [`meka_provider`] (Claude or OpenAI), a [`meka_tools::session`]
+//! store backed by SQLite, a [`meka_tools`] registry, an MCP client manager, and a [`host::tui`]
+//! screen. The [`agent`] module owns the per-turn loop that streams provider output and dispatches
+//! tool calls.
 
 // A test panics on failure by design, so the `[workspace.lints.clippy]` panic lints in `Cargo.toml`
 // are relaxed for test builds alone. A build without the HTTP API leaves the items only it reads
@@ -25,7 +26,6 @@
 )]
 
 mod agent;
-mod background;
 mod cli;
 mod host;
 mod installation;
@@ -34,8 +34,6 @@ mod relay;
 mod render;
 mod runtime;
 mod scheduler;
-mod session;
-mod tools;
 mod view;
 
 use std::sync::Arc;

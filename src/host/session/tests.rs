@@ -65,15 +65,15 @@ async fn session_for_test(
     .await
     .expect("prepare");
     context.set_manager(Arc::downgrade(&manager));
-    let materials = crate::session::SessionMaterials {
+    let materials = meka_tools::session::SessionMaterials {
         mcp_manager: Some(Arc::downgrade(&manager)),
         subagents: meka_base::config::ResolvedSubagentsConfig {
             max_depth: 1,
             ..Default::default()
         },
-        ..crate::session::SessionMaterials::for_test(store.clone())
+        ..meka_tools::session::SessionMaterials::for_test(store.clone())
     };
-    let cells = crate::session::SessionCells::for_test(
+    let cells = meka_tools::session::SessionCells::for_test(
         meka_base::permission::SharedPermission::new(
             meka_base::permission::Permission::Read,
             meka_base::permission::EnabledPermissions::ALL,
@@ -82,9 +82,13 @@ async fn session_for_test(
         meka_base::workspace::SharedRoots::default(),
         Arc::new(meka_base::frontend::SilentFrontend),
     );
-    let agent = assemble_agent(materials, cells, crate::session::AgentOptions::for_test())
-        .await
-        .expect("the agent builds");
+    let agent = assemble_agent(
+        materials,
+        cells,
+        meka_tools::session::AgentOptions::for_test(),
+    )
+    .await
+    .expect("the agent builds");
     assert!(
         agent.tool_registry().get("agent_spawn").is_some(),
         "the tool holding the session's cells is registered, or this proves nothing"
@@ -233,4 +237,48 @@ fn a_cancel_reaches_the_live_turn_and_no_turn_after_it() {
         !cell.cancel(meka_base::turn::CancelReason::Client),
         "and a cancel between turns has nothing to stop"
     );
+}
+
+/// `/fork` must own the copy's lock before the screen lets go of the one it is holding. That
+/// ordering is structural: [`fork_and_lock`] is handed no lock, so it has no way to release
+/// the caller's. This pins the pair of facts that make the structure sound: the returned lock
+/// is genuinely held on the copy, and the source's lock is untouched.
+#[tokio::test]
+async fn fork_and_lock_holds_both_locks_at_the_handoff() {
+    let manager = Store::for_test().await;
+    let source = manager
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create");
+    let source_lock = manager.lock_session(source).expect("lock source");
+
+    let handoff = fork_and_lock(&manager, source).await.expect("fork");
+    let ForkHandoff::Switched { id, lock } = handoff else {
+        panic!("expected a switch");
+    };
+
+    assert!(
+        manager.lock_session(id).is_err(),
+        "the returned lock must actually be held on the copy"
+    );
+    assert!(
+        manager.lock_session(source).is_err(),
+        "and the source's lock must still be held: releasing it first is the bug"
+    );
+
+    // Only once the caller drops the old guard does the source become available again.
+    drop(source_lock);
+    manager.lock_session(source).expect("source is free again");
+    drop(lock);
+}
+
+#[tokio::test]
+async fn fork_and_lock_reports_a_missing_source() {
+    let manager = Store::for_test().await;
+    assert!(matches!(
+        fork_and_lock(&manager, uuid::Uuid::new_v4())
+            .await
+            .expect("fork"),
+        ForkHandoff::SourceGone,
+    ));
 }

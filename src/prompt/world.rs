@@ -123,7 +123,7 @@ pub(super) fn render_background_section(tasks: &[meka_base::task::BackgroundTask
         out.push_str(&format!(
             "- **{}**: {}\n",
             task.short_id(),
-            elide(&task.label, crate::background::LABEL_MAX_CHARS)
+            elide(&task.label, meka_tools::background::LABEL_MAX_CHARS)
         ));
     }
     let hidden = tasks.len().saturating_sub(BACKGROUND_INDEX_MAX_ENTRIES);

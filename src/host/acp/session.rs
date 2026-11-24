@@ -347,7 +347,7 @@ fn reopened_workspace(
 /// rather than through the agent's own recording, so no event says it unless a door does. A door
 /// that names a new id (`session/new`, `session/fork`) emits it after its response: a notification
 /// about an id the client has not been given yet is one it cannot route.
-pub(super) fn context_seed(cells: &crate::session::SessionCells) -> FrontendEvent {
+pub(super) fn context_seed(cells: &meka_tools::session::SessionCells) -> FrontendEvent {
     FrontendEvent::ContextMeasured {
         used: cells
             .context_tokens
