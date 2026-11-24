@@ -28,7 +28,7 @@ use crate::entry::{parse_priority, split_frontmatter};
 mod store;
 
 pub(crate) use self::store::*;
-use crate::paths::skills_dir;
+use crate::paths::Directories;
 
 /// The `metadata` key holding Meka's index ordering.
 ///
@@ -668,8 +668,8 @@ impl SkillNameWatch {
 /// because the inner walk is skipped when the snapshot is stable.
 pub(crate) struct SkillCache {
     /// Meka's *own* skills root: the one and only place anything writes to. `None` when
-    /// [`skills_dir`] returns `None` or when constructed via `SkillCache::for_root(None)` for test
-    /// scaffolding / subcommands that don't read skills.
+    /// [`Directories::skills_dir`] returns `None` or when constructed via
+    /// `SkillCache::for_root(None)` for test scaffolding / subcommands that don't read skills.
     root: Option<PathBuf>,
     /// Read-only roots from `[skills] additional_directories`, scanned after [`Self::root`].
     ///
@@ -696,9 +696,10 @@ struct CacheState {
 }
 
 impl SkillCache {
-    /// Production constructor. Resolves [`skills_dir`] plus the configured read-only roots.
-    pub(crate) fn discover(extra_roots: Vec<PathBuf>) -> Arc<Self> {
-        Self::new(skills_dir(), extra_roots)
+    /// Production constructor. Resolves the installation's [`Directories::skills_dir`] plus the
+    /// configured read-only roots.
+    pub(crate) fn discover(directories: &Directories, extra_roots: Vec<PathBuf>) -> Arc<Self> {
+        Self::new(directories.skills_dir(), extra_roots)
     }
 
     /// Construct a cache backed by a specific root. `None` produces a permanently-empty cache,
@@ -1062,14 +1063,16 @@ pub(crate) fn yaml_value_to_string(value: &yaml_serde::Value) -> String {
 /// Skills host, and an imported skill would need its own host's spelling rewritten. Nothing in Meka
 /// needs the expansion either, because Meka never executes a skill body; the text is only ever read
 /// by a model that has just been told the base directory by the header above it.
-pub(crate) async fn load_skill_body(skill: &Skill) -> Result<String, String> {
+///
+/// `store` is Meka's own skills directory ([`SkillCache::root`]), which the header tells apart.
+pub(crate) async fn load_skill_body(skill: &Skill, store: Option<&Path>) -> Result<String, String> {
     let content = tokio::fs::read_to_string(&skill.body_path)
         .await
         .map_err(|error| format!("failed to read {}: {}", skill.body_path.display(), error))?;
 
     Ok(format!(
         "{}\n\n{}",
-        skill_context_header(skill),
+        skill_context_header(skill, store),
         skill_body_of(&content)
     ))
 }
@@ -1148,7 +1151,7 @@ fn skill_body_of(content: &str) -> &str {
 /// agent something about how to execute the instructions below, and the agent cannot read it from
 /// anywhere else. `license` and `allowed-tools` are deliberately not here; neither changes what the
 /// model should do.
-fn skill_context_header(skill: &Skill) -> String {
+fn skill_context_header(skill: &Skill, store: Option<&Path>) -> String {
     let mut header = format!(
         "Base directory for this skill and its bundled files: {}",
         skill.source_dir.display()
@@ -1156,7 +1159,7 @@ fn skill_context_header(skill: &Skill) -> String {
     // The store sits under Meka's config directory, which the shell sandbox masks below
     // `unrestricted`; the in-process readers are what reach it, and the model is told so rather
     // than left to try a command that finds nothing there.
-    if crate::paths::skills_dir().is_some_and(|store| skill.source_dir.starts_with(store)) {
+    if store.is_some_and(|store| skill.source_dir.starts_with(store)) {
         header.push_str(
             "\nRead its bundled files with `file_read`; a shell command cannot see this directory \
              below `unrestricted`.",
@@ -1735,7 +1738,6 @@ mod tests {
         };
         assert_eq!(text, "the method");
     }
-    use crate::paths::skill_roots;
 
     /// Discover one root, through the same code every caller uses.
     fn discover_skills_in(root: &Path) -> Vec<Skill> {
@@ -2685,7 +2687,7 @@ mod tests {
         );
 
         // The model sees a bounded one.
-        let rendered = load_skill_body(&skill).await.expect("load");
+        let rendered = load_skill_body(&skill, None).await.expect("load");
         let line = rendered
             .lines()
             .find(|line| line.starts_with("Environment this skill expects:"))
@@ -2832,7 +2834,7 @@ mod tests {
         );
 
         let skill = discover_skills_in(temp.path()).remove(0);
-        let rendered = load_skill_body(&skill).await.expect("load");
+        let rendered = load_skill_body(&skill, None).await.expect("load");
         assert!(
             rendered.contains("Environment this skill expects: Requires Python 3.14+ and uv"),
             "{rendered}"
@@ -2844,7 +2846,7 @@ mod tests {
             .into_iter()
             .find(|skill| skill.name == "plain")
             .expect("plain");
-        let rendered = load_skill_body(&plain).await.expect("load");
+        let rendered = load_skill_body(&plain, None).await.expect("load");
         assert!(
             !rendered.contains("Environment this skill expects"),
             "{rendered}"
@@ -2981,16 +2983,12 @@ mod tests {
 
     /// The precedence `discover_skills_in_roots` relies on is decided here, so it needs its own
     /// assertion: passing a hand-built list to that function would not notice this reordering.
-    /// Holds [`crate::config::CONFIG_DIR_ENV_LOCK`] because `skills_dir` re-reads `MEKA_CONFIG_DIR`
-    /// on every call and `skills::cli`'s tests set and unset it from other threads. Without the
-    /// lock the two reads here can disagree, and the read races an `unsafe set_var`, which is the
-    /// hazard the lock exists for.
     #[tokio::test]
     async fn skill_roots_puts_mekas_own_store_first() {
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
+        let directories = Directories::new(Some(PathBuf::from("/somewhere/config")), None);
         let extra = PathBuf::from("/somewhere/shared/skills");
-        let roots = skill_roots(std::slice::from_ref(&extra));
-        match skills_dir() {
+        let roots = directories.skill_roots(std::slice::from_ref(&extra));
+        match directories.skills_dir() {
             Some(native) => assert_eq!(
                 roots,
                 vec![native, extra],
@@ -3263,7 +3261,7 @@ mod tests {
         )
         .expect("load");
 
-        let body = load_skill_body(&skill).await.expect("body");
+        let body = load_skill_body(&skill, None).await.expect("body");
 
         // The header names the directory relative references resolve against.
         assert!(body.starts_with(&format!(
@@ -3365,7 +3363,7 @@ mod tests {
         )
         .expect("load");
 
-        let header = skill_context_header(&skill);
+        let header = skill_context_header(&skill, None);
         assert!(header.contains("bundled files"));
         assert!(header.contains(&skill_path.display().to_string()));
     }

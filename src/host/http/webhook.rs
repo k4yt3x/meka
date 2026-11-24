@@ -490,13 +490,10 @@ mod tests {
     async fn a_batch_whose_announcement_cannot_be_recorded_is_held() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("meka.db");
-        let manager = crate::store::Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let manager =
+            crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
+                .await
+                .expect("open");
         let session_id = manager
             .create_session(None, "p".to_string())
             .await
@@ -567,13 +564,10 @@ mod tests {
     async fn a_claimed_outcome_is_announced_past_a_failed_stamp() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("meka.db");
-        let store = crate::store::Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let store =
+            crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
+                .await
+                .expect("open");
         let session_id = store
             .create_session(None, "p".to_string())
             .await

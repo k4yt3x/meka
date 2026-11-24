@@ -1156,6 +1156,7 @@ impl Agent {
             network: self.cells.network,
             shell_network: self.shell_network,
             shell_confines_reads: self.shell_confines_reads,
+            directories: &self.cells.read_boundary.directories,
             world_state,
             budget,
             turn_retention: self.options.turn_retention,
@@ -9043,7 +9044,7 @@ mod tests {
     async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
         let temp = tempfile::tempdir().expect("tempdir");
         let store = Store::open(
-            Some(&temp.path().join("meka.db")),
+            &temp.path().join("meka.db"),
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -9714,7 +9715,7 @@ mod tests {
     async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
         let temp = tempfile::tempdir().expect("tempdir");
         let store = Store::open(
-            Some(&temp.path().join("meka.db")),
+            &temp.path().join("meka.db"),
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -12964,13 +12965,9 @@ mod tests {
         registry
             .register(Arc::new(crate::tools::DetachableForTest(tool)))
             .expect("register fixture");
-        let store = Store::open(
-            Some(path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let store = Store::open(path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("open");
         let mut agent = build_test_agent(provider, registry, &store);
         agent.enable_background_for_test(2);
         (agent, store)

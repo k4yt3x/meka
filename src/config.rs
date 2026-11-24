@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     fs::*,
-    paths::{config_file_path, expand_user_path, meka_config_dir},
+    paths::{Directories, expand_user_path},
     permission::{EnabledPermissions, Permission},
 };
 
@@ -2091,6 +2091,55 @@ pub(crate) struct CliOverrides {
     pub(crate) serve: bool,
 }
 
+/// The operational settings the process environment carries, as `main` read them once. The
+/// precedence (command line, then this, then the file) is still written in one place,
+/// [`ResolvedConfig::resolve`], which takes it as a value.
+///
+/// Each field holds its variable as read, not as a setting: the parse, the refusal or the warning
+/// a value earns is where the setting is resolved, which a long-lived host does again each time it
+/// reads the file.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Environment {
+    /// `MEKA_INSTRUCTIONS`.
+    pub(crate) instructions: Option<String>,
+    /// `MEKA_INSTRUCTIONS_FILE`.
+    pub(crate) instructions_file: Option<PathBuf>,
+    /// `MEKA_PERMISSION`.
+    pub(crate) permission: Option<String>,
+    /// `MEKA_SANDBOX_BACKEND`.
+    pub(crate) sandbox_backend: Option<String>,
+    /// `MEKA_MCP_TOOL_TIMEOUT`.
+    pub(crate) mcp_tool_timeout: Option<String>,
+    /// `MEKA_MOCK_TURN_HOLD`.
+    #[cfg(any(debug_assertions, feature = "mock-provider"))]
+    pub(crate) mock_turn_hold: Option<PathBuf>,
+    /// `MEKA_MOCK_PROVIDER`.
+    #[cfg(any(debug_assertions, feature = "mock-provider"))]
+    pub(crate) mock_provider: Option<String>,
+    /// `MEKA_MOCK_PROVIDER_SCRIPT`.
+    #[cfg(any(debug_assertions, feature = "mock-provider"))]
+    pub(crate) mock_provider_script: Option<PathBuf>,
+}
+
+impl Environment {
+    /// The variables as the process holds them now.
+    pub(crate) fn from_process() -> Self {
+        Self {
+            instructions: std::env::var("MEKA_INSTRUCTIONS").ok(),
+            instructions_file: std::env::var_os("MEKA_INSTRUCTIONS_FILE").map(PathBuf::from),
+            permission: std::env::var("MEKA_PERMISSION").ok(),
+            sandbox_backend: std::env::var("MEKA_SANDBOX_BACKEND").ok(),
+            mcp_tool_timeout: std::env::var("MEKA_MCP_TOOL_TIMEOUT").ok(),
+            #[cfg(any(debug_assertions, feature = "mock-provider"))]
+            mock_turn_hold: std::env::var_os("MEKA_MOCK_TURN_HOLD").map(PathBuf::from),
+            #[cfg(any(debug_assertions, feature = "mock-provider"))]
+            mock_provider: std::env::var("MEKA_MOCK_PROVIDER").ok(),
+            #[cfg(any(debug_assertions, feature = "mock-provider"))]
+            mock_provider_script: std::env::var_os("MEKA_MOCK_PROVIDER_SCRIPT").map(PathBuf::from),
+        }
+    }
+}
+
 /// What one invocation asked for: the prompt, the session to resume, and the overrides the command
 /// line carried. Everything else on [`ResolvedConfig`] is a setting.
 #[derive(Debug, Default)]
@@ -2292,6 +2341,11 @@ pub(crate) struct ResolvedConfig {
     /// The command line this resolved under, which a long-lived host resolves the file again
     /// under to hold an edit to what startup would refuse.
     pub(crate) overrides: CliOverrides,
+    /// The environment this resolved under, which a long-lived host resolves the file again under
+    /// beside [`Self::overrides`].
+    pub(crate) environment: Environment,
+    /// Where this installation keeps its config and its data.
+    pub(crate) directories: Directories,
     /// Non-secret projection of the configured profiles, for `GET /v1/profiles`.
     ///
     /// A projection rather than the profiles themselves, so a field added to [`ProfileConfig`]
@@ -2619,13 +2673,14 @@ impl Drop for ConfigFileLock {
 /// Take [`ConfigFileLock`]. Blocks until the holder releases it, which is right for a CLI edit:
 /// the alternative is failing a `meka mcp add` because a background `device_id` write happened to
 /// be in flight.
-pub(crate) fn lock_config_file() -> std::io::Result<ConfigFileLock> {
+pub(crate) fn lock_config_file(directories: &Directories) -> std::io::Result<ConfigFileLock> {
     if CONFIG_LOCK_DEPTH.with(|depth| depth.get()) > 0 {
         CONFIG_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
         return Ok(ConfigFileLock::Reentrant);
     }
 
-    let directory = meka_config_dir()
+    let directory = directories
+        .config_dir()
         .ok_or_else(|| std::io::Error::other("failed to determine the config directory"))?;
     // 0700 straight from `mkdir(2)`, as [`write_file_atomic`] does. A pre-existing directory is
     // left alone here and tightened by that function on the write this lock is being taken for,
@@ -2636,12 +2691,12 @@ pub(crate) fn lock_config_file() -> std::io::Result<ConfigFileLock> {
         std::fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
-            .create(&directory)?;
+            .create(directory)?;
     }
     #[cfg(not(unix))]
-    std::fs::create_dir_all(&directory)?;
+    std::fs::create_dir_all(directory)?;
 
-    let lock = lock_path(&directory, open_config_lock_target)?;
+    let lock = lock_path(directory, open_config_lock_target)?;
     CONFIG_LOCK_DEPTH.with(|depth| depth.set(1));
     Ok(ConfigFileLock::Held { _lock: lock })
 }
@@ -2657,8 +2712,8 @@ impl ConfigFile {
 }
 
 /// When `config.toml` was last written, as the file system records it; `None` without a file.
-pub(crate) fn config_file_modified() -> Option<std::time::SystemTime> {
-    let path = config_file_path()?;
+pub(crate) fn config_file_modified(directories: &Directories) -> Option<std::time::SystemTime> {
+    let path = directories.config_file()?;
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
@@ -2678,10 +2733,10 @@ pub(crate) struct ConfigRead {
 
 impl ConfigRead {
     /// Read `config.toml` now.
-    pub(crate) fn now() -> Self {
-        let modified = config_file_modified();
+    pub(crate) fn now(directories: &Directories) -> Self {
+        let modified = config_file_modified(directories);
         let at = chrono::Utc::now();
-        let path = config_file_path();
+        let path = directories.config_file();
         let text = match &path {
             None => Ok(None),
             Some(path) => match std::fs::read_to_string(path) {
@@ -2842,8 +2897,8 @@ pub(crate) fn sections_awaiting_restart(
 /// and `meka account remove` and `meka profile remove` never load the parsed config at all. Each
 /// re-reads the file itself, and each must fail on a *read* error rather than substitute an empty
 /// document, or the write-back truncates what it couldn't read.
-pub(crate) fn load_config_file() -> (ConfigFile, Option<String>) {
-    ConfigRead::now().parse()
+pub(crate) fn load_config_file(directories: &Directories) -> (ConfigFile, Option<String>) {
+    ConfigRead::now(directories).parse()
 }
 
 /// [`load_config_file`] for callers that read profiles but have no `validate()` to route the error
@@ -2854,15 +2909,19 @@ pub(crate) fn load_config_file() -> (ConfigFile, Option<String>) {
 /// edge: its duplicate guard is the parsed map, so an empty one lets the add through to
 /// `upsert_profile_document`, which replaces the profile's table wholesale and drops every field
 /// the flags did not set.
-pub(crate) fn load_config_file_or_err() -> crate::error::Result<ConfigFile> {
-    ConfigRead::now().parse_or_err()
+pub(crate) fn load_config_file_or_err(
+    directories: &Directories,
+) -> crate::error::Result<ConfigFile> {
+    ConfigRead::now(directories).parse_or_err()
 }
 
 /// The level `config.toml` alone gives a new session, for what the store's ledger writes into rows.
 /// Unlike [`ResolvedConfig::resolve`] it reads no CLI flag and no environment variable, because
 /// those belong to one run and the row outlives it.
-pub(crate) fn default_permission_on_disk() -> crate::error::Result<Permission> {
-    let config_file = load_config_file_or_err()?;
+pub(crate) fn default_permission_on_disk(
+    directories: &Directories,
+) -> crate::error::Result<Permission> {
+    let config_file = load_config_file_or_err(directories)?;
     let permissions = config_file.permissions.unwrap_or_default();
     // No CLI or environment tier: what this answers is written into rows that every later
     // process reads, so only the file's own statement may decide it.
@@ -2976,17 +3035,14 @@ impl StandingInstructions {
     /// Inline and file are two transports for one setting, and the string channels (argv,
     /// environment) cannot always point at a file: the `mekabox` wrapper mounts the host config
     /// directory read-only and overrides the instructions for the container with one `-e`.
-    pub(crate) fn select(flag: Option<&str>) -> Self {
+    pub(crate) fn select(flag: Option<&str>, environment: &Environment) -> Self {
         if let Some(text) = flag {
             return Self::Flag(text.to_string());
         }
-        match (
-            std::env::var("MEKA_INSTRUCTIONS").ok(),
-            std::env::var_os("MEKA_INSTRUCTIONS_FILE"),
-        ) {
+        match (&environment.instructions, &environment.instructions_file) {
             (Some(_), Some(_)) => Self::Conflict,
-            (Some(text), None) => Self::Inline(text),
-            (None, Some(path)) => Self::File(PathBuf::from(path)),
+            (Some(text), None) => Self::Inline(text.clone()),
+            (None, Some(path)) => Self::File(path.clone()),
             (None, None) => Self::Conventional,
         }
     }
@@ -3002,15 +3058,15 @@ pub(crate) struct MockProviderRequest {
 
 /// The request `MEKA_MOCK_PROVIDER=1` makes, or `None` when it is not set to that.
 #[cfg(any(debug_assertions, feature = "mock-provider"))]
-fn mock_provider_override() -> Option<MockProviderRequest> {
-    (std::env::var("MEKA_MOCK_PROVIDER").as_deref() == Ok("1")).then(|| MockProviderRequest {
-        script: std::env::var_os("MEKA_MOCK_PROVIDER_SCRIPT").map(PathBuf::from),
+fn mock_provider_override(environment: &Environment) -> Option<MockProviderRequest> {
+    (environment.mock_provider.as_deref() == Some("1")).then(|| MockProviderRequest {
+        script: environment.mock_provider_script.clone(),
     })
 }
 
 /// `MEKA_MCP_TOOL_TIMEOUT` as a duration. A value Meka cannot use is warned about and ignored.
-fn mcp_tool_timeout_override() -> Option<std::time::Duration> {
-    parse_mcp_tool_timeout(&std::env::var("MEKA_MCP_TOOL_TIMEOUT").ok()?)
+fn mcp_tool_timeout_override(environment: &Environment) -> Option<std::time::Duration> {
+    parse_mcp_tool_timeout(environment.mcp_tool_timeout.as_deref()?)
 }
 
 /// Parse a `MEKA_MCP_TOOL_TIMEOUT` value (trimmed). Empty yields `None`; a bare number has no unit
@@ -3040,15 +3096,14 @@ fn parse_mcp_tool_timeout(value: &str) -> Option<std::time::Duration> {
 /// runs (the `mekabox` wrapper sets it to pin Landlock and silence the auto-resolve warning when
 /// it mounts the host config read-only). Takes the one spelling the file and the flag take; a value
 /// that is not one is refused, as it is there.
-fn sandbox_backend_override() -> Result<Option<SandboxBackend>, String> {
-    match std::env::var("MEKA_SANDBOX_BACKEND") {
-        Ok(value) => parse_sandbox_backend_override(&value),
-        Err(_) => Ok(None),
+fn sandbox_backend_override(environment: &Environment) -> Result<Option<SandboxBackend>, String> {
+    match &environment.sandbox_backend {
+        Some(value) => parse_sandbox_backend_override(value),
+        None => Ok(None),
     }
 }
 
-/// Parse a `MEKA_SANDBOX_BACKEND` value (trimmed); blank is unset. Split from
-/// [`sandbox_backend_override`] so the parsing is unit-testable without mutating process env.
+/// Parse a `MEKA_SANDBOX_BACKEND` value (trimmed); blank is unset.
 fn parse_sandbox_backend_override(value: &str) -> Result<Option<SandboxBackend>, String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -3099,14 +3154,28 @@ impl ResolvedConfig {
             .collect()
     }
 
-    pub(crate) fn resolve(overrides: CliOverrides) -> Self {
-        Self::resolve_from(overrides, &ConfigRead::now())
+    pub(crate) fn resolve(
+        overrides: CliOverrides,
+        environment: &Environment,
+        directories: &Directories,
+    ) -> Self {
+        Self::resolve_from(
+            overrides,
+            environment,
+            directories,
+            &ConfigRead::now(directories),
+        )
     }
 
     /// [`Self::resolve`] over a read already made: a long-lived host asks it of the file it is
     /// about to serve, under the overrides it started with, to hold that file to what startup
     /// would refuse.
-    pub(crate) fn resolve_from(overrides: CliOverrides, read: &ConfigRead) -> Self {
+    pub(crate) fn resolve_from(
+        overrides: CliOverrides,
+        environment: &Environment,
+        directories: &Directories,
+        read: &ConfigRead,
+    ) -> Self {
         let file_modified = read.modified;
         let read_at = read.at;
         let started_on = read.sections().unwrap_or_default();
@@ -3148,7 +3217,8 @@ impl ResolvedConfig {
                 .as_deref()
                 .unwrap_or_default(),
         );
-        let standing_instructions = StandingInstructions::select(overrides.instructions.as_deref());
+        let standing_instructions =
+            StandingInstructions::select(overrides.instructions.as_deref(), environment);
         let file_skills = config_file.skills.unwrap_or_default();
         let skills_enabled = file_skills.enabled.unwrap_or(true);
         let skills_agent_managed = file_skills.agent_managed.unwrap_or(false);
@@ -3157,7 +3227,7 @@ impl ResolvedConfig {
                 .additional_directories
                 .as_deref()
                 .unwrap_or_default(),
-            crate::paths::skills_dir().as_deref(),
+            directories.skills_dir().as_deref(),
         );
         // The two keys read as independent but are not: `enabled = false` registers no skill tools
         // at all, so the authoring pair never appears however this is set. Saying so beats leaving
@@ -3184,7 +3254,8 @@ impl ResolvedConfig {
         let mcp_connect_timeout = file_mcp
             .connect_timeout
             .unwrap_or(DEFAULT_MCP_CONNECT_TIMEOUT);
-        let mcp_tool_timeout = mcp_tool_timeout_override().unwrap_or(DEFAULT_MCP_TOOL_TIMEOUT);
+        let mcp_tool_timeout =
+            mcp_tool_timeout_override(environment).unwrap_or(DEFAULT_MCP_TOOL_TIMEOUT);
         let mcp_stdio_concurrency = file_mcp
             .stdio_concurrency
             .unwrap_or(DEFAULT_MCP_STDIO_CONCURRENCY);
@@ -3271,7 +3342,7 @@ impl ResolvedConfig {
         let file_permissions = config_file.permissions.unwrap_or_default();
         let (permission, enabled_permissions, requested_permission) = match resolve_permission(
             overrides.permission,
-            std::env::var("MEKA_PERMISSION").ok().as_deref(),
+            environment.permission.as_deref(),
             file_permissions.default,
             file_permissions.enabled.as_deref(),
         ) {
@@ -3297,7 +3368,7 @@ impl ResolvedConfig {
         // here: the host picks and probes at startup, and only when a shell can run.
         let sandbox_backend = match overrides.sandbox_backend {
             Some(backend) => Some(backend),
-            None => match sandbox_backend_override() {
+            None => match sandbox_backend_override(environment) {
                 Ok(backend) => backend,
                 Err(refusal) => {
                     config_error.get_or_insert(refusal);
@@ -3392,6 +3463,8 @@ impl ResolvedConfig {
             file_modified,
             started_on,
             overrides: resolved_overrides,
+            environment: environment.clone(),
+            directories: directories.clone(),
             profile_summaries,
             instruction_files,
             standing_instructions,
@@ -3431,9 +3504,9 @@ impl ResolvedConfig {
                 profile_named_per_session: overrides.serve,
             },
             #[cfg(any(debug_assertions, feature = "mock-provider"))]
-            mock_provider: mock_provider_override(),
+            mock_provider: mock_provider_override(environment),
             #[cfg(any(debug_assertions, feature = "mock-provider"))]
-            mock_turn_hold: std::env::var_os("MEKA_MOCK_TURN_HOLD").map(PathBuf::from),
+            mock_turn_hold: environment.mock_turn_hold.clone(),
         }
     }
 
@@ -3457,7 +3530,8 @@ impl ResolvedConfig {
     /// it replaces: the derivation is "Meka's own first, then the configured extras", and a
     /// caller that assembled it itself was a caller that could get the order wrong.
     pub(crate) fn skill_roots(&self) -> Vec<PathBuf> {
-        crate::paths::skill_roots(&self.skills_additional_directories)
+        self.directories
+            .skill_roots(&self.skills_additional_directories)
     }
 
     /// Say once, at startup, which profile keys their backend never reads. Apart from
@@ -3961,17 +4035,6 @@ pub(super) fn redact_map(
             .collect()
     })
 }
-
-/// The one lock serializing every test in this crate that mutates `MEKA_CONFIG_DIR` or
-/// `MEKA_DATA_DIR`.
-///
-/// The var is process-global and unit tests share a process, so a per-module lock only serializes a
-/// module against itself. Two of them are worse than none: with `cli/skills.rs` holding its own
-/// lock, a config test's `remove_var` could land mid-test and send `crate::cli::skills::run_add` at
-/// the developer's real `~/.config/meka`. A `tokio::sync::Mutex` because the skills tests are async
-/// and hold the guard across `.await`; the synchronous tests here take it with `blocking_lock`.
-#[cfg(test)]
-pub(crate) static CONFIG_DIR_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod tests {
@@ -5145,13 +5208,11 @@ retention = "90d"
         use clap::Parser;
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("config.toml"), body).expect("write config");
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → resolve → clear cycle.
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let resolved = ResolvedConfig::resolve(crate::cli::Cli::parse_from(["meka"]).overrides());
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
-        resolved
+        ResolvedConfig::resolve(
+            crate::cli::Cli::parse_from(["meka"]).overrides(),
+            &Environment::default(),
+            &Directories::new(Some(dir.path().to_path_buf()), None),
+        )
     }
 
     /// A default the catalog refuses stops a run that needs it now, and is deferred for a resume,
@@ -5971,14 +6032,7 @@ claim_lease = {lease}
             let dir = tempfile::tempdir().expect("tempdir");
             std::fs::write(dir.path().join("config.toml"), "[session]\nnot_a_key = 1\n")
                 .expect("write config");
-            // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every
-            // test that touches it, and the guard is held across the whole set → read → clear
-            // cycle.
-            let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
-            unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-            let loaded = load_config_file();
-            unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
-            loaded
+            load_config_file(&Directories::new(Some(dir.path().to_path_buf()), None))
         };
         assert!(
             file.session.is_none(),
@@ -6512,15 +6566,14 @@ file_read = "unrestricted"
     /// invisible: instructions simply stop applying and nothing says so.
     #[test]
     fn instructions_resolve_from_the_conventional_file() {
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("instructions.md"), "  from the file  \n")
             .expect("write instructions.md");
 
-        // SAFETY: `CONFIG_DIR_ENV_LOCK` serializes this with every other env-var test.
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let resolved = resolve_instructions(&StandingInstructions::select(None));
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let resolved = resolve_instructions(
+            &StandingInstructions::select(None, &Environment::default()),
+            &Directories::new(Some(dir.path().to_path_buf()), None),
+        );
 
         let found = resolved.expect("ok").expect("some");
         assert_eq!(found.text, "from the file", "trimmed");
@@ -6534,17 +6587,16 @@ file_read = "unrestricted"
     /// has to win rather than the two silently concatenating or the file shadowing it.
     #[test]
     fn instructions_directory_wins_over_the_single_file() {
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("instructions.md"), "single file").expect("write file");
         std::fs::create_dir(dir.path().join("instructions")).expect("mkdir");
         std::fs::write(dir.path().join("instructions/10-a.md"), "split one").expect("write a");
         std::fs::write(dir.path().join("instructions/20-b.md"), "split two").expect("write b");
 
-        // SAFETY: guarded above.
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let resolved = resolve_instructions(&StandingInstructions::select(None));
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let resolved = resolve_instructions(
+            &StandingInstructions::select(None, &Environment::default()),
+            &Directories::new(Some(dir.path().to_path_buf()), None),
+        );
 
         assert_eq!(
             resolved.expect("ok").expect("some").text,
@@ -6557,20 +6609,17 @@ file_read = "unrestricted"
     /// conventional file, that wrapper would silently run with the host's instructions instead.
     #[test]
     fn inline_env_beats_the_conventional_file() {
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("instructions.md"), "FROM THE FILE").expect("write");
 
-        // SAFETY: guarded above.
-        unsafe {
-            std::env::set_var("MEKA_CONFIG_DIR", dir.path());
-            std::env::set_var("MEKA_INSTRUCTIONS", "FROM THE ENV");
-        }
-        let resolved = resolve_instructions(&StandingInstructions::select(None));
-        unsafe {
-            std::env::remove_var("MEKA_CONFIG_DIR");
-            std::env::remove_var("MEKA_INSTRUCTIONS");
-        }
+        let environment = Environment {
+            instructions: Some("FROM THE ENV".to_string()),
+            ..Environment::default()
+        };
+        let resolved = resolve_instructions(
+            &StandingInstructions::select(None, &environment),
+            &Directories::new(Some(dir.path().to_path_buf()), None),
+        );
 
         let found = resolved.expect("ok").expect("some");
         assert_eq!(found.text, "FROM THE ENV");
@@ -6579,15 +6628,18 @@ file_read = "unrestricted"
 
     #[test]
     fn instructions_file_env_reads_the_named_path() {
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("elsewhere.md");
         std::fs::write(&path, "from the named path").expect("write");
 
-        // SAFETY: guarded above.
-        unsafe { std::env::set_var("MEKA_INSTRUCTIONS_FILE", &path) };
-        let resolved = resolve_instructions(&StandingInstructions::select(None));
-        unsafe { std::env::remove_var("MEKA_INSTRUCTIONS_FILE") };
+        let environment = Environment {
+            instructions_file: Some(path),
+            ..Environment::default()
+        };
+        let resolved = resolve_instructions(
+            &StandingInstructions::select(None, &environment),
+            &Directories::new(None, None),
+        );
 
         assert_eq!(
             resolved.expect("ok").expect("some").text,
@@ -6600,36 +6652,38 @@ file_read = "unrestricted"
     /// either.
     #[test]
     fn the_instructions_tiers_are_taken_in_order() {
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
-        // SAFETY: guarded above.
-        unsafe {
-            std::env::remove_var("MEKA_INSTRUCTIONS");
-            std::env::remove_var("MEKA_INSTRUCTIONS_FILE");
-        }
+        let file = Environment {
+            instructions_file: Some(PathBuf::from("/somewhere.md")),
+            ..Environment::default()
+        };
+        let both = Environment {
+            instructions: Some("inline".to_string()),
+            ..file.clone()
+        };
+        let inline = Environment {
+            instructions: Some("inline".to_string()),
+            ..Environment::default()
+        };
         assert_eq!(
-            StandingInstructions::select(None),
+            StandingInstructions::select(None, &Environment::default()),
             StandingInstructions::Conventional
         );
-        unsafe { std::env::set_var("MEKA_INSTRUCTIONS_FILE", "/somewhere.md") };
         assert_eq!(
-            StandingInstructions::select(None),
+            StandingInstructions::select(None, &file),
             StandingInstructions::File(PathBuf::from("/somewhere.md"))
         );
-        unsafe { std::env::set_var("MEKA_INSTRUCTIONS", "inline") };
         assert_eq!(
-            StandingInstructions::select(None),
+            StandingInstructions::select(None, &both),
             StandingInstructions::Conflict
         );
-        unsafe { std::env::remove_var("MEKA_INSTRUCTIONS_FILE") };
         assert_eq!(
-            StandingInstructions::select(None),
+            StandingInstructions::select(None, &inline),
             StandingInstructions::Inline("inline".to_string())
         );
         assert_eq!(
-            StandingInstructions::select(Some("flag")),
+            StandingInstructions::select(Some("flag"), &inline),
             StandingInstructions::Flag("flag".to_string())
         );
-        unsafe { std::env::remove_var("MEKA_INSTRUCTIONS") };
     }
 
     /// The variable takes a duration string; a bare number and a zero both fall to the default
@@ -6655,17 +6709,21 @@ file_read = "unrestricted"
     #[test]
     fn the_tool_timeout_variable_reaches_the_resolved_config() {
         use clap::Parser;
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: guarded above.
-        unsafe {
-            std::env::set_var("MEKA_CONFIG_DIR", dir.path());
-            std::env::set_var("MEKA_MCP_TOOL_TIMEOUT", "90s");
-        }
-        let overridden = ResolvedConfig::resolve(crate::cli::Cli::parse_from(["meka"]).overrides());
-        unsafe { std::env::remove_var("MEKA_MCP_TOOL_TIMEOUT") };
-        let unset = ResolvedConfig::resolve(crate::cli::Cli::parse_from(["meka"]).overrides());
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = Directories::new(Some(dir.path().to_path_buf()), None);
+        let overridden = ResolvedConfig::resolve(
+            crate::cli::Cli::parse_from(["meka"]).overrides(),
+            &Environment {
+                mcp_tool_timeout: Some("90s".to_string()),
+                ..Environment::default()
+            },
+            &directories,
+        );
+        let unset = ResolvedConfig::resolve(
+            crate::cli::Cli::parse_from(["meka"]).overrides(),
+            &Environment::default(),
+            &directories,
+        );
         assert_eq!(
             overridden.mcp_tool_timeout,
             std::time::Duration::from_secs(90)
@@ -6711,17 +6769,15 @@ file_read = "unrestricted"
     /// the agent behaved unexpectedly.
     #[test]
     fn both_instruction_env_vars_is_an_error() {
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
-        // SAFETY: guarded above.
-        unsafe {
-            std::env::set_var("MEKA_INSTRUCTIONS", "inline");
-            std::env::set_var("MEKA_INSTRUCTIONS_FILE", "/nonexistent.md");
-        }
-        let resolved = resolve_instructions(&StandingInstructions::select(None));
-        unsafe {
-            std::env::remove_var("MEKA_INSTRUCTIONS");
-            std::env::remove_var("MEKA_INSTRUCTIONS_FILE");
-        }
+        let environment = Environment {
+            instructions: Some("inline".to_string()),
+            instructions_file: Some(PathBuf::from("/nonexistent.md")),
+            ..Environment::default()
+        };
+        let resolved = resolve_instructions(
+            &StandingInstructions::select(None, &environment),
+            &Directories::new(None, None),
+        );
 
         let error = resolved.expect_err("must refuse").to_string();
         assert!(error.contains("MEKA_INSTRUCTIONS"), "{error}");
@@ -6730,13 +6786,19 @@ file_read = "unrestricted"
 
     #[test]
     fn flag_beats_every_env_tier_and_trims() {
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
-        // SAFETY: guarded above.
-        unsafe { std::env::set_var("MEKA_INSTRUCTIONS", "from the env") };
-        let resolved =
-            resolve_instructions(&StandingInstructions::select(Some("  from the flag  ")));
-        let blank = resolve_instructions(&StandingInstructions::select(Some("   \n\t ")));
-        unsafe { std::env::remove_var("MEKA_INSTRUCTIONS") };
+        let environment = Environment {
+            instructions: Some("from the env".to_string()),
+            ..Environment::default()
+        };
+        let directories = Directories::new(None, None);
+        let resolved = resolve_instructions(
+            &StandingInstructions::select(Some("  from the flag  "), &environment),
+            &directories,
+        );
+        let blank = resolve_instructions(
+            &StandingInstructions::select(Some("   \n\t "), &environment),
+            &directories,
+        );
 
         assert_eq!(resolved.expect("ok").expect("some").text, "from the flag");
         assert!(
@@ -6745,15 +6807,11 @@ file_read = "unrestricted"
         );
     }
 
-    /// Touches process env, so it serializes against any other env-var test in this file via
-    /// [`CONFIG_DIR_ENV_LOCK`].
     #[test]
     fn a_profiles_thinking_mode_reaches_the_resolved_config() {
         // The resolution step, not the parse: `ProfileConfig.thinking` deserializing is separate
         // from `ResolvedConfig::resolve` actually consulting it, and dropping the profile arm here
         // is invisible to every wire-level test: those construct providers directly.
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
-
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("config.toml"),
@@ -6771,17 +6829,12 @@ thinking = "budgeted"
         )
         .expect("write config.toml");
 
-        // SAFETY: `CONFIG_DIR_ENV_LOCK` serializes this with any other env-var test.
-        unsafe {
-            std::env::set_var("MEKA_CONFIG_DIR", dir.path());
-        }
         use clap::Parser;
-        let from_profile =
-            ResolvedConfig::resolve(crate::cli::Cli::parse_from(["meka"]).overrides());
-        // SAFETY: same as above; the guard is held for the full set→read→clear cycle.
-        unsafe {
-            std::env::remove_var("MEKA_CONFIG_DIR");
-        }
+        let from_profile = ResolvedConfig::resolve(
+            crate::cli::Cli::parse_from(["meka"]).overrides(),
+            &Environment::default(),
+            &Directories::new(Some(dir.path().to_path_buf()), None),
+        );
 
         let settings = resolve_profile(
             &from_profile.profiles["local"],
@@ -6799,34 +6852,21 @@ thinking = "budgeted"
     }
 
     /// `MEKA_INSTRUCTIONS` beats the conventional file when `--instructions` is not given.
-    ///
-    /// Touches process env, so it serializes against any other env-var test in this file via
-    /// [`CONFIG_DIR_ENV_LOCK`].
     #[test]
     fn env_var_overrides_config_file_instructions() {
-        // The module-level lock, not a private one: a function-local static only serializes the
-        // test against itself, which let concurrent tests clobber each other's MEKA_CONFIG_DIR.
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
-
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("instructions.md"), "FROM THE FILE")
             .expect("write instructions.md");
 
-        // SAFETY: `CONFIG_DIR_ENV_LOCK` serializes this with any other env-var test.
-        unsafe {
-            std::env::set_var("MEKA_CONFIG_DIR", dir.path());
-            std::env::set_var("MEKA_INSTRUCTIONS", "FROM ENV VAR");
-        }
-
-        let resolved = resolve_instructions(&StandingInstructions::select(None))
-            .expect("instructions resolve");
-
-        // SAFETY: same as above, the `CONFIG_DIR_ENV_LOCK` guard is held for the full
-        // set→read→clear cycle.
-        unsafe {
-            std::env::remove_var("MEKA_CONFIG_DIR");
-            std::env::remove_var("MEKA_INSTRUCTIONS");
-        }
+        let environment = Environment {
+            instructions: Some("FROM ENV VAR".to_string()),
+            ..Environment::default()
+        };
+        let resolved = resolve_instructions(
+            &StandingInstructions::select(None, &environment),
+            &Directories::new(Some(dir.path().to_path_buf()), None),
+        )
+        .expect("instructions resolve");
 
         assert_eq!(
             resolved.as_ref().map(|found| found.text.as_str()),
@@ -6943,11 +6983,8 @@ thinking = "budgeted"
     /// first. The lock is what makes the read and the write one critical section.
     #[tokio::test]
     async fn the_config_lock_serializes_a_read_modify_write() {
-        let _env = CONFIG_DIR_ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; the guard above serializes every test that
-        // touches it and is held across the whole set → use → clear cycle.
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = Directories::new(Some(dir.path().to_path_buf()), None);
 
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "counter = 0\n").expect("seed");
@@ -6957,8 +6994,9 @@ thinking = "budgeted"
         let threads: Vec<_> = (0..2)
             .map(|_| {
                 let path = path.clone();
+                let directories = directories.clone();
                 std::thread::spawn(move || {
-                    let _lock = lock_config_file().expect("lock");
+                    let _lock = lock_config_file(&directories).expect("lock");
                     let contents = std::fs::read_to_string(&path).expect("read");
                     let current: u32 = contents
                         .trim()
@@ -6978,7 +7016,6 @@ thinking = "budgeted"
         }
 
         let final_contents = std::fs::read_to_string(&path).expect("read");
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
         assert_eq!(
             final_contents.trim(),
             "counter = 2",
@@ -6992,27 +7029,22 @@ thinking = "budgeted"
     /// which wants it too.
     #[tokio::test]
     async fn the_config_lock_can_be_taken_again_by_the_thread_already_holding_it() {
-        let _env = CONFIG_DIR_ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; the guard above serializes every test that
-        // touches it and is held across the whole set -> use -> clear cycle.
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = Directories::new(Some(dir.path().to_path_buf()), None);
 
-        let outer = lock_config_file().expect("outer");
-        let inner = lock_config_file().expect("a nested acquisition must not block");
+        let outer = lock_config_file(&directories).expect("outer");
+        let inner = lock_config_file(&directories).expect("a nested acquisition must not block");
         drop(inner);
         // Still held by the outer guard, so a third nested take is also fine.
-        let another = lock_config_file().expect("still reentrant");
+        let another = lock_config_file(&directories).expect("still reentrant");
         drop(another);
         drop(outer);
 
         // Once the outermost is dropped the file is free again, so a fresh acquisition takes the
         // real lock rather than believing it is still nested.
-        let reacquired = lock_config_file().expect("reacquire after full release");
+        let reacquired = lock_config_file(&directories).expect("reacquire after full release");
         assert!(matches!(reacquired, ConfigFileLock::Held { .. }));
         drop(reacquired);
-
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
     }
 
     /// Taking the lock must not add a file to the config directory. People keep that directory in a
@@ -7022,13 +7054,10 @@ thinking = "budgeted"
     #[cfg(unix)]
     #[tokio::test]
     async fn taking_the_config_lock_adds_nothing_to_the_config_directory() {
-        let _env = CONFIG_DIR_ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; the guard above serializes every test that
-        // touches it and is held across the whole set -> use -> clear cycle.
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
 
-        let held = lock_config_file().expect("lock");
+        let held = lock_config_file(&Directories::new(Some(dir.path().to_path_buf()), None))
+            .expect("lock");
         let entries: Vec<String> = std::fs::read_dir(dir.path())
             .expect("read config dir")
             .filter_map(Result::ok)
@@ -7036,7 +7065,6 @@ thinking = "budgeted"
             .collect();
         drop(held);
 
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
         // The directory is the lock, so a command that takes it and then bails writes nothing at
         // all, not even an empty `config.toml`.
         assert!(entries.is_empty(), "locking created {entries:?}");
@@ -7049,24 +7077,24 @@ thinking = "budgeted"
     /// in the instant the publishing `rename` lands, while the holder is still working.
     #[tokio::test]
     async fn writing_the_config_does_not_release_the_lock_held_across_it() {
-        let _env = CONFIG_DIR_ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: as above.
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = Directories::new(Some(dir.path().to_path_buf()), None);
 
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "counter = 0\n").expect("seed");
 
-        let held = lock_config_file().expect("lock");
+        let held = lock_config_file(&directories).expect("lock");
         write_file_atomic(&path, "counter = 1\n").expect("publish over the file being guarded");
 
-        let contender = std::thread::spawn(|| drop(lock_config_file().expect("contender")));
+        let contender = {
+            let directories = directories.clone();
+            std::thread::spawn(move || drop(lock_config_file(&directories).expect("contender")))
+        };
         std::thread::sleep(std::time::Duration::from_millis(250));
         let contender_got_in = contender.is_finished();
 
         drop(held);
         contender.join().expect("contender");
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         assert!(
             !contender_got_in,
@@ -7269,7 +7297,6 @@ thinking = "budgeted"
         use clap::Parser;
         const CONSISTENT: &str = "default = \"unrestricted\"\nenabled = [\"workspace\", \
                                   \"unrestricted\"]";
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
         let dir = tempfile::tempdir().expect("tempdir");
         let resolve = |arguments: &[&str], permissions: &str, variable: Option<(&str, &str)>| {
             std::fs::write(
@@ -7277,22 +7304,22 @@ thinking = "budgeted"
                 format!("[permissions]\n{permissions}\n"),
             )
             .expect("write config");
-            // SAFETY: guarded above.
-            unsafe {
-                std::env::set_var("MEKA_CONFIG_DIR", dir.path());
-                if let Some((name, value)) = variable {
-                    std::env::set_var(name, value);
+            let mut environment = Environment::default();
+            match variable {
+                Some(("MEKA_PERMISSION", value)) => {
+                    environment.permission = Some(value.to_string())
                 }
-            }
-            let resolved =
-                ResolvedConfig::resolve(crate::cli::Cli::parse_from(arguments).overrides());
-            unsafe {
-                std::env::remove_var("MEKA_CONFIG_DIR");
-                if let Some((name, _)) = variable {
-                    std::env::remove_var(name);
+                Some(("MEKA_SANDBOX_BACKEND", value)) => {
+                    environment.sandbox_backend = Some(value.to_string());
                 }
+                Some((name, _)) => panic!("no field of `Environment` holds {name}"),
+                None => {}
             }
-            resolved
+            ResolvedConfig::resolve(
+                crate::cli::Cli::parse_from(arguments).overrides(),
+                &environment,
+                &Directories::new(Some(dir.path().to_path_buf()), None),
+            )
         };
 
         let read_is_disabled = disabled_level_sentence("read", &["workspace", "unrestricted"]);

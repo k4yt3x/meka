@@ -153,7 +153,7 @@ fn search_with_grep(
     max_results: usize,
     budget: &WalkBudget,
     // Meka's own directories at this permission, which a named root may not be inside and the
-    // walk steps around; see `crate::workspace::private_read_refusal`.
+    // walk steps around; see `crate::workspace::ReadFence::refusal`.
     fence: &crate::workspace::ReadFence,
 ) -> Result<String> {
     use grep_regex::RegexMatcherBuilder;
@@ -500,7 +500,7 @@ struct SearchScope<'a> {
     max_results: usize,
     budget: &'a WalkBudget,
     /// Meka's own directories at this permission, which the walk steps around; see
-    /// `crate::workspace::private_read_refusal`.
+    /// [`crate::workspace::ReadFence::refusal`].
     fence: &'a crate::workspace::ReadFence,
 }
 
@@ -637,10 +637,7 @@ mod tests {
             home.path().join("link.toml"),
         )
         .expect("symlink into the store");
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set -> search -> clear cycle.
-        let _env = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", &config_dir) };
+        let directories = crate::paths::Directories::new(Some(config_dir.clone()), None);
 
         let tool = SearchContentsTool {
             site: crate::session::ToolSite::for_test()
@@ -649,7 +646,8 @@ mod tests {
                 .with_permission(SharedPermission::new(
                     Permission::Read,
                     EnabledPermissions::ALL,
-                )),
+                ))
+                .with_read_boundary(crate::workspace::ReadBoundary::unconfined(&directories)),
         };
         let named = tool
             .execute(
@@ -669,7 +667,6 @@ mod tests {
                 crate::tools::ToolContext::for_test(CancellationToken::new()),
             )
             .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         let error = named.expect_err("a root inside the store is refused");
         assert!(error.to_string().contains("Meka's own"), "{error}");
@@ -1076,7 +1073,10 @@ mod tests {
             None,
             MAX_INLINE_MATCHES,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
         )
         .expect("search should return, not error");
 
@@ -1115,7 +1115,10 @@ mod tests {
             None,
             MAX_INLINE_MATCHES,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
         )
         .expect("search should return, not error");
 
@@ -1141,7 +1144,10 @@ mod tests {
             None,
             MAX_INLINE_MATCHES,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
         )
         .expect("an expired budget must not be reported as a missing path");
         assert!(output.contains("still running"), "got: {output}");
@@ -1162,7 +1168,10 @@ mod tests {
             None,
             MAX_INLINE_MATCHES,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
         )
         .expect("search should return, not error");
 
@@ -1411,6 +1420,7 @@ mod tests {
                 .with_read_boundary(crate::workspace::ReadBoundary {
                     confined: true,
                     base: Vec::new(),
+                    directories: crate::paths::Directories::new(None, None),
                 }),
         };
         let refused = tool

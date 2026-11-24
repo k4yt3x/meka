@@ -130,19 +130,6 @@ const WAL_CONVERSION_DEADLINE: std::time::Duration = std::time::Duration::from_s
 /// the connection's own thread, where a sleep costs nothing else.
 const WAL_CONVERSION_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
-fn default_database_path() -> Result<PathBuf> {
-    // One resolver for the data directory, shared with the sandbox masks that hide it from a
-    // confined shell: two answers to "where is the store" would leave one of them unmasked.
-    let directory = crate::paths::meka_data_dir().ok_or_else(|| {
-        MekaError::Config(
-            "failed to determine a data directory for the store; set `MEKA_DATA_DIR` to an \
-             absolute path"
-                .into(),
-        )
-    })?;
-    Ok(directory.join("meka.db"))
-}
-
 impl Store {
     /// Open the store, bringing its schema forward if it is behind.
     ///
@@ -155,14 +142,11 @@ impl Store {
     ///
     /// `clock` is what the store and every handle it builds read as now.
     pub(crate) async fn open(
-        path: Option<&Path>,
+        path: &Path,
         context: &migrations::Context,
         clock: Clock,
     ) -> Result<Self> {
-        let database_path = match path {
-            Some(path) => path.to_path_buf(),
-            None => default_database_path()?,
-        };
+        let database_path = path.to_path_buf();
 
         // In-memory SQLite databases (a login's staging store, and tests) have no on-disk parent;
         // give each `open()` call its own ephemeral lock dir under the system temp directory so two
@@ -585,7 +569,7 @@ impl Store {
     /// A store in memory alone, through the same ledger as one on disk: a login's staging store,
     /// which holds what the flow mints until the door that commits it, and every test's.
     pub(crate) async fn in_memory(clock: Clock) -> Result<Self> {
-        Self::open(Some(Path::new(":memory:")), &Default::default(), clock).await
+        Self::open(Path::new(":memory:"), &Default::default(), clock).await
     }
 }
 
@@ -612,42 +596,6 @@ impl Store {
 mod tests {
     use super::*;
 
-    /// `MEKA_DATA_DIR` has to be absolute, for a sharper version of the reason `MEKA_CONFIG_DIR`
-    /// does: `meka.db` holds every provider credential, so a relative value would give one store
-    /// per directory Meka is launched from, and falling back to the platform's would act on the
-    /// real one the user asked to be kept out of. It resolves no store at all.
-    #[tokio::test]
-    async fn a_relative_data_dir_resolves_no_store() {
-        let _env = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        let previous = std::env::var_os("MEKA_DATA_DIR");
-        // SAFETY: `MEKA_DATA_DIR` is process-global; the lock above serializes every test that
-        // touches it, and the original value is restored before the guard drops.
-        unsafe { std::env::set_var("MEKA_DATA_DIR", "relative/data") };
-        let relative = default_database_path();
-
-        let absolute_dir = std::env::temp_dir().join("meka-data-dir-test");
-        unsafe { std::env::set_var("MEKA_DATA_DIR", &absolute_dir) };
-        let absolute = default_database_path();
-
-        unsafe {
-            match previous {
-                Some(value) => std::env::set_var("MEKA_DATA_DIR", value),
-                None => std::env::remove_var("MEKA_DATA_DIR"),
-            }
-        }
-
-        assert!(
-            relative.is_err(),
-            "a relative override resolves no store, neither one under the cwd nor the platform's \
-             real one: {relative:?}",
-        );
-        assert_eq!(
-            absolute.expect("an absolute override is honored"),
-            absolute_dir.join("meka.db"),
-            "and an absolute one is still used verbatim",
-        );
-    }
-
     /// Regression test for the umask-dependent permission bug: the session database file stores
     /// OAuth tokens and MCP credentials, so it must be readable by the owner only (0600) and the
     /// surrounding directory by the owner only (0700), regardless of the user's umask.
@@ -659,13 +607,9 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let db_path = temp_dir.path().join("data").join("meka.db");
 
-        let _manager = Store::open(
-            Some(&db_path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open session");
+        let _manager = Store::open(&db_path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("open session");
 
         let db_mode = std::fs::metadata(&db_path)
             .expect("stat db")
@@ -732,13 +676,9 @@ mod tests {
             blocker.execute_batch("COMMIT;").expect("release");
         });
 
-        let store = Store::open(
-            Some(&db_path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("a contended first open must wait, not fail");
+        let store = Store::open(&db_path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("a contended first open must wait, not fail");
         released.join().expect("the writer thread finishes");
 
         let mode: String = store
@@ -765,7 +705,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let database_path = temp_dir.path().join("meka.db");
         let store = Store::open(
-            Some(&database_path),
+            &database_path,
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -827,7 +767,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let database_path = temp_dir.path().join("meka.db");
         let holder = Store::open(
-            Some(&database_path),
+            &database_path,
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -846,7 +786,7 @@ mod tests {
             .expect("step the store back by its last, empty step");
 
         let Err(refused) = Store::open(
-            Some(&database_path),
+            &database_path,
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -861,7 +801,7 @@ mod tests {
 
         drop(holder);
         let reopened = Store::open(
-            Some(&database_path),
+            &database_path,
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -900,7 +840,7 @@ mod tests {
             let database_path = database_path.clone();
             async move {
                 Store::open(
-                    Some(&database_path),
+                    &database_path,
                     &Default::default(),
                     crate::clock::Clock::system(),
                 )
@@ -911,7 +851,7 @@ mod tests {
             let database_path = database_path.clone();
             async move {
                 Store::open(
-                    Some(&database_path),
+                    &database_path,
                     &Default::default(),
                     crate::clock::Clock::system(),
                 )

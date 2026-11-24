@@ -846,12 +846,15 @@ impl crate::tools::Detachable for AgentSpawnTool {
         // resolve against the skill rather than the sub-agent's working directory.
         let skill_body = match &skill {
             Some(skill) => {
-                let body = crate::skills::load_skill_body(skill)
-                    .await
-                    .map_err(|error| MekaError::ToolExecution {
-                        tool_name: "agent_spawn".to_string(),
-                        message: format!("failed to load skill: {error}"),
-                    })?;
+                let body = crate::skills::load_skill_body(
+                    skill,
+                    self.tool_builder_params.materials.skills.root(),
+                )
+                .await
+                .map_err(|error| MekaError::ToolExecution {
+                    tool_name: "agent_spawn".to_string(),
+                    message: format!("failed to load skill: {error}"),
+                })?;
                 Some((skill.name.as_str(), body))
             }
             None => None,
@@ -1939,6 +1942,7 @@ fn scope_report(
         &workspace.cwd,
         &workspace.roots,
         &workspace.read_only_roots,
+        &workspace.read_boundary.directories,
     );
     format!(
         "Permission: {level}\n{}",
@@ -1949,6 +1953,7 @@ fn scope_report(
             readable: readable.as_deref(),
             network: workspace.network,
             shell_network,
+            directories: &workspace.read_boundary.directories,
         })
     )
 }
@@ -2538,6 +2543,7 @@ mod tests {
                     builtin_filter: BuiltinToolFilter::default(),
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::for_root(None),
                 memories: crate::store::memory::MemoryStore::detached(),
@@ -2611,6 +2617,7 @@ mod tests {
                     builtin_filter: BuiltinToolFilter::default(),
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::for_root(None),
                 memories: crate::store::memory::MemoryStore::detached(),
@@ -2698,7 +2705,9 @@ mod tests {
                     cwd: crate::workspace::cwd_for_test(),
                     roots: crate::workspace::roots_for_test(),
                     read_only_roots: crate::workspace::SharedRoots::default(),
-                    read_boundary: crate::workspace::ReadBoundary::unconfined(),
+                    read_boundary: crate::workspace::ReadBoundary::unconfined(
+                        &crate::paths::Directories::new(None, None),
+                    ),
                     network: crate::config::Network::Host,
                 },
                 binding: params.cells.profile.current(),
@@ -2927,6 +2936,7 @@ mod tests {
             crate::workspace::roots_for_test(),
             binding_for_test(),
             Arc::new(crate::frontend::SilentFrontend),
+            &crate::paths::Directories::new(None, None),
         );
         cells.session_id = parent_session;
         ToolBuilderParams {
@@ -6643,7 +6653,9 @@ mod tests {
                     cwd: crate::workspace::cwd_for_test(),
                     roots: crate::workspace::roots_for_test(),
                     read_only_roots: crate::workspace::SharedRoots::default(),
-                    read_boundary: crate::workspace::ReadBoundary::unconfined(),
+                    read_boundary: crate::workspace::ReadBoundary::unconfined(
+                        &crate::paths::Directories::new(None, None),
+                    ),
                     network: crate::config::Network::Host,
                 },
                 binding: params.cells.profile.current(),
@@ -6725,6 +6737,7 @@ mod tests {
         params.cells.read_boundary = crate::workspace::ReadBoundary {
             confined: true,
             base: Vec::new(),
+            directories: params.cells.read_boundary.directories.clone(),
         };
     }
 
@@ -7997,7 +8010,12 @@ mod tests {
             dirs.work.clone(),
         );
         // The real base, resolved with the switch off, so the platform's paths come along.
-        params.cells.read_boundary = crate::workspace::ReadBoundary::new(false, &[], &[]);
+        params.cells.read_boundary = crate::workspace::ReadBoundary::new(
+            false,
+            &[],
+            &[],
+            &crate::paths::Directories::new(None, None),
+        );
         assert!(!params.cells.read_boundary.confined);
         let granted = dirs.extra.join("granted.txt");
         let beside = dirs.work.join("beside.txt");

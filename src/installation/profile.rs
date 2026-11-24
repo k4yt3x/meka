@@ -12,7 +12,7 @@ use super::{
         table_names,
     },
 };
-use crate::config;
+use crate::{config, paths::Directories};
 
 /// The settings `profile add` can write beyond the account and model it always asks for. Each is
 /// `None` when the flag was absent and the user declined (or skipped) the advanced prompt, which
@@ -86,13 +86,14 @@ impl ProfileTuning {
 pub(crate) async fn remove_profile(
     name: &str,
     store: &crate::store::Store,
+    directories: &Directories,
 ) -> crate::error::Result<()> {
     // `open_document` rather than the parsed config on purpose: `remove` must still run on a
     // config.toml that Meka can't deserialize, since it is one of the ways such a file gets
     // repaired. The guard is dropped before the `await` below, for the reason `account remove`
     // gives about `ConfigFileLock`'s thread-local depth counter.
     let (was_default, removed) = {
-        let (_lock, path, mut document) = open_document()?;
+        let (_lock, path, mut document) = open_document(directories)?;
         let was_default = document
             .get("default_profile")
             .and_then(|item| item.as_str())
@@ -169,12 +170,13 @@ pub(crate) async fn rename_profile(
     name: &str,
     new_name: &str,
     store: &crate::store::Store,
+    directories: &Directories,
 ) -> crate::error::Result<Vec<uuid::Uuid>> {
     super::refuse_an_unusable_name("profile", new_name)?;
     // Probed under a short guard, dropped before the `await` below, for the reason `account
     // remove` gives about `ConfigFileLock`; the write asks again under its own.
     {
-        let (_lock, _path, document) = open_document()?;
+        let (_lock, _path, document) = open_document(directories)?;
         refuse_an_unrenameable_profile(&document, name, new_name)?;
     }
 
@@ -203,7 +205,7 @@ pub(crate) async fn rename_profile(
     // is not carried onto the old one.
     let moved = store.rename_profile(name, new_name).await?;
     let sessions = moved.sessions.clone();
-    if let Err(error) = rename_profile_under_lock(name, new_name) {
+    if let Err(error) = rename_profile_under_lock(name, new_name, directories) {
         if let Err(undo) = store.undo_profile_move(moved, name).await {
             tracing::warn!(
                 "failed to move {count} session(s) back to '{name}': {undo}; they now run on \
@@ -246,8 +248,12 @@ fn refuse_an_unrenameable_profile(
 /// Rename `[profiles.<name>]` and repoint `default_profile` if it named it, as one critical
 /// section under the config lock. No `await` inside, for the reason `account remove` gives about
 /// `ConfigFileLock`.
-fn rename_profile_under_lock(name: &str, new_name: &str) -> crate::error::Result<()> {
-    let (_lock, path, mut document) = open_document()?;
+fn rename_profile_under_lock(
+    name: &str,
+    new_name: &str,
+    directories: &Directories,
+) -> crate::error::Result<()> {
+    let (_lock, path, mut document) = open_document(directories)?;
     refuse_an_unrenameable_profile(&document, name, new_name)?;
     rename_table_entry(&mut document, "profiles", name, new_name)?;
     repoint_fallbacks(&mut document, name, new_name);
@@ -640,12 +646,13 @@ pub(crate) fn edit_profile(
     name: &str,
     changes: &ProfileChanges,
     make_default: bool,
+    directories: &Directories,
 ) -> crate::error::Result<()> {
     let parameters = &changes.parameters;
     let changes = changes.to_document(name)?;
     // `_lock` is held to the end of the function, so the read, the validation and the write are one
     // critical section.
-    let (_lock, path, mut document) = open_document()?;
+    let (_lock, path, mut document) = open_document(directories)?;
     let before = document.to_string();
     // The document's own table names, for the reason `remove_profile` gives.
     if !table_names(&document, "profiles")
@@ -932,11 +939,12 @@ pub(crate) fn write_profile(
     model: &str,
     tuning: &ProfileTuning,
     make_default: bool,
+    directories: &Directories,
 ) -> crate::error::Result<()> {
     super::refuse_an_unusable_name("profile", name)?;
     // `_lock` is held to the end of the function, so the read above and the write below are one
     // critical section.
-    let (_lock, path, mut document) = open_document()?;
+    let (_lock, path, mut document) = open_document(directories)?;
     // The same refusal `run_add` gave before its prompts, asked again now that the lock is held:
     // the prompts between the two take as long as the user takes, and a profile written in that
     // window by another `profile add` or by hand was replaced wholesale.
@@ -1238,11 +1246,8 @@ mod tests {
         .expect("write config");
         let manager = crate::store::Store::for_test().await;
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_profile("work", &manager).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_profile("work", &manager, &directories).await;
         result.expect("removing the default succeeds");
 
         let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
@@ -1302,11 +1307,8 @@ mod tests {
             .await
             .expect("other");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = rename_profile("work", "main", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = rename_profile("work", "main", &store, &directories).await;
         result.expect("the rename succeeds");
 
         let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
@@ -1373,11 +1375,8 @@ mod tests {
         .expect("write config");
         let store = crate::store::Store::for_test().await;
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = rename_profile("work", "main", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = rename_profile("work", "main", &store, &directories).await;
         result.expect("the rename succeeds");
 
         let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
@@ -1409,11 +1408,8 @@ mod tests {
             .await
             .expect("left behind by a removal");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = rename_profile("work", "main", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = rename_profile("work", "main", &store, &directories).await;
 
         let error = match result {
             Ok(_) => panic!("a rename onto a recorded name must be refused"),
@@ -1450,12 +1446,9 @@ mod tests {
             .await
             .expect("root");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let unknown = rename_profile("nope", "fresh", &store).await;
-        let taken = rename_profile("work", "personal", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let unknown = rename_profile("nope", "fresh", &store, &directories).await;
+        let taken = rename_profile("work", "personal", &store, &directories).await;
 
         let message = |result: crate::error::Result<Vec<uuid::Uuid>>| match result {
             Ok(_) => panic!("the rename must be refused"),
@@ -1504,11 +1497,8 @@ mod tests {
         std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o555))
             .expect("read-only dir");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = rename_profile("work", "main", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = rename_profile("work", "main", &store, &directories).await;
         std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o755))
             .expect("writable again");
 
@@ -1532,11 +1522,8 @@ mod tests {
         .expect("write config");
         let manager = crate::store::Store::for_test().await;
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_profile("typo", &manager).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_profile("typo", &manager, &directories).await;
 
         let error = match result {
             Ok(()) => panic!("removing a name that exists nowhere must fail"),
@@ -1667,9 +1654,7 @@ model = "untouched"
         )
         .expect("write config");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         let written = write_profile(
             "p",
             "oai",
@@ -1680,8 +1665,8 @@ model = "untouched"
                 ..Default::default()
             },
             false,
+            &directories,
         );
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         written.expect("a blank states nothing to refuse");
         let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
@@ -1705,12 +1690,23 @@ model = "untouched"
         )
         .expect("write config");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let refused = write_profile("daily", "gone", "m", &ProfileTuning::default(), false);
-        let written = write_profile("daily", "work", "m", &ProfileTuning::default(), false);
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let refused = write_profile(
+            "daily",
+            "gone",
+            "m",
+            &ProfileTuning::default(),
+            false,
+            &directories,
+        );
+        let written = write_profile(
+            "daily",
+            "work",
+            "m",
+            &ProfileTuning::default(),
+            false,
+            &directories,
+        );
 
         let error = refused
             .expect_err("an account that is not configured")
@@ -1731,11 +1727,15 @@ model = "untouched"
     #[test]
     fn a_second_profile_keeps_the_first_as_the_default() {
         let add = |dir: &std::path::Path, name: &str, make_default: bool| {
-            // SAFETY: as above.
-            let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-            unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir) };
-            let written = write_profile(name, "work", "m", &ProfileTuning::default(), make_default);
-            unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+            let directories = crate::paths::Directories::new(Some(dir.to_path_buf()), None);
+            let written = write_profile(
+                name,
+                "work",
+                "m",
+                &ProfileTuning::default(),
+                make_default,
+                &directories,
+            );
             written.expect("a configured account");
             std::fs::read_to_string(dir.join("config.toml")).expect("read back")
         };
@@ -1776,11 +1776,8 @@ model = "untouched"
         )
         .expect("write config");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let refused = edit_profile("ghost", &ProfileChanges::default(), true);
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let refused = edit_profile("ghost", &ProfileChanges::default(), true, &directories);
 
         let error = refused
             .expect_err("a name that is not a profile")

@@ -515,7 +515,8 @@ fn production_code_names_the_temp_directory_only_where_the_ledger_says() {
 const ENVIRONMENT_READERS: &[(&str, &str)] = &[
     (
         "src/config.rs",
-        "precedence, CLI over environment over file, is written once in `ResolvedConfig::resolve`",
+        "`Environment::from_process` reads the operational variables, once, for `main` to hand \
+         to `ResolvedConfig::resolve`, where the precedence is written",
     ),
     (
         "src/paths.rs",
@@ -1054,11 +1055,18 @@ fn starts_a_process(code: &str) -> bool {
     })
 }
 
-/// `None` passed to `Store::open` is the user's own `meka.db`, not the absence of a path, so a
-/// test that spells it seeds sessions into the developer's store on every run and migrates it on
-/// the way in. Only `main` opens the store there; a test opens `Store::for_test()`.
+/// `Directories::from_environment` is the one way to the developer's own installation, so a test
+/// that spells it reads their `config.toml` and opens their `meka.db`, migrating it on the way in;
+/// `Environment::from_process` hands a test whatever the shell running `cargo test` exports. Only
+/// `main` calls either; a test builds `Directories::new` over a temporary directory and an
+/// `Environment` of the fields it means.
 #[test]
-fn only_main_opens_the_store_at_its_default_path() {
+fn only_main_reads_the_installation_and_the_environment() {
+    // Spelled in two halves so this file does not match itself.
+    let readers = [
+        ["Directories::", "from_environment("].concat(),
+        ["Environment::", "from_process("].concat(),
+    ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     source_files(&root.join("src"), &mut files);
@@ -1080,14 +1088,15 @@ fn only_main_opens_the_store_at_its_default_path() {
             .filter(|line| !line.trim_start().starts_with("//"))
             .flat_map(str::split_whitespace)
             .collect();
-        // Spelled in two halves so this file does not match itself.
-        if code.contains(&["Store::open(", "None"].concat()) {
-            violations.push(relative);
+        for call in &readers {
+            if code.contains(call.as_str()) {
+                violations.push(format!("{relative} calls {call}"));
+            }
         }
     }
     assert!(
         violations.is_empty(),
-        "the store is opened at its default path outside main:\n  {}",
+        "the installation or the environment is read outside main:\n  {}",
         violations.join("\n  ")
     );
 }

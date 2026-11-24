@@ -832,13 +832,9 @@ mod tests {
     async fn credential_writes_are_counted_per_server_and_a_refresh_is_not() {
         let directory = tempfile::tempdir().expect("a directory for the store");
         let path = directory.path().join("meka.db");
-        let store = Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("open");
         let tokens = store.token_store();
         let generation = |generations: std::collections::HashMap<String, u64>, server: &str| {
             generations.get(server).copied().unwrap_or(0)
@@ -894,13 +890,9 @@ mod tests {
                 .await
                 .expect("save the same bearer");
         }
-        let another = Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("a second handle, as another process holds");
+        let another = Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("a second handle, as another process holds");
         let generations = another
             .token_store()
             .mcp_credential_generations()
@@ -1558,13 +1550,9 @@ mod tests {
 
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let db_path = temp_dir.path().join("data").join("meka.db");
-        let store = Store::open(
-            Some(&db_path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let store = Store::open(&db_path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("open");
         // A write, so the WAL exists.
         store
             .token_store()

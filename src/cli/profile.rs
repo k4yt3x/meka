@@ -21,6 +21,7 @@ pub(crate) async fn run(
     // Taken whole rather than as a bare token store because `remove` has to say how many sessions
     // it is about to strand, and only the session table can answer that.
     store: &crate::store::Store,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {
         ProfileAction::Add {
@@ -42,34 +43,40 @@ pub(crate) async fn run(
             reasoning_summary,
             cyber_access_program,
             parameter,
-        } => run_add(name, account.as_deref(), model.clone(), ProfileTuning {
-            fallbacks: fallback.clone(),
-            context_window: *context_window,
-            max_output_tokens: *max_output_tokens,
-            max_request_bytes: *max_request_bytes,
-            effort: effort.clone(),
-            vision: *vision,
-            deferred_tools: *deferred_tools,
-            thinking: *thinking,
-            thinking_budget: *thinking_budget,
-            cache_control: *cache_control,
-            thinking_display: *thinking_display,
-            encrypted_reasoning: *encrypted_reasoning,
-            reasoning_summary: *reasoning_summary,
-            cyber_access_program: cyber_access_program.clone(),
-            parameters: parameter_flags(parameter)?,
-        }),
-        ProfileAction::List { format } => run_list(*format),
+        } => run_add(
+            name,
+            account.as_deref(),
+            model.clone(),
+            directories,
+            ProfileTuning {
+                fallbacks: fallback.clone(),
+                context_window: *context_window,
+                max_output_tokens: *max_output_tokens,
+                max_request_bytes: *max_request_bytes,
+                effort: effort.clone(),
+                vision: *vision,
+                deferred_tools: *deferred_tools,
+                thinking: *thinking,
+                thinking_budget: *thinking_budget,
+                cache_control: *cache_control,
+                thinking_display: *thinking_display,
+                encrypted_reasoning: *encrypted_reasoning,
+                reasoning_summary: *reasoning_summary,
+                cyber_access_program: cyber_access_program.clone(),
+                parameters: parameter_flags(parameter)?,
+            },
+        ),
+        ProfileAction::List { format } => run_list(*format, directories),
         ProfileAction::Set {
             name,
             key,
             value,
             unset,
-        } => run_set(name, key, value.as_deref(), *unset),
-        ProfileAction::Use { name } => run_use(name),
-        ProfileAction::Remove { name } => Ok(remove_profile(name, store).await?),
+        } => run_set(name, key, value.as_deref(), *unset, directories),
+        ProfileAction::Use { name } => run_use(name, directories),
+        ProfileAction::Remove { name } => Ok(remove_profile(name, store, directories).await?),
         ProfileAction::Rename { name, new_name } => {
-            rename_profile(name, new_name, store).await?;
+            rename_profile(name, new_name, store, directories).await?;
             Ok(())
         }
     }
@@ -79,13 +86,14 @@ fn run_add(
     name: &str,
     account_flag: Option<&str>,
     model_flag: Option<String>,
+    directories: &crate::paths::Directories,
     tuning_flags: ProfileTuning,
 ) -> anyhow::Result<()> {
     crate::installation::refuse_an_unusable_name("profile", name)?;
     // Hard-fails on an unparseable config rather than warning: this guard is the only thing
     // standing between `profile add <existing>` and `upsert_profile_document` replacing the
     // profile's table, and an empty parsed map defeats it.
-    let existing = config::load_config_file_or_err()?;
+    let existing = config::load_config_file_or_err(directories)?;
     if existing.profiles.contains_key(name) {
         anyhow::bail!(
             "a profile named '{name}' already exists; change it with `meka profile set {name} <key> \
@@ -137,7 +145,14 @@ fn run_add(
             .and_then(|thinking| thinking.budget),
     )?;
 
-    write_profile(name, &account_name, model.as_str(), &tuning, false)?;
+    write_profile(
+        name,
+        &account_name,
+        model.as_str(),
+        &tuning,
+        false,
+        directories,
+    )?;
     tracing::info!("added profile '{name}' on account '{account_name}'");
     Ok(())
 }
@@ -405,7 +420,13 @@ fn ensure_settable_key(key: &str) -> anyhow::Result<()> {
 }
 
 /// `meka profile set <name> <key> <value>`, or `--unset` to drop the key.
-fn run_set(name: &str, key: &str, value: Option<&str>, unset: bool) -> anyhow::Result<()> {
+fn run_set(
+    name: &str,
+    key: &str,
+    value: Option<&str>,
+    unset: bool,
+    directories: &crate::paths::Directories,
+) -> anyhow::Result<()> {
     ensure_settable_key(key)?;
     // Clap's `conflicts_with` rules out "both"; this is the other half, which it cannot express.
     let value = match (value, unset) {
@@ -415,7 +436,7 @@ fn run_set(name: &str, key: &str, value: Option<&str>, unset: bool) -> anyhow::R
             "`meka profile set {name} {key}` needs a value, or `--unset` to remove the setting"
         ),
     };
-    edit_profile(name, &parse_profile_change(key, value)?, false)?;
+    edit_profile(name, &parse_profile_change(key, value)?, false, directories)?;
     match value {
         Some(value) => tracing::info!("set {key} = {value} on profile '{name}'"),
         None => tracing::info!("cleared {key} on profile '{name}'"),
@@ -423,8 +444,8 @@ fn run_set(name: &str, key: &str, value: Option<&str>, unset: bool) -> anyhow::R
     Ok(())
 }
 
-fn run_use(name: &str) -> anyhow::Result<()> {
-    edit_profile(name, &ProfileChanges::default(), true)?;
+fn run_use(name: &str, directories: &crate::paths::Directories) -> anyhow::Result<()> {
+    edit_profile(name, &ProfileChanges::default(), true, directories)?;
     tracing::info!("default profile set to '{name}'");
     Ok(())
 }
@@ -440,8 +461,11 @@ const PROFILE_COLUMNS: [crate::text::Column; 6] = [
     crate::text::Column::content("Default"),
 ];
 
-fn run_list(format: crate::cli::OutputFormat) -> anyhow::Result<()> {
-    let config_file = config::load_config_file_or_err()?;
+fn run_list(
+    format: crate::cli::OutputFormat,
+    directories: &crate::paths::Directories,
+) -> anyhow::Result<()> {
+    let config_file = config::load_config_file_or_err(directories)?;
     let views = profile_views(&config_file);
     match format {
         crate::cli::OutputFormat::Json => crate::cli::write_json_listing("profiles", &views)?,
@@ -746,13 +770,9 @@ mod tests {
             ),
         )
         .expect("write config");
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → run → clear cycle.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let refused = run_use("ghost");
-        let set = run_use("personal");
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let refused = run_use("ghost", &directories);
+        let set = run_use("personal", &directories);
         assert!(refused.is_err(), "an unknown profile is not a default");
         set.expect("a configured profile becomes the default");
         let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
@@ -1033,11 +1053,14 @@ mod tests {
             ..Default::default()
         };
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = run_add("blank", Some("work"), Some(String::new()), pinned);
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = run_add(
+            "blank",
+            Some("work"),
+            Some(String::new()),
+            &directories,
+            pinned,
+        );
 
         let error = result.expect_err("an empty model").to_string();
         assert!(error.contains("--model"), "the remedy is the flag: {error}");

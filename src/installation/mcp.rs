@@ -8,6 +8,7 @@ use crate::{
     config::{McpAuthConfig, McpServerConfig, McpTransport},
     error::{MekaError, Result},
     mcp::{McpClientContext, McpClientManager},
+    paths::Directories,
     store::TokenStore,
     view::{McpServerDetail, McpServerView},
 };
@@ -189,6 +190,7 @@ pub(crate) async fn connect_alone(
     token_store: &TokenStore,
     context: Arc<McpClientContext>,
     connect_timeout: std::time::Duration,
+    directories: &Directories,
 ) -> Result<(Arc<McpClientManager>, bool)> {
     // None of the three probes calls a tool, so the per-call cap never applies and the default
     // stands in rather than threading a `ResolvedConfig` these commands do not otherwise need;
@@ -200,6 +202,7 @@ pub(crate) async fn connect_alone(
         Some(token_store.clone()),
         context,
         crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+        directories,
     )
     .await?;
     manager.start_connector(crate::mcp::McpRuntimeConfig {
@@ -358,6 +361,7 @@ async fn login_flow(
     overlay: &crate::config::McpOverlay,
     token_store: &TokenStore,
     prompt: Arc<dyn crate::oauth::LoginPrompt>,
+    directories: &Directories,
 ) -> Result<Option<String>> {
     let context = McpClientContext::new();
     // The one place a person is there to finish a browser login, so the one place the client is
@@ -373,6 +377,7 @@ async fn login_flow(
         token_store,
         context,
         crate::mcp::auth::OAUTH_CALLBACK_TIMEOUT + PROBE_CONNECT_TIMEOUT,
+        directories,
     )
     .await?;
     let entry = manager.server_entry(&config.name);
@@ -423,6 +428,7 @@ pub(crate) async fn obtain_login(
     token_store: &TokenStore,
     name: &str,
     prompt: Arc<dyn crate::oauth::LoginPrompt>,
+    directories: &Directories,
 ) -> Result<McpGrant> {
     let entry = require_server(servers, name)?.clone();
     refuse_a_login_over_a_bearer(token_store, name).await?;
@@ -472,7 +478,7 @@ pub(crate) async fn obtain_login(
             )
             .await?;
     }
-    if let Some(reason) = login_flow(&config, overlay, &staging, prompt).await? {
+    if let Some(reason) = login_flow(&config, overlay, &staging, prompt, directories).await? {
         // The flow's own word on why the login did not complete.
         return Err(MekaError::McpAuth {
             server_name: name.to_string(),
@@ -517,12 +523,13 @@ pub(crate) async fn commit_login(
     config_file: &crate::config::ConfigFile,
     grant: McpGrant,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> Result<()> {
     let current = config_file
         .mcp_servers()
         .into_iter()
         .find(|server| server.name == grant.entry.name);
-    commit_login_against(current.as_ref(), grant, token_store).await
+    commit_login_against(current.as_ref(), grant, token_store, directories).await
 }
 
 /// [`commit_login`] against `current`, the entry as the file now states it, `None` when it states
@@ -531,6 +538,7 @@ async fn commit_login_against(
     current: Option<&McpServerConfig>,
     grant: McpGrant,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> Result<()> {
     let name = grant.entry.name.as_str();
     if !current.is_some_and(|current| same_connection(current, &grant.entry)) {
@@ -557,7 +565,7 @@ async fn commit_login_against(
         }
     }
     if grant.assumed_auth
-        && let Err(error) = persist_auth_block_for(name)
+        && let Err(error) = persist_auth_block_for(name, directories)
     {
         // The login itself succeeded, so the write-back is a warning rather than a failure.
         tracing::warn!(
@@ -579,17 +587,24 @@ pub(crate) async fn login_server(
     token_store: &TokenStore,
     name: &str,
     prompt: Arc<dyn crate::oauth::LoginPrompt>,
+    directories: &Directories,
 ) -> Result<()> {
-    let grant = obtain_login(servers, overlay, token_store, name, prompt).await?;
-    commit_login_against(entry_as_written(name)?.as_ref(), grant, token_store).await
+    let grant = obtain_login(servers, overlay, token_store, name, prompt, directories).await?;
+    commit_login_against(
+        entry_as_written(name, directories)?.as_ref(),
+        grant,
+        token_store,
+        directories,
+    )
+    .await
 }
 
 /// Write `[mcp.servers.auth] type = "oauth"` for a named server that has no `auth` key, so the
 /// assumption [`login_server`] made is recorded rather than reapplied on every later run.
-fn persist_auth_block_for(name: &str) -> Result<()> {
+fn persist_auth_block_for(name: &str, directories: &Directories) -> Result<()> {
     // Held to the end of the function, so this read and the write below cannot interleave with
     // another editor's, `device_id::persist` on an ordinary launch included.
-    let (_config_lock, path, mut document) = super::account::open_document()?;
+    let (_config_lock, path, mut document) = super::account::open_document(directories)?;
     let before = document.to_string();
 
     let mutated = {
@@ -710,6 +725,7 @@ pub(crate) async fn add_server(
     config: &McpServerConfig,
     secrets: &ServerSecrets,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> Result<()> {
     validate_server_name(&config.name)?;
     validate_server_shape(config)?;
@@ -734,7 +750,7 @@ pub(crate) async fn add_server(
     // and a task resuming on another worker would leave it wrong (see `ConfigFileLock`). Acted on
     // under the lock, after the duplicate check, so the refusal names what is in the way.
     let leftover_credential = token_store.has_mcp_credentials(name).await?;
-    let (config_lock, path, mut document) = super::account::open_document()?;
+    let (config_lock, path, mut document) = super::account::open_document(directories)?;
     let before = document.to_string();
 
     let servers_array = document
@@ -796,7 +812,7 @@ pub(crate) async fn add_server(
         tracing::warn!(
             "failed to store credentials for '{name}': {error}; rolling back the config entry"
         );
-        return Err(roll_back(name, token_store, error).await);
+        return Err(roll_back(name, token_store, error, directories).await);
     }
     Ok(())
 }
@@ -839,6 +855,7 @@ pub(crate) async fn edit_server(
     name: &str,
     changes: &ServerChanges,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> Result<(McpServerConfig, crate::mcp::auth::Revocation)> {
     // Read ahead of the lock, which is never held across an await (see `ConfigFileLock`); the
     // rule it feeds is asked under the lock, of the entry as it stands then.
@@ -853,7 +870,7 @@ pub(crate) async fn edit_server(
     let auth_token = changes.auth_token.clone().blank_removes();
     let client_secret = changes.client_secret.clone().blank_removes();
     let (config, original, original_table, path, touched, endpoint) = {
-        let (_config_lock, path, mut document) = super::account::open_document()?;
+        let (_config_lock, path, mut document) = super::account::open_document(directories)?;
         let before = document.to_string();
         // The entry alone is read as typed, off the raw document: this door is one a shell
         // repairs a file with, so a key Meka does not know elsewhere in it is not its business.
@@ -1074,7 +1091,7 @@ pub(crate) async fn edit_server(
         }
         Err(error) => {
             // The entry goes back to what it was, so a failed edit changes nothing in the file.
-            if let Err(undo) = restore_entry(name, original_table) {
+            if let Err(undo) = restore_entry(name, original_table, directories) {
                 tracing::warn!(
                     "failed to put '{name}' back as it was after a failed edit: {undo}; it stands \
                      as edited without the credential change"
@@ -1164,8 +1181,8 @@ async fn store_changed_secrets(
 }
 
 /// Put the `[[mcp.servers]]` entry named `name` back as `table`, where it stands in the file.
-fn restore_entry(name: &str, table: toml_edit::Table) -> Result<()> {
-    let (_config_lock, path, mut document) = super::account::open_document()?;
+fn restore_entry(name: &str, table: toml_edit::Table, directories: &Directories) -> Result<()> {
+    let (_config_lock, path, mut document) = super::account::open_document(directories)?;
     let entry = document
         .get_mut("mcp")
         .and_then(|mcp| mcp.as_table_mut())
@@ -1222,8 +1239,13 @@ pub(crate) async fn store_secrets(
 ///
 /// The reason is logged by the caller, which is the only place that knows it; a rollback that
 /// itself fails is reported here, because at that point the user has to finish it by hand.
-pub(crate) async fn roll_back(name: &str, token_store: &TokenStore, error: MekaError) -> MekaError {
-    match purge_server(name, token_store).await {
+pub(crate) async fn roll_back(
+    name: &str,
+    token_store: &TokenStore,
+    error: MekaError,
+    directories: &Directories,
+) -> MekaError {
+    match purge_server(name, token_store, directories).await {
         Ok((_, revocation)) => revocation.send().await,
         Err(purge_error) => tracing::warn!(
             "failed to roll back '{name}': {purge_error}; remove its entry from config.toml by hand"
@@ -1490,11 +1512,12 @@ enum Purged {
 async fn purge_server(
     name: &str,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> Result<(Purged, crate::mcp::auth::Revocation)> {
     // Probed under a short guard, dropped before the awaits below, for the reason `ConfigFileLock`
     // gives; the removal asks again under its own.
     let known = {
-        let (_config_lock, _path, document) = super::account::open_document()?;
+        let (_config_lock, _path, document) = super::account::open_document(directories)?;
         server_names(&document)
     };
     let configured = known.iter().any(|server| server == name);
@@ -1513,7 +1536,7 @@ async fn purge_server(
     }
 
     let path = {
-        let (_config_lock, path, mut document) = super::account::open_document()?;
+        let (_config_lock, path, mut document) = super::account::open_document(directories)?;
         let before = document.to_string();
         let removed = document
             .get_mut("mcp")
@@ -1536,8 +1559,8 @@ async fn purge_server(
 
 /// The `[[mcp.servers]]` entry named `name` as the file states it, read alone off the raw document
 /// and parsed as typed; `None` when the file states none.
-fn entry_as_written(name: &str) -> Result<Option<McpServerConfig>> {
-    let (_config_lock, _path, document) = super::account::open_document()?;
+fn entry_as_written(name: &str, directories: &Directories) -> Result<Option<McpServerConfig>> {
+    let (_config_lock, _path, document) = super::account::open_document(directories)?;
     let Some(table) = document
         .get("mcp")
         .and_then(|mcp| mcp.get("servers"))
@@ -1582,8 +1605,9 @@ fn server_names(document: &toml_edit::DocumentMut) -> Vec<String> {
 pub(crate) async fn remove_server(
     name: &str,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> Result<crate::mcp::auth::Revocation> {
-    let (purged, revocation) = purge_server(name, token_store).await?;
+    let (purged, revocation) = purge_server(name, token_store, directories).await?;
     match purged {
         Purged::Server(path) => {
             tracing::info!("removed '{name}' from {path}", path = path.display())
@@ -1660,13 +1684,10 @@ mod tests {
             ..ServerChanges::default()
         };
 
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → run → clear cycle.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let same_resource = edit_server("x", &moved_to("https://A.test/mcp/"), &store).await;
-        let moved = edit_server("x", &moved_to("https://b.test/mcp"), &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let same_resource =
+            edit_server("x", &moved_to("https://A.test/mcp/"), &store, &directories).await;
+        let moved = edit_server("x", &moved_to("https://b.test/mcp"), &store, &directories).await;
 
         let (_, revocation) = same_resource.expect("edit");
         assert!(
@@ -1727,9 +1748,7 @@ mod tests {
             .await
             .expect("seed");
 
-        // SAFETY: as in the test above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         let edited = edit_server(
             "x",
             &ServerChanges {
@@ -1738,9 +1757,9 @@ mod tests {
                 ..ServerChanges::default()
             },
             &store,
+            &directories,
         )
         .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         let (_, revocation) = edited.expect("edit");
         assert_eq!(revocation.client_secret_for_test(), Some("old"));
@@ -1788,9 +1807,7 @@ mod tests {
         .expect_err("a bearer for an unresolved url is refused");
         assert!(!store.has_mcp_credentials("x").await.expect("probe"));
 
-        // SAFETY: as in the tests above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         let edited = edit_server(
             "x",
             &ServerChanges {
@@ -1798,6 +1815,7 @@ mod tests {
                 ..ServerChanges::default()
             },
             &store,
+            &directories,
         )
         .await;
         let disabled = edit_server(
@@ -1807,9 +1825,9 @@ mod tests {
                 ..ServerChanges::default()
             },
             &store,
+            &directories,
         )
         .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         edited.expect_err("an edit storing a secret for an unresolved url is refused");
         assert!(!store.has_mcp_credentials("x").await.expect("probe"));
@@ -1829,12 +1847,9 @@ mod tests {
         )
         .expect("write config");
 
-        // SAFETY: as in the tests above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let entry = entry_as_written("x");
-        let absent = entry_as_written("y");
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let entry = entry_as_written("x", &directories);
+        let absent = entry_as_written("y", &directories);
 
         let entry = entry.expect("read").expect("the entry");
         assert_eq!(entry.url.as_deref(), Some("https://a.test/mcp"));
@@ -1855,10 +1870,7 @@ mod tests {
         .expect("write config");
         let store = memory_token_store().await;
 
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → run → clear cycle.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         let result = edit_server(
             "x",
             &ServerChanges {
@@ -1866,9 +1878,9 @@ mod tests {
                 ..ServerChanges::default()
             },
             &store,
+            &directories,
         )
         .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
         let (config, _) = result.expect("the entry is edited whatever the rest of the file holds");
         assert_eq!(config.disabled, Some(true));
         assert!(
@@ -1881,9 +1893,7 @@ mod tests {
             "{written}"
         );
 
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let removed = remove_server("x", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let removed = remove_server("x", &store, &directories).await;
         let revocation = removed.expect("the entry is removed whatever the rest of the file holds");
         assert!(!revocation.is_owed(), "no grant was stored to clear");
         let written = std::fs::read_to_string(dir.path().join("config.toml")).expect("read");
@@ -2105,12 +2115,8 @@ mod tests {
             .await
             .expect("save");
 
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → run → clear cycle.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_server("retired", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_server("retired", &store, &directories).await;
         let revocation = result.expect("removing an orphaned credential succeeds");
         assert!(!revocation.is_owed(), "no grant was stored to clear");
 
@@ -2133,11 +2139,8 @@ mod tests {
             .expect("write config");
         let store = memory_token_store().await;
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_server("typo", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_server("typo", &store, &directories).await;
 
         let error = match result {
             Ok(_) => panic!("removing a name that exists nowhere must fail"),

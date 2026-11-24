@@ -525,7 +525,7 @@ mod tests {
         }
 
         let error = Store::open(
-            Some(&database_path),
+            &database_path,
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -575,7 +575,7 @@ mod tests {
         }
 
         let store = Store::open(
-            Some(&database_path),
+            &database_path,
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -695,7 +695,7 @@ mod tests {
 
         drop(
             Store::open(
-                Some(&database_path),
+                &database_path,
                 &Default::default(),
                 crate::clock::Clock::system(),
             )
@@ -749,7 +749,7 @@ mod tests {
 
         drop(
             Store::open(
-                Some(&database_path),
+                &database_path,
                 &Default::default(),
                 crate::clock::Clock::system(),
             )
@@ -841,7 +841,7 @@ mod tests {
         std::fs::write(&planted, b"the only copy").expect("plant");
 
         let error = Store::open(
-            Some(&database_path),
+            &database_path,
             &Default::default(),
             crate::clock::Clock::system(),
         )
@@ -891,7 +891,7 @@ mod tests {
         std::fs::write(&planted, b"the only copy").expect("plant");
 
         let error = Store::open(
-            Some(&database_path),
+            &database_path,
             &crate::store::migrations::Context::on_unreadable_config(),
             crate::clock::Clock::system(),
         )
@@ -934,7 +934,7 @@ mod tests {
 
         for _ in 0..3 {
             let error = Store::open(
-                Some(&database_path),
+                &database_path,
                 &crate::store::migrations::Context::on_unreadable_config(),
                 crate::clock::Clock::system(),
             )
@@ -1049,7 +1049,7 @@ mod tests {
         let database_path = temp_dir.path().join("meka.db");
         drop(
             Store::open(
-                Some(&database_path),
+                &database_path,
                 &Default::default(),
                 crate::clock::Clock::system(),
             )
@@ -1058,7 +1058,7 @@ mod tests {
         );
         drop(
             Store::open(
-                Some(&database_path),
+                &database_path,
                 &Default::default(),
                 crate::clock::Clock::system(),
             )

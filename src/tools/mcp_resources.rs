@@ -1046,6 +1046,7 @@ mod tests {
                 None,
                 McpClientContext::new(),
                 crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+                &crate::paths::Directories::new(None, None),
             )
             .await
             .expect("prepare with one server should succeed");

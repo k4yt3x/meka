@@ -23,6 +23,8 @@ pub(crate) struct CoreMaterials {
     /// Shared by every session this process builds, so a host can tell which sub-agents are in a
     /// turn.
     pub(crate) running_subagents: RunningSubagents,
+    /// Where the installation keeps its config and its data.
+    pub(crate) directories: crate::paths::Directories,
 }
 
 impl CoreMaterials {
@@ -40,10 +42,11 @@ impl CoreMaterials {
             builtin_filter,
             write_locks: crate::workspace::WriteLocks::default(),
             running_subagents: RunningSubagents::default(),
+            directories: config.directories.clone(),
         }
     }
 
-    /// Sandbox off and unavailable, default web client, no filter.
+    /// Sandbox off and unavailable, default web client, no filter, no installation.
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
         Self {
@@ -57,6 +60,7 @@ impl CoreMaterials {
             builtin_filter: crate::config::BuiltinToolFilter::default(),
             write_locks: crate::workspace::WriteLocks::default(),
             running_subagents: RunningSubagents::default(),
+            directories: crate::paths::Directories::new(None, None),
         }
     }
 }
@@ -289,20 +293,22 @@ pub(crate) struct SessionCells {
 
 impl SessionCells {
     /// The cells of a session that has not run yet: no session id, an empty checklist, fresh
-    /// gauges, nothing in the background.
+    /// gauges, nothing in the background, and reads unconfined but for the installation's own
+    /// directories.
     pub(crate) fn new(
         permission: crate::permission::SharedPermission,
         cwd: crate::workspace::SharedCwd,
         roots: crate::workspace::SharedRoots,
         profile: crate::provider::PublishedProfile,
         frontend: Arc<dyn crate::frontend::Frontend>,
+        directories: &crate::paths::Directories,
     ) -> Self {
         Self {
             permission,
             cwd,
             roots,
             read_only_roots: crate::workspace::SharedRoots::default(),
-            read_boundary: crate::workspace::ReadBoundary::unconfined(),
+            read_boundary: crate::workspace::ReadBoundary::unconfined(directories),
             network: crate::config::Network::Host,
             session_id: SharedSessionId::default(),
             project: SharedProject::default(),
@@ -455,7 +461,7 @@ impl ToolSite {
                 crate::permission::EnabledPermissions::ALL,
             ),
             crate::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
-            crate::workspace::ReadBoundary::unconfined(),
+            crate::workspace::ReadBoundary::unconfined(&crate::paths::Directories::new(None, None)),
             crate::config::Network::Host,
         )
     }
@@ -530,6 +536,7 @@ impl SessionCells {
             roots,
             crate::provider::PublishedProfile::unbound(),
             frontend,
+            &crate::paths::Directories::new(None, None),
         )
     }
 }

@@ -96,13 +96,12 @@ impl Tool for SkillReadTool {
             }
         };
 
-        let body =
-            skills::load_skill_body(skill)
-                .await
-                .map_err(|error| MekaError::ToolExecution {
-                    tool_name: "skill_read".to_string(),
-                    message: error,
-                })?;
+        let body = skills::load_skill_body(skill, self.skills.root())
+            .await
+            .map_err(|error| MekaError::ToolExecution {
+                tool_name: "skill_read".to_string(),
+                message: error,
+            })?;
 
         Ok(ToolOutput::text(body, false))
     }

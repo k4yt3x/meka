@@ -10,6 +10,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use crate::{
     config,
     oauth::{Completion, LoginPrompt, Paste, generate_pkce_pair, generate_state},
+    paths::Directories,
     provider::{
         DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
         DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL,
@@ -48,6 +49,7 @@ pub(crate) struct OAuthSettings {
 pub(crate) async fn remove_account(
     name: &str,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> crate::error::Result<()> {
     // No configured account required: this is the only path that deletes a credential, so it has
     // to work on one whose `[accounts.<name>]` block was deleted by hand. Both sides are read
@@ -69,7 +71,7 @@ pub(crate) async fn remove_account(
     // multi-threaded runtime can resume on a worker where the depth reads zero, and a nested
     // acquisition then self-deadlocks on the file lock this process already holds.
     let configured = {
-        let (_lock, _path, document) = open_document()?;
+        let (_lock, _path, document) = open_document(directories)?;
         // Ahead of every write. A profile that names this account cannot run without it, and
         // every session on that profile would refuse to resume; refusing here names what to move
         // first rather than cascading a deletion the user did not ask for.
@@ -95,7 +97,7 @@ pub(crate) async fn remove_account(
     // credential after: a refusal then leaves both as they were, and a credential that fails to
     // delete after the write is one no account names, which the listing shows and another
     // removal clears.
-    let removed_account = remove_account_under_lock(name)?;
+    let removed_account = remove_account_under_lock(name, directories)?;
     if let Err(error) = token_store.delete_account_credential(name).await {
         tracing::warn!(
             "removed '{name}' from config.toml, but failed to delete its stored credential: \
@@ -140,8 +142,8 @@ fn refuse_a_referenced_account(
 /// is read under it rather than carried over from `remove_account`'s probe, so the edit applies
 /// to the current file. No `await` inside, for the reason `remove_account` gives about
 /// `ConfigFileLock`.
-fn remove_account_under_lock(name: &str) -> crate::error::Result<bool> {
-    let (_lock, path, mut document) = open_document()?;
+fn remove_account_under_lock(name: &str, directories: &Directories) -> crate::error::Result<bool> {
+    let (_lock, path, mut document) = open_document(directories)?;
     refuse_a_referenced_account(&document, name)?;
     let removed = remove_account_document(&mut document, name);
     crate::fs::write_file_atomic(&path, &document.to_string())?;
@@ -176,12 +178,13 @@ pub(crate) async fn rename_account(
     name: &str,
     new_name: &str,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> crate::error::Result<()> {
     super::refuse_an_unusable_name("account", new_name)?;
     // Probed under a short guard, dropped before the `await` below, for the reason
     // `remove_account` gives about `ConfigFileLock`; the write asks again under its own.
     {
-        let (_lock, _path, document) = open_document()?;
+        let (_lock, _path, document) = open_document(directories)?;
         refuse_an_unrenameable_account(&document, name, new_name)?;
     }
     // A leftover credential under the new name would collide with the moved one, and it is a
@@ -204,7 +207,7 @@ pub(crate) async fn rename_account(
     token_store
         .rename_account_credential(name, new_name)
         .await?;
-    if let Err(error) = rename_account_under_lock(name, new_name) {
+    if let Err(error) = rename_account_under_lock(name, new_name, directories) {
         if let Err(undo) = token_store.rename_account_credential(new_name, name).await {
             tracing::warn!(
                 "failed to move the credential back to '{name}': {undo}; log in again with `meka \
@@ -244,8 +247,12 @@ fn refuse_an_unrenameable_account(
 /// held to the end, and the document is read under it rather than carried over from
 /// `rename_account`'s probe. No `await` inside, for the reason `remove_account` gives about
 /// `ConfigFileLock`.
-fn rename_account_under_lock(name: &str, new_name: &str) -> crate::error::Result<()> {
-    let (_lock, path, mut document) = open_document()?;
+fn rename_account_under_lock(
+    name: &str,
+    new_name: &str,
+    directories: &Directories,
+) -> crate::error::Result<()> {
+    let (_lock, path, mut document) = open_document(directories)?;
     refuse_an_unrenameable_account(&document, name, new_name)?;
     rename_table_entry(&mut document, "accounts", name, new_name)?;
     for profile in profiles_on_account(&document, name) {
@@ -398,14 +405,17 @@ pub(crate) fn credential_kind(backend: config::Backend) -> CredentialKind {
 /// separate `lock_config_file()` call would be a step someone eventually forgets.
 ///
 /// Shared with `profile.rs`, which edits the same file under the same lock.
-pub(super) fn open_document() -> crate::error::Result<(
+pub(super) fn open_document(
+    directories: &Directories,
+) -> crate::error::Result<(
     config::ConfigFileLock,
     std::path::PathBuf,
     toml_edit::DocumentMut,
 )> {
-    let lock = config::lock_config_file()
+    let lock = config::lock_config_file(directories)
         .map_err(|error| crate::error::MekaError::io(format!("failed to lock config: {error}")))?;
-    let path = crate::paths::config_file_path()
+    let path = directories
+        .config_file()
         .ok_or_else(|| crate::error::MekaError::io("failed to determine the config directory"))?;
     // Only a genuinely absent file starts from empty. Treating *any* read failure as "" turns
     // "I couldn't read your config" into "your config is blank", and the caller writes that blank
@@ -665,6 +675,7 @@ pub(crate) async fn add_account(
     account: &NewAccount<'_>,
     credential: Option<&AuthCredential>,
     token_store: &TokenStore,
+    directories: &Directories,
 ) -> crate::error::Result<()> {
     let name = account.name;
     super::refuse_an_unusable_name("account", name)?;
@@ -682,7 +693,7 @@ pub(crate) async fn add_account(
     {
         // `_lock` is held to the end of this block, so the read and the write are one critical
         // section, and released before the credential write awaits.
-        let (_lock, path, mut document) = open_document()?;
+        let (_lock, path, mut document) = open_document(directories)?;
         // Asked again now that the lock is held: the prompts and the browser login a terminal
         // runs ahead of this can take minutes, and an account written in that window by another
         // `account add` or by hand would be replaced wholesale.
@@ -705,7 +716,7 @@ pub(crate) async fn add_account(
     if let Some(credential) = credential
         && let Err(error) = token_store.save_account_credential(name, credential).await
     {
-        if let Err(undo) = take_back_account(name) {
+        if let Err(undo) = take_back_account(name, directories) {
             tracing::warn!(
                 "failed to take '{name}' back out of config.toml after its credential failed to \
                  store: {undo}"
@@ -718,8 +729,8 @@ pub(crate) async fn add_account(
 
 /// Take back out the account an add wrote, after its credential failed to store; left in place
 /// once a profile names it, since that profile runs on it.
-fn take_back_account(name: &str) -> crate::error::Result<()> {
-    let (_lock, path, mut document) = open_document()?;
+fn take_back_account(name: &str, directories: &Directories) -> crate::error::Result<()> {
+    let (_lock, path, mut document) = open_document(directories)?;
     refuse_a_referenced_account(&document, name)?;
     if remove_account_document(&mut document, name) {
         crate::fs::write_file_atomic(&path, &document.to_string())?;
@@ -1508,12 +1519,8 @@ mod tests {
     fn open_document_refuses_an_unreadable_config() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("config.toml"), b"# caf\xe9\n").expect("write");
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → read → clear cycle.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = open_document();
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = open_document(&directories);
 
         let error = match result {
             Ok(_) => panic!("an unreadable config must not parse as empty"),
@@ -1530,11 +1537,8 @@ mod tests {
     #[test]
     fn open_document_starts_empty_when_there_is_no_config() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = open_document();
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = open_document(&directories);
 
         let (_lock, _, document) = result.expect("a missing config is not an error");
         assert!(document.as_table().is_empty());
@@ -1629,12 +1633,8 @@ mod tests {
                 .await
                 .expect("save");
         }
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → run → clear cycle.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_account("nope", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_account("nope", &store, &directories).await;
         let error = result.expect_err("an unknown name is refused");
         assert_eq!(
             error.to_string(),
@@ -1702,12 +1702,8 @@ mod tests {
             .await
             .expect("save");
 
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → run → clear cycle.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_account("work", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_account("work", &store, &directories).await;
         result.expect("removing an orphaned credential succeeds");
 
         assert!(
@@ -1739,11 +1735,8 @@ mod tests {
             .await
             .expect("save");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_account("work", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_account("work", &store, &directories).await;
 
         let error = match result {
             Ok(()) => panic!("an account in use must not be removed"),
@@ -1785,11 +1778,8 @@ mod tests {
             .await
             .expect("save");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = rename_account("work", "corp", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = rename_account("work", "corp", &store, &directories).await;
         result.expect("the rename succeeds");
 
         let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
@@ -1848,13 +1838,10 @@ mod tests {
                 .expect("save");
         }
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let unknown = rename_account("nope", "fresh", &store).await;
-        let taken = rename_account("work", "other", &store).await;
-        let leftover = rename_account("work", "stale", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let unknown = rename_account("nope", "fresh", &store, &directories).await;
+        let taken = rename_account("work", "other", &store, &directories).await;
+        let leftover = rename_account("work", "stale", &store, &directories).await;
 
         let message = |result: crate::error::Result<()>| match result {
             Ok(()) => panic!("the rename must be refused"),
@@ -1899,11 +1886,8 @@ mod tests {
             .expect("lock")
             .expect("nobody else holds it");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = rename_account("work", "corp", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = rename_account("work", "corp", &store, &directories).await;
 
         let error = match result {
             Ok(()) => panic!("a rename under a live refresh must be refused"),
@@ -1955,11 +1939,8 @@ mod tests {
         std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o555))
             .expect("read-only dir");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = rename_account("work", "corp", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = rename_account("work", "corp", &store, &directories).await;
         std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o755))
             .expect("writable again");
 
@@ -1997,11 +1978,8 @@ mod tests {
         )
         .expect("write config");
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.blocking_lock();
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_account_under_lock("work");
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_account_under_lock("work", &directories);
 
         let error = match result {
             Ok(_) => panic!("an account a profile names must not be removed"),
@@ -2024,11 +2002,8 @@ mod tests {
         .expect("write config");
         let store = crate::store::Store::for_test().await.token_store();
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = remove_account("typo", &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = remove_account("typo", &store, &directories).await;
 
         let error = match result {
             Ok(()) => panic!("removing a name that exists nowhere must fail"),

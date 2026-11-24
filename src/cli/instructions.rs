@@ -9,14 +9,18 @@ use std::path::PathBuf;
 /// read against the directory this command runs in, which stands in for a session opened there.
 pub(crate) fn run_instructions_subcommand(
     action: &crate::cli::InstructionsAction,
+    environment: &crate::config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {
         crate::cli::InstructionsAction::Show { format } => {
             // `--instructions` belongs to a run, not to this query, so it is deliberately not
             // consulted here; `None` resolves the persistent tiers only.
-            let standing = crate::instructions::resolve_for_display()?;
-            let listed =
-                crate::instructions::read_files(&listed_entries()?, &std::env::current_dir()?);
+            let standing = crate::instructions::resolve_for_display(environment, directories)?;
+            let listed = crate::instructions::read_files(
+                &listed_entries(directories)?,
+                &std::env::current_dir()?,
+            );
             if *format == crate::cli::OutputFormat::Json {
                 // Absent fields are left out, so a configuration with no instructions is `{}`.
                 #[derive(serde::Serialize)]
@@ -41,7 +45,7 @@ pub(crate) fn run_instructions_subcommand(
             if standing.is_none() && listed.is_none() {
                 crate::streams::write_stderr_line(format!(
                     "No instructions configured; write them to {}.",
-                    display_path(crate::instructions::instructions_file()),
+                    display_path(crate::instructions::instructions_file(directories)),
                 ));
                 return Ok(());
             }
@@ -61,12 +65,12 @@ pub(crate) fn run_instructions_subcommand(
         }
         crate::cli::InstructionsAction::Path { format } => {
             let current = std::env::current_dir()?;
-            let listed = listed_entries()?
+            let listed = listed_entries(directories)?
                 .into_iter()
                 .map(|entry| crate::instructions::listed_path(&entry, &current));
             let entries: Vec<(String, bool)> = [
-                crate::instructions::instructions_dir(),
-                crate::instructions::instructions_file(),
+                crate::instructions::instructions_dir(directories),
+                crate::instructions::instructions_file(directories),
             ]
             .into_iter()
             .flatten()
@@ -111,8 +115,8 @@ pub(crate) fn run_instructions_subcommand(
 }
 
 /// `[instructions].files` as the config file has it, resolved the way a run resolves it.
-fn listed_entries() -> anyhow::Result<Vec<PathBuf>> {
-    let config = crate::config::load_config_file_or_err()?;
+fn listed_entries(directories: &crate::paths::Directories) -> anyhow::Result<Vec<PathBuf>> {
+    let config = crate::config::load_config_file_or_err(directories)?;
     Ok(crate::config::resolve_instruction_files(
         config
             .instructions

@@ -795,14 +795,14 @@ fn instructions_target(
             "the standing instructions come from {source}, which `instructions.md` does not change"
         ));
     }
-    if crate::instructions::discover_directory().is_some() {
+    if crate::instructions::discover_directory(&config.directories).is_some() {
         return Err(
             "the standing instructions come from the `instructions/` directory, which takes \
              precedence over `instructions.md`"
                 .to_string(),
         );
     }
-    crate::instructions::instructions_file()
+    crate::instructions::instructions_file(&config.directories)
         .ok_or_else(|| "failed to determine the config directory".to_string())
 }
 

@@ -39,9 +39,10 @@ pub(crate) fn list(
     paths: bool,
     format: crate::cli::OutputFormat,
     stream: crate::render::Stream,
+    directories: &crate::paths::Directories,
 ) -> Result<()> {
     let skills = skills::discover_skills_in_roots(roots);
-    let native_root = crate::paths::skills_dir();
+    let native_root = directories.skills_dir();
     if format == crate::cli::OutputFormat::Json {
         let views: Vec<crate::view::InstalledSkillView> = skills
             .skills
@@ -209,9 +210,10 @@ pub(crate) async fn run_show(
     name: &str,
     roots: &[std::path::PathBuf],
     format: crate::cli::OutputFormat,
+    directories: &crate::paths::Directories,
 ) -> Result<()> {
     let skill = skills::require_skill(name, roots).map_err(MekaError::Usage)?;
-    let body = skills::load_skill_body(&skill)
+    let body = skills::load_skill_body(&skill, directories.skills_dir().as_deref())
         .await
         .map_err(|error| MekaError::io(format!("failed to load skill body: {error}")))?;
     if format == crate::cli::OutputFormat::Json {
@@ -233,11 +235,13 @@ pub(crate) async fn run_show(
 fn prepare_add(
     args: &AddArgs<'_>,
     roots: &[std::path::PathBuf],
+    directories: &crate::paths::Directories,
 ) -> Result<(std::path::PathBuf, String)> {
     skills::validate_skill_name(args.name).map_err(MekaError::Usage)?;
 
     // Resolved once and joined from, so there is one answer for a missing config directory.
-    let native_root = crate::paths::skills_dir()
+    let native_root = directories
+        .skills_dir()
         .ok_or_else(|| MekaError::io("failed to determine the config directory".to_string()))?;
     let dir = native_root.join(args.name);
 
@@ -320,8 +324,12 @@ fn prepare_add(
 }
 
 /// `meka skill add <name> [flags]`: scaffold a new skill directory.
-pub(crate) async fn run_add(args: AddArgs<'_>, roots: &[std::path::PathBuf]) -> Result<()> {
-    let (dir, body) = prepare_add(&args, roots)?;
+pub(crate) async fn run_add(
+    args: AddArgs<'_>,
+    roots: &[std::path::PathBuf],
+    directories: &crate::paths::Directories,
+) -> Result<()> {
+    let (dir, body) = prepare_add(&args, roots, directories)?;
 
     // ---- nothing above this line has changed the filesystem ----
 
@@ -458,13 +466,18 @@ fn build_skill_body(args: &AddArgs<'_>) -> Result<String> {
 
 /// `meka skill remove <name>`: delete the skill directory. No prompt; matches `meka mcp remove`'s
 /// convention.
-pub(crate) async fn run_remove(name: &str, roots: &[std::path::PathBuf]) -> Result<()> {
+pub(crate) async fn run_remove(
+    name: &str,
+    roots: &[std::path::PathBuf],
+    directories: &crate::paths::Directories,
+) -> Result<()> {
     // Lookup rules, not write rules. A name the spec refuses is skipped rather than listed, but
     // the startup warning names it, and a remove that refused it would leave `rm -rf` as the only
     // way out.
     skills::validate_addressable_name(name).map_err(MekaError::Usage)?;
 
-    let native_root = crate::paths::skills_dir()
+    let native_root = directories
+        .skills_dir()
         .ok_or_else(|| MekaError::io("failed to determine the config directory".to_string()))?;
     // The same refusal every other delete door gives, from the same function. Without it this is
     // the one command that answers "not found" for a skill `meka skill list` just showed.
@@ -557,21 +570,27 @@ fn optional(value: Option<&str>) -> String {
 pub(crate) async fn run_skill_subcommand(
     action: &crate::cli::SkillAction,
     cli_args: &crate::cli::Cli,
+    environment: &crate::config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
     // Resolved rather than defaulted: `[skills] additional_directories` decides which roots these
     // read, and a handler that ignored it would report a store the running agent does not have.
-    let config = ResolvedConfig::resolve(cli_args.overrides());
+    let config = ResolvedConfig::resolve(cli_args.overrides(), environment, directories);
     config.require_readable_config()?;
     let roots = config.skill_roots();
     match action {
-        crate::cli::SkillAction::List { paths, format } => {
-            crate::cli::skills::list(&roots, *paths, *format, crate::render::Stream::Stdout)?
-        }
+        crate::cli::SkillAction::List { paths, format } => crate::cli::skills::list(
+            &roots,
+            *paths,
+            *format,
+            crate::render::Stream::Stdout,
+            &config.directories,
+        )?,
         crate::cli::SkillAction::Get { name, format } => {
             crate::cli::skills::run_get(name, &roots, *format)?
         }
         crate::cli::SkillAction::Show { name, format } => {
-            crate::cli::skills::run_show(name, &roots, *format).await?
+            crate::cli::skills::run_show(name, &roots, *format, &config.directories).await?
         }
         crate::cli::SkillAction::Add {
             name,
@@ -593,11 +612,12 @@ pub(crate) async fn run_skill_subcommand(
                     edit: *edit,
                 },
                 &roots,
+                &config.directories,
             )
             .await?
         }
         crate::cli::SkillAction::Remove { name } => {
-            crate::cli::skills::run_remove(name, &roots).await?
+            crate::cli::skills::run_remove(name, &roots, &config.directories).await?
         }
     }
     Ok(())
@@ -607,36 +627,9 @@ pub(crate) async fn run_skill_subcommand(
 mod tests {
     use super::*;
 
-    /// Holds the env-lock and clears `MEKA_CONFIG_DIR` when dropped, so the var never outlives the
-    /// tempdir it points at. The `config.rs` users of the same lock unset it symmetrically; leaving
-    /// it set here would mean two modules sharing one lock while disagreeing on what state they
-    /// hand back to each other.
-    struct ConfigDirGuard(
-        #[allow(dead_code, reason = "held for its lock, never read")]
-        tokio::sync::MutexGuard<'static, ()>,
-    );
-
-    impl Drop for ConfigDirGuard {
-        fn drop(&mut self) {
-            // SAFETY: still under the lock; the guard field is dropped after this.
-            unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
-        }
-    }
-
-    /// Acquire the env-lock and point `MEKA_CONFIG_DIR` at `temp`. The returned guard must be held
-    /// by the caller for the lifetime of the test; dropping it clears the var and releases the lock
-    /// so the next test can run.
-    ///
-    /// Uses the crate-wide [`crate::config::CONFIG_DIR_ENV_LOCK`] rather than a lock private to
-    /// this module: the var is process-global, so a per-module lock leaves these tests racing the
-    /// ones in `config.rs`, and losing that race points `run_add` at the developer's real config
-    /// directory.
-    async fn isolate_config_dir(temp: &tempfile::TempDir) -> ConfigDirGuard {
-        let guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        // SAFETY: the mutex makes this access exclusive across tests in this process; no other code
-        // reads the var while the lock is held.
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", temp.path()) };
-        ConfigDirGuard(guard)
+    /// The installation whose config directory is `temp`.
+    fn directories_over(temp: &tempfile::TempDir) -> crate::paths::Directories {
+        crate::paths::Directories::new(Some(temp.path().to_path_buf()), None)
     }
 
     fn add_args<'a>(name: &'a str, description: &'a str) -> AddArgs<'a> {
@@ -654,16 +647,17 @@ mod tests {
     #[tokio::test]
     async fn run_add_then_discover_round_trip() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         run_add(
             add_args("demo", "demo desc"),
-            &crate::paths::skill_roots(&[]),
+            &directories.skill_roots(&[]),
+            &directories,
         )
         .await
         .expect("add");
 
-        let skills = skills::discover_skills_in_roots(&crate::paths::skill_roots(&[]));
+        let skills = skills::discover_skills_in_roots(&directories.skill_roots(&[]));
         assert_eq!(skills.skills.len(), 1);
         let skill = &skills.skills[0];
         assert_eq!(skill.name, "demo");
@@ -679,16 +673,16 @@ mod tests {
     #[tokio::test]
     async fn add_refuses_a_description_the_spec_rejects() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
-        let roots = crate::paths::skill_roots(&[]);
+        let directories = directories_over(&temp);
+        let roots = directories.skill_roots(&[]);
 
         let boundary = "d".repeat(skills::MAX_DESCRIPTION_CHARS);
-        run_add(add_args("atlimit", &boundary), &roots)
+        run_add(add_args("atlimit", &boundary), &roots, &directories)
             .await
             .expect("the limit itself is allowed");
 
         let over = "d".repeat(skills::MAX_DESCRIPTION_CHARS + 1);
-        let error = run_add(add_args("overlimit", &over), &roots)
+        let error = run_add(add_args("overlimit", &over), &roots, &directories)
             .await
             .expect_err("one character over must be refused");
         assert!(format!("{error}").contains("1025 characters"), "{error}");
@@ -707,7 +701,7 @@ mod tests {
         let mut args = add_args("fromfile", "");
         args.description = None;
         args.from_file = Some(&template);
-        let error = run_add(args, &roots)
+        let error = run_add(args, &roots, &directories)
             .await
             .expect_err("--from-file must be held to the same rule");
         assert!(format!("{error}").contains("1025 characters"), "{error}");
@@ -722,8 +716,8 @@ mod tests {
     #[tokio::test]
     async fn add_from_file_refuses_a_name_that_disagrees_with_the_directory() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
-        let roots = crate::paths::skill_roots(&[]);
+        let directories = directories_over(&temp);
+        let roots = directories.skill_roots(&[]);
 
         let template = temp.path().join("template.md");
         std::fs::write(
@@ -734,7 +728,9 @@ mod tests {
         let mut args = add_args("fromfile", "");
         args.description = None;
         args.from_file = Some(&template);
-        let error = run_add(args, &roots).await.expect_err("must be refused");
+        let error = run_add(args, &roots, &directories)
+            .await
+            .expect_err("must be refused");
         assert!(format!("{error}").contains("something-else"), "{error}");
         assert!(
             !temp.path().join("skills/fromfile").exists(),
@@ -755,7 +751,7 @@ mod tests {
             let mut args = add_args(name, "");
             args.description = None;
             args.from_file = Some(&path);
-            run_add(args, &roots)
+            run_add(args, &roots, &directories)
                 .await
                 .unwrap_or_else(|error| panic!("'{name}' should be allowed: {error}"));
         }
@@ -771,8 +767,8 @@ mod tests {
     #[tokio::test]
     async fn add_from_file_refuses_a_file_that_declares_no_name() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
-        let roots = crate::paths::skill_roots(&[]);
+        let directories = directories_over(&temp);
+        let roots = directories.skill_roots(&[]);
 
         let template = temp.path().join("template.md");
         std::fs::write(
@@ -783,7 +779,9 @@ mod tests {
         let mut args = add_args("nameless", "");
         args.description = None;
         args.from_file = Some(&template);
-        let error = run_add(args, &roots).await.expect_err("must be refused");
+        let error = run_add(args, &roots, &directories)
+            .await
+            .expect_err("must be refused");
         let message = format!("{error}");
         assert!(message.contains("declares no `name`"), "{message}");
         assert!(
@@ -799,32 +797,44 @@ mod tests {
     #[tokio::test]
     async fn run_add_rejects_existing_without_force() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
-        run_add(add_args("dup", "first"), &crate::paths::skill_roots(&[]))
-            .await
-            .expect("first add");
-        let err = run_add(add_args("dup", "second"), &crate::paths::skill_roots(&[]))
-            .await
-            .expect_err("second add should fail");
+        run_add(
+            add_args("dup", "first"),
+            &directories.skill_roots(&[]),
+            &directories,
+        )
+        .await
+        .expect("first add");
+        let err = run_add(
+            add_args("dup", "second"),
+            &directories.skill_roots(&[]),
+            &directories,
+        )
+        .await
+        .expect_err("second add should fail");
         assert!(format!("{err}").contains("already exists"));
     }
 
     #[tokio::test]
     async fn run_add_force_overwrites() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
-        run_add(add_args("over", "old"), &crate::paths::skill_roots(&[]))
-            .await
-            .expect("first add");
+        run_add(
+            add_args("over", "old"),
+            &directories.skill_roots(&[]),
+            &directories,
+        )
+        .await
+        .expect("first add");
         let mut args = add_args("over", "new");
         args.force = true;
-        run_add(args, &crate::paths::skill_roots(&[]))
+        run_add(args, &directories.skill_roots(&[]), &directories)
             .await
             .expect("force overwrite");
 
-        let skills = skills::discover_skills_in_roots(&crate::paths::skill_roots(&[]));
+        let skills = skills::discover_skills_in_roots(&directories.skill_roots(&[]));
         assert_eq!(skills.skills.len(), 1);
         assert_eq!(skills.skills[0].description, "new");
     }
@@ -832,7 +842,7 @@ mod tests {
     #[tokio::test]
     async fn run_add_with_metadata_round_trips() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let pairs = [
             "version=1.0".to_string(),
@@ -840,12 +850,11 @@ mod tests {
         ];
         let mut args = add_args("sourced", "a sourced skill");
         args.metadata = &pairs;
-        run_add(args, &crate::paths::skill_roots(&[]))
+        run_add(args, &directories.skill_roots(&[]), &directories)
             .await
             .expect("add");
 
-        let skill =
-            skills::require_skill("sourced", &crate::paths::skill_roots(&[])).expect("found");
+        let skill = skills::require_skill("sourced", &directories.skill_roots(&[])).expect("found");
         assert_eq!(skill.version().as_deref(), Some("1.0"));
         assert_eq!(
             skill.author().as_deref(),
@@ -856,7 +865,7 @@ mod tests {
     #[tokio::test]
     async fn run_add_from_file_copies_verbatim() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let template = temp.path().join("template.md");
         let body = "---\nname: tpl\ndescription: tpl desc\n---\n# Templated\n\nbody.\n";
@@ -871,11 +880,11 @@ mod tests {
             force: false,
             edit: false,
         };
-        run_add(args, &crate::paths::skill_roots(&[]))
+        run_add(args, &directories.skill_roots(&[]), &directories)
             .await
             .expect("from-file add");
 
-        let skills = skills::discover_skills_in_roots(&crate::paths::skill_roots(&[]));
+        let skills = skills::discover_skills_in_roots(&directories.skill_roots(&[]));
         assert_eq!(skills.skills.len(), 1);
         assert_eq!(skills.skills[0].description, "tpl desc");
     }
@@ -883,7 +892,7 @@ mod tests {
     #[tokio::test]
     async fn run_add_from_file_rejects_with_description_flag() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let template = temp.path().join("template.md");
         std::fs::write(&template, "---\ndescription: x\n---\n").expect("write");
@@ -897,7 +906,7 @@ mod tests {
             force: false,
             edit: false,
         };
-        let err = run_add(args, &crate::paths::skill_roots(&[]))
+        let err = run_add(args, &directories.skill_roots(&[]), &directories)
             .await
             .expect_err("should reject");
         assert!(format!("{err}").contains("cannot be combined"));
@@ -906,7 +915,7 @@ mod tests {
     #[tokio::test]
     async fn run_add_requires_description_without_from_file() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let args = AddArgs {
             name: "needs",
@@ -917,7 +926,7 @@ mod tests {
             force: false,
             edit: false,
         };
-        let err = run_add(args, &crate::paths::skill_roots(&[]))
+        let err = run_add(args, &directories.skill_roots(&[]), &directories)
             .await
             .expect_err("should reject");
         assert!(format!("{err}").contains("is required"));
@@ -931,15 +940,17 @@ mod tests {
     #[tokio::test]
     async fn a_refused_force_add_leaves_the_existing_skill_intact() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         run_add(
             add_args("precious", "a precious procedure"),
-            &crate::paths::skill_roots(&[]),
+            &directories.skill_roots(&[]),
+            &directories,
         )
         .await
         .expect("seed");
-        let dir = crate::paths::skills_dir()
+        let dir = directories
+            .skills_dir()
             .expect("skills dir")
             .join("precious");
         std::fs::create_dir_all(dir.join("scripts")).expect("mkdir");
@@ -957,7 +968,7 @@ mod tests {
             force: true,
             edit: false,
         };
-        let error = run_add(args, &crate::paths::skill_roots(&[]))
+        let error = run_add(args, &directories.skill_roots(&[]), &directories)
             .await
             .expect_err("must refuse");
         assert!(
@@ -966,7 +977,7 @@ mod tests {
         );
 
         // Everything the skill had is still there.
-        let skill = skills::require_skill("precious", &crate::paths::skill_roots(&[]))
+        let skill = skills::require_skill("precious", &directories.skill_roots(&[]))
             .expect("the skill must still exist");
         assert_eq!(skill.description, "a precious procedure");
         assert!(
@@ -981,18 +992,17 @@ mod tests {
     #[tokio::test]
     async fn every_force_refusal_leaves_the_existing_skill_intact() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
-        let roots = crate::paths::skill_roots(&[]);
+        let directories = directories_over(&temp);
+        let roots = directories.skill_roots(&[]);
 
         run_add(
             add_args("deploy", "a precious deployment procedure"),
             &roots,
+            &directories,
         )
         .await
         .expect("seed");
-        let dir = crate::paths::skills_dir()
-            .expect("skills dir")
-            .join("deploy");
+        let dir = directories.skills_dir().expect("skills dir").join("deploy");
         std::fs::create_dir_all(dir.join("scripts")).expect("mkdir");
         std::fs::write(dir.join("scripts/helper.sh"), "#!/bin/sh\n").expect("bundled file");
 
@@ -1021,7 +1031,9 @@ mod tests {
 
             let mut args = add_args("deploy", "an updated procedure");
             args.force = true;
-            let error = run_add(args, &roots).await.expect_err("must refuse");
+            let error = run_add(args, &roots, &directories)
+                .await
+                .expect_err("must refuse");
             assert!(format!("{error}").contains("only by case"), "{error}");
         }
 
@@ -1040,22 +1052,26 @@ mod tests {
     #[tokio::test]
     async fn the_cli_refuses_to_remove_or_replace_a_symlinked_skill() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
-        let roots = crate::paths::skill_roots(&[]);
+        let directories = directories_over(&temp);
+        let roots = directories.skill_roots(&[]);
 
         let outside = temp.path().join("outside");
         std::fs::create_dir_all(&outside).expect("outside");
-        let root = crate::paths::skills_dir().expect("root");
+        let root = directories.skills_dir().expect("root");
         std::fs::create_dir_all(&root).expect("root");
         std::os::unix::fs::symlink(&outside, root.join("linked")).expect("symlink");
 
-        let error = run_remove("linked", &roots).await.expect_err("must refuse");
+        let error = run_remove("linked", &roots, &directories)
+            .await
+            .expect_err("must refuse");
         assert!(format!("{error}").contains("symlink"), "{error}");
         assert!(root.join("linked").exists(), "the link was removed");
 
         let mut args = add_args("linked", "replacing a link");
         args.force = true;
-        let error = run_add(args, &roots).await.expect_err("must refuse");
+        let error = run_add(args, &roots, &directories)
+            .await
+            .expect_err("must refuse");
         assert!(format!("{error}").contains("symlink"), "{error}");
         assert!(outside.is_dir(), "the link target must survive");
     }
@@ -1065,7 +1081,7 @@ mod tests {
     #[tokio::test]
     async fn removing_a_skill_from_a_read_only_root_is_refused_with_its_path() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let shared = temp.path().join("shared");
         std::fs::create_dir_all(shared.join("borrowed")).expect("mkdir");
@@ -1074,9 +1090,9 @@ mod tests {
             "---\nname: borrowed\ndescription: theirs\n---\nTHEIRS\n",
         )
         .expect("seed");
-        let roots = crate::paths::skill_roots(std::slice::from_ref(&shared));
+        let roots = directories.skill_roots(std::slice::from_ref(&shared));
 
-        let error = run_remove("borrowed", &roots)
+        let error = run_remove("borrowed", &roots, &directories)
             .await
             .expect_err("must refuse a foreign skill");
         let message = format!("{error}");
@@ -1099,7 +1115,7 @@ mod tests {
     #[tokio::test]
     async fn adding_over_a_read_only_root_is_refused_even_when_that_file_is_broken() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let shared = temp.path().join("shared");
         for (name, body) in [
@@ -1115,10 +1131,10 @@ mod tests {
             std::fs::create_dir_all(shared.join(name)).expect("mkdir");
             std::fs::write(shared.join(name).join("SKILL.md"), body).expect("seed");
         }
-        let roots = crate::paths::skill_roots(std::slice::from_ref(&shared));
+        let roots = directories.skill_roots(std::slice::from_ref(&shared));
 
         for name in ["borrowed", "wrecked"] {
-            let error = run_add(add_args(name, "mine"), &roots)
+            let error = run_add(add_args(name, "mine"), &roots, &directories)
                 .await
                 .expect_err("must refuse to shadow a foreign skill");
             let message = format!("{error}");
@@ -1141,7 +1157,7 @@ mod tests {
     #[tokio::test]
     async fn removing_a_broken_skill_in_a_read_only_root_names_where_it_lives() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let shared = temp.path().join("shared");
         std::fs::create_dir_all(shared.join("wrecked")).expect("mkdir");
@@ -1150,11 +1166,11 @@ mod tests {
             "---\nname: wrecked\ndescription: [unclosed\n---\nTHEIRS\n",
         )
         .expect("seed");
-        let roots = crate::paths::skill_roots(std::slice::from_ref(&shared));
+        let roots = directories.skill_roots(std::slice::from_ref(&shared));
 
         let message = format!(
             "{}",
-            run_remove("wrecked", &roots)
+            run_remove("wrecked", &roots, &directories)
                 .await
                 .expect_err("must refuse a foreign skill")
         );
@@ -1174,7 +1190,7 @@ mod tests {
     #[tokio::test]
     async fn showing_a_broken_skill_says_it_is_broken_rather_than_absent() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let root = temp.path().join("skills");
         std::fs::create_dir_all(root.join("wrecked")).expect("mkdir");
@@ -1183,7 +1199,7 @@ mod tests {
             "---\nname: wrecked\ndescription: [unclosed\n---\nBODY\n",
         )
         .expect("seed");
-        let roots = crate::paths::skill_roots(&[]);
+        let roots = directories.skill_roots(&[]);
 
         let broken = format!(
             "{}",
@@ -1197,9 +1213,14 @@ mod tests {
 
         let absent = format!(
             "{}",
-            run_show("no-such-thing", &roots, crate::cli::OutputFormat::Plain)
-                .await
-                .expect_err("must fail")
+            run_show(
+                "no-such-thing",
+                &roots,
+                crate::cli::OutputFormat::Plain,
+                &directories
+            )
+            .await
+            .expect_err("must fail")
         );
         assert_eq!(
             absent, "no skill named 'no-such-thing'",
@@ -1210,23 +1231,27 @@ mod tests {
     #[tokio::test]
     async fn run_remove_deletes_directory() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
-        run_add(add_args("gone", "x"), &crate::paths::skill_roots(&[]))
-            .await
-            .expect("add");
+        run_add(
+            add_args("gone", "x"),
+            &directories.skill_roots(&[]),
+            &directories,
+        )
+        .await
+        .expect("add");
         assert_eq!(
-            skills::discover_skills_in_roots(&crate::paths::skill_roots(&[]))
+            skills::discover_skills_in_roots(&directories.skill_roots(&[]))
                 .skills
                 .len(),
             1
         );
 
-        run_remove("gone", &crate::paths::skill_roots(&[]))
+        run_remove("gone", &directories.skill_roots(&[]), &directories)
             .await
             .expect("remove");
         assert!(
-            skills::discover_skills_in_roots(&crate::paths::skill_roots(&[]))
+            skills::discover_skills_in_roots(&directories.skill_roots(&[]))
                 .skills
                 .is_empty()
         );
@@ -1235,9 +1260,9 @@ mod tests {
     #[tokio::test]
     async fn run_remove_errors_on_missing() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
-        let err = run_remove("ghost", &crate::paths::skill_roots(&[]))
+        let err = run_remove("ghost", &directories.skill_roots(&[]), &directories)
             .await
             .expect_err("should error");
         assert!(format!("{err}").contains("no skill named"));
@@ -1246,11 +1271,11 @@ mod tests {
     #[tokio::test]
     async fn run_get_errors_on_missing() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
         let err = run_get(
             "ghost",
-            &crate::paths::skill_roots(&[]),
+            &directories.skill_roots(&[]),
             crate::cli::OutputFormat::Plain,
         )
         .expect_err("should error");
@@ -1260,22 +1285,26 @@ mod tests {
     #[tokio::test]
     async fn run_show_renders_header_and_verbatim_body() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let _env = isolate_config_dir(&temp).await;
+        let directories = directories_over(&temp);
 
-        run_add(add_args("subst", "desc"), &crate::paths::skill_roots(&[]))
-            .await
-            .expect("add");
+        run_add(
+            add_args("subst", "desc"),
+            &directories.skill_roots(&[]),
+            &directories,
+        )
+        .await
+        .expect("add");
 
-        let dir = crate::paths::skills_dir()
-            .expect("skills dir")
-            .join("subst");
+        let dir = directories.skills_dir().expect("skills dir").join("subst");
         let body = "---\ndescription: x\n---\nRun scripts/helper.sh\nLiteral ${MEKA_SKILL_DIR}\n";
         std::fs::write(dir.join("SKILL.md"), body).expect("rewrite");
 
         // run_show prints to stdout; exercise the loader directly, since capturing stdout in tests
         // is brittle.
-        let skill = skills::require_skill("subst", &crate::paths::skill_roots(&[])).expect("found");
-        let rendered = skills::load_skill_body(&skill).await.expect("load");
+        let skill = skills::require_skill("subst", &directories.skill_roots(&[])).expect("found");
+        let rendered = skills::load_skill_body(&skill, directories.skills_dir().as_deref())
+            .await
+            .expect("load");
         // The header names the base directory; the body itself is untouched.
         assert!(rendered.contains(&dir.display().to_string()));
         assert!(rendered.contains("Run scripts/helper.sh"));

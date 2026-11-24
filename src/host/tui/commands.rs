@@ -400,6 +400,7 @@ pub(crate) async fn answer(
                     &config.mcp_overlay,
                     token_store,
                     &server,
+                    &config.directories,
                 ))
                 .await;
                 if !printed.trim().is_empty() {
@@ -647,7 +648,7 @@ pub(crate) async fn answer(
                 ui.reply(message);
                 break 'invoke;
             };
-            let body = match skills::load_skill_body(skill).await {
+            let body = match skills::load_skill_body(skill, agent.skills().root()).await {
                 Ok(body) => body,
                 Err(error) => {
                     ui.reply(format!("Failed to load skill '{name}': {error}"));
@@ -1295,12 +1296,24 @@ async fn log_in_and_serve(
         .installation_as_written()
         .map_err(|unservable| crate::installation::refusal(unservable.to_string()))?
         .mcp_servers();
-    let grant =
-        crate::installation::mcp::obtain_login(&servers, overlay, token_store, server, prompt)
-            .await?;
+    let grant = crate::installation::mcp::obtain_login(
+        &servers,
+        overlay,
+        token_store,
+        server,
+        prompt,
+        &shared.config.directories,
+    )
+    .await?;
     shared
         .write_installation(async |config_file| {
-            crate::installation::mcp::commit_login(config_file, grant, token_store).await
+            crate::installation::mcp::commit_login(
+                config_file,
+                grant,
+                token_store,
+                &shared.config.directories,
+            )
+            .await
         })
         .await?;
     Ok(())

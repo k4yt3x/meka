@@ -240,7 +240,9 @@ mod tests {
                 builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), overrides),
                 ..crate::session::CoreMaterials::for_test()
             },
-            read_boundary: crate::workspace::ReadBoundary::unconfined(),
+            read_boundary: crate::workspace::ReadBoundary::unconfined(
+                &crate::paths::Directories::new(None, None),
+            ),
             network: crate::config::Network::Host,
             resolution: std::sync::OnceLock::new(),
         };
@@ -283,7 +285,9 @@ mod tests {
         let toolset = |network| GateToolset {
             mcp: None,
             core: crate::session::CoreMaterials::for_test(),
-            read_boundary: crate::workspace::ReadBoundary::unconfined(),
+            read_boundary: crate::workspace::ReadBoundary::unconfined(
+                &crate::paths::Directories::new(None, None),
+            ),
             network,
             resolution: std::sync::OnceLock::new(),
         };
@@ -329,7 +333,9 @@ mod tests {
                 builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), HashMap::new()),
                 ..crate::session::CoreMaterials::for_test()
             },
-            read_boundary: crate::workspace::ReadBoundary::unconfined(),
+            read_boundary: crate::workspace::ReadBoundary::unconfined(
+                &crate::paths::Directories::new(None, None),
+            ),
             network: crate::config::Network::Host,
             resolution: std::sync::OnceLock::new(),
         };
@@ -383,7 +389,9 @@ mod tests {
                 builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), HashMap::new()),
                 ..crate::session::CoreMaterials::for_test()
             },
-            read_boundary: crate::workspace::ReadBoundary::unconfined(),
+            read_boundary: crate::workspace::ReadBoundary::unconfined(
+                &crate::paths::Directories::new(None, None),
+            ),
             network: crate::config::Network::Host,
             resolution: std::sync::OnceLock::new(),
         };
@@ -406,7 +414,9 @@ mod tests {
                     sandbox_capability: capability,
                     ..crate::session::CoreMaterials::for_test()
                 },
-                read_boundary: crate::workspace::ReadBoundary::unconfined(),
+                read_boundary: crate::workspace::ReadBoundary::unconfined(
+                    &crate::paths::Directories::new(None, None),
+                ),
                 network: crate::config::Network::Host,
                 resolution: std::sync::OnceLock::new(),
             };

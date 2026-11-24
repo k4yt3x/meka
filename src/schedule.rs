@@ -2323,13 +2323,9 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("meka.db");
         let manager = std::sync::Arc::new(
-            crate::store::Store::open(
-                Some(&path),
-                &Default::default(),
-                crate::clock::Clock::system(),
-            )
-            .await
-            .expect("open"),
+            crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
+                .await
+                .expect("open"),
         );
         let session_id =
             SchedulerHarness::session_at(&manager, crate::permission::Permission::Unrestricted)

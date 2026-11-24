@@ -742,10 +742,13 @@ impl ToolRegistry {
     /// register them first and only then run the session-scoped pass, so the fallback is
     /// unreachable there; it fails closed so that a registry which cannot tell whether a boundary
     /// applies refuses rather than assumes.
-    pub(super) fn write_scope_or_deny_all(&self) -> crate::workspace::WriteScope {
+    pub(super) fn write_scope_or_deny_all(
+        &self,
+        directories: &crate::paths::Directories,
+    ) -> crate::workspace::WriteScope {
         crate::sync::read(&self.write_scope)
             .clone()
-            .unwrap_or_else(crate::workspace::WriteScope::deny_all)
+            .unwrap_or_else(|| crate::workspace::WriteScope::deny_all(directories))
     }
 
     /// What this registry refuses to register. Read by the MCP installation paths so they can skip
@@ -1218,6 +1221,7 @@ impl ToolRegistry {
             site.permission.clone(),
             site.roots.clone(),
             core.write_locks.clone(),
+            &core.directories,
         );
         *crate::sync::write(&self.write_scope) = Some(write_scope.clone());
         self.register_builtin(Arc::new(file::ReadFileTool {
@@ -1469,7 +1473,7 @@ impl ToolRegistry {
             site: site.clone(),
         }));
         self.register_builtin(Arc::new(scratchpad::ScratchpadSaveFileTool {
-            scope: self.write_scope_or_deny_all(),
+            scope: self.write_scope_or_deny_all(&materials.core.directories),
             store,
             parent_session_id,
             inherited_names: inherited_scratchpad_names,
@@ -1770,6 +1774,7 @@ mod tests {
                     builtin_filter: BuiltinToolFilter::default(),
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::for_root(None),
                 skills_agent_managed: false,
@@ -1850,6 +1855,7 @@ mod tests {
                     builtin_filter: BuiltinToolFilter::default(),
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::for_root(None),
                 skills_agent_managed: false,
@@ -2300,6 +2306,7 @@ mod tests {
                     builtin_filter: BuiltinToolFilter::default(),
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::disabled(),
                 skills_agent_managed: false,
@@ -2610,6 +2617,7 @@ mod tests {
                     builtin_filter: BuiltinToolFilter::default(),
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::for_root(None),
                 skills_agent_managed: false,
@@ -3372,6 +3380,7 @@ mod tests {
                     builtin_filter: filter,
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::for_root(None),
                 memories: crate::store::memory::MemoryStore::detached(),
@@ -3455,6 +3464,7 @@ mod tests {
                     builtin_filter: BuiltinToolFilter::default(),
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::for_root(None),
                 memories: crate::store::memory::MemoryStore::detached(),

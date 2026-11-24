@@ -128,8 +128,10 @@ fn main() -> anyhow::Result<()> {
     }
 
     // Before anything reads either directory: a relative override would otherwise be dropped for
-    // the real one, its store and its credentials.
-    crate::paths::refuse_relative_overrides().map_err(anyhow::Error::msg)?;
+    // the real one, its store and its credentials. Read here once, as the operational variables
+    // are, and handed down as values.
+    let directories = crate::paths::Directories::from_environment().map_err(anyhow::Error::msg)?;
+    let environment = config::Environment::from_process();
 
     // Multi-threaded, and one caller depends on that rather than merely preferring it:
     // `GateToolset::resolve` answers a scheduled gate's authority question synchronously and blocks
@@ -137,7 +139,7 @@ fn main() -> anyhow::Result<()> {
     // thread the release has to run on. Anything that narrows this needs to make that resolver
     // async first.
     let runtime = tokio::runtime::Runtime::new()?;
-    let result = run_on_runtime(&runtime, cli);
+    let result = run_on_runtime(&runtime, cli, &environment, &directories);
     // Detach any lingering blocking threads instead of joining them on drop. `tokio::io::stdin()`
     // (used by the OAuth paste fallback) spawns a blocking worker that sits on a `read()` syscall
     // until stdin has bytes or EOF; when the user Ctrl-Cs during the wait, the future is dropped
@@ -196,7 +198,12 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
-fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::Result<()> {
+fn run_on_runtime(
+    runtime: &tokio::runtime::Runtime,
+    cli: cli::Cli,
+    environment: &config::Environment,
+    directories: &paths::Directories,
+) -> anyhow::Result<()> {
     // `meka acp` and `meka serve` are heavyweight (full config + credential resolution + MCP
     // setup) so they route through `async_main` rather than the lightweight subcommand block
     // below.
@@ -236,14 +243,14 @@ fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::R
             // refusing every subcommand would close the only door out. The migration refuses
             // instead, and only when it actually has rows to stamp.
             let (context, memory_inline_max_bytes) =
-                match config::default_profile_on_disk(None) {
+                match config::default_profile_on_disk(directories, None) {
                     Ok(adopted) => {
                         // The file is read again for its profile table and its memory table,
                         // which the default reader does not hand back.
-                        let file = config::load_config_file_or_err()?;
+                        let file = config::load_config_file_or_err(directories)?;
                         let memory_inline_max_bytes =
                             config::MemoryConfig::inline_max_bytes(file.memory.as_ref());
-                        let context = match config::default_permission_on_disk() {
+                        let context = match config::default_permission_on_disk(directories) {
                             Ok(permission) => {
                                 store::migrations::Context::adopting(adopted.as_deref())
                                     .starting_at(&permission.to_string())
@@ -279,13 +286,15 @@ fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::R
                         )
                     }
                 };
-            let store = Store::open(None, &context, clock::Clock::system()).await?;
+            let store =
+                Store::open(&store_path(directories)?, &context, clock::Clock::system()).await?;
             match command {
                 cli::Command::Account { action } => {
-                    crate::cli::account::run(action, &store, cli_ref).await
+                    crate::cli::account::run(action, &store, cli_ref, environment, directories)
+                        .await
                 }
                 cli::Command::Profile { action } => {
-                    crate::cli::profile::run(action, &store).await
+                    crate::cli::profile::run(action, &store, directories).await
                 }
                 cli::Command::Project { action } => {
                     crate::cli::project::run(action, &store).await
@@ -295,6 +304,8 @@ fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::R
                         &store,
                         action,
                         cli_ref.overrides(),
+                        environment,
+                        directories,
                     )
                     .await
                 }
@@ -302,23 +313,26 @@ fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::R
                     cli::recall::run_recall_subcommand(&store, action)
                 }
                 cli::Command::Mcp { action } => {
-                    cli::mcp::run_mcp_subcommand(&store, action, cli_ref).await
+                    cli::mcp::run_mcp_subcommand(&store, action, cli_ref, environment, directories)
+                        .await
                 }
                 cli::Command::Tool { action } => {
-                    cli::tool::run_tool_subcommand(&store, action, cli_ref)
+                    cli::tool::run_tool_subcommand(&store, action, cli_ref, environment, directories)
                 }
                 cli::Command::Skill { action } => {
-                    cli::skills::run_skill_subcommand(action, cli_ref).await
+                    cli::skills::run_skill_subcommand(action, cli_ref, environment, directories)
+                        .await
                 }
                 cli::Command::Memory { action } => {
                     cli::memory::run_memory_subcommand(&store, action, memory_inline_max_bytes)
                         .await
                 }
                 cli::Command::Instructions { action } => {
-                    cli::instructions::run_instructions_subcommand(action)
+                    cli::instructions::run_instructions_subcommand(action, environment, directories)
                 }
                 cli::Command::Schedule { action } => {
-                    crate::cli::schedule::run(&store, action, cli_ref).await
+                    crate::cli::schedule::run(&store, action, cli_ref, environment, directories)
+                        .await
                 }
                 #[cfg(target_os = "linux")]
                 cli::Command::Confine { .. } => {
@@ -419,7 +433,7 @@ fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::R
         }
     }
 
-    let mut config = ResolvedConfig::resolve(cli.overrides());
+    let mut config = ResolvedConfig::resolve(cli.overrides(), environment, directories);
 
     // If --skill is set, validate and render the body upfront so an invalid name fails fast
     // before any session/MCP setup. The invocation, `--prompt` as its directive, then takes the
@@ -429,6 +443,7 @@ fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::R
         cli.skill.as_deref(),
         cli.prompt.as_deref(),
         &config.skill_roots(),
+        config.directories.skills_dir().as_deref(),
     ))?;
     // `meka serve`'s own flags. `--bind` overrides the config-file `[serve].bind`, applied here so
     // `async_main` sees a single resolved binding without re-parsing the CLI.
@@ -445,6 +460,23 @@ fn run_on_runtime(runtime: &tokio::runtime::Runtime, cli: cli::Cli) -> anyhow::R
     // scalars; the functions that compose a line still take an explicit width, so tests never
     // touch it.
     runtime.block_on(async_main(config, skill_invocation, acp_mode, serve_mode))
+}
+
+/// Where the store lives: `meka.db` in the installation's data directory, or the refusal when the
+/// platform names none and `MEKA_DATA_DIR` is unset. Beside the two opens that use it rather than
+/// on [`paths::Directories`], because the refusal is a [`error::MekaError::Config`], which the leaf
+/// `paths` cannot name.
+fn store_path(directories: &paths::Directories) -> error::Result<std::path::PathBuf> {
+    // Joined from the same directories the sandbox masks are computed from: two answers to "where
+    // is the store" would leave one of them unmasked.
+    let directory = directories.data_dir().ok_or_else(|| {
+        error::MekaError::Config(
+            "failed to determine a data directory for the store; set `MEKA_DATA_DIR` to an \
+             absolute path"
+                .into(),
+        )
+    })?;
+    Ok(directory.join("meka.db"))
 }
 
 /// Build the `tracing` filter for Meka.
@@ -531,15 +563,17 @@ async fn async_main(
 
     // The file's default rather than this run's level: a row the migration stamps is read by every
     // later process, and a `--permission` given once must not become what old sessions run at.
-    let store = Store::open(
-        None,
-        &store::migrations::Context::adopting(config.configured_default_profile.as_deref())
-            .starting_at(&config::default_permission_on_disk()?.to_string())
+    let context =
+        store::migrations::Context::adopting(config.configured_default_profile.as_deref())
+            .starting_at(&config::default_permission_on_disk(&config.directories)?.to_string())
             .binding_mcp_credentials_to(installation::mcp::endpoints_of(&config.mcp_servers))
             .sealing_chatgpt_reasoning_at(provider::chatgpt_reasoning_origins(
                 &config.accounts,
                 &config.profiles,
-            )),
+            ));
+    let store = Store::open(
+        &store_path(&config.directories)?,
+        &context,
         clock::Clock::system(),
     )
     .await?;
@@ -563,6 +597,7 @@ async fn async_main(
             Some(token_store.clone()),
             Arc::clone(&mcp_context),
             config.mcp_tool_timeout,
+            &config.directories,
         )
         .await?;
         mcp_context.set_manager(Arc::downgrade(&manager));
@@ -613,6 +648,28 @@ async fn async_main(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `meka.db` holds every provider credential, so with no data directory there is no store at
+    /// all, neither one under the working directory nor a guess at the platform's; a data
+    /// directory is used verbatim. A relative `MEKA_DATA_DIR` never reaches here:
+    /// [`paths::Directories::from_environment`] refuses it.
+    #[test]
+    fn a_store_needs_a_data_directory_and_takes_it_verbatim() {
+        let absolute_dir = std::env::temp_dir().join("meka-data-dir-test");
+        let none = store_path(&paths::Directories::new(None, None));
+        let absolute = store_path(&paths::Directories::new(None, Some(absolute_dir.clone())));
+
+        assert!(
+            none.is_err(),
+            "no data directory resolves no store, neither one under the cwd nor the platform's \
+             real one: {none:?}",
+        );
+        assert_eq!(
+            absolute.expect("a data directory is honored"),
+            absolute_dir.join("meka.db"),
+            "and it is used verbatim",
+        );
+    }
 
     /// Both directives exist to stop a retried MCP connect from repeating itself on the user's
     /// prompt. `RUST_LOG` must still win outright, or there is no way to see them when debugging.

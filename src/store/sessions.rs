@@ -11076,6 +11076,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: Some(crate::prompt::ContextBudget {
                 used: 42_000,
@@ -11630,13 +11631,9 @@ mod tests {
         use crate::conversation::{Event, Message};
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("meka.db");
-        let store = Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("open");
         let source = store
             .create_session(None, "test-profile".to_string())
             .await

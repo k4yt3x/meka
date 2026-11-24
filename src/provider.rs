@@ -1901,7 +1901,6 @@ mod tests {
     async fn a_device_id_is_resolved_once_per_profile_however_often_it_is_asked_for() {
         let mut profiles = profiles(&["sub"]);
         profiles.account("sub").backend = "claude-subscription".to_string();
-        let registry = provider_registry_for_test(profiles).await;
         let config_dir = tempfile::tempdir().expect("tempdir");
         // Seeded with the account, so `persist` takes its write path rather than bailing against
         // the real file.
@@ -1911,17 +1910,19 @@ mod tests {
         )
         .expect("write config.toml");
 
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set -> resolve -> clear cycle.
-        let _env = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", config_dir.path()) };
+        let registry = ProviderRegistry {
+            directories: crate::paths::Directories::new(
+                Some(config_dir.path().to_path_buf()),
+                None,
+            ),
+            ..provider_registry_for_test(profiles).await
+        };
 
         let first = registry.settings("sub").expect("resolve").device_id;
         let second = registry.settings("sub").expect("resolve").device_id;
 
         let persisted = std::fs::read_to_string(config_dir.path().join("config.toml"))
             .expect("read config.toml back");
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         assert!(!first.is_empty(), "a subscription account gets one");
         assert_eq!(
@@ -1940,7 +1941,6 @@ mod tests {
     async fn device_ids_are_resolved_ahead_of_the_first_request() {
         let mut profiles = profiles(&["sub"]);
         profiles.account("sub").backend = "claude-subscription".to_string();
-        let registry = provider_registry_for_test(profiles).await;
         let config_dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             config_dir.path().join("config.toml"),
@@ -1948,16 +1948,18 @@ mod tests {
         )
         .expect("write config.toml");
 
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set -> resolve -> clear cycle.
-        let _env = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", config_dir.path()) };
+        let registry = ProviderRegistry {
+            directories: crate::paths::Directories::new(
+                Some(config_dir.path().to_path_buf()),
+                None,
+            ),
+            ..provider_registry_for_test(profiles).await
+        };
 
         registry.preload_device_ids().await;
         let persisted = std::fs::read_to_string(config_dir.path().join("config.toml"))
             .expect("read config.toml back");
         let asked = registry.settings("sub").expect("resolve").device_id;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         assert!(
             persisted.contains("device_id"),

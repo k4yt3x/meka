@@ -223,6 +223,16 @@ fn settle_entry(
     (config, unresolved)
 }
 
+/// What a manager builds every entry with, the same for each, whether made at startup or added
+/// while the process runs.
+struct EntryBasis<'a> {
+    token_store: Option<&'a TokenStore>,
+    client_context: &'a Arc<McpClientContext>,
+    tool_call_timeout: std::time::Duration,
+    directories: &'a crate::paths::Directories,
+    connects: &'a Arc<Connects>,
+}
+
 /// One server's entry, validated: the name is one a tool prefix can carry and Meka does not
 /// reserve, `${VAR}` is expanded once, and a secret the environment did not supply fails the
 /// entry closed. The one builder, so a server added while the process runs is held to what
@@ -230,11 +240,8 @@ fn settle_entry(
 fn build_entry(
     original_config: &McpServerConfig,
     overlay: &crate::config::McpOverlay,
-    token_store: Option<TokenStore>,
     credential_generation: u64,
-    client_context: Arc<McpClientContext>,
-    tool_call_timeout: std::time::Duration,
-    connects: Arc<Connects>,
+    basis: &EntryBasis<'_>,
 ) -> Result<Arc<ServerEntry>> {
     let (config, unresolved) = settle_entry(original_config, overlay);
     if !unresolved.names.is_empty() {
@@ -286,13 +293,14 @@ fn build_entry(
             configured: Arc::new(original_config.clone()),
         }),
         credential_generation,
-        token_store,
-        client_context,
+        token_store: basis.token_store.cloned(),
+        client_context: Arc::clone(basis.client_context),
         state: RwLock::new(initial_state),
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
         removed: CancellationToken::new(),
-        tool_call_timeout,
+        tool_call_timeout: basis.tool_call_timeout,
+        directories: basis.directories.clone(),
         refused,
         instructions: std::sync::RwLock::new(None),
         request_timeout: OnceLock::new(),
@@ -302,7 +310,7 @@ fn build_entry(
         connection: std::sync::atomic::AtomicU64::new(0),
         subscriptions: subscriptions::Subscriptions::default(),
         legacy_era: std::sync::atomic::AtomicBool::new(false),
-        connects,
+        connects: Arc::clone(basis.connects),
     }))
 }
 
@@ -353,6 +361,7 @@ pub(crate) struct McpClientManager {
     /// What every entry is built with, kept for one added while the process runs.
     token_store: Option<TokenStore>,
     tool_call_timeout: std::time::Duration,
+    directories: crate::paths::Directories,
 }
 
 /// What one server's latest `tools/list` produced: the tools, and which of them ship deferred.
@@ -659,6 +668,9 @@ pub(crate) struct ServerEntry {
     /// Cap on one call to this server's tools: `ResolvedConfig::mcp_tool_timeout`, carried here
     /// because the adapter that makes the call holds the entry and nothing of the process.
     pub(crate) tool_call_timeout: std::time::Duration,
+    /// The installation a relative `headers_helper` is found in, carried here for the reason
+    /// [`Self::tool_call_timeout`] is.
+    pub(crate) directories: crate::paths::Directories,
     /// Why this server's configuration may not be sent at all, when it may not: its `headers` or
     /// `env` name a variable the environment did not supply, so the request would carry the
     /// literal `${NAME}`. Read by every door that connects, because marking the entry `Failed`
@@ -1364,6 +1376,7 @@ impl McpClientManager {
             token_store,
             client_context,
             tool_call_timeout,
+            &crate::paths::Directories::new(None, None),
         )
         .await
     }
@@ -1380,6 +1393,7 @@ impl McpClientManager {
         token_store: Option<TokenStore>,
         client_context: Arc<McpClientContext>,
         tool_call_timeout: std::time::Duration,
+        directories: &crate::paths::Directories,
     ) -> Result<Arc<Self>> {
         let mut servers = HashMap::new();
         let mut pending: Vec<Arc<ServerEntry>> = Vec::new();
@@ -1390,15 +1404,19 @@ impl McpClientManager {
             Some(store) => store.mcp_credential_generations().await?,
             None => HashMap::new(),
         };
+        let basis = EntryBasis {
+            token_store: token_store.as_ref(),
+            client_context: &client_context,
+            tool_call_timeout,
+            directories,
+            connects: &connects,
+        };
         for original_config in configs {
             let entry = build_entry(
                 original_config,
                 &overlay,
-                token_store.clone(),
                 generations.get(&original_config.name).copied().unwrap_or(0),
-                Arc::clone(&client_context),
-                tool_call_timeout,
-                Arc::clone(&connects),
+                &basis,
             )?;
             // A refused entry is not pending: it is failed for good, and the connector's
             // post-settle retry only looks at what it was handed.
@@ -1427,6 +1445,7 @@ impl McpClientManager {
             connects,
             token_store,
             tool_call_timeout,
+            directories: directories.clone(),
         });
         Ok(manager)
     }
@@ -1735,15 +1754,13 @@ impl McpClientManager {
         config: &McpServerConfig,
         credential_generation: u64,
     ) -> Result<Arc<ServerEntry>> {
-        let entry = build_entry(
-            config,
-            self.overlay(),
-            self.token_store.clone(),
-            credential_generation,
-            Arc::clone(&self.client_context),
-            self.tool_call_timeout,
-            Arc::clone(&self.connects),
-        )?;
+        let entry = build_entry(config, self.overlay(), credential_generation, &EntryBasis {
+            token_store: self.token_store.as_ref(),
+            client_context: &self.client_context,
+            tool_call_timeout: self.tool_call_timeout,
+            directories: &self.directories,
+            connects: &self.connects,
+        })?;
         let mut servers = crate::sync::write(&self.servers);
         if servers.contains_key(&config.name) {
             return Err(MekaError::McpConnection {
@@ -3088,6 +3105,7 @@ mod tests {
             None,
             McpClientContext::new(),
             crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            &crate::paths::Directories::new(None, None),
         )
         .await
         .expect("prepare");
@@ -3183,6 +3201,7 @@ mod tests {
             renewal_tried_at: std::sync::Mutex::new(None),
             removed: CancellationToken::new(),
             tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            directories: crate::paths::Directories::new(None, None),
             refused: None,
             instructions: std::sync::RwLock::new(None),
             request_timeout: OnceLock::new(),
@@ -4586,6 +4605,7 @@ mod tests {
             renewal_tried_at: std::sync::Mutex::new(None),
             removed: CancellationToken::new(),
             tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            directories: crate::paths::Directories::new(None, None),
             refused: None,
             instructions: std::sync::RwLock::new(None),
             request_timeout: OnceLock::new(),

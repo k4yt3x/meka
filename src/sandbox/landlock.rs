@@ -686,7 +686,12 @@ mod tests {
         std::fs::create_dir(&outside).expect("outside");
         std::fs::write(work.join("inside.txt"), "inside\n").expect("write");
         std::fs::write(outside.join("secret.txt"), "secret\n").expect("write");
-        let boundary = crate::workspace::ReadBoundary::new(true, &[], &[]);
+        let boundary = crate::workspace::ReadBoundary::new(
+            true,
+            &[],
+            &[],
+            &crate::paths::Directories::new(None, None),
+        );
         let readable: Vec<PathBuf> = std::iter::once(work.clone())
             .chain(boundary.base.iter().cloned())
             .collect();

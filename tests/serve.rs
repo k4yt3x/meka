@@ -4468,6 +4468,99 @@ fn a_workspace_session_writes_inside_its_cwd_and_is_refused_outside() {
     );
 }
 
+/// A session below `unrestricted` whose working directory holds the installation's own config
+/// directory reads and writes around it. The file tools judge by the directories the process was
+/// started on, which reach them only as values handed down from `main`, and nothing short of the
+/// real server exercises that hand-down: every other test of the two refusals names the directories
+/// itself. The control write proves the refusals are the installation's alone.
+///
+/// Asserts filesystem ground truth for the writes, and for the read that the file's own text is
+/// not in the result.
+#[test]
+fn a_workspace_session_reads_and_writes_around_the_installation_it_runs_on() {
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "tu_1", "name": "file_read" },
+            { "type": "tool_use_end", "input": {"path": "meka/config.toml"} },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "tool_use_start", "id": "tu_2", "name": "file_write" },
+            { "type": "tool_use_end", "input": {"path": "meka/planted.txt", "content": "x"} },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "tool_use_start", "id": "tu_3", "name": "file_write" },
+            { "type": "tool_use_end", "input": {"path": "work/control.txt", "content": "x"} },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "done" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+
+    let harness = ServeTestHarness::spawn("", script);
+    assert_eq!(
+        harness.install.config_dir(),
+        harness.install.root().join("meka"),
+        "the script names the config directory relative to the install's root"
+    );
+    let create = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({
+            "working_directory": harness.install.root(),
+            "permission": "workspace",
+        }))
+        .send()
+        .expect("create");
+    let status = create.status();
+    let body: serde_json::Value = create.json().expect("parse");
+    assert_eq!(status, 201, "create failed: {body}");
+    let id = body["id"].as_str().expect("id").to_string();
+
+    let response = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "read and write"}))
+        .send()
+        .expect("send");
+    assert_eq!(response.status(), 200, "{}", response.text().expect("text"));
+
+    let transcript: serde_json::Value = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/sessions/{id}/context/messages"),
+        )
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    let read = transcript["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+        .find(|block| block["type"] == "tool_result" && block["tool_use_id"] == "tu_1")
+        .expect("the read's result is in the transcript")
+        .to_string();
+    assert!(
+        read.contains("Meka's own directory"),
+        "the read is refused as the installation's: {read}"
+    );
+    assert!(
+        !read.contains("sk_test_token"),
+        "and nothing of `config.toml` came back: {read}"
+    );
+    assert!(
+        !harness.install.config_dir().join("planted.txt").exists(),
+        "a write into the config directory must be refused at workspace"
+    );
+    assert!(
+        harness.install.work_dir().join("control.txt").exists(),
+        "a write beside it, under the same root, lands"
+    );
+}
+
 /// A streaming client that declared it has no approval interface must get an immediate deny, not
 /// a 60-second park. The turn completes well inside the timeout if the flag is honored.
 #[test]

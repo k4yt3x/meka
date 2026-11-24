@@ -36,17 +36,19 @@ use crate::{
 /// The lookup differs from the screen's on purpose. This runs before the agent exists, so it walks
 /// the roots itself; the screen reads `agent.skills().current()`, which is the live cache. Both
 /// resolve the same name to the same file, but only the screen's sees a skill added mid-session.
+/// `store` is Meka's own skills directory, as [`crate::skills::load_skill_body`] takes it.
 pub(crate) async fn build_skill_invocation(
     skill: Option<&str>,
     prompt: Option<&str>,
     roots: &[std::path::PathBuf],
+    store: Option<&std::path::Path>,
 ) -> anyhow::Result<Option<crate::conversation::ContentBlock>> {
     let Some(name) = skill else {
         return Ok(None);
     };
     let skill =
         crate::skills::require_skill(name, roots).map_err(crate::error::MekaError::Config)?;
-    let body = crate::skills::load_skill_body(&skill)
+    let body = crate::skills::load_skill_body(&skill, store)
         .await
         .map_err(|error| anyhow::anyhow!("failed to load skill '{name}': {error}"))?;
     Ok(Some(crate::skills::invocation(
@@ -589,13 +591,9 @@ mod tests {
     async fn recall_is_swept_by_the_shorter_window() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("meka.db");
-        let store = Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("a migrated store");
+        let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("a migrated store");
         let recall = crate::store::recall::RecallStore::open(&path, 100, store.clock().clone())
             .expect("recall");
         recall.append("ten days ago").expect("append");

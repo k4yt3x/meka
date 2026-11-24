@@ -22,6 +22,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::paths::Directories;
+
 /// The share of a profile's context window, in percent, past which a session's instructions are
 /// reported as large. Not enforced: a big preamble can be exactly what the user wants, and it is
 /// cached, so this warns rather than truncates.
@@ -33,13 +35,15 @@ const LARGE_INSTRUCTIONS_PERCENT: u64 = 5;
 const MAX_INSTRUCTION_FILES: usize = 100;
 
 /// `<config>/instructions.md`, the single-file form.
-pub(crate) fn instructions_file() -> Option<PathBuf> {
-    crate::paths::meka_config_dir().map(|dir| dir.join("instructions.md"))
+pub(crate) fn instructions_file(directories: &Directories) -> Option<PathBuf> {
+    directories
+        .config_dir()
+        .map(|dir| dir.join("instructions.md"))
 }
 
 /// `<config>/instructions/`, the split form.
-pub(crate) fn instructions_dir() -> Option<PathBuf> {
-    crate::paths::meka_config_dir().map(|dir| dir.join("instructions"))
+pub(crate) fn instructions_dir(directories: &Directories) -> Option<PathBuf> {
+    directories.config_dir().map(|dir| dir.join("instructions"))
 }
 
 /// Where a resolved instruction set came from, so `meka instructions show` can answer "why is the
@@ -92,8 +96,8 @@ impl Instructions {
 /// The split form, when it is in charge: `<config>/instructions/` with markdown in it. An empty
 /// directory stands aside for the file, so this is the one answer to whether a write to the file
 /// would reach a session.
-pub(crate) fn discover_directory() -> Option<Instructions> {
-    let dir = instructions_dir()?;
+pub(crate) fn discover_directory(directories: &Directories) -> Option<Instructions> {
+    let dir = instructions_dir(directories)?;
     if !dir.is_dir() {
         return None;
     }
@@ -106,11 +110,11 @@ pub(crate) fn discover_directory() -> Option<Instructions> {
 /// A missing path is simply "no instructions" and returns `None`; an unreadable one warns and is
 /// skipped, so a single bad file never hides the rest of a directory. Returns `None` for a set that
 /// is entirely whitespace, matching the treatment of an empty `--instructions`.
-pub(crate) fn discover() -> Option<Instructions> {
-    if let Some(found) = discover_directory() {
+pub(crate) fn discover(directories: &Directories) -> Option<Instructions> {
+    if let Some(found) = discover_directory(directories) {
         return Some(found);
     }
-    let file = instructions_file()?;
+    let file = instructions_file(directories)?;
     read_file(&file).map(|text| Instructions {
         text,
         source: InstructionsSource::Files(vec![file]),
@@ -350,8 +354,14 @@ fn large_share(estimate: u64, context_window: u64) -> Option<u64> {
 
 /// [`resolve`] over the persistent tiers only, for `meka instructions show`: a per-run
 /// `--instructions` is not part of what a standalone query is asking about.
-pub(crate) fn resolve_for_display() -> crate::error::Result<Option<Instructions>> {
-    resolve(&crate::config::StandingInstructions::select(None))
+pub(crate) fn resolve_for_display(
+    environment: &crate::config::Environment,
+    directories: &Directories,
+) -> crate::error::Result<Option<Instructions>> {
+    resolve(
+        &crate::config::StandingInstructions::select(None, environment),
+        directories,
+    )
 }
 
 /// Read the standing instructions from the tier [`crate::config::StandingInstructions::select`]
@@ -361,6 +371,7 @@ pub(crate) fn resolve_for_display() -> crate::error::Result<Option<Instructions>
 /// the next tier: the user said "none", and the conventional file is not what they meant.
 pub(crate) fn resolve(
     selection: &crate::config::StandingInstructions,
+    directories: &Directories,
 ) -> crate::error::Result<Option<Instructions>> {
     use crate::config::StandingInstructions;
     let inline = |text: &str, source: InstructionsSource| {
@@ -374,7 +385,7 @@ pub(crate) fn resolve(
         StandingInstructions::Flag(text) => Ok(inline(text, InstructionsSource::Flag)),
         StandingInstructions::Inline(text) => Ok(inline(text, InstructionsSource::Env)),
         StandingInstructions::File(path) => read_explicit(path).map(Some),
-        StandingInstructions::Conventional => Ok(discover()),
+        StandingInstructions::Conventional => Ok(discover(directories)),
         StandingInstructions::Conflict => Err(crate::error::MekaError::Config(
             "`MEKA_INSTRUCTIONS` and `MEKA_INSTRUCTIONS_FILE` are both set; unset one".to_string(),
         )),
@@ -588,9 +599,10 @@ mod tests {
         assert_eq!(directory.count(), 2);
         let one = read_explicit(&temp.path().join("00-style.md")).expect("one file");
         assert_eq!(one.count(), 1);
-        let flag = resolve(&crate::config::StandingInstructions::Flag(
-            "be brief".to_string(),
-        ))
+        let flag = resolve(
+            &crate::config::StandingInstructions::Flag("be brief".to_string()),
+            &Directories::new(None, None),
+        )
         .expect("resolves")
         .expect("a flag is a set");
         assert_eq!(flag.count(), 1);

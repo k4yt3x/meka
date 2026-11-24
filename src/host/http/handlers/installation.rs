@@ -174,10 +174,15 @@ pub(crate) async fn config(
     // The record ahead of the file: a serving that lands between the two then reads as a change
     // the record predates, where the other order would call a file just read whole changed.
     let read = state.shared.whole_read();
-    let modified = crate::config::config_file_modified();
+    let directories = &state.shared.config.directories;
+    let modified = crate::config::config_file_modified(directories);
     Json(ConfigResponse {
-        config_path: crate::paths::config_file_path().map(|path| path.display().to_string()),
-        data_dir: crate::paths::meka_data_dir().map(|path| path.display().to_string()),
+        config_path: directories
+            .config_file()
+            .map(|path| path.display().to_string()),
+        data_dir: directories
+            .data_dir()
+            .map(|path| path.display().to_string()),
         config_loaded_at: super::info::rfc3339(read.at),
         config_modified_at: modified
             .map(|modified| super::info::rfc3339(chrono::DateTime::<chrono::Utc>::from(modified))),
@@ -285,7 +290,9 @@ pub(crate) async fn accounts(
     // Claimed by the file as well as by the served catalog: an account added in a shell and not
     // yet served is a configured account, which `DELETE` would remove whole, not a stray secret.
     let mut claimed = catalog.accounts.clone();
-    if let Ok(config_file) = crate::config::load_config_file_or_err() {
+    if let Ok(config_file) =
+        crate::config::load_config_file_or_err(&state.shared.config.directories)
+    {
         claimed.extend(config_file.accounts);
     }
     let orphaned_credentials = account::orphaned_accounts(&token_store, &claimed)
@@ -405,6 +412,7 @@ pub(crate) async fn create_account(
             },
             credential.as_ref(),
             &token_store,
+            &state.shared.config.directories,
         )
         .await
         .map_err(|error| door_problem(&state, "failed to add the account", error))
@@ -480,9 +488,14 @@ pub(crate) async fn rename_account(
             return Err(not_found("account", &name, config_file.accounts.keys()));
         };
         refuse_renaming_under_a_session(&state, &name, config).await?;
-        account::rename_account(&name, &body.name, &token_store)
-            .await
-            .map_err(|error| door_problem(&state, "failed to rename the account", error))
+        account::rename_account(
+            &name,
+            &body.name,
+            &token_store,
+            &state.shared.config.directories,
+        )
+        .await
+        .map_err(|error| door_problem(&state, "failed to rename the account", error))
     })
     .await?;
     tracing::info!(
@@ -620,7 +633,7 @@ pub(crate) async fn delete_account(
                 ));
             }
         }
-        account::remove_account(&name, &token_store)
+        account::remove_account(&name, &token_store, &state.shared.config.directories)
             .await
             .map_err(|error| door_problem(&state, "failed to remove the account", error))
     })
@@ -845,7 +858,8 @@ async fn forget_pending_logins(state: &ServerState, subject: &str, account: bool
 /// which a write replaces whole, rather than off the running manager, which another write may be
 /// in the middle of restarting a server on. A file that does not parse ends nothing.
 async fn end_logins_on_subjects_gone(state: &ServerState) {
-    let Ok(config_file) = crate::config::load_config_file_or_err() else {
+    let Ok(config_file) = crate::config::load_config_file_or_err(&state.shared.config.directories)
+    else {
         return;
     };
     let servers = config_file.mcp_servers();
@@ -1599,8 +1613,15 @@ pub(crate) async fn create_profile(
     };
     refuse_a_default_under_the_started_profile(&state, body.default)?;
     write_installation(&state, async |_| {
-        profile::write_profile(name, &body.account, &body.model, &tuning, body.default)
-            .map_err(|error| door_problem(&state, "failed to write the profile", error))
+        profile::write_profile(
+            name,
+            &body.account,
+            &body.model,
+            &tuning,
+            body.default,
+            &state.shared.config.directories,
+        )
+        .map_err(|error| door_problem(&state, "failed to write the profile", error))
     })
     .await?;
     tracing::info!(
@@ -1758,9 +1779,14 @@ pub(crate) async fn patch_profile(
         }
         if let Some(new_name) = &new_name {
             refuse_losing_the_started_profile(&state, &name)?;
-            let moved = profile::rename_profile(&name, new_name, &state.shared.store)
-                .await
-                .map_err(|error| door_problem(&state, "failed to rename the profile", error))?;
+            let moved = profile::rename_profile(
+                &name,
+                new_name,
+                &state.shared.store,
+                &state.shared.config.directories,
+            )
+            .await
+            .map_err(|error| door_problem(&state, "failed to rename the profile", error))?;
             // The name is also held live, by every resident session and running sub-agent, and a
             // worker spawned or a row written from those cells must name the profile as the file
             // now does: a rename moves the name everywhere it is recorded.
@@ -1779,8 +1805,13 @@ pub(crate) async fn patch_profile(
             return Ok(moved);
         }
         let keys = changes.keys();
-        profile::edit_profile(&name, &changes, make_default)
-            .map_err(|error| door_problem(&state, "failed to write the profile", error))?;
+        profile::edit_profile(
+            &name,
+            &changes,
+            make_default,
+            &state.shared.config.directories,
+        )
+        .map_err(|error| door_problem(&state, "failed to write the profile", error))?;
         if make_default {
             tracing::info!("default profile set to '{name}' via HTTP");
         }
@@ -1857,7 +1888,7 @@ pub(crate) async fn delete_profile(
             return Err(not_found("profile", &name, config_file.profiles.keys()));
         }
         refuse_losing_the_started_profile(&state, &name)?;
-        profile::remove_profile(&name, &state.shared.store)
+        profile::remove_profile(&name, &state.shared.store, &state.shared.config.directories)
             .await
             .map_err(|error| door_problem(&state, "failed to remove the profile", error))
     })
@@ -2073,9 +2104,14 @@ pub(crate) async fn create_mcp_server(
     };
     let token_store = state.shared.store.token_store();
     write_installation(&state, async |_| {
-        crate::installation::mcp::add_server(&body.server, &secrets, &token_store)
-            .await
-            .map_err(|error| door_problem(&state, "failed to add the MCP server", error))
+        crate::installation::mcp::add_server(
+            &body.server,
+            &secrets,
+            &token_store,
+            &state.shared.config.directories,
+        )
+        .await
+        .map_err(|error| door_problem(&state, "failed to add the MCP server", error))
     })
     .await?;
     let name = body.server.name.clone();
@@ -2205,9 +2241,14 @@ pub(crate) async fn patch_mcp_server(
     let token_store = state.shared.store.token_store();
     let ((_, revocation), _) = write_installation(&state, async |config_file| {
         require_file_server(config_file, &name)?;
-        crate::installation::mcp::edit_server(&name, &changes, &token_store)
-            .await
-            .map_err(|error| door_problem(&state, "failed to change the MCP server", error))
+        crate::installation::mcp::edit_server(
+            &name,
+            &changes,
+            &token_store,
+            &state.shared.config.directories,
+        )
+        .await
+        .map_err(|error| door_problem(&state, "failed to change the MCP server", error))
     })
     .await?;
     // Outside the write, once it has committed: the authorization server holds up nothing.
@@ -2244,9 +2285,13 @@ pub(crate) async fn delete_mcp_server(
     let token_store = state.shared.store.token_store();
     let (revocation, _) = write_installation(&state, async |config_file| {
         refuse_a_name_nothing_holds(config_file, &name, &token_store).await?;
-        crate::installation::mcp::remove_server(&name, &token_store)
-            .await
-            .map_err(|error| door_problem(&state, "failed to remove the MCP server", error))
+        crate::installation::mcp::remove_server(
+            &name,
+            &token_store,
+            &state.shared.config.directories,
+        )
+        .await
+        .map_err(|error| door_problem(&state, "failed to remove the MCP server", error))
     })
     .await?;
     revocation.send().await;
@@ -2408,6 +2453,7 @@ pub(crate) async fn login_mcp_server(
                 &token_store,
                 &server,
                 login_prompt,
+                &state_for_flow.shared.config.directories,
             )
             .await
             .map_err(|error| mcp_login_problem(&state_for_flow, &server, error))?;
@@ -2416,9 +2462,14 @@ pub(crate) async fn login_mcp_server(
                 let server = server.clone();
                 async move {
                     write_installation(&state, async |config_file| {
-                        crate::installation::mcp::commit_login(config_file, grant, &token_store)
-                            .await
-                            .map_err(|error| mcp_login_problem(&state, &server, error))
+                        crate::installation::mcp::commit_login(
+                            config_file,
+                            grant,
+                            &token_store,
+                            &state.shared.config.directories,
+                        )
+                        .await
+                        .map_err(|error| mcp_login_problem(&state, &server, error))
                     })
                     .await
                     .map(|_| ())

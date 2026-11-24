@@ -23,6 +23,8 @@ pub(crate) async fn run(
     action: &AccountAction,
     store: &crate::store::Store,
     cli_args: &crate::cli::Cli,
+    environment: &config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
     let token_store = &store.token_store();
     match action {
@@ -39,48 +41,67 @@ pub(crate) async fn run(
             api_key_stdin,
         } => {
             run_add(
-                name,
-                backend.as_deref(),
-                base_url.clone(),
-                OAuthSettings {
-                    oauth_token_url: oauth_token_url.clone(),
-                    client_id: client_id.clone(),
+                AddArgs {
+                    name,
+                    backend: backend.as_deref(),
+                    base_url: base_url.clone(),
+                    settings: OAuthSettings {
+                        oauth_token_url: oauth_token_url.clone(),
+                        client_id: client_id.clone(),
+                    },
+                    endpoint: EndpointSettings {
+                        interleaved_thinking: *interleaved_thinking,
+                        prompt_cache_key: *prompt_cache_key,
+                        stream_usage: *stream_usage,
+                        max_tool_name_bytes: *max_tool_name_bytes,
+                    },
+                    api_key_stdin: *api_key_stdin,
                 },
-                EndpointSettings {
-                    interleaved_thinking: *interleaved_thinking,
-                    prompt_cache_key: *prompt_cache_key,
-                    stream_usage: *stream_usage,
-                    max_tool_name_bytes: *max_tool_name_bytes,
-                },
-                *api_key_stdin,
                 token_store,
+                directories,
             )
             .await
         }
-        AccountAction::List { format } => run_list(token_store, *format).await,
-        AccountAction::Remove { name } => Ok(remove_account(name, token_store).await?),
+        AccountAction::List { format } => run_list(token_store, *format, directories).await,
+        AccountAction::Remove { name } => Ok(remove_account(name, token_store, directories).await?),
         AccountAction::Rename { name, new_name } => {
-            Ok(rename_account(name, new_name, token_store).await?)
+            Ok(rename_account(name, new_name, token_store, directories).await?)
         }
         AccountAction::Login {
             name,
             api_key_stdin,
-        } => run_login(name, *api_key_stdin, token_store).await,
+        } => run_login(name, *api_key_stdin, token_store, directories).await,
         AccountAction::Usage { .. }
         | AccountAction::Whoami { .. }
-        | AccountAction::Stats { .. } => run_introspection(store, action, cli_args).await,
+        | AccountAction::Stats { .. } => {
+            run_introspection(store, action, cli_args, environment, directories).await
+        }
     }
 }
 
-async fn run_add(
-    name: &str,
-    backend_flag: Option<&str>,
-    base_url_flag: Option<String>,
-    settings_flags: OAuthSettings,
+/// Argument bag for [`run_add`]: what `meka account add` was given on its command line.
+struct AddArgs<'a> {
+    name: &'a str,
+    backend: Option<&'a str>,
+    base_url: Option<String>,
+    settings: OAuthSettings,
     endpoint: EndpointSettings,
     api_key_stdin: bool,
+}
+
+async fn run_add(
+    args: AddArgs<'_>,
     token_store: &TokenStore,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
+    let AddArgs {
+        name,
+        backend: backend_flag,
+        base_url: base_url_flag,
+        settings: settings_flags,
+        endpoint,
+        api_key_stdin,
+    } = args;
     crate::installation::refuse_an_unusable_name("account", name)?;
     // Every prompt below reads the stdin the key is piped on, so under `--api-key-stdin` a prompt
     // would eat the secret, or write a second piped line to `config.toml` as `base_url`. The
@@ -105,7 +126,7 @@ async fn run_add(
     // Hard-fails on an unparseable config rather than warning: this guard is the only thing
     // standing between `account add <existing>` and `upsert_account_document` replacing the
     // account's table, and an empty parsed map defeats it.
-    let existing = config::load_config_file_or_err()?;
+    let existing = config::load_config_file_or_err(directories)?;
     if existing.accounts.contains_key(name) {
         anyhow::bail!(
             "an account named '{name}' already exists; re-authenticate it with `meka account login \
@@ -181,6 +202,7 @@ async fn run_add(
         },
         Some(&credential),
         token_store,
+        directories,
     )
     .await?;
 
@@ -192,8 +214,9 @@ async fn run_login(
     name: &str,
     api_key_stdin: bool,
     token_store: &TokenStore,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
-    let config_file = config::load_config_file_or_err()?;
+    let config_file = config::load_config_file_or_err(directories)?;
     let account = crate::installation::account::require_account(&config_file, name)?;
     // Before the guard below, which asks `credential_kind` a question it answers `None` to for a
     // backend it does not recognize. Otherwise a typo'd `backend` is diagnosed as a browser login
@@ -222,7 +245,7 @@ async fn run_login(
     // Against the file as it stands once the person is done, which the browser step may have
     // given minutes to change.
     commit_login(
-        &config::load_config_file_or_err()?,
+        &config::load_config_file_or_err(directories)?,
         name,
         &began,
         &credential,
@@ -236,8 +259,9 @@ async fn run_login(
 async fn run_list(
     token_store: &TokenStore,
     format: crate::cli::OutputFormat,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
-    let config_file = config::load_config_file_or_err()?;
+    let config_file = config::load_config_file_or_err(directories)?;
     // Computed before the early return below: "every account is gone but the secrets are still
     // here" is precisely the state worth reporting, and it is the one an early return would hide.
     let orphans = orphaned_accounts(token_store, &config_file.accounts).await?;
@@ -641,6 +665,8 @@ async fn run_introspection(
     store: &crate::store::Store,
     action: &crate::cli::AccountAction,
     cli_args: &crate::cli::Cli,
+    environment: &config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
     let (view, named, format) = match action {
         crate::cli::AccountAction::Usage { name, format } => (View::Usage, name.clone(), *format),
@@ -655,7 +681,7 @@ async fn run_introspection(
         }
     };
 
-    let config = config::ResolvedConfig::resolve(cli_args.overrides());
+    let config = config::ResolvedConfig::resolve(cli_args.overrides(), environment, directories);
     // A parse error leaves `accounts` empty, and the refusal below would then blame a missing
     // account for a typo in the file; every sibling subcommand fails on the parse error instead.
     config.require_readable_config()?;
@@ -1019,36 +1045,39 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), "").expect("write config");
         let store = crate::store::Store::for_test().await.token_store();
 
-        // SAFETY: as in the sibling tests.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         let thinking = run_add(
-            "home",
-            Some("openai-responses"),
-            None,
-            OAuthSettings::default(),
-            EndpointSettings {
-                interleaved_thinking: Some(false),
-                ..EndpointSettings::default()
+            AddArgs {
+                name: "home",
+                backend: Some("openai-responses"),
+                base_url: None,
+                settings: OAuthSettings::default(),
+                endpoint: EndpointSettings {
+                    interleaved_thinking: Some(false),
+                    ..EndpointSettings::default()
+                },
+                api_key_stdin: true,
             },
-            true,
             &store,
+            &directories,
         )
         .await;
         let client = run_add(
-            "home",
-            Some("openai-responses"),
-            None,
-            OAuthSettings {
-                oauth_token_url: None,
-                client_id: Some("mine".to_string()),
+            AddArgs {
+                name: "home",
+                backend: Some("openai-responses"),
+                base_url: None,
+                settings: OAuthSettings {
+                    oauth_token_url: None,
+                    client_id: Some("mine".to_string()),
+                },
+                endpoint: EndpointSettings::default(),
+                api_key_stdin: true,
             },
-            EndpointSettings::default(),
-            true,
             &store,
+            &directories,
         )
         .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
         for (result, key) in [(thinking, "interleaved_thinking"), (client, "client_id")] {
             let error = result
                 .expect_err("refused ahead of the key prompt")
@@ -1070,20 +1099,20 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), "").expect("write config");
         let store = crate::store::Store::for_test().await.token_store();
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         let result = run_add(
-            "sub",
-            Some("claude-subscription"),
-            None,
-            OAuthSettings::default(),
-            EndpointSettings::default(),
-            true,
+            AddArgs {
+                name: "sub",
+                backend: Some("claude-subscription"),
+                base_url: None,
+                settings: OAuthSettings::default(),
+                endpoint: EndpointSettings::default(),
+                api_key_stdin: true,
+            },
             &store,
+            &directories,
         )
         .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         let error = match result {
             Ok(()) => panic!("a piped key for an OAuth backend must be refused"),
@@ -1104,20 +1133,20 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), "").expect("write config");
         let store = crate::store::Store::for_test().await.token_store();
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         let result = run_add(
-            "sub",
-            Some("chatgpt-subscription"),
-            Some("https://chatgpt.com/backend-api".to_string()),
-            OAuthSettings::default(),
-            EndpointSettings::default(),
-            false,
+            AddArgs {
+                name: "sub",
+                backend: Some("chatgpt-subscription"),
+                base_url: Some("https://chatgpt.com/backend-api".to_string()),
+                settings: OAuthSettings::default(),
+                endpoint: EndpointSettings::default(),
+                api_key_stdin: false,
+            },
             &store,
+            &directories,
         )
         .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         let error = match result {
             Ok(()) => panic!("a base_url the request paths cannot be built on must be refused"),
@@ -1142,11 +1171,8 @@ mod tests {
         .expect("write config");
         let store = crate::store::Store::for_test().await.token_store();
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = run_login("sub", true, &store).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = run_login("sub", true, &store, &directories).await;
 
         let error = match result {
             Ok(()) => panic!("a piped key for an OAuth backend must be refused"),
@@ -1169,11 +1195,15 @@ mod tests {
             format: crate::cli::OutputFormat::Plain,
         };
 
-        // SAFETY: as above.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let result = run_introspection(&store, &action, &cli).await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let result = run_introspection(
+            &store,
+            &action,
+            &cli,
+            &crate::config::Environment::default(),
+            &directories,
+        )
+        .await;
 
         let error = match result {
             Ok(()) => panic!("an unreadable config must fail the command"),

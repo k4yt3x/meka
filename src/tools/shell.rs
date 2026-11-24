@@ -138,7 +138,7 @@ fn bwrap_args(
     // still exists inside the sandbox as the empty tmpfs, so the child lands there and sees what
     // the mask intends rather than being relocated to `$HOME`. A path merely under a mask
     // (`/tmp/work`) is not a masked root, so it still gets its bind and still works.
-    if !crate::workspace::is_system_root(cwd) {
+    if !crate::workspace::is_masked_root(cwd, private) {
         args.push("--ro-bind-try".into());
         args.push(cwd.into());
         args.push(cwd.into());
@@ -478,7 +478,7 @@ impl ExecuteCommandTool {
         {
             use crate::sandbox::appcontainer;
             let drive_roots = appcontainer::drive_roots();
-            let private = crate::workspace::private_directories();
+            let private = crate::workspace::private_directories(self.scope.directories());
             let policy = appcontainer::policy_for(&appcontainer::PolicyInputs {
                 version: (appcontainer::SCHEMA_MAJOR, minor),
                 network: crate::sandbox::held_network(
@@ -598,7 +598,7 @@ impl ExecuteCommandTool {
             let (profile, params) = crate::sandbox::seatbelt::sandbox_profile_for(
                 confinement.writable(),
                 confinement.readable(),
-                &crate::workspace::private_directories(),
+                &crate::workspace::private_directories(self.scope.directories()),
                 crate::sandbox::held_network(&self.sandbox_capability, confinement.network()),
             );
             let mut cmd = tokio::process::Command::new(crate::sandbox::seatbelt::SANDBOX_EXEC_PATH);
@@ -649,7 +649,7 @@ impl ExecuteCommandTool {
                 confinement.writable(),
                 confinement.readable(),
                 &self.site.cwd.get(),
-                &crate::workspace::private_directories(),
+                &crate::workspace::private_directories(self.scope.directories()),
                 crate::sandbox::held_network(&self.sandbox_capability, confinement.network()),
             ));
             cmd.arg("--");
@@ -711,7 +711,7 @@ impl ExecuteCommandTool {
                     confinement.writable(),
                     confinement.readable(),
                     &[],
-                    &crate::workspace::private_directories(),
+                    &crate::workspace::private_directories(self.scope.directories()),
                 ),
                 None => Vec::new(),
             };
@@ -2839,7 +2839,12 @@ mod tests {
             std::fs::write(work.join("inside.txt"), "inside\n").expect("write");
             std::fs::write(outside.join("secret.txt"), "secret\n").expect("write");
             let home = std::env::var_os("HOME").map(PathBuf::from);
-            let boundary = crate::workspace::ReadBoundary::new(true, &[], &[]);
+            let boundary = crate::workspace::ReadBoundary::new(
+                true,
+                &[],
+                &[],
+                &crate::paths::Directories::new(None, None),
+            );
             let readable: Vec<PathBuf> = std::iter::once(work.clone())
                 .chain(boundary.base.iter().cloned())
                 .collect();
@@ -3446,7 +3451,13 @@ mod tests {
             for directory in [&work, &private] {
                 std::fs::create_dir(directory).expect("mkdir");
             }
-            let base = crate::workspace::ReadBoundary::new(true, &[], &[]).base;
+            let base = crate::workspace::ReadBoundary::new(
+                true,
+                &[],
+                &[],
+                &crate::paths::Directories::new(None, None),
+            )
+            .base;
             let confined: Vec<PathBuf> = std::iter::once(root.clone()).chain(base).collect();
             // Writable by design: the masks and Meka's directory are empty tmpfs, `/dev` and
             // `/proc` are the sandbox's own, and so is the empty root when reads are confined.
@@ -3665,7 +3676,12 @@ mod tests {
                 tool.backend_probe = crate::sandbox::BackendProbe::Ok(capability.clone());
                 tool.sandbox_capability = capability.clone();
                 tool.site.cwd = crate::workspace::SharedCwd::new(work.clone());
-                tool.site.read_boundary = crate::workspace::ReadBoundary::new(true, &[], &[]);
+                tool.site.read_boundary = crate::workspace::ReadBoundary::new(
+                    true,
+                    &[],
+                    &[],
+                    &crate::paths::Directories::new(None, None),
+                );
                 let result = tool
                     .execute(
                         serde_json::json!({"command": probe}),

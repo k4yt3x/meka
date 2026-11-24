@@ -227,7 +227,7 @@ they guard. When adding a path, call the predicate rather than restating the rul
 | How someone else's text of more than one line sits inside a block Meka writes | `text::quote_lines`, every line behind `> ` | a fire's gate output; a background report's task output; compaction's received messages |
 | What Meka wrote into a conversation, and how a reader tells it from someone else's words | a type, never text: `ContentBlock::HarnessNote` and `Summary`, `ToolResultContent::HarnessNote`, `ImageCaption` and `LargeOutput`, `ToolUse.unparsed`; each label is rendered by one function (`conversation::harness_note_text`, `ToolResultContent::wire_part`, `ContentBlock::model_text`, compaction's summary headings, `prompt::render_inbox_item`, ACP's `notice_update`), and `tests/layering.rs` keeps every other file from spelling one through its `LABELS` ledger | every wire, the screen, ACP, the HTTP API, titles, search, compaction, the exports |
 | What time it is, for whatever decides or records by it | `Clock`, which the store holds (`store.clock().now()`); `tests/layering.rs` keeps a read of the wall clock out of every file its `WALL_CLOCK_READERS` ledger does not argue for | every stamp the store writes, the agent's inbox reads and turn stamps, the retention cutoffs, the schedule sweep and the inbox driver, schedule creation, a parked prompt's expiry |
-| Where a `MEKA_*` variable is read | `ResolvedConfig::resolve` in `config.rs`, with `paths.rs` for the two that locate the config file; `tests/layering.rs` keeps every other file out through its `ENVIRONMENT_READERS` ledger | every operational override: the permission level, the standing instructions, the sandbox backend, the render mode, the MCP tool timeout, and the debug-only mock switches |
+| Where a `MEKA_*` variable is read | `config::Environment::from_process` for the operational ones and `paths::Directories::from_environment` for the two that locate the installation, each called once, by `main`, which hands the two values down; `ResolvedConfig::resolve` takes them as arguments. `tests/layering.rs` keeps every other file out through its `ENVIRONMENT_READERS` ledger, and every file but `main.rs` from calling either reader | every operational override: the permission level, the standing instructions, the sandbox backend, the MCP tool timeout, and the debug-only mock switches |
 | The level a call must clear | `tools::effective_permission`: the `[tools.tool_permissions]` override, else the tool's own | dispatch, the gate, `tool_load`'s listing, the catalog |
 | What level a schedule's gate is checked at | `scheduler::live_permission`, reading the session row through `admit_recorded` | the sweep (`scheduler::prepare`), `meka schedule show`, the `withheld` of `GET /v1/schedules` |
 | Whether a recorded level still applies | `EnabledPermissions::admit_recorded` | a resume on every host (`host/assembly.rs`, `host/http/reattach.rs`, `host/acp/session.rs`), the scheduler |
@@ -245,7 +245,7 @@ they guard. When adding a path, call the predicate rather than restating the rul
 | Forking | `Store::fork_session_locked` with `SourceLock::{Probe, Probed, HeldByCaller}` | `meka session fork` (`Probe`); screen `/fork` through `host::fork_and_lock` (`HeldByCaller`); ACP `session/fork`, which holds a resident source still under `HeldByCaller` (refusing it mid-turn) and `Probe`s a dormant one; HTTP `POST /fork`, which holds a resident source the same way and probes a dormant one first (`Store::probe_fork_source`, passed as `Probed`), so its `If-Match` and `turn_id` read the source the copy takes |
 | What an HTTP caller may do | `scope::Scoped<R>` as an extractor | every handler, by its signature |
 | Whether a path may be written | `workspace::WriteScope` | `file_write`, `file_edit`, `scratchpad_save_file`, `shell_execute`'s confinement |
-| Whether Meka's own directories, or a process's own `/proc` entries, may be read, with the skills store as the readable part | `workspace::private_read_refusal` and `workspace::ReadFence` | `tools/util.rs` for the readers, `file_find`, `file_search` |
+| Whether Meka's own directories, or a process's own `/proc` entries, may be read, with the skills store as the readable part | `workspace::ReadFence` | `tools/util.rs` for the readers, `file_find`, `file_search` |
 | Whether a backend reads a profile or account key | `Backend::reads_profile_key` and `reads_account_key` (in `config.rs`) | `profile add`, `profile set`, `account add`, the load-time warning |
 | Which account a profile bills | `config::account_for` | config validation, the provider registry |
 | Whether an MCP server's config may be sent at all | `ServerEntry::refused`, a field set at construction | every connect door in `mcp/connector.rs`, `ServerEntry::reconnect` |
@@ -473,16 +473,18 @@ dependencies only it needs, so `--no-default-features` builds a Meka without one
 is behind `cfg(feature = "serve")`. `mock-provider` compiles in `provider/mock.rs`, the scripted
 provider the test suites drive every host with; debug builds carry it regardless, and CI enables it
 so a release-profile build is testable too. A shipped artifact is built without it. At run time,
-`MEKA_MOCK_PROVIDER=1` selects that provider on every host and `MEKA_MOCK_PROVIDER_SCRIPT` names
-the JSON script it plays back; both are read by `ResolvedConfig::resolve`, like every other `MEKA_*`
-variable, and acted on by `host::build_shared_deps`.
+`MEKA_MOCK_PROVIDER=1` selects that provider on every host and `MEKA_MOCK_PROVIDER_SCRIPT` names the
+JSON script it plays back; both reach `ResolvedConfig::resolve` in the `config::Environment` that
+`main` read, like every other operational `MEKA_*` variable, and are acted on by
+`host::build_shared_deps`.
 
 The integration crates are gated on the same fact: `tests/acp.rs` and `tests/cli.rs` carry
 `#![cfg(any(debug_assertions, feature = "mock-provider"))]`; `tests/serve.rs` and
 `tests/multiprocess.rs` add `feature = "serve"`; `tests/tui_pty.rs` adds `unix`. Only
 `tests/layering.rs` runs unconditionally. Unit tests open the store with `Store::for_test()`, an
-in-memory database at the current schema; `Path::new(":memory:")` is spelled out because `None`
-means the default path. The integration crates share `tests/harness/support.rs`, whose `Install` is
+in-memory database at the current schema, and a test that needs an installation builds a
+`paths::Directories` over a temporary directory; only `main` reads the real one from the
+environment. The integration crates share `tests/harness/support.rs`, whose `Install` is
 a temporary root with a config directory, a data directory and a work directory; `Install::env`
 points a `meka` command at it (`MEKA_CONFIG_DIR`, `MEKA_DATA_DIR`, `HOME`, `XDG_*`,
 `MEKA_MOCK_PROVIDER=1`, the script when one was written) and `Install::meka(args)` builds one.

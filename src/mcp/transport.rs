@@ -43,6 +43,8 @@ pub(super) async fn build_http_transport_config(
     // The server's stored bearer, already read from `mcp_credentials`. Passed in rather than
     // looked up here because a transport has no business knowing where a secret lives.
     bearer: Option<&str>,
+    // The installation's config directory, which a relative `headers_helper` is beside.
+    config_dir: Option<&std::path::Path>,
 ) -> Result<rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig> {
     let url = config
         .url
@@ -64,7 +66,7 @@ pub(super) async fn build_http_transport_config(
     let mut merged_headers: std::collections::HashMap<String, String> =
         config.headers.clone().unwrap_or_default();
     if let Some(script) = &config.headers_helper {
-        let dynamic = run_headers_helper(server_name, url, script).await?;
+        let dynamic = run_headers_helper(server_name, url, script, config_dir).await?;
         merged_headers.extend(dynamic);
     }
 
@@ -103,6 +105,7 @@ async fn run_headers_helper(
     server_name: &str,
     url: &str,
     script: &str,
+    config_dir: Option<&std::path::Path>,
 ) -> Result<std::collections::HashMap<String, String>> {
     use std::process::Stdio;
 
@@ -121,7 +124,7 @@ async fn run_headers_helper(
     let resolved: std::path::PathBuf = if script_path.is_absolute() {
         script_path.to_path_buf()
     } else {
-        let Some(config_dir) = crate::paths::meka_config_dir() else {
+        let Some(config_dir) = config_dir else {
             return Err(connection_error(format!(
                 "`headers_helper` '{script}' is relative and no config directory resolves to \
                  place it beside"
@@ -251,6 +254,7 @@ mod tests {
             "api",
             &http_server("api"),
             Some("bearer-not-a-real-token"),
+            None,
         )
         .await
         .expect("builds");
@@ -266,7 +270,7 @@ mod tests {
     /// `Authorization` of its own: rmcp's auth layer sets that header itself.
     #[tokio::test]
     async fn no_bearer_means_no_authorization_header() {
-        let config = build_http_transport_config("api", &http_server("api"), None)
+        let config = build_http_transport_config("api", &http_server("api"), None, None)
             .await
             .expect("builds");
         assert!(config.auth_header.is_none());
@@ -282,9 +286,10 @@ mod tests {
                 .collect(),
         );
 
-        let config = build_http_transport_config("api", &server, Some("bearer-not-a-real-token"))
-            .await
-            .expect("builds");
+        let config =
+            build_http_transport_config("api", &server, Some("bearer-not-a-real-token"), None)
+                .await
+                .expect("builds");
 
         assert_eq!(
             config.auth_header.as_deref(),
@@ -340,19 +345,20 @@ mod tests {
     async fn the_headers_helper_is_found_beside_the_config_and_nowhere_else() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let script = dir.path().join("helper.sh");
         std::fs::write(&script, "#!/bin/sh\nprintf 'X-Test: found\\n'\n").expect("write");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("chmod");
-        // SAFETY: guarded above.
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
-        let beside = run_headers_helper("s", "http://example.test", "helper.sh").await;
-        let absolute =
-            run_headers_helper("s", "http://example.test", &script.to_string_lossy()).await;
-        let bare = run_headers_helper("s", "http://example.test", "sh").await;
-        // SAFETY: guarded above.
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
+        let config_dir = Some(dir.path());
+        let beside = run_headers_helper("s", "http://example.test", "helper.sh", config_dir).await;
+        let absolute = run_headers_helper(
+            "s",
+            "http://example.test",
+            &script.to_string_lossy(),
+            config_dir,
+        )
+        .await;
+        let bare = run_headers_helper("s", "http://example.test", "sh", config_dir).await;
 
         for (how, headers) in [("beside the config", beside), ("absolute", absolute)] {
             assert_eq!(
@@ -383,9 +389,10 @@ mod tests {
         .expect("write");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("chmod");
         let started = std::time::Instant::now();
-        let headers = run_headers_helper("s", "http://example.test", &script.to_string_lossy())
-            .await
-            .expect("the helper's headers");
+        let headers =
+            run_headers_helper("s", "http://example.test", &script.to_string_lossy(), None)
+                .await
+                .expect("the helper's headers");
         assert_eq!(headers.get("X-Test").map(String::as_str), Some("found"));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
@@ -413,7 +420,7 @@ mod tests {
 
         let answered = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            run_headers_helper("s", "http://example.test", &script.to_string_lossy()),
+            run_headers_helper("s", "http://example.test", &script.to_string_lossy(), None),
         )
         .await;
         // The `sleep` outlives a helper that exited on its own, so it is ended here, by the pid it

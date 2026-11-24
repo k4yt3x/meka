@@ -1808,6 +1808,7 @@ mod tests {
                     builtin_filter: filter,
                     write_locks: crate::workspace::WriteLocks::default(),
                     running_subagents: Default::default(),
+                    directories: crate::paths::Directories::new(None, None),
                 },
                 skills: crate::skills::SkillCache::for_root(None),
                 skills_agent_managed: skills_managed,

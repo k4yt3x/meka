@@ -704,13 +704,10 @@ mod tests {
     async fn a_stop_records_its_word_before_the_work_records_a_failure() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("meka.db");
-        let store = crate::store::Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let store =
+            crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
+                .await
+                .expect("open");
         let session_id = store
             .create_session(None, "p".to_string())
             .await

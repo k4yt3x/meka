@@ -2819,6 +2819,7 @@ mod tests {
             permission.clone(),
             crate::workspace::SharedRoots::default(),
             crate::workspace::WriteLocks::default(),
+            &crate::paths::Directories::new(None, None),
         );
         let reads = crate::workspace::ReadScope::unconfined(permission);
         for level in [Permission::Read, Permission::Workspace] {

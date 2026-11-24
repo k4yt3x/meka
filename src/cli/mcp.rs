@@ -335,6 +335,7 @@ pub(crate) async fn run_tools(
     token_store: &TokenStore,
     name: &str,
     format: crate::cli::OutputFormat,
+    directories: &crate::paths::Directories,
 ) -> Result<()> {
     let config = require_server(servers, name)?.clone();
 
@@ -346,6 +347,7 @@ pub(crate) async fn run_tools(
         token_store,
         Arc::clone(&context),
         PROBE_CONNECT_TIMEOUT,
+        directories,
     )
     .await?;
     if !connected {
@@ -441,6 +443,7 @@ pub(crate) async fn run_reconnect(
     overlay: &crate::config::McpOverlay,
     token_store: &TokenStore,
     name: &str,
+    directories: &crate::paths::Directories,
 ) -> Result<()> {
     let config = require_server(servers, name)?.clone();
 
@@ -454,6 +457,7 @@ pub(crate) async fn run_reconnect(
         token_store,
         Arc::clone(&context),
         PROBE_CONNECT_TIMEOUT,
+        directories,
     )
     .await?;
 
@@ -562,6 +566,7 @@ pub(crate) async fn run_add(
     args: AddArgs,
     overlay: &crate::config::McpOverlay,
     token_store: &TokenStore,
+    directories: &crate::paths::Directories,
 ) -> Result<()> {
     let resolved = resolve_add_args(args)?;
     let config = resolved_to_server_config(&resolved);
@@ -569,7 +574,7 @@ pub(crate) async fn run_add(
         auth_token: resolved.auth_token.clone(),
         client_secret: resolved.client_secret.clone(),
     };
-    add_server(&config, &secrets, token_store).await?;
+    add_server(&config, &secrets, token_store, directories).await?;
 
     // Stdio has no auth surface, and an HTTP server with a static bearer needs no login either;
     // everything else gets the probe. These short-circuits return before the Ctrl-C protection
@@ -590,7 +595,7 @@ pub(crate) async fn run_add(
     let result: Result<()> = tokio::select! {
         biased;
         _ = tokio::signal::ctrl_c() => Err(MekaError::Interrupted),
-        r = probe_then_login(&resolved, overlay, token_store) => r,
+        r = probe_then_login(&resolved, overlay, token_store, directories) => r,
     };
 
     if let Err(error) = result {
@@ -603,7 +608,7 @@ pub(crate) async fn run_add(
                 name = resolved.name
             ),
         }
-        return Err(roll_back(&resolved.name, token_store, error).await);
+        return Err(roll_back(&resolved.name, token_store, error, directories).await);
     }
 
     Ok(())
@@ -616,6 +621,7 @@ async fn probe_then_login(
     resolved: &ResolvedAddArgs,
     overlay: &crate::config::McpOverlay,
     token_store: &TokenStore,
+    directories: &crate::paths::Directories,
 ) -> Result<()> {
     // The caller has already established HTTP transport, no `auth_token` and a URL; an absent URL
     // here is a bug in that caller, reported rather than panicked on so the rollback still runs.
@@ -673,6 +679,7 @@ async fn probe_then_login(
         token_store,
         &resolved.name,
         Arc::new(TerminalLogin),
+        directories,
     )
     .await
 }
@@ -1066,7 +1073,11 @@ fn resolved_to_server_config(resolved: &ResolvedAddArgs) -> McpServerConfig {
 }
 
 /// Run `meka mcp disable <name>`. Sets `disabled = true` on the server entry in config.toml.
-pub(crate) async fn run_disable(name: &str, token_store: &TokenStore) -> Result<()> {
+pub(crate) async fn run_disable(
+    name: &str,
+    token_store: &TokenStore,
+    directories: &crate::paths::Directories,
+) -> Result<()> {
     let (_, revocation) = edit_server(
         name,
         &ServerChanges {
@@ -1074,6 +1085,7 @@ pub(crate) async fn run_disable(name: &str, token_store: &TokenStore) -> Result<
             ..ServerChanges::default()
         },
         token_store,
+        directories,
     )
     .await?;
     revocation.send().await;
@@ -1082,7 +1094,11 @@ pub(crate) async fn run_disable(name: &str, token_store: &TokenStore) -> Result<
 }
 
 /// Run `meka mcp enable <name>`. Clears `disabled` from the server entry in config.toml.
-pub(crate) async fn run_enable(name: &str, token_store: &TokenStore) -> Result<()> {
+pub(crate) async fn run_enable(
+    name: &str,
+    token_store: &TokenStore,
+    directories: &crate::paths::Directories,
+) -> Result<()> {
     let (_, revocation) = edit_server(
         name,
         &ServerChanges {
@@ -1090,6 +1106,7 @@ pub(crate) async fn run_enable(name: &str, token_store: &TokenStore) -> Result<(
             ..ServerChanges::default()
         },
         token_store,
+        directories,
     )
     .await?;
     revocation.send().await;
@@ -1101,8 +1118,10 @@ pub(crate) async fn run_mcp_subcommand(
     store: &Store,
     action: &crate::cli::McpAction,
     cli_args: &crate::cli::Cli,
+    environment: &crate::config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
-    let config = ResolvedConfig::resolve(cli_args.overrides());
+    let config = ResolvedConfig::resolve(cli_args.overrides(), environment, directories);
     // `validate()` never runs here, so an unparseable config has to be handled per action. The four
     // that edit `config.toml` through `toml_edit` never read `config.mcp_servers` and are how the
     // file gets repaired, so they run on a broken one; the rest would answer out of an empty server
@@ -1148,6 +1167,7 @@ pub(crate) async fn run_mcp_subcommand(
                 &config.mcp_overlay,
                 &token_store,
                 name,
+                &config.directories,
             )
             .await?
         }
@@ -1159,6 +1179,7 @@ pub(crate) async fn run_mcp_subcommand(
                 &token_store,
                 name,
                 *format,
+                &config.directories,
             )
             .await?
         }
@@ -1197,6 +1218,7 @@ pub(crate) async fn run_mcp_subcommand(
                         &token_store,
                         name,
                         Arc::new(TerminalLogin),
+                        &config.directories,
                     )
                     .await?
                 }
@@ -1269,20 +1291,21 @@ pub(crate) async fn run_mcp_subcommand(
                 },
                 &config.mcp_overlay,
                 &token_store,
+                &config.directories,
             )
             .await?
         }
         crate::cli::McpAction::Remove { name } => {
-            crate::cli::mcp::remove_server(name, &token_store)
+            crate::cli::mcp::remove_server(name, &token_store, &config.directories)
                 .await?
                 .send()
                 .await;
         }
         crate::cli::McpAction::Disable { name } => {
-            crate::cli::mcp::run_disable(name, &token_store).await?
+            crate::cli::mcp::run_disable(name, &token_store, &config.directories).await?
         }
         crate::cli::McpAction::Enable { name } => {
-            crate::cli::mcp::run_enable(name, &token_store).await?
+            crate::cli::mcp::run_enable(name, &token_store, &config.directories).await?
         }
     }
     Ok(())
@@ -1729,6 +1752,7 @@ mod tests {
                 &store,
                 "api",
                 Arc::new(TerminalLogin),
+                &crate::paths::Directories::new(None, None),
             )
             .await
             .expect_err("a stored bearer must stop the login");
@@ -1798,18 +1822,15 @@ mod tests {
             .await
             .expect("save the credential the deleted server left behind");
 
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set → run → clear cycle.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         // Loopback discard port: `run_add` must refuse before it can probe, so nothing dials out.
         let result = run_add(
             bare_add("api", Some("http://127.0.0.1:9/mcp")),
             &crate::config::McpOverlay::default(),
             &store,
+            &directories,
         )
         .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         let error = result.expect_err("a name with a stored credential must be refused");
         let message = format!("{error}");

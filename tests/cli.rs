@@ -902,6 +902,46 @@ fn a_misspelled_meka_permission_refuses_the_run_and_records_no_session() {
     assert_eq!(sessions, 0, "a refused run records no session");
 }
 
+/// A relative `MEKA_DATA_DIR` or `MEKA_CONFIG_DIR` stops the process before it reads or opens
+/// anything, naming the variable: no store is opened at the directory the other variable or the
+/// platform names, and none is created under the directory the command was run in.
+///
+/// Unix only: there the harness's `HOME` and `XDG_*` keep the platform's directories inside the
+/// install, so a process that failed to refuse would still touch nothing of the developer's.
+#[cfg(unix)]
+#[test]
+fn a_relative_directory_override_stops_the_process_before_it_opens_a_store() {
+    let install = Install::new();
+    for variable in ["MEKA_DATA_DIR", "MEKA_CONFIG_DIR"] {
+        let output = install
+            .meka(&["session", "list"])
+            .env(variable, "relative/meka")
+            .current_dir(install.work_dir())
+            .output()
+            .expect("spawn meka");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{variable}: the command must not run: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("`{variable}` must be an absolute path")),
+            "{variable}: the refusal names the variable: {stderr}"
+        );
+    }
+    assert!(
+        !install.database().exists(),
+        "no store was opened in the install's own data directory"
+    );
+    assert!(
+        std::fs::read_dir(install.work_dir())
+            .expect("read the work directory")
+            .next()
+            .is_none(),
+        "and nothing was created under the working directory"
+    );
+}
+
 /// `--additional-workspace-directory` naming a path that does not exist warns, and does not fail
 /// the run.
 ///

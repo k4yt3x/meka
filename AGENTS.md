@@ -119,9 +119,11 @@ Don't grow the suite reflexively: a test earns its place by being able to fail.
 calls `set_current_dir`, and writes only under a temporary directory, because the working tree is
 someone's uncommitted work. A test that runs a shell or a file tool works in `tempfile::tempdir()`
 or the harness's `work_dir()`; `workspace::cwd_for_test()` is for a tool that only reads. A store in
-a test is `Store::for_test()`: `Store::open(None, ..)` is the developer's own `meka.db`, and
-`only_main_opens_the_store_at_its_default_path` in `tests/layering.rs` refuses it outside
-`src/main.rs`.
+a test is `Store::for_test()`, and a test that needs an installation builds
+`paths::Directories::new` over a temporary directory and a `config::Environment` of the fields it
+means: `Directories::from_environment()` is the developer's own config and `meka.db`, and
+`only_main_reads_the_installation_and_the_environment` in `tests/layering.rs` refuses a call of it,
+or of `Environment::from_process()`, outside `src/main.rs`.
 
 ## Changelog and documentation
 
@@ -513,12 +515,13 @@ uses inline captures (`{name}`), and a failure reads "failed to <verb>", never "
   - Retiring a config key that held a secret gets no compatibility shim. It stops being modeled and
     `deny_unknown_fields` names the key and line; the upgrade guide carries the remedy.
 - **Environment variables are operational only**: `MEKA_CONFIG_DIR`, `MEKA_DATA_DIR`, permission,
-  instructions, sandbox backend, MCP tool timeout, `RUST_LOG`. The command line wins over the
-  environment, which wins over the file, written as `cli.x.or_else(env).or(file)` in
-  `ResolvedConfig::resolve`, and every layer below the hosts takes the result as a value.
-  `tests/layering.rs` keeps every other file from reading a `MEKA_*` variable
-  (`ENVIRONMENT_READERS`); `MEKA_CONFIG_DIR` and `MEKA_DATA_DIR` are `paths.rs`'s, because they
-  locate the file `resolve` reads.
+  instructions, sandbox backend, MCP tool timeout, `RUST_LOG`. `main` reads the `MEKA_*` ones once,
+  as two values it hands down: `paths::Directories::from_environment()` for the two that locate the
+  installation, and `config::Environment::from_process()` for the rest. The command line wins over
+  the environment, which wins over the file, written as `cli.x.or_else(env).or(file)` in
+  `ResolvedConfig::resolve`, which takes both values as arguments, and every layer below `main`
+  takes what it needs as a value. `tests/layering.rs` keeps every other file from reading a `MEKA_*`
+  variable (`ENVIRONMENT_READERS`) and every file but `src/main.rs` from calling either reader.
 - **Session and display tuning is config-only.** No env vars or flags for set-once preferences.
 - **Config sections keep one order**, the same on the reference page (`config-file.md`) and in
   `ConfigFile`'s fields, which is the order a file is best written in: the multi-entry blocks first

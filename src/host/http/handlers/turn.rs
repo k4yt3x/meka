@@ -267,7 +267,7 @@ pub(crate) async fn submit_turn(
         })?;
         // Sanitized: the reason names the file, and the skills directory is the operator's to
         // read about in the log rather than the caller's.
-        let skill_body = crate::skills::load_skill_body(skill)
+        let skill_body = crate::skills::load_skill_body(skill, state.shared.skills.root())
             .await
             .map_err(|error| {
                 ProblemDetail::internal_sanitized(
@@ -2333,7 +2333,7 @@ mod tests {
     ) -> Result<Vec<crate::image::ImageSource>, ProblemDetail> {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = crate::store::Store::open(
-            Some(&dir.path().join("meka.db")),
+            &dir.path().join("meka.db"),
             &Default::default(),
             crate::clock::Clock::system(),
         )

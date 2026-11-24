@@ -1124,42 +1124,28 @@ pub(crate) fn build_permission_context(permission: Permission, approvals: bool) 
 }
 
 /// Build the per-turn environment context block: the scope lines and the date. Returns an empty
-/// string at the `None` permission level so system info isn't leaked. The `cwd` argument is the
-/// agent's per-session working directory; passing it explicitly (rather than reading process
-/// state) lets multiple sessions in one process report their own cwds correctly.
+/// string at the `None` permission level so system info isn't leaked. The scope's `cwd` is the
+/// agent's per-session working directory; passing it explicitly (rather than reading process state)
+/// lets multiple sessions in one process report their own cwds correctly.
 ///
-/// `roots` are the additional workspace directories (an ACP client's `additionalDirectories`, or
-/// each `--additional-workspace-directory`) and `readable` the additional readable ones, or `None`
-/// when reads reach everywhere. Naming them is the whole point of tracking them: without these
-/// lines the model has no way to learn the other directories exist, and would report a file it
-/// cannot find as absent rather than looking.
+/// Its `roots` are the additional workspace directories (an ACP client's `additionalDirectories`,
+/// or each `--additional-workspace-directory`) and `readable` the additional readable ones, or
+/// `None` when reads reach everywhere. Naming them is the whole point of tracking them: without
+/// these lines the model has no way to learn the other directories exist, and would report a file
+/// it cannot find as absent rather than looking.
 fn build_environment_context(
-    permission: Permission,
-    cwd: &std::path::Path,
-    roots: &[std::path::PathBuf],
-    readable: Option<&[std::path::PathBuf]>,
-    network: crate::config::Network,
-    shell_network: crate::config::Network,
+    scope: &crate::workspace::ScopeLines<'_>,
     shell_confines_reads: bool,
 ) -> String {
-    if permission == Permission::None {
+    if scope.permission == Permission::None {
         return String::new();
     }
 
     let mut context = String::from("[Environment context]\n");
-    context.push_str(&crate::workspace::render_scope_lines(
-        &crate::workspace::ScopeLines {
-            permission,
-            cwd,
-            roots,
-            readable,
-            network,
-            shell_network,
-        },
-    ));
+    context.push_str(&crate::workspace::render_scope_lines(scope));
     // The one backend whose shell cannot hold the boundary; the model is told rather than left to
     // find out from a command that read what a tool refused.
-    if readable.is_some() && !shell_confines_reads {
+    if scope.readable.is_some() && !shell_confines_reads {
         context.push_str(
             "Under this sandbox backend the shell's reads are not confined; the file tools' are.\n",
         );
@@ -1368,6 +1354,8 @@ pub(crate) struct TurnContext<'a> {
     pub(crate) shell_network: crate::config::Network,
     /// Whether the shell's reads follow the read boundary (`sandbox::shell_confines_reads`).
     pub(crate) shell_confines_reads: bool,
+    /// See [`crate::workspace::ScopeLines::directories`].
+    pub(crate) directories: &'a crate::paths::Directories,
     pub(crate) world_state: &'a str,
     pub(crate) budget: Option<ContextBudget>,
     /// `[session].turn_retention`, for the `[Retention]` section that dates where the record
@@ -1396,6 +1384,7 @@ pub(crate) fn build_turn_context(context: TurnContext<'_>) -> String {
         network,
         shell_network,
         shell_confines_reads,
+        directories,
         world_state,
         budget,
         turn_retention,
@@ -1437,12 +1426,15 @@ pub(crate) fn build_turn_context(context: TurnContext<'_>) -> String {
     }
 
     let environment_context = build_environment_context(
-        permission,
-        cwd,
-        roots,
-        readable,
-        network,
-        shell_network,
+        &crate::workspace::ScopeLines {
+            permission,
+            cwd,
+            roots,
+            readable,
+            network,
+            shell_network,
+            directories,
+        },
         shell_confines_reads,
     );
     if !environment_context.is_empty() {
@@ -4728,6 +4720,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -4752,6 +4745,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -4779,6 +4773,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -5056,6 +5051,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: Some(window),
@@ -5077,6 +5073,7 @@ mod tests {
                 network: crate::config::Network::Host,
                 shell_network: crate::config::Network::Host,
                 shell_confines_reads: true,
+                directories: &crate::paths::Directories::new(None, None),
                 world_state: "",
                 budget: None,
                 turn_retention: None,
@@ -5101,12 +5098,15 @@ mod tests {
         for level in [Permission::Read, Permission::Workspace] {
             for shell_confines_reads in [true, false] {
                 let context = build_environment_context(
-                    level,
-                    &cwd,
-                    &roots,
-                    Some(&readable),
-                    crate::config::Network::Host,
-                    crate::config::Network::Host,
+                    &crate::workspace::ScopeLines {
+                        permission: level,
+                        cwd: &cwd,
+                        roots: &roots,
+                        readable: Some(&readable),
+                        network: crate::config::Network::Host,
+                        shell_network: crate::config::Network::Host,
+                        directories: &crate::paths::Directories::new(None, None),
+                    },
                     shell_confines_reads,
                 );
                 assert!(
@@ -5125,12 +5125,15 @@ mod tests {
             }
         }
         let open = build_environment_context(
-            Permission::Workspace,
-            &cwd,
-            &roots,
-            None,
-            crate::config::Network::Host,
-            crate::config::Network::Host,
+            &crate::workspace::ScopeLines {
+                permission: Permission::Workspace,
+                cwd: &cwd,
+                roots: &roots,
+                readable: None,
+                network: crate::config::Network::Host,
+                shell_network: crate::config::Network::Host,
+                directories: &crate::paths::Directories::new(None, None),
+            },
             false,
         );
         assert!(
@@ -5139,12 +5142,15 @@ mod tests {
             "nothing is confined, so nothing is said about the shell: {open}"
         );
         let none = build_environment_context(
-            Permission::Read,
-            &cwd,
-            &roots,
-            Some(&[]),
-            crate::config::Network::Host,
-            crate::config::Network::Host,
+            &crate::workspace::ScopeLines {
+                permission: Permission::Read,
+                cwd: &cwd,
+                roots: &roots,
+                readable: Some(&[]),
+                network: crate::config::Network::Host,
+                shell_network: crate::config::Network::Host,
+                directories: &crate::paths::Directories::new(None, None),
+            },
             true,
         );
         assert!(
@@ -5152,12 +5158,15 @@ mod tests {
             "{none}"
         );
         let unrestricted = build_environment_context(
-            Permission::Unrestricted,
-            &cwd,
-            &roots,
-            None,
-            crate::config::Network::Host,
-            crate::config::Network::Host,
+            &crate::workspace::ScopeLines {
+                permission: Permission::Unrestricted,
+                cwd: &cwd,
+                roots: &roots,
+                readable: None,
+                network: crate::config::Network::Host,
+                shell_network: crate::config::Network::Host,
+                directories: &crate::paths::Directories::new(None, None),
+            },
             true,
         );
         assert!(
@@ -5197,12 +5206,15 @@ mod tests {
     #[test]
     fn environment_context_names_the_working_directory_and_the_date() {
         let context = build_environment_context(
-            Permission::Read,
-            std::path::Path::new("."),
-            &[],
-            None,
-            crate::config::Network::Host,
-            crate::config::Network::Host,
+            &crate::workspace::ScopeLines {
+                permission: Permission::Read,
+                cwd: std::path::Path::new("."),
+                roots: &[],
+                readable: None,
+                network: crate::config::Network::Host,
+                shell_network: crate::config::Network::Host,
+                directories: &crate::paths::Directories::new(None, None),
+            },
             true,
         );
         assert!(context.contains("[Environment context]"));
@@ -5213,12 +5225,15 @@ mod tests {
     #[test]
     fn environment_context_none_mode() {
         let context = build_environment_context(
-            Permission::None,
-            std::path::Path::new("."),
-            &[],
-            None,
-            crate::config::Network::Host,
-            crate::config::Network::Host,
+            &crate::workspace::ScopeLines {
+                permission: Permission::None,
+                cwd: std::path::Path::new("."),
+                roots: &[],
+                readable: None,
+                network: crate::config::Network::Host,
+                shell_network: crate::config::Network::Host,
+                directories: &crate::paths::Directories::new(None, None),
+            },
             true,
         );
         assert!(context.is_empty());
@@ -5230,12 +5245,15 @@ mod tests {
     #[test]
     fn environment_context_omits_the_workspace_line_when_there_is_nothing_to_list() {
         let context = build_environment_context(
-            Permission::Read,
-            std::path::Path::new("/work"),
-            &[],
-            None,
-            crate::config::Network::Host,
-            crate::config::Network::Host,
+            &crate::workspace::ScopeLines {
+                permission: Permission::Read,
+                cwd: std::path::Path::new("/work"),
+                roots: &[],
+                readable: None,
+                network: crate::config::Network::Host,
+                shell_network: crate::config::Network::Host,
+                directories: &crate::paths::Directories::new(None, None),
+            },
             true,
         );
         assert!(context.contains("Working directory: /work\n"));
@@ -5259,12 +5277,15 @@ mod tests {
         }
         let roots = vec![shared.clone(), docs.clone()];
         let context = build_environment_context(
-            Permission::Read,
-            &cwd,
-            &roots,
-            None,
-            crate::config::Network::Host,
-            crate::config::Network::Host,
+            &crate::workspace::ScopeLines {
+                permission: Permission::Read,
+                cwd: &cwd,
+                roots: &roots,
+                readable: None,
+                network: crate::config::Network::Host,
+                shell_network: crate::config::Network::Host,
+                directories: &crate::paths::Directories::new(None, None),
+            },
             true,
         );
         assert!(context.contains(&format!("Working directory: {}\n", cwd.display())));
@@ -5298,12 +5319,15 @@ mod tests {
             Permission::Unrestricted,
         ] {
             let context = build_environment_context(
-                level,
-                &cwd,
-                &roots,
-                None,
-                crate::config::Network::Host,
-                crate::config::Network::Host,
+                &crate::workspace::ScopeLines {
+                    permission: level,
+                    cwd: &cwd,
+                    roots: &roots,
+                    readable: None,
+                    network: crate::config::Network::Host,
+                    shell_network: crate::config::Network::Host,
+                    directories: &crate::paths::Directories::new(None, None),
+                },
                 true,
             );
             assert!(
@@ -5332,6 +5356,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -5362,6 +5387,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -5483,6 +5509,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: Some(ContextBudget {
                 used: 42_000,
@@ -5510,6 +5537,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,
@@ -5533,6 +5561,7 @@ mod tests {
             network: crate::config::Network::Host,
             shell_network: crate::config::Network::Host,
             shell_confines_reads: true,
+            directories: &crate::paths::Directories::new(None, None),
             world_state: "",
             budget: None,
             turn_retention: None,

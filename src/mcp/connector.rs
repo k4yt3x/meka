@@ -781,8 +781,13 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
             };
 
             let bearer = bearer_for_transport(server_name, bearer, config.auth.as_ref());
-            let transport_config =
-                build_http_transport_config(server_name, config, bearer.as_deref()).await?;
+            let transport_config = build_http_transport_config(
+                server_name,
+                config,
+                bearer.as_deref(),
+                entry.directories.config_dir(),
+            )
+            .await?;
 
             if let Some(auth_config) = &config.auth {
                 super::auth::connect_http_with_oauth(
@@ -994,6 +999,7 @@ mod tests {
             renewal_tried_at: std::sync::Mutex::new(None),
             removed: tokio_util::sync::CancellationToken::new(),
             tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            directories: crate::paths::Directories::new(None, None),
             refused: None,
             instructions: std::sync::RwLock::new(None),
             request_timeout: std::sync::OnceLock::new(),
@@ -1032,6 +1038,7 @@ mod tests {
             renewal_tried_at: std::sync::Mutex::new(None),
             removed: tokio_util::sync::CancellationToken::new(),
             tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            directories: crate::paths::Directories::new(None, None),
             refused: None,
             instructions: std::sync::RwLock::new(None),
             request_timeout: std::sync::OnceLock::new(),
@@ -1106,6 +1113,7 @@ mod tests {
             renewal_tried_at: std::sync::Mutex::new(None),
             removed: tokio_util::sync::CancellationToken::new(),
             tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            directories: crate::paths::Directories::new(None, None),
             refused: Some(reason.to_string()),
             instructions: std::sync::RwLock::new(None),
             request_timeout: std::sync::OnceLock::new(),
@@ -1168,6 +1176,7 @@ mod tests {
             renewal_tried_at: std::sync::Mutex::new(None),
             removed: tokio_util::sync::CancellationToken::new(),
             tool_call_timeout: crate::config::DEFAULT_MCP_TOOL_TIMEOUT,
+            directories: crate::paths::Directories::new(None, None),
             refused: None,
             instructions: std::sync::RwLock::new(None),
             request_timeout: OnceLock::new(),

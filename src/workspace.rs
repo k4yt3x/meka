@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use crate::permission::Permission;
+use crate::{paths::Directories, permission::Permission};
 
 /// Per-session working directory, shared by reference between the agent, every file-touching tool,
 /// the screen prompt, the `/cd` slash command, and the per-turn environment-context block.
@@ -150,8 +150,12 @@ fn retain_broadest(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 ///
 /// Synchronous because both kinds of caller need it: the async fence and the `pre_exec` sandbox
 /// setup, where an `.await` is not available. The cost is a handful of `stat` calls per write.
-pub(crate) fn writable_roots(cwd: &SharedCwd, roots: &SharedRoots) -> Vec<PathBuf> {
-    usable_roots(std::iter::once(cwd.get()).chain(roots.get()))
+pub(crate) fn writable_roots(
+    cwd: &SharedCwd,
+    roots: &SharedRoots,
+    directories: &Directories,
+) -> Vec<PathBuf> {
+    usable_roots(std::iter::once(cwd.get()).chain(roots.get()), directories)
 }
 
 /// The boundary [`writable_roots`] would compute from an already-taken snapshot of the same paths.
@@ -161,12 +165,15 @@ pub(crate) fn writable_roots(cwd: &SharedCwd, roots: &SharedRoots) -> Vec<PathBu
 /// that is a file, one that is a masked system directory, and one already contained by another are
 /// each dropped here. Listing the request told the model it could write to paths where the very
 /// next write would be refused, and hid the merge when two roots collapsed into one.
-pub(crate) fn usable_roots(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn usable_roots(
+    paths: impl IntoIterator<Item = PathBuf>,
+    directories: &Directories,
+) -> Vec<PathBuf> {
     retain_broadest(
         paths
             .into_iter()
             .filter_map(|path| std::fs::canonicalize(&path).ok().map(strip_verbatim))
-            .filter(|path| is_usable_root(path)),
+            .filter(|path| is_usable_root(path, directories)),
     )
 }
 
@@ -187,13 +194,13 @@ pub(crate) fn usable_roots(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Path
 /// `/` would un-mask `/proc` and `/dev`, defeating the PID namespace. None of these are workspaces,
 /// and every backend is degraded by them, so they are refused rather than special-cased per
 /// backend.
-fn is_usable_root(path: &Path) -> bool {
+fn is_usable_root(path: &Path, directories: &Directories) -> bool {
     let displayed = path.display();
     if !path.is_dir() {
         tracing::warn!("workspace directory '{displayed}' is not a directory; ignoring it");
         return false;
     }
-    if is_system_root(path) {
+    if is_system_root(path, directories) {
         tracing::warn!(
             "refusing workspace directory '{displayed}': the sandbox masks system directories; \
              name a project directory instead"
@@ -220,8 +227,8 @@ fn is_usable_root(path: &Path) -> bool {
 ///
 /// The list below is the authority. `/tmp` and `/var/tmp` are in it: "they hold no IPC socket
 /// Meka's masks care about" is false on any ordinary desktop.
-pub(crate) fn is_system_root(path: &Path) -> bool {
-    is_masked_root(path, &private_directories())
+pub(crate) fn is_system_root(path: &Path, directories: &Directories) -> bool {
+    is_masked_root(path, &private_directories(directories))
 }
 
 /// Meka's own directories: the config directory and the data directory holding the credential
@@ -231,19 +238,17 @@ pub(crate) fn is_system_root(path: &Path) -> bool {
 /// target under them whatever roots the session holds. The shell's environment is already scrubbed
 /// because a leaked secret plus the open network is a live exfiltration vector under prompt
 /// injection; the same secrets sit in `meka.db` at a path any shell can guess, so leaving the disk
-/// door open while guarding the environment one guarded nothing. Canonicalized where they exist,
-/// so a symlinked home matches the path the kernel reports; deduplicated because an override can
-/// point both at one place.
-pub(crate) fn private_directories() -> Vec<PathBuf> {
-    let candidates = [
-        crate::paths::meka_config_dir(),
-        crate::paths::meka_data_dir(),
-    ];
-    private_directories_among(candidates.into_iter().flatten())
+/// door open while guarding the environment one guarded nothing. Canonicalized where they exist, so
+/// a symlinked home matches the path the kernel reports; deduplicated because an override can point
+/// both at one place. Resolved on every call, never kept: the data directory may not exist when the
+/// process starts and exist a moment later.
+pub(crate) fn private_directories(directories: &Directories) -> Vec<PathBuf> {
+    let candidates = [directories.config_dir(), directories.data_dir()];
+    private_directories_among(candidates.into_iter().flatten().map(Path::to_path_buf))
 }
 
-/// [`private_directories`] over the given candidates, so the rule can be tested without the
-/// environment deciding where Meka's directories are.
+/// [`private_directories`]'s rule over the given candidates, which [`readable_within_private`]
+/// applies to the skills store alone.
 fn private_directories_among(candidates: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut directories: Vec<PathBuf> = Vec::new();
     for directory in candidates {
@@ -270,8 +275,8 @@ fn private_directories_among(candidates: impl IntoIterator<Item = PathBuf>) -> V
 /// its body tells the model to read, and the store sits under the config directory only because
 /// that is where Meka keeps what the user authored; nothing secret lives there. The shell sandbox
 /// still masks it, so the header a skill is served with says to read them with `file_read`.
-fn readable_within_private() -> Vec<PathBuf> {
-    private_directories_among(crate::paths::skills_dir())
+fn readable_within_private(directories: &Directories) -> Vec<PathBuf> {
+    private_directories_among(directories.skills_dir())
 }
 
 /// Whether `path`'s first component below `directory` begins with a dot: the VCS metadata and
@@ -287,8 +292,8 @@ fn is_dot_entry_under(directory: &Path, path: &Path) -> bool {
 
 /// The refusal for reading a canonical `target` at `permission` when it lies inside Meka's own
 /// directories, with the private and readable directories taken as parameters: the rule
-/// [`ReadFence`] applies, exposed so the tests can state it without the environment deciding
-/// where Meka's directories are.
+/// [`ReadFence`] applies, exposed so the tests can state it over directories that are not on disk,
+/// which [`private_directories`] leaves out.
 #[cfg(test)]
 fn private_read_refusal_with(
     permission: crate::permission::Permission,
@@ -354,7 +359,7 @@ pub(crate) struct ReadFence {
 
 impl ReadFence {
     /// The fence at `permission` with reads unconfined: Meka's own directories alone.
-    pub(crate) fn at(permission: crate::permission::Permission) -> Self {
+    pub(crate) fn at(permission: crate::permission::Permission, directories: &Directories) -> Self {
         if permission == crate::permission::Permission::Unrestricted {
             return Self {
                 private: Vec::new(),
@@ -364,8 +369,8 @@ impl ReadFence {
             };
         }
         Self {
-            private: private_directories(),
-            readable: readable_within_private(),
+            private: private_directories(directories),
+            readable: readable_within_private(directories),
             confined: None,
             named: Vec::new(),
         }
@@ -545,7 +550,7 @@ const DEVELOPER_DIRECTORY_LINK: &str = "/var/db/xcode_select_link";
 /// `[skills].additional_directories` resolve
 /// to for a process: the value every root session's [`ReadScope`] is built from, and the one a
 /// sub-agent's is derived from.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct ReadBoundary {
     /// Whether reads below `unrestricted` are confined at all.
     pub(crate) confined: bool,
@@ -558,6 +563,8 @@ pub(crate) struct ReadBoundary {
     /// whether or not `confined` is set, so a sub-agent whose spawn turns confinement on has the
     /// platform's paths to run with.
     pub(crate) base: Vec<PathBuf>,
+    /// The installation whose own directories no read below `unrestricted` reaches.
+    pub(crate) directories: Directories,
 }
 
 impl ReadBoundary {
@@ -567,11 +574,12 @@ impl ReadBoundary {
             config.confine_reads,
             &config.shell_additional_readable_directories,
             &config.skills_additional_directories,
+            &config.directories,
         )
     }
 
-    /// The boundary over the platform's paths, `additional_readable_directories` and
-    /// `skill_roots`.
+    /// The boundary over the platform's paths, `additional_readable_directories` and `skill_roots`,
+    /// for the installation `directories` names.
     ///
     /// An `additional_readable_directories` entry is dropped with a warning when it is relative,
     /// since a relative
@@ -588,6 +596,7 @@ impl ReadBoundary {
         confined: bool,
         additional_readable_directories: &[PathBuf],
         skill_roots: &[PathBuf],
+        directories: &Directories,
     ) -> Self {
         let mut base: Vec<PathBuf> = Vec::new();
         // `key` names the configuration key a dropped entry is reported under, `None` for the
@@ -615,7 +624,7 @@ impl ReadBoundary {
                 return;
             };
             if let Some(key) = key
-                && is_system_root(&canonical)
+                && is_system_root(&canonical, directories)
             {
                 tracing::warn!(
                     "`{key}` entry '{displayed}' is a directory the sandbox masks; ignoring it"
@@ -645,12 +654,20 @@ impl ReadBoundary {
         for path in skill_roots {
             take(path.clone(), Some("[skills].additional_directories"), false);
         }
-        Self { confined, base }
+        Self {
+            confined,
+            base,
+            directories: directories.clone(),
+        }
     }
 
     /// No boundary: reads reach everywhere but Meka's own directories.
-    pub(crate) fn unconfined() -> Self {
-        Self::default()
+    pub(crate) fn unconfined(directories: &Directories) -> Self {
+        Self {
+            confined: false,
+            base: Vec::new(),
+            directories: directories.clone(),
+        }
     }
 
     /// The boundary a sub-agent holds under this one: this one for a bare worker, and confined
@@ -661,6 +678,7 @@ impl ReadBoundary {
         Self {
             confined: self.confined || stated,
             base: self.base.clone(),
+            directories: self.directories.clone(),
         }
     }
 }
@@ -674,12 +692,14 @@ pub(crate) fn readable_roots(
     roots: &SharedRoots,
     read_only_roots: &SharedRoots,
     base: &[PathBuf],
+    directories: &Directories,
 ) -> Vec<PathBuf> {
     retain_broadest(
         usable_roots(
             std::iter::once(cwd.get())
                 .chain(roots.get())
                 .chain(read_only_roots.get()),
+            directories,
         )
         .into_iter()
         .chain(base.iter().cloned()),
@@ -692,8 +712,15 @@ pub(crate) fn readable_roots(
 /// not resolve, is a file or is masked is absent, and one inside the working directory has
 /// collapsed into it. One that contains the working directory stays, since it is the broader
 /// place.
-pub(crate) fn additional_workspace_directories(cwd: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
-    let workspace = usable_roots(std::iter::once(cwd.to_path_buf()).chain(roots.iter().cloned()));
+pub(crate) fn additional_workspace_directories(
+    cwd: &Path,
+    roots: &[PathBuf],
+    directories: &Directories,
+) -> Vec<PathBuf> {
+    let workspace = usable_roots(
+        std::iter::once(cwd.to_path_buf()).chain(roots.iter().cloned()),
+        directories,
+    );
     let cwd = std::fs::canonicalize(cwd).ok().map(strip_verbatim);
     workspace
         .into_iter()
@@ -712,13 +739,14 @@ pub(crate) fn additional_readable_directories(
     cwd: &SharedCwd,
     roots: &SharedRoots,
     read_only_roots: &SharedRoots,
+    directories: &Directories,
 ) -> Option<Vec<PathBuf>> {
     if !confined || level == crate::permission::Permission::Unrestricted {
         return None;
     }
-    let workspace = writable_roots(cwd, roots);
+    let workspace = writable_roots(cwd, roots, directories);
     Some(
-        usable_roots(read_only_roots.get())
+        usable_roots(read_only_roots.get(), directories)
             .into_iter()
             .filter(|directory| !is_within_roots(directory, &workspace))
             .collect(),
@@ -739,6 +767,8 @@ pub(crate) struct ScopeLines<'a> {
     /// What the shell holds, which its backend may narrow from `network`
     /// (`sandbox::held_network`); stated beside it where the two differ.
     pub(crate) shell_network: crate::config::Network,
+    /// The installation whose own directories no workspace holds.
+    pub(crate) directories: &'a Directories,
 }
 
 /// The lines that state a scope, in the environment block's own form: a capitalized key with its
@@ -764,7 +794,11 @@ pub(crate) fn render_scope_lines(scope: &ScopeLines<'_>) -> String {
         return String::new();
     }
     let mut lines = format!("Working directory: {}\n", scope.cwd.display());
-    let workspace = crate::workspace::additional_workspace_directories(scope.cwd, scope.roots);
+    let workspace = crate::workspace::additional_workspace_directories(
+        scope.cwd,
+        scope.roots,
+        scope.directories,
+    );
     if !workspace.is_empty() {
         push_directory_list(&mut lines, "Additional workspace directories", &workspace);
     }
@@ -854,6 +888,7 @@ impl ReadScope {
             &self.roots,
             &self.read_only_roots,
             &self.boundary.base,
+            &self.boundary.directories,
         ))
     }
 
@@ -872,6 +907,7 @@ impl ReadScope {
             std::iter::once(cwd.get())
                 .chain(self.roots.get())
                 .chain(self.read_only_roots.get()),
+            &self.boundary.directories,
         ))
     }
 
@@ -887,6 +923,7 @@ impl ReadScope {
             cwd,
             &self.roots,
             &self.read_only_roots,
+            &self.boundary.directories,
         )
     }
 
@@ -896,7 +933,7 @@ impl ReadScope {
         level: crate::permission::Permission,
         cwd: &SharedCwd,
     ) -> ReadFence {
-        let mut fence = ReadFence::at(level);
+        let mut fence = ReadFence::at(level, &self.boundary.directories);
         // The session's roots resolved once, then the whole set over them, so a refusal can name
         // the former without resolving them a second time.
         if let Some(session) = self.session_roots_at(level, cwd) {
@@ -964,15 +1001,15 @@ impl ReadScope {
         }
     }
 
-    /// A scope that confines nothing but Meka's own directories, for tools under test that are
-    /// not exercising the boundary.
+    /// A scope with no boundary and no installation, for tools under test that are exercising
+    /// neither.
     #[cfg(test)]
     pub(crate) fn unconfined(permission: crate::permission::SharedPermission) -> Self {
         Self::new(
             permission,
             SharedRoots::default(),
             SharedRoots::default(),
-            ReadBoundary::unconfined(),
+            ReadBoundary::unconfined(&Directories::new(None, None)),
         )
     }
 
@@ -990,6 +1027,7 @@ impl ReadScope {
             ReadBoundary {
                 confined: true,
                 base,
+                directories: Directories::new(None, None),
             },
         )
     }
@@ -1021,15 +1059,15 @@ pub(crate) fn pinned_ancestors(writable: &[PathBuf], private: &[PathBuf]) -> Vec
     pinned
 }
 
-/// [`is_system_root`] with Meka's private directories taken as a parameter, so it can be tested
-/// without the environment deciding where those are.
+/// [`is_system_root`] with Meka's private directories taken as already resolved, so the shell
+/// sandbox judges its working directory by the list it masks, and a test can state the list.
 ///
 /// A private directory refuses a root **at or under** it, not an ancestor of it. The system masks
 /// refuse ancestors because a bind over one un-masks it; the private masks are applied after every
 /// bind, and every directory between the root and a private directory is held in place
 /// ([`pinned_ancestors`]), so a workspace root at `$HOME` still cannot reach `~/.config/meka` and
 /// need not be refused for containing it.
-fn is_masked_root(path: &Path, private: &[PathBuf]) -> bool {
+pub(crate) fn is_masked_root(path: &Path, private: &[PathBuf]) -> bool {
     if private.iter().any(|directory| path.starts_with(directory)) {
         return true;
     }
@@ -1101,8 +1139,8 @@ fn is_masked_root(path: &Path, private: &[PathBuf]) -> bool {
 
 /// Serializes the tests that point `XDG_RUNTIME_DIR` at a directory of their own.
 ///
-/// Same shape and same reason as [`crate::config::CONFIG_DIR_ENV_LOCK`]: the variable is
-/// process-global, `cargo test` runs these in parallel, and [`is_system_root`] reads it.
+/// The variable is process-global, `cargo test` runs these in parallel, and [`is_system_root`]
+/// reads it.
 #[cfg(all(test, unix))]
 pub(crate) static RUNTIME_DIR_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1349,7 +1387,7 @@ pub(crate) fn accept_worker_scope(
         let canonical = judge_directory(&resolved)
             .map_err(|reason| format!("`{field}`: '{}' {reason}", resolved.display()))?;
         within_reach(&canonical)?;
-        if masked && is_system_root(&canonical) {
+        if masked && is_system_root(&canonical, &parent.reads.boundary.directories) {
             return Err(format!(
                 "`{field}`: '{}' is a system directory the sandbox masks, so a sub-agent cannot \
                  hold it",
@@ -1427,7 +1465,7 @@ pub(crate) fn admit_within_parent_reach(
     directory: &Path,
 ) -> Result<(), String> {
     if writes && parent.level == crate::permission::Permission::Workspace {
-        let reach = writable_roots(parent.cwd, parent.roots);
+        let reach = writable_roots(parent.cwd, parent.roots, &parent.reads.boundary.directories);
         if !is_within_roots(&resolve_existing_prefix(directory), &reach) {
             let where_to = if reach.is_empty() {
                 "no directory of this session's workspace currently resolves".to_string()
@@ -1623,6 +1661,8 @@ pub(crate) struct WriteScope {
     /// so the closed fallback was in fact a cwd-wide grant. There has to be a state that means
     /// *no* root, and the root list cannot express it.
     denied: bool,
+    /// The installation whose own directories no workspace root reaches.
+    directories: Directories,
 }
 
 impl WriteScope {
@@ -1630,13 +1670,21 @@ impl WriteScope {
         permission: crate::permission::SharedPermission,
         roots: SharedRoots,
         locks: WriteLocks,
+        directories: &Directories,
     ) -> Self {
         Self {
             permission,
             roots,
             denied: false,
             locks,
+            directories: directories.clone(),
         }
+    }
+
+    /// The installation whose own directories this boundary keeps out of every workspace, which
+    /// the shell's sandbox masks too.
+    pub(crate) fn directories(&self) -> &Directories {
+        &self.directories
     }
 
     /// The write lock for `canonical`, from the map every scope built for this host shares.
@@ -1682,7 +1730,7 @@ impl WriteScope {
             // So the override can only ever narrow *reach*: it never escapes the roots, and it
             // cannot touch `shell_execute`, which stays closed at `read` regardless.
             crate::permission::Permission::Unrestricted => None,
-            _ => Some(writable_roots(cwd, &self.roots)),
+            _ => Some(writable_roots(cwd, &self.roots, &self.directories)),
         }
     }
 
@@ -1720,11 +1768,17 @@ impl WriteScope {
         shown: &std::path::Path,
         target: &std::path::Path,
     ) -> Result<(), String> {
-        self.admit_with_private(level, cwd, shown, target, &private_directories())
+        self.admit_with_private(
+            level,
+            cwd,
+            shown,
+            target,
+            &private_directories(&self.directories),
+        )
     }
 
-    /// [`Self::admit_shown_at`] with Meka's private directories taken as a parameter, so the
-    /// refusal can be tested without the environment deciding where those are.
+    /// [`Self::admit_shown_at`] with Meka's private directories taken as a parameter, so a test
+    /// can tell a refusal that is theirs from one that is the roots'.
     fn admit_with_private(
         &self,
         level: crate::permission::Permission,
@@ -1785,7 +1839,7 @@ impl WriteScope {
     /// `register_core_tools` before the session-scoped pass. It exists so the fallback is
     /// *closed*. A registry that cannot tell whether a boundary applies must refuse rather than
     /// assume there is none, which is the direction a missing scope would otherwise fail in.
-    pub(crate) fn deny_all() -> Self {
+    pub(crate) fn deny_all(directories: &Directories) -> Self {
         Self {
             permission: crate::permission::SharedPermission::new(
                 crate::permission::Permission::None,
@@ -1794,6 +1848,7 @@ impl WriteScope {
             roots: SharedRoots::default(),
             locks: WriteLocks::default(),
             denied: true,
+            directories: directories.clone(),
         }
     }
 
@@ -1807,6 +1862,7 @@ impl WriteScope {
             ),
             roots_for_test(),
             WriteLocks::default(),
+            &Directories::new(None, None),
         )
     }
 
@@ -1820,6 +1876,7 @@ impl WriteScope {
             ),
             SharedRoots::new(roots),
             WriteLocks::default(),
+            &Directories::new(None, None),
         )
     }
 }
@@ -2584,6 +2641,7 @@ mod tests {
             ),
             SharedRoots::default(),
             WriteLocks::default(),
+            &Directories::new(None, None),
         );
         let private = vec![store.clone()];
         let level = crate::permission::Permission::Workspace;
@@ -2628,6 +2686,7 @@ mod tests {
         let roots = writable_roots(
             &shared(&base.join("work")),
             &SharedRoots::new(vec![base.join("shared"), base.join("extra")]),
+            &Directories::new(None, None),
         );
 
         assert_eq!(roots, vec![
@@ -2659,7 +2718,11 @@ mod tests {
         std::fs::create_dir(&outside).expect("outside");
         std::os::unix::fs::symlink(&outside, work.join("escape")).expect("symlink");
 
-        let roots = writable_roots(&shared(&work), &roots_for_test());
+        let roots = writable_roots(
+            &shared(&work),
+            &roots_for_test(),
+            &Directories::new(None, None),
+        );
         let spelled = work.join("escape").join("passwd");
         let escaped = crate::workspace::canonical_for_test(work.join("escape")).join("passwd");
 
@@ -2694,15 +2757,15 @@ mod tests {
         let cwd = shared(&base.join("before"));
         let named = SharedRoots::new(vec![base.join("named")]);
 
-        assert_eq!(writable_roots(&cwd, &named), vec![
-            base.join("before"),
-            base.join("named"),
-        ]);
+        assert_eq!(
+            writable_roots(&cwd, &named, &Directories::new(None, None)),
+            vec![base.join("before"), base.join("named"),]
+        );
 
         cwd.set(base.join("after"));
 
         assert_eq!(
-            writable_roots(&cwd, &named),
+            writable_roots(&cwd, &named, &Directories::new(None, None)),
             vec![base.join("after"), base.join("named")],
             "the boundary must move with the cwd and leave named roots alone"
         );
@@ -2744,7 +2807,11 @@ mod tests {
             as_spelled.join("a").join("b")
         );
 
-        let roots = writable_roots(&shared(temp.path()), &roots_for_test());
+        let roots = writable_roots(
+            &shared(temp.path()),
+            &roots_for_test(),
+            &Directories::new(None, None),
+        );
         assert!(
             is_within_roots(&as_spelled.join("f.txt"), &roots),
             "an as-spelled path inside the root must be admitted: roots {roots:?}"
@@ -2777,7 +2844,11 @@ mod tests {
         let not_a_directory = base.join("notes.md");
         std::fs::write(&not_a_directory, b"x").expect("write");
 
-        let roots = writable_roots(&shared(&work), &SharedRoots::new(vec![not_a_directory]));
+        let roots = writable_roots(
+            &shared(&work),
+            &SharedRoots::new(vec![not_a_directory]),
+            &Directories::new(None, None),
+        );
         assert_eq!(roots, vec![work.clone()], "a file must not become a root");
 
         #[cfg(unix)]
@@ -2789,6 +2860,7 @@ mod tests {
                     PathBuf::from("/proc"),
                     PathBuf::from("/"),
                 ]),
+                &Directories::new(None, None),
             );
             assert_eq!(
                 roots,
@@ -2821,10 +2893,10 @@ mod tests {
         // that touches it and the guard is held across the whole set/read/restore cycle.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
 
-        let at = is_system_root(&runtime);
-        let under = is_system_root(&socket);
-        let above = is_system_root(&base);
-        let beside = is_system_root(&sibling);
+        let at = is_system_root(&runtime, &Directories::new(None, None));
+        let under = is_system_root(&socket, &Directories::new(None, None));
+        let above = is_system_root(&base, &Directories::new(None, None));
+        let beside = is_system_root(&sibling, &Directories::new(None, None));
 
         // Restored before asserting: a panic here must not leak the variable into every test that
         // runs after it.
@@ -2857,13 +2929,16 @@ mod tests {
     fn a_root_above_a_masked_directory_is_refused_too() {
         for ancestor in ["/var", "/run"] {
             assert!(
-                is_system_root(std::path::Path::new(ancestor)),
+                is_system_root(
+                    std::path::Path::new(ancestor),
+                    &Directories::new(None, None)
+                ),
                 "{ancestor} is an ancestor of a masked directory and must be refused"
             );
         }
         // The control: an ordinary directory that merely shares a textual prefix with one.
         assert!(
-            !is_system_root(std::path::Path::new("/vary")),
+            !is_system_root(std::path::Path::new("/vary"), &Directories::new(None, None)),
             "`starts_with` is component-wise, so /vary is not an ancestor of /var/tmp"
         );
     }
@@ -2882,7 +2957,7 @@ mod tests {
     fn a_root_at_a_masked_directory_is_refused_but_one_under_it_is_not() {
         for refused in ["/tmp", "/var/tmp", "/run", "/proc", "/dev", "/sys"] {
             assert!(
-                is_system_root(Path::new(refused)),
+                is_system_root(Path::new(refused), &Directories::new(None, None)),
                 "{refused} is masked, so binding it back would un-mask what the mask hides"
             );
         }
@@ -2893,7 +2968,7 @@ mod tests {
             "/dev/shm/scratch",
         ] {
             assert!(
-                !is_system_root(Path::new(admitted)),
+                !is_system_root(Path::new(admitted), &Directories::new(None, None)),
                 "{admitted} is under a masked directory, not at it, and binding it back restores \
                  only itself"
             );
@@ -2902,15 +2977,24 @@ mod tests {
         // because every path in it is the kind of socket the masks exist to hide. The uid is one
         // that cannot be this process's own: asserting on the developer's real `XDG_RUNTIME_DIR`
         // would pass through the environment branch below and leave this literal one unguarded.
-        assert!(is_system_root(Path::new("/run/user/99999")));
-        assert!(is_system_root(Path::new("/run/user/99999/bus")));
+        assert!(is_system_root(
+            Path::new("/run/user/99999"),
+            &Directories::new(None, None)
+        ));
+        assert!(is_system_root(
+            Path::new("/run/user/99999/bus"),
+            &Directories::new(None, None)
+        ));
 
         // And the real pipeline agrees: a tempdir (which lives under `/tmp` on this host) is a
         // usable root, while `/tmp` itself is not.
         let temp = tempfile::tempdir().expect("tempdir");
         let base = crate::workspace::canonical_for_test(temp.path());
-        assert_eq!(usable_roots([base.clone()]), vec![base]);
-        assert!(usable_roots([PathBuf::from("/tmp")]).is_empty());
+        assert_eq!(
+            usable_roots([base.clone()], &Directories::new(None, None)),
+            vec![base]
+        );
+        assert!(usable_roots([PathBuf::from("/tmp")], &Directories::new(None, None)).is_empty());
     }
 
     /// The closed fallback admits nothing, including under the working directory: `writable_roots`
@@ -2922,7 +3006,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let base = crate::workspace::canonical_for_test(temp.path());
         let cwd = shared(&base);
-        let scope = WriteScope::deny_all();
+        let scope = WriteScope::deny_all(&Directories::new(None, None));
 
         assert_eq!(
             scope.confined_to_at(crate::permission::Permission::Workspace, &cwd),
@@ -2959,6 +3043,7 @@ mod tests {
                 ),
                 roots_for_test(),
                 WriteLocks::default(),
+                &Directories::new(None, None),
             );
             let outside = std::env::temp_dir().join("meka-outside-every-root.txt");
             match level {
@@ -3015,6 +3100,7 @@ mod tests {
             ),
             roots_for_test(),
             WriteLocks::default(),
+            &Directories::new(None, None),
         );
 
         let escape = work.join("..").join("..").join("etc").join("passwd");
@@ -3045,14 +3131,25 @@ mod tests {
         let base = crate::workspace::canonical_for_test(temp.path());
         let missing = base.join("was-deleted");
 
-        assert!(writable_roots(&shared(&missing), &roots_for_test()).is_empty());
+        assert!(
+            writable_roots(
+                &shared(&missing),
+                &roots_for_test(),
+                &Directories::new(None, None)
+            )
+            .is_empty()
+        );
 
         // Against a populated root set, which is what makes this an independent check: run
         // against the roots this same call has just proved empty, `is_within_roots` is `.any()`
         // over `&[]`, false for every input no matter what the function does.
         let real = base.join("real");
         std::fs::create_dir(&real).expect("real root");
-        let roots = writable_roots(&shared(&real), &roots_for_test());
+        let roots = writable_roots(
+            &shared(&real),
+            &roots_for_test(),
+            &Directories::new(None, None),
+        );
         assert!(!roots.is_empty(), "the control root must resolve");
         assert!(
             is_within_roots(&real.join("f.txt"), &roots),
@@ -3074,6 +3171,7 @@ mod tests {
         let roots = writable_roots(
             &shared(&base.join("work")),
             &SharedRoots::new(vec![base.join("work/nested")]),
+            &Directories::new(None, None),
         );
         assert_eq!(roots, vec![base.join("work")]);
         assert!(is_within_roots(&base.join("work/nested/f.txt"), &roots));
@@ -3375,7 +3473,12 @@ mod tests {
             .into_iter()
             .chain(cfg!(unix).then(|| PathBuf::from("/tmp")))
             .collect();
-        let boundary = ReadBoundary::new(true, &readable, &[skills.clone(), skills.join("absent")]);
+        let boundary = ReadBoundary::new(
+            true,
+            &readable,
+            &[skills.clone(), skills.join("absent")],
+            &Directories::new(None, None),
+        );
         assert!(boundary.confined);
         assert!(boundary.base.contains(&present));
         assert!(boundary.base.contains(&skills), "a skill root is readable");
@@ -3423,7 +3526,12 @@ mod tests {
                 path.display()
             );
         }
-        let off = ReadBoundary::new(false, &readable, std::slice::from_ref(&skills));
+        let off = ReadBoundary::new(
+            false,
+            &readable,
+            std::slice::from_ref(&skills),
+            &Directories::new(None, None),
+        );
         assert!(!off.confined);
         assert_eq!(
             off.base, boundary.base,
@@ -3439,10 +3547,12 @@ mod tests {
         let on = ReadBoundary {
             confined: true,
             base: base.clone(),
+            directories: Directories::new(None, None),
         };
         let off = ReadBoundary {
             confined: false,
             base: base.clone(),
+            directories: Directories::new(None, None),
         };
         for stated in [false, true] {
             assert!(on.for_worker(stated).confined, "stated {stated}");
@@ -3545,6 +3655,7 @@ mod tests {
             &SharedRoots::new(vec![nested]),
             &SharedRoots::new(vec![docs.clone()]),
             &[top.join("system")],
+            &Directories::new(None, None),
         );
         assert_eq!(roots, vec![work, docs, top.join("system")]);
     }
@@ -3564,6 +3675,7 @@ mod tests {
                 readable: None,
                 network,
                 shell_network,
+                directories: &Directories::new(None, None),
             })
         };
         assert!(

@@ -1767,13 +1767,9 @@ mod tests {
     /// be opened on it.
     async fn recall_in(temp: &tempfile::TempDir) -> RecallStore {
         let path = temp.path().join("meka.db");
-        crate::store::Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("a migrated store");
+        crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("a migrated store");
         RecallStore::open(&path, 100, crate::clock::Clock::system()).expect("recall")
     }
 

@@ -2133,10 +2133,8 @@ mod tests {
             "[accounts.work]\nheaders = { Authorization = \"Bearer x\" }\n",
         )
         .expect("write config.toml");
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that touches it, and the guard is held across the whole set -> read -> clear cycle.
-        let _env = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", config_dir.path()) };
+        let directories =
+            crate::paths::Directories::new(Some(config_dir.path().to_path_buf()), None);
 
         let read_only = ReadFileTool {
             read_tracker: tracker_for_test(),
@@ -2145,7 +2143,8 @@ mod tests {
                 .with_permission(SharedPermission::new(
                     Permission::Read,
                     EnabledPermissions::ALL,
-                )),
+                ))
+                .with_read_boundary(crate::workspace::ReadBoundary::unconfined(&directories)),
         };
         let refused = read_only
             .execute(
@@ -2155,7 +2154,9 @@ mod tests {
             .await;
         let unrestricted = ReadFileTool {
             read_tracker: tracker_for_test(),
-            site: crate::session::ToolSite::for_test().with_cwd(crate::workspace::cwd_for_test()),
+            site: crate::session::ToolSite::for_test()
+                .with_cwd(crate::workspace::cwd_for_test())
+                .with_read_boundary(crate::workspace::ReadBoundary::unconfined(&directories)),
         };
         let allowed = unrestricted
             .execute(
@@ -2163,7 +2164,6 @@ mod tests {
                 crate::tools::ToolContext::for_test(CancellationToken::new()),
             )
             .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         let error = refused.expect_err("read refuses the store");
         assert!(
@@ -5924,6 +5924,7 @@ mod tests {
                 .with_read_boundary(crate::workspace::ReadBoundary {
                     confined: true,
                     base: Vec::new(),
+                    directories: crate::paths::Directories::new(None, None),
                 }),
         };
         let refused = tool

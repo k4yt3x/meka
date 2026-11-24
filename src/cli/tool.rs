@@ -22,8 +22,10 @@ pub(crate) fn run_tool_subcommand(
     store: &Store,
     action: &crate::cli::ToolAction,
     cli_args: &crate::cli::Cli,
+    environment: &crate::config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
-    let config = ResolvedConfig::resolve(cli_args.overrides());
+    let config = ResolvedConfig::resolve(cli_args.overrides(), environment, directories);
     // The permission and status columns come from config, so rendering them off defaults would
     // misreport every tool the user has overridden.
     config.require_readable_config()?;
@@ -152,6 +154,7 @@ impl ReferenceTools {
             crate::workspace::SharedRoots::default(),
             crate::provider::PublishedProfile::unbound(),
             std::sync::Arc::new(crate::frontend::SilentFrontend),
+            &config.directories,
         );
         let registry = ToolRegistry::build_default(
             &materials,

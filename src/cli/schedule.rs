@@ -25,13 +25,15 @@ pub(crate) async fn run(
     store: &Store,
     action: &ScheduleAction,
     cli_args: &crate::cli::Cli,
+    environment: &crate::config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {
         ScheduleAction::List { session, format } => {
             // Read for its refusal, not its contents: this listing answers about schedules that a
             // differently-configured host will run, and a table rendered over an unreadable config
             // is a listing of what may already be wrong.
-            crate::config::ResolvedConfig::resolve(cli_args.overrides())
+            crate::config::ResolvedConfig::resolve(cli_args.overrides(), environment, directories)
                 .require_readable_config()?;
             list(store, session.as_deref(), *format).await
         }
@@ -39,7 +41,11 @@ pub(crate) async fn run(
             // Contents as well as refusal here, since `withheld` is decided against
             // `[permissions].enabled` and answering off defaults would report a schedule as able to
             // fire that the running host declines on every sweep.
-            let config = crate::config::ResolvedConfig::resolve(cli_args.overrides());
+            let config = crate::config::ResolvedConfig::resolve(
+                cli_args.overrides(),
+                environment,
+                directories,
+            );
             config.require_readable_config()?;
             show_schedule(
                 store,
@@ -589,7 +595,7 @@ mod tests {
     #[tokio::test]
     async fn the_repl_resolves_a_schedule_only_inside_its_own_session() {
         let manager = crate::store::Store::open(
-            Some(std::path::Path::new(":memory:")),
+            std::path::Path::new(":memory:"),
             &crate::store::migrations::Context::adopting(None),
             crate::clock::Clock::system(),
         )
@@ -757,7 +763,7 @@ mod tests {
     #[tokio::test]
     async fn a_level_the_enabled_set_excludes_is_not_treated_as_the_session_level() {
         let manager = crate::store::Store::open(
-            Some(std::path::Path::new(":memory:")),
+            std::path::Path::new(":memory:"),
             &Default::default(),
             crate::clock::Clock::system(),
         )

@@ -109,8 +109,11 @@ pub(crate) async fn run_session_subcommand(
     // The run's flags, which `import` settles each archived session against: `meka --profile work
     // session import` moves the archive onto a profile and `--permission` names the level its
     // sessions start at, per run, while the migration context the caller builds ignores both,
-    // because that stamps rows once and irreversibly. Unused by every other action here.
+    // because that stamps rows once and irreversibly. Unused by every other action here, as are
+    // the environment and the installation they resolve with.
     overrides: crate::config::CliOverrides,
+    environment: &crate::config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
     match action {
         cli::SessionAction::List {
@@ -180,7 +183,9 @@ pub(crate) async fn run_session_subcommand(
                 unresolved.len() + resolved.len()
             )
         }
-        cli::SessionAction::Import { input } => import_session(store, input, overrides).await,
+        cli::SessionAction::Import { input } => {
+            import_session(store, input, overrides, environment, directories).await
+        }
         cli::SessionAction::Show { session_id, format } => {
             let session_id = store.resolve_session_id(session_id).await?;
             show_session(store, session_id, *format).await
@@ -610,12 +615,14 @@ pub(crate) async fn import_session(
     store: &Store,
     input: &str,
     overrides: crate::config::CliOverrides,
+    environment: &crate::config::Environment,
+    directories: &crate::paths::Directories,
 ) -> anyhow::Result<()> {
     // A `config.toml` that did not parse leaves nothing to check an archive's profile name
     // against, so the import is refused ahead of the first write rather than writing that name
     // unchecked. Here rather than in `main.rs`, whose unreadable-config arm serves every
     // subcommand and has to stay open for the ones that repair the file.
-    let config = crate::config::ResolvedConfig::resolve(overrides);
+    let config = crate::config::ResolvedConfig::resolve(overrides, environment, directories);
     config.require_readable_config()?;
     let raw = if input == "-" {
         let mut buffer = String::new();
@@ -1067,17 +1074,15 @@ mod tests {
         )
         .expect("write archive");
         let store = Store::for_test().await;
-        // SAFETY: `MEKA_CONFIG_DIR` is process-global; `CONFIG_DIR_ENV_LOCK` serializes every test
-        // that sets it.
-        let _guard = crate::config::CONFIG_DIR_ENV_LOCK.lock().await;
-        unsafe { std::env::set_var("MEKA_CONFIG_DIR", dir.path()) };
+        let directories = crate::paths::Directories::new(Some(dir.path().to_path_buf()), None);
         let result = import_session(
             &store,
             &archive.to_string_lossy(),
             crate::config::CliOverrides::default(),
+            &crate::config::Environment::default(),
+            &directories,
         )
         .await;
-        unsafe { std::env::remove_var("MEKA_CONFIG_DIR") };
 
         let error = match result {
             Ok(()) => panic!("an unreadable config must refuse the import"),

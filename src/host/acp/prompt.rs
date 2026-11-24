@@ -338,7 +338,7 @@ pub(super) async fn slash_to_invocation(
             snapshot.unavailable(&name),
         ));
     };
-    let body = crate::skills::load_skill_body(skill)
+    let body = crate::skills::load_skill_body(skill, skills.root())
         .await
         .map_err(|source| SlashInvocationError::SkillLoadFailed {
             name: name.clone(),

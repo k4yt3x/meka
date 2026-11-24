@@ -795,20 +795,12 @@ mod tests {
     async fn only_one_of_two_racing_claimers_takes_each_outcome() {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("meka.db");
-        let store = Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
-        let rival = Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("a second connection to the same file");
+        let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("open");
+        let rival = Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("a second connection to the same file");
         let session_id = store
             .create_session(None, "test-profile".to_string())
             .await
@@ -872,20 +864,12 @@ mod tests {
     async fn only_one_of_two_racing_announcers_takes_each_outcome() {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("meka.db");
-        let store = Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
-        let rival = Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("a second connection to the same file");
+        let store = Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("open");
+        let rival = Store::open(&path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("a second connection to the same file");
         let session_id = store
             .create_session(None, "test-profile".to_string())
             .await

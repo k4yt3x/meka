@@ -580,7 +580,10 @@ mod tests {
             &[pattern],
             500,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
             &Mutex::default(),
         )
         .expect("walk should return, not error");
@@ -630,7 +633,10 @@ mod tests {
             &[pattern],
             500,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
             &Mutex::default(),
         ) else {
             panic!("a malformed caller pattern must not be swallowed");
@@ -667,7 +673,10 @@ mod tests {
             &[pattern],
             500,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
             &Mutex::default(),
         )
         .expect("walk");
@@ -693,7 +702,10 @@ mod tests {
             &patterns,
             500,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
             &Mutex::default(),
         )
         .expect("walk should return, not error");
@@ -726,7 +738,10 @@ mod tests {
             &patterns,
             500,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
             &Mutex::default(),
         )
         .expect("walk should return, not error");
@@ -759,7 +774,10 @@ mod tests {
             &patterns,
             500,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
             &Mutex::default(),
         )
         .expect("walk should return, not error");
@@ -793,7 +811,10 @@ mod tests {
             &patterns,
             500,
             &budget,
-            &crate::workspace::ReadFence::at(crate::permission::Permission::Unrestricted),
+            &crate::workspace::ReadFence::at(
+                crate::permission::Permission::Unrestricted,
+                &crate::paths::Directories::new(None, None),
+            ),
             &Mutex::default(),
         )
         .expect("walk should return, not error");
@@ -865,6 +886,7 @@ mod tests {
                 .with_read_boundary(crate::workspace::ReadBoundary {
                     confined: true,
                     base: Vec::new(),
+                    directories: crate::paths::Directories::new(None, None),
                 }),
         };
         let refused = tool

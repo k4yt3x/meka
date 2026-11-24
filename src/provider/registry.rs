@@ -410,6 +410,8 @@ pub(crate) struct ProviderRegistry {
     /// entire purpose is to stay the same. Lazy rather than filled in `new` so an account this
     /// process never uses is never seeded.
     pub(super) device_ids: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The installation whose `config.toml` a seeded device id is written into.
+    pub(super) directories: crate::paths::Directories,
     pub(super) token_store: Arc<TokenStore>,
     pub(super) built: std::sync::Mutex<std::collections::HashMap<ProviderKey, CachedProvider>>,
     /// Profiles whose upstream failed a turn over to a fallback, and until when each is skipped
@@ -436,6 +438,7 @@ impl ProviderRegistry {
             catalog: std::sync::RwLock::new(Arc::clone(&config.catalog)),
             requested_profile: config.request.requested_profile.clone(),
             device_ids: std::sync::Mutex::new(std::collections::HashMap::new()),
+            directories: config.directories.clone(),
             token_store: Arc::new(token_store),
             built: std::sync::Mutex::new(std::collections::HashMap::new()),
             unavailable: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -541,8 +544,10 @@ impl ProviderRegistry {
                 .is_some_and(|id| !id.is_empty());
             let resolved = tokio::task::spawn_blocking({
                 let name = name.clone();
+                let directories = self.directories.clone();
                 move || {
                     crate::config::resolve_device_id(
+                        &directories,
                         Backend::ClaudeSubscription,
                         &name,
                         account.device_id.as_deref(),
@@ -617,9 +622,12 @@ impl ProviderRegistry {
         // A `backend` that does not parse resolves no device id; `settings` refuses the profile a
         // moment later with the message that names the typo.
         let device_id = match account.backend.parse::<Backend>() {
-            Ok(backend) => {
-                crate::config::resolve_device_id(backend, name, account.device_id.as_deref())?
-            }
+            Ok(backend) => crate::config::resolve_device_id(
+                &self.directories,
+                backend,
+                name,
+                account.device_id.as_deref(),
+            )?,
             Err(_) => String::new(),
         };
         Ok(cache.entry(name.to_string()).or_insert(device_id).clone())
@@ -859,6 +867,7 @@ impl ProviderRegistry {
             })),
             requested_profile: None,
             device_ids: std::sync::Mutex::new(std::collections::HashMap::new()),
+            directories: crate::paths::Directories::new(None, None),
             token_store: Arc::new(token_store),
             built: std::sync::Mutex::new(std::collections::HashMap::new()),
             unavailable: std::sync::Mutex::new(std::collections::HashMap::new()),

@@ -240,7 +240,7 @@ mod tests {
 
     async fn manager_with_session() -> (Store, uuid::Uuid) {
         let manager = Store::open(
-            Some(std::path::Path::new(":memory:")),
+            std::path::Path::new(":memory:"),
             &Default::default(),
             crate::clock::Clock::system(),
         )

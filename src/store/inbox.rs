@@ -908,13 +908,10 @@ mod tests {
     async fn mark_delivered_waits_for_a_writer_beside_it_instead_of_failing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("meka.db");
-        let store = crate::store::Store::open(
-            Some(&path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let store =
+            crate::store::Store::open(&path, &Default::default(), crate::clock::Clock::system())
+                .await
+                .expect("open");
         let session = store
             .create_session(None, "p".to_string())
             .await

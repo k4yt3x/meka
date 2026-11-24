@@ -207,7 +207,7 @@ impl SharedDeps {
     /// None while the file fails to parse: what it would change cannot be told, and the parse error
     /// is what a write or a reload answers.
     pub(crate) fn sections_awaiting_restart(&self) -> Vec<&'static str> {
-        match crate::config::ConfigRead::now().sections() {
+        match crate::config::ConfigRead::now(&self.config.directories).sections() {
             Some(now) => crate::config::sections_awaiting_restart(&self.config.started_on, &now),
             None => Vec::new(),
         }
@@ -229,14 +229,14 @@ impl SharedDeps {
         edit: impl AsyncFnOnce(&crate::config::ConfigFile) -> std::result::Result<T, E>,
     ) -> std::result::Result<(T, ServedServers), InstallationFailure<E>> {
         let _doors = self.installation_doors.lock().await;
-        let read = crate::config::ConfigRead::now();
+        let read = crate::config::ConfigRead::now(&self.config.directories);
         let config_file = self
             .servable(&read, read.modified != self.whole_read().modified)
             .map_err(InstallationFailure::Unservable)?;
         let value = match edit(&config_file).await {
             Ok(value) => value,
             Err(error) => {
-                if crate::config::config_file_modified() != read.modified
+                if crate::config::config_file_modified(&self.config.directories) != read.modified
                     && let Err(failure) = self.serve_installation().await
                 {
                     tracing::warn!(
@@ -275,7 +275,7 @@ impl SharedDeps {
     pub(crate) fn installation_as_written(
         &self,
     ) -> std::result::Result<crate::config::ConfigFile, Unservable> {
-        let read = crate::config::ConfigRead::now();
+        let read = crate::config::ConfigRead::now(&self.config.directories);
         self.servable(&read, read.modified != self.whole_read().modified)
     }
 
@@ -296,8 +296,12 @@ impl SharedDeps {
         crate::mcp::sanitize::validate_server_entries(&config_file.mcp_servers())
             .map_err(Unservable::Entry)?;
         if in_full {
-            let resolved =
-                crate::config::ResolvedConfig::resolve_from(self.config.overrides.clone(), read);
+            let resolved = crate::config::ResolvedConfig::resolve_from(
+                self.config.overrides.clone(),
+                &self.config.environment,
+                &self.config.directories,
+                read,
+            );
             resolved.validate().map_err(Unservable::Startup)?;
             // Each reason names an operator's path or an expanded URL, a webhook's carrying its
             // secret, so it goes to the log and the refusal names the section.
@@ -327,7 +331,7 @@ impl SharedDeps {
     /// instructions are read again, and the read is recorded. Asked under
     /// [`Self::installation_doors`] by [`Self::write_installation`] alone.
     async fn serve_installation(&self) -> std::result::Result<ServedServers, ServeFailure> {
-        let read = crate::config::ConfigRead::now();
+        let read = crate::config::ConfigRead::now(&self.config.directories);
         // In full whatever changed: a door validates what it writes, and an edit from outside
         // landing between the read a door decided on and this one is in the file served.
         let config_file = self
@@ -348,7 +352,7 @@ impl SharedDeps {
         *crate::sync::lock(&self.whole_read) = WholeRead {
             at: read.at,
             modified: if wrote_device_ids {
-                crate::config::config_file_modified()
+                crate::config::config_file_modified(&self.config.directories)
             } else {
                 read.modified
             },
@@ -682,7 +686,10 @@ pub(crate) async fn build_shared_deps(
     // `disabled()` is distinct from an empty store: it keeps the subsystem's tools out of the
     // registry entirely, which is the point of the config switch.
     let skills = if config.skills_enabled {
-        crate::skills::SkillCache::discover(config.skills_additional_directories.clone())
+        crate::skills::SkillCache::discover(
+            &config.directories,
+            config.skills_additional_directories.clone(),
+        )
     } else {
         crate::skills::SkillCache::disabled()
     };
@@ -709,7 +716,8 @@ pub(crate) async fn build_shared_deps(
 
     // Read here rather than during configuration: the tier is config's choice, the text is a
     // file's, and a run that cannot load the guidance the user named must not start.
-    let instructions = crate::instructions::resolve(&config.standing_instructions)?;
+    let instructions =
+        crate::instructions::resolve(&config.standing_instructions, &config.directories)?;
     if let Some(found) = &instructions {
         tracing::info!("instructions loaded from {source}", source = found.source);
     }
@@ -737,7 +745,7 @@ pub(crate) async fn build_shared_deps(
     let whole_read = Arc::new(std::sync::Mutex::new(WholeRead {
         at: config.read_at,
         modified: if wrote_device_ids {
-            crate::config::config_file_modified()
+            crate::config::config_file_modified(&config.directories)
         } else {
             config.file_modified
         },
@@ -900,6 +908,7 @@ pub(crate) async fn build_session_agent(
         // cell comes from the caller, so the host's own gauge *is* this one rather than a copy.
         crate::provider::PublishedProfile::new(&resolved, context_window),
         frontend,
+        &shared.config.directories,
     );
     cells.context_tokens = context_tokens;
     cells.context_overhead = context_overhead;
@@ -1476,7 +1485,10 @@ impl SharedDeps {
     /// Read the standing instructions again from the tier this process resolves them from, after
     /// a write this process made to the conventional file, for the sessions that open after it.
     pub(crate) fn reload_instructions(&self) -> crate::error::Result<()> {
-        let found = crate::instructions::resolve(&self.config.standing_instructions)?;
+        let found = crate::instructions::resolve(
+            &self.config.standing_instructions,
+            &self.config.directories,
+        )?;
         *crate::sync::write(&self.instructions) = found;
         Ok(())
     }

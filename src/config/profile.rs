@@ -418,9 +418,10 @@ pub(crate) struct ProfileSettings {
 /// with `default_profile` naming a perfectly good one three lines above the typo. Nothing said so:
 /// the store was stamped at head, the step never ran again, and the command exited 0.
 pub(crate) fn default_profile_on_disk(
+    directories: &Directories,
     requested: Option<&str>,
 ) -> crate::error::Result<Option<String>> {
-    let config_file = load_config_file_or_err()?;
+    let config_file = load_config_file_or_err(directories)?;
     let (source, requested) = match requested {
         Some(name) => (ProfileRequest::Flag, Some(name.to_string())),
         None => (
@@ -623,11 +624,12 @@ fn parameter_to_json(
 /// reach on every request: this one writes `config.toml`, so it belongs where a caller can arrange
 /// to ask exactly once. [`crate::provider::ProviderRegistry`] memoises it per account.
 pub(crate) fn resolve_device_id(
+    directories: &Directories,
     backend: Backend,
     account_name: &str,
     configured: Option<&str>,
 ) -> crate::error::Result<String> {
-    device_id::resolve(Some(backend), Some(account_name), configured)
+    device_id::resolve(directories, Some(backend), Some(account_name), configured)
 }
 /// The profile a name denotes, or [`crate::error::MekaError::ProfileNotConfigured`] naming the
 /// ones that exist.
@@ -882,13 +884,14 @@ pub(crate) fn validate_max_output_tokens(
 pub(crate) mod device_id {
     use std::path::Path;
 
-    use super::{config_file_path, write_file_atomic};
+    use super::{Directories, write_file_atomic};
 
     /// Lookup order: configured → Claude Code's `~/.claude.json` userID → freshly generated. The
     /// claude.json fallback lets Meka and Claude Code on the same machine share a device identity.
     /// A freshly seeded value is persisted into the account's `[accounts.<name>].device_id` so it
     /// stays stable across runs.
     pub(crate) fn resolve(
+        directories: &Directories,
         backend: Option<super::Backend>,
         account_name: Option<&str>,
         configured: Option<&str>,
@@ -911,8 +914,8 @@ pub(crate) mod device_id {
         tracing::info!("seeded claude-subscription device_id from {source}");
 
         // With no config path or account name the id is still used for this run, just not saved.
-        if let (Some(account), Some(path)) = (account_name, config_file_path())
-            && let Err(error) = persist(&path, account, &id)
+        if let (Some(account), Some(path)) = (account_name, directories.config_file())
+            && let Err(error) = persist(directories, &path, account, &id)
         {
             tracing::warn!("failed to persist device_id: {error}");
         }
@@ -968,11 +971,16 @@ pub(crate) mod device_id {
         Some(id.to_string())
     }
 
-    pub(crate) fn persist(path: &Path, account: &str, id: &str) -> std::io::Result<()> {
+    pub(crate) fn persist(
+        directories: &Directories,
+        path: &Path,
+        account: &str,
+        id: &str,
+    ) -> std::io::Result<()> {
         // Under the config lock because this runs the first time `ProviderRegistry::device_id_for`
         // resolves a `claude-subscription` account that states no device id, so a plain `meka`
         // launch competes with whatever `meka mcp add` is doing in the next terminal.
-        let _lock = super::lock_config_file()?;
+        let _lock = super::lock_config_file(directories)?;
         let contents = std::fs::read_to_string(path).unwrap_or_default();
         let mut document: toml_edit::DocumentMut = contents
             .parse()
@@ -1462,21 +1470,31 @@ mod tests {
     fn a_device_id_is_empty_for_every_backend_but_claude_subscription() {
         // Should not generate / persist anything when the provider doesn't need a device_id. Empty
         // string flows through but is ignored by non-claude-subscription providers.
+        let none = Directories::new(None, None);
         assert_eq!(
-            device_id::resolve(Some(Backend::OpenAiChatCompletions), Some("work"), None)
+            device_id::resolve(
+                &none,
+                Some(Backend::OpenAiChatCompletions),
+                Some("work"),
+                None
+            )
+            .expect("resolve"),
+            ""
+        );
+        assert_eq!(
+            device_id::resolve(&none, Some(Backend::AnthropicMessages), Some("work"), None)
                 .expect("resolve"),
             ""
         );
         assert_eq!(
-            device_id::resolve(Some(Backend::AnthropicMessages), Some("work"), None)
-                .expect("resolve"),
+            device_id::resolve(&none, None, None, None).expect("resolve"),
             ""
         );
-        assert_eq!(device_id::resolve(None, None, None).expect("resolve"), "");
         // Even an explicit configured value is suppressed when the provider isn't
         // claude-subscription; the field is provider-scoped.
         assert_eq!(
             device_id::resolve(
+                &none,
                 Some(Backend::OpenAiChatCompletions),
                 Some("work"),
                 Some("explicit")
@@ -1491,8 +1509,13 @@ mod tests {
         // A configured value returns before the persist branch, so this never touches the FS.
         let id = "deadbeef".repeat(8);
         assert_eq!(
-            device_id::resolve(Some(Backend::ClaudeSubscription), Some("work"), Some(&id))
-                .expect("resolve"),
+            device_id::resolve(
+                &Directories::new(None, None),
+                Some(Backend::ClaudeSubscription),
+                Some("work"),
+                Some(&id)
+            )
+            .expect("resolve"),
             id,
             "configured value must be used verbatim for claude-subscription"
         );
@@ -1705,7 +1728,8 @@ mod tests {
         )
         .expect("seed config");
 
-        device_id::persist(&path, "work", "abc123").expect("persist");
+        let directories = Directories::new(Some(dir.path().to_path_buf()), None);
+        device_id::persist(&directories, &path, "work", "abc123").expect("persist");
 
         let contents = std::fs::read_to_string(&path).expect("read back");
         let config: ConfigFile = toml::from_str(&contents).expect("re-parse");
@@ -1729,8 +1753,13 @@ mod tests {
         // Closing the loop: the reader feeds the persisted value back through `resolve`, which must
         // return it verbatim rather than regenerate a fresh id on the next run.
         assert_eq!(
-            device_id::resolve(Some(Backend::ClaudeSubscription), Some("work"), persisted)
-                .expect("resolve"),
+            device_id::resolve(
+                &directories,
+                Some(Backend::ClaudeSubscription),
+                Some("work"),
+                persisted
+            )
+            .expect("resolve"),
             "abc123",
             "a persisted device_id must be picked up on the next run, not regenerated"
         );
@@ -1927,28 +1956,18 @@ mod tests {
     /// stating no window inherited the default profile's, which is the exact defect per-profile
     /// windows exist to prevent, observable as `GET /v1/sessions/{id}/context` reporting the
     /// default profile's number for a session on another profile.
-    ///
-    /// Touches process env, so it serializes against any other env-var test in this file via
-    /// [`CONFIG_DIR_ENV_LOCK`].
     #[test]
     fn the_session_window_seed_is_not_the_active_profiles_window() {
-        let _guard = CONFIG_DIR_ENV_LOCK.blocking_lock();
         use clap::Parser;
 
         let resolve_with = |config: &str| {
             let dir = tempfile::tempdir().expect("tempdir");
             std::fs::write(dir.path().join("config.toml"), config).expect("write config.toml");
-            // SAFETY: `CONFIG_DIR_ENV_LOCK` serializes this with any other env-var test.
-            unsafe {
-                std::env::set_var("MEKA_CONFIG_DIR", dir.path());
-            }
-            let resolved =
-                ResolvedConfig::resolve(crate::cli::Cli::parse_from(["meka"]).overrides());
-            // SAFETY: same as above; the guard is held for the full set→read→clear cycle.
-            unsafe {
-                std::env::remove_var("MEKA_CONFIG_DIR");
-            }
-            resolved
+            ResolvedConfig::resolve(
+                crate::cli::Cli::parse_from(["meka"]).overrides(),
+                &Environment::default(),
+                &Directories::new(Some(dir.path().to_path_buf()), None),
+            )
         };
 
         let profile_only = resolve_with(

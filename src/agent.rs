@@ -1051,13 +1051,9 @@ mod tests {
         provider: Arc<dyn Provider>,
         path: &std::path::Path,
     ) -> (Agent, Store) {
-        let store = Store::open(
-            Some(path),
-            &Default::default(),
-            crate::clock::Clock::system(),
-        )
-        .await
-        .expect("open");
+        let store = Store::open(path, &Default::default(), crate::clock::Clock::system())
+            .await
+            .expect("open");
         (
             build_test_agent(provider, crate::tools::ToolRegistry::new(), &store),
             store,
@@ -1394,6 +1390,7 @@ mod tests {
                 crate::workspace::SharedRoots::default(),
                 PublishedProfile::detached(&resolved),
                 frontend,
+                &crate::paths::Directories::new(None, None),
             ),
             registry,
             options,

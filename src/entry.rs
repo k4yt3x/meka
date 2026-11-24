@@ -62,10 +62,8 @@ pub(crate) fn split_frontmatter<'a>(content: &'a str) -> Option<(&'a str, &'a st
 
 /// Serializes tests that set `$EDITOR` / `$VISUAL`, which are process-global.
 ///
-/// The same shape as [`crate::config::CONFIG_DIR_ENV_LOCK`], and separate from it because the two
-/// never need to be held together. `unix` as well as `test`: every test that takes it drives a
-/// real `$EDITOR` through a shell script, so all three are `#[cfg(unix)]` and the lock has nobody
-/// to serialize elsewhere.
+/// `unix` as well as `test`: every test that takes it drives a real `$EDITOR` through a shell
+/// script, so all three are `#[cfg(unix)]` and the lock has nobody to serialize elsewhere.
 #[cfg(all(test, unix))]
 pub(crate) static EDITOR_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
