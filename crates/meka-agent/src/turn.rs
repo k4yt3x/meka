@@ -377,7 +377,7 @@ pub(super) fn watch_for_interrupts(
             match inbox
                 .has_pending(
                     session_id,
-                    meka_store::inbox::InboxClass::Interrupt,
+                    meka_base::conversation::InboxClass::Interrupt,
                     inbox.clock().now(),
                     &carried,
                 )
@@ -2338,8 +2338,8 @@ impl Agent {
             .take_pending(
                 session_id,
                 &[
-                    meka_store::inbox::InboxClass::Steer,
-                    meka_store::inbox::InboxClass::Interrupt,
+                    meka_base::conversation::InboxClass::Steer,
+                    meka_base::conversation::InboxClass::Interrupt,
                 ],
                 self.store.clock().now(),
             )

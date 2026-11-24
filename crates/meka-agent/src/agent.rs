@@ -1022,12 +1022,12 @@ impl Agent {
 /// Helpers the agent's tests share with the screen's, which replay what a turn drew.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
-    use meka_base::permission::SharedPermission;
+    use meka_base::{conversation::InboxClass, permission::SharedPermission};
     use meka_provider::{
         PublishedProfile,
         mock::{MockEvent, MockProvider},
     };
-    use meka_store::inbox::{InboxClass, NewInboxItem};
+    use meka_store::inbox::NewInboxItem;
 
     use super::*;
 

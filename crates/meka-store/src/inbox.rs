@@ -13,8 +13,10 @@
 //! the store claim the model was shown words it never saw.
 
 use chrono::{DateTime, Utc};
-pub use meka_base::conversation::InboxClass;
-use meka_base::inbox::{Fire, InboxItem, InboxOrigin};
+use meka_base::{
+    conversation::InboxClass,
+    inbox::{Fire, InboxItem, InboxOrigin},
+};
 use rusqlite::OptionalExtension;
 
 use super::*;

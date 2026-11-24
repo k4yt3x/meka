@@ -4056,7 +4056,7 @@ fn an_item_from_nobody_is_headed_by_its_arrival_alone() {
     let mut item = meka_base::inbox::InboxItem {
         id: uuid::Uuid::nil(),
         session_id: uuid::Uuid::nil(),
-        class: meka_store::inbox::InboxClass::Steer,
+        class: meka_base::conversation::InboxClass::Steer,
         origin: meka_base::inbox::InboxOrigin::Sent { source: None },
         body: "what's your workspace?".to_string(),
         created_at,

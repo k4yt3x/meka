@@ -1,7 +1,5 @@
 #[cfg(unix)]
-use super::testing::logged;
-#[cfg(all(unix, feature = "serve"))]
-use super::testing::{AcceptingFrontend, call_context};
+use super::testing::{AcceptingFrontend, call_context, logged};
 use super::{
     testing::{pending_entry, pending_entry_for},
     *,
@@ -780,7 +778,7 @@ async fn a_burst_of_refreshes_lists_the_server_once_more_than_were_running() {
 /// A legacy Streamable HTTP server whose first answer to `tools/call` is a response stream
 /// that ends before the result, as a proxy cutting an idle stream leaves it; it counts the
 /// calls it receives and answers every later one.
-#[cfg(all(unix, feature = "serve"))]
+#[cfg(unix)]
 async fn cut_the_first_call_s_stream(
     axum::extract::State(calls): axum::extract::State<Arc<std::sync::atomic::AtomicUsize>>,
     axum::Json(message): axum::Json<serde_json::Value>,
@@ -825,7 +823,7 @@ async fn cut_the_first_call_s_stream(
 /// Over HTTP a response stream can end while the connection stands, and the call it was
 /// answering may still be running on the server: it is not sent again on that connection,
 /// and the model is told it may have run.
-#[cfg(all(unix, feature = "serve"))]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_call_whose_response_stream_was_cut_is_not_sent_again() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -883,7 +881,7 @@ async fn a_call_whose_response_stream_was_cut_is_not_sent_again() {
 
 /// A legacy Streamable HTTP server that accepts one bearer token at a time and counts the
 /// handshakes it answers.
-#[cfg(all(unix, feature = "serve"))]
+#[cfg(unix)]
 struct TokenServer {
     token: std::sync::Mutex<String>,
     handshakes: std::sync::atomic::AtomicUsize,
@@ -892,7 +890,7 @@ struct TokenServer {
     prompts_unauthorized: std::sync::atomic::AtomicBool,
 }
 
-#[cfg(all(unix, feature = "serve"))]
+#[cfg(unix)]
 async fn answer_with_a_token(
     axum::extract::State(server): axum::extract::State<Arc<TokenServer>>,
     headers: axum::http::HeaderMap,
@@ -942,7 +940,7 @@ async fn answer_with_a_token(
 /// A server whose headers come from `headers_helper` and that rejects them as unauthorized is
 /// reconnected, which runs the helper again, and the request is sent once more on the fresh
 /// connection; requests rejected on the same connection share that one reconnect.
-#[cfg(all(unix, feature = "serve"))]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_rejected_helper_token_is_renewed_by_one_reconnect() {
     use std::os::unix::fs::PermissionsExt;
@@ -1020,7 +1018,7 @@ async fn a_rejected_helper_token_is_renewed_by_one_reconnect() {
 /// for the requests that meet the rejection together, and not again on the same connection
 /// until the interval has passed: every request in between gets its own rejection back at
 /// once, where it would otherwise wait out a reconnect each time.
-#[cfg(all(unix, feature = "serve"))]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_token_the_server_keeps_rejecting_is_renewed_once_per_interval() {
     use std::os::unix::fs::PermissionsExt;

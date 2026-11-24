@@ -10,10 +10,10 @@ use std::{
 
 use meka_base::{
     config::PromptPadding,
+    conversation::InboxClass,
     frontend::FrontendEvent,
     text::{display_width, wrap_to_width},
 };
-use meka_store::inbox::InboxClass;
 use ratatui::{
     Frame,
     buffer::{Buffer, Cell, CellDiffOption},

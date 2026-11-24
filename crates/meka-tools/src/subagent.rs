@@ -1430,9 +1430,9 @@ impl Tool for AgentSteerTool {
         let (_parent_sid, row) =
             require_child_session(&self.tool_builder_params, "agent_steer", &input).await?;
         let class = if interrupt {
-            meka_store::inbox::InboxClass::Interrupt
+            meka_base::conversation::InboxClass::Interrupt
         } else {
-            meka_store::inbox::InboxClass::Steer
+            meka_base::conversation::InboxClass::Steer
         };
         let item = meka_store::inbox::NewInboxItem::from_parts(
             row.id,

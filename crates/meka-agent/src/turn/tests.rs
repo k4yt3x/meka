@@ -1,6 +1,9 @@
-use meka_base::{conversation::ToolResultContent, inbox::InboxState};
+use meka_base::{
+    conversation::{InboxClass, ToolResultContent},
+    inbox::InboxState,
+};
 use meka_provider::mock::text_round;
-use meka_store::inbox::{InboxClass, NewInboxItem};
+use meka_store::inbox::NewInboxItem;
 
 use super::*;
 use crate::{
@@ -10056,7 +10059,7 @@ async fn loaded_tool_call_gets_no_advisory() {
         vec![
             MockEvent::ToolUseStart {
                 id: "load-1".to_string(),
-                name: meka_tools::LOAD_TOOL_NAME.to_string(),
+                name: meka_provider::LOAD_TOOL_NAME.to_string(),
             },
             MockEvent::ToolUseEnd {
                 input: serde_json::json!({"name": "mcp__bridge__send_file"}),
@@ -10519,7 +10522,7 @@ fn nudges_in(messages: &Conversation) -> usize {
 
 #[test]
 fn the_checklist_rule_binds_a_normal_end_with_open_items_under_the_cap() {
-    use meka_provider::StopReason;
+    use meka_base::conversation::StopReason;
 
     assert!(should_nudge_checklist(false, &StopReason::EndTurn, 1, 0, 0));
     assert!(should_nudge_checklist(
@@ -11904,7 +11907,8 @@ async fn a_failed_turn_persists_the_spend_of_its_compaction() {
 /// way in, still has a row: the one that compaction's boundary names, with its spend.
 #[tokio::test]
 async fn a_turn_left_with_nothing_to_say_keeps_the_row_its_compaction_names() {
-    use meka_store::inbox::{InboxClass, NewInboxItem};
+    use meka_base::conversation::InboxClass;
+    use meka_store::inbox::NewInboxItem;
     let spent = |input_tokens: u64, text: &str| {
         let mut round = vec![MockEvent::Usage { input_tokens }];
         round.extend(text_round(text));

@@ -10,12 +10,12 @@ use chrono::{DateTime, Utc};
 use meka_base::{
     checklist::ChecklistItem,
     config::{PromptPadding, TurnEndFact},
-    conversation::{Change, ContentBlock, ResultDisplay, Role, ToolResultContent},
+    conversation::{Change, ContentBlock, InboxClass, ResultDisplay, Role, ToolResultContent},
     frontend::{FrontendEvent, NoticeLevel},
     text::sanitize_stream_text,
     turn::{TurnRecord, TurnStatus},
 };
-use meka_store::{LogRow, inbox::InboxClass};
+use meka_store::LogRow;
 use uuid::Uuid;
 
 /// Bytes of a tool's output or result kept for display. Shell output can run to the 64 MiB bound

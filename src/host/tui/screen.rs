@@ -15,10 +15,10 @@ use crossterm::event::{Event, KeyCode, KeyEvent, MouseButton, MouseEvent, MouseE
 use futures::StreamExt;
 use meka_base::{
     config::PromptPadding,
+    conversation::InboxClass,
     frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
     streams::capture,
 };
-use meka_store::inbox::InboxClass;
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Position, Rect},

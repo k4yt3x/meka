@@ -467,7 +467,7 @@ impl Tool for ScheduleCancelTool {
     }
 }
 
-/// Build the three tools. Kept here so `crate` does not need to know their field shapes.
+/// Build the three tools. Kept here so the crate's root does not need to know their field shapes.
 pub(super) fn build(
     store: Store,
     site: crate::session::ToolSite,

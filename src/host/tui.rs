@@ -759,11 +759,11 @@ pub(crate) async fn run_interactive(
 /// The inbox class a configured send class names. Two enums for one set of words, because the
 /// config is read below the store; this is where they meet, and the test below holds them to the
 /// same spellings.
-fn inbox_class(class: meka_base::config::SendClass) -> meka_store::inbox::InboxClass {
+fn inbox_class(class: meka_base::config::SendClass) -> meka_base::conversation::InboxClass {
     match class {
-        meka_base::config::SendClass::Steer => meka_store::inbox::InboxClass::Steer,
-        meka_base::config::SendClass::Followup => meka_store::inbox::InboxClass::Followup,
-        meka_base::config::SendClass::Interrupt => meka_store::inbox::InboxClass::Interrupt,
+        meka_base::config::SendClass::Steer => meka_base::conversation::InboxClass::Steer,
+        meka_base::config::SendClass::Followup => meka_base::conversation::InboxClass::Followup,
+        meka_base::config::SendClass::Interrupt => meka_base::conversation::InboxClass::Interrupt,
     }
 }
 

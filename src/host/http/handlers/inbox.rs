@@ -12,8 +12,11 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use meka_base::inbox::{InboxItem, InboxOrigin};
-use meka_store::inbox::{InboxClass, NewInboxItem, Withdrawal};
+use meka_base::{
+    conversation::InboxClass,
+    inbox::{InboxItem, InboxOrigin},
+};
+use meka_store::inbox::{NewInboxItem, Withdrawal};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;

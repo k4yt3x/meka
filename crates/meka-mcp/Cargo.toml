@@ -11,8 +11,7 @@ publish = false
 path = "src/mcp.rs"
 
 [features]
-serve = []
-testing = []
+testing = ["meka-base/testing"]
 
 [dependencies]
 async-trait = { workspace = true }

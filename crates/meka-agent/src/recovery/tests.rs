@@ -915,7 +915,7 @@ async fn a_second_compaction_keeps_the_tools_the_first_one_carried() {
     messages.append(Message::user(format!("load the fetcher {body}")));
     messages.append(tool_call(
         "call_1",
-        meka_tools::LOAD_TOOL_NAME,
+        meka_provider::LOAD_TOOL_NAME,
         serde_json::json!({"name": ["web_fetch"]}),
     ));
     messages.append(tool_result_text("call_1", "loaded"));
@@ -959,7 +959,7 @@ fn a_degraded_load_tool_stays_loaded_in_the_events() {
     let messages = [
         tool_call(
             "call_1",
-            meka_tools::LOAD_TOOL_NAME,
+            meka_provider::LOAD_TOOL_NAME,
             serde_json::json!({"name": ["web_fetch"]}),
         ),
         tool_result_text("call_1", "loaded"),

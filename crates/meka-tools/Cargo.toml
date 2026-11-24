@@ -11,7 +11,7 @@ publish = false
 path = "src/tools.rs"
 
 [features]
-testing = []
+testing = ["meka-base/testing", "meka-provider/testing", "meka-store/testing"]
 
 [dependencies]
 async-trait = { workspace = true }

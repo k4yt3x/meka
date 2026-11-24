@@ -109,7 +109,7 @@ private_intra_doc_links = "allow"
 [features]
 default = ["serve"]
 mock-provider = ["meka-base/mock-provider", "meka-provider/mock-provider"]
-serve = ["dep:axum", "dep:tower-http", "dep:utoipa", "meka-base/serve", "meka-mcp/serve"]
+serve = ["dep:axum", "dep:tower-http", "dep:utoipa", "meka-base/serve"]
 
 [dependencies]
 agent-client-protocol = { workspace = true }

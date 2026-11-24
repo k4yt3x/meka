@@ -59,8 +59,7 @@ mod registry;
 mod types;
 pub(crate) mod wire_names;
 
-pub(crate) use meka_base::conversation::Stop;
-pub use meka_base::conversation::StopReason;
+pub(crate) use meka_base::conversation::{Stop, StopReason};
 use meka_base::{
     config::{Backend, ThinkingMode},
     conversation::{ContentBlock, Message, OpaqueReasoning, Role},

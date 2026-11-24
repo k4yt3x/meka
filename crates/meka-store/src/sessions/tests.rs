@@ -7041,11 +7041,11 @@ async fn a_sweep_reads_nothing_while_the_oldest_row_is_inside_the_window() {
 #[tokio::test]
 async fn what_a_deleted_turn_consumed_goes_with_it_and_what_waits_stays() {
     use meka_base::{
-        conversation::{Event, Message},
+        conversation::{Event, InboxClass, Message},
         task::{BackgroundTask, TaskStatus},
     };
 
-    use crate::inbox::{InboxClass, NewInboxItem};
+    use crate::inbox::NewInboxItem;
     let store = Store::for_test().await;
     let session = bare_session(&store).await;
     let inbox = store.inbox_store();

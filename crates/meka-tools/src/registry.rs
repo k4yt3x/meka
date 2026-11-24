@@ -31,8 +31,7 @@ impl ToolRegistry {
     }
 }
 use meka_provider::DeferredToolDelivery;
-pub use meka_provider::LOAD_TOOL_NAME;
-pub(crate) use meka_provider::{SEARCH_TOOL_NAME, is_discovery_tool};
+pub(crate) use meka_provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME, is_discovery_tool};
 /// Most tools one `tool_load` call will render. A batch past this is more likely a model loading a
 /// whole server speculatively than a task that genuinely needs them all, and each schema is
 /// unbounded in size.

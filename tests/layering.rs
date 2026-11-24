@@ -29,9 +29,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Every top-level module and its rank. Lower is higher in the tree; an edge must point from a
-/// lower number to a strictly greater one.
+/// Every top-level module and its rank, grouped by the crate that holds it. Lower is higher in the
+/// tree: inside one crate an edge must point from a lower number to a strictly greater one. Between
+/// two crates the numbers decide nothing, since the compiler does.
 const RANKS: &[(&str, u32)] = &[
+    // The binary.
     ("main", 0),
     // The hosts, then the clap handlers: the screen's slash commands are the interactive twins of
     // the subcommands and run their handlers, so `host` sits above `cli`.
@@ -45,22 +47,23 @@ const RANKS: &[(&str, u32)] = &[
     // Presentation, reached only from the layers that own a terminal.
     ("relay", 2),
     ("render", 4),
-    ("agent", 5),
     // The JSON shapes both hosts print, converted from the domain types below them.
     ("view", 5),
-    ("tools", 6),
-    // The system prompt reads the scheduled and background state it describes; a session's
-    // materials hold the background handles.
-    ("prompt", 7),
-    ("session", 8),
-    // The scheduler runs schedules; `schedule`, below the store, is what a schedule is.
+    // The scheduler runs schedules; `schedule`, in the base, is what a schedule is.
     ("scheduler", 9),
+    // `meka-agent`. The system prompt reads the scheduled and background state it describes.
+    ("agent", 5),
+    ("prompt", 7),
+    // `meka-tools`. A session's materials hold the background handles.
+    ("tools", 6),
+    ("session", 8),
     ("background", 9),
+    // `meka-mcp` and `meka-provider`, side by side.
     ("mcp", 10),
     ("provider", 11),
-    // Above every module of `meka-base`, the crate below it: between crates the compiler decides,
-    // and it lets the store name any of them.
+    // `meka-store`.
     ("store", 12),
+    // `meka-base`.
     ("frontend", 13),
     ("skills", 13),
     ("instructions", 13),

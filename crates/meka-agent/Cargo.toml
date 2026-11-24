@@ -11,7 +11,12 @@ publish = false
 path = "src/agent.rs"
 
 [features]
-testing = ["dep:async-trait"]
+testing = [
+    "dep:async-trait",
+    "meka-base/testing",
+    "meka-store/testing",
+    "meka-tools/testing",
+]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }

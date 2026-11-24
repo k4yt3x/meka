@@ -594,7 +594,7 @@ async fn a_fire_is_queued_with_its_facts_as_its_occurrence_is_spent() {
         (item.session_id, item.class, item.body.as_str()),
         (
             session_id,
-            crate::inbox::InboxClass::Steer,
+            meka_base::conversation::InboxClass::Steer,
             "check the deploy"
         )
     );
