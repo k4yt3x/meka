@@ -135,6 +135,14 @@ pub trait Frontend: Send + Sync {
         false
     }
 
+    /// The session whose observers answer this frontend's prompts, when a session's runtime
+    /// answers them: an MCP server's question that names no call goes to the one route the calls
+    /// in flight on that server share, and the calls of one session's tree name the same root.
+    /// `None` for a frontend that answers its own, whose route is the frontend itself.
+    fn prompts_reach(&self) -> Option<Uuid> {
+        None
+    }
+
     /// Whether reasoning forwarded to this frontend is kept somewhere the user or client still has
     /// it after the turn moves on.
     ///
@@ -973,6 +981,11 @@ impl Frontend for PermissionForwardingFrontend {
         // short-circuits; without this forward, a sub-agent under a dropped ACP connection
         // keeps burning provider tokens.
         self.delegate.client_disconnected()
+    }
+
+    /// The parent's, since the parent's frontend is where the prompt is answered.
+    fn prompts_reach(&self) -> Option<Uuid> {
+        self.delegate.prompts_reach()
     }
 
     async fn request_permission(&self, mut request: PermissionRequest) -> PermissionOutcome {

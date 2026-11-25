@@ -896,6 +896,32 @@ impl ToolRegistry {
         }));
     }
 
+    /// Register `file_read`, `file_edit` and `file_write` over `site`, as the core tools are, for
+    /// a test above that routes their reads and writes through its frontend.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn register_file_tools_for_test(&self, site: crate::session::ToolSite) {
+        let scope = meka_base::workspace::WriteScope::new(
+            site.permission.clone(),
+            site.roots.clone(),
+            meka_base::workspace::WriteLocks::default(),
+            &meka_base::paths::Directories::new(None, None),
+        );
+        self.register_builtin(Arc::new(file::ReadFileTool {
+            read_tracker: self.read_tracker.clone(),
+            site: site.clone(),
+        }));
+        self.register_builtin(Arc::new(file::EditFileTool {
+            scope: scope.clone(),
+            read_tracker: self.read_tracker.clone(),
+            site: site.clone(),
+        }));
+        self.register_builtin(Arc::new(file::WriteFileTool {
+            scope,
+            read_tracker: self.read_tracker.clone(),
+            site,
+        }));
+    }
+
     /// Record the manager whose servers back this registry's MCP tools. Called by
     /// [`crate::mcp_adapter::attach_session_registry`] (session registries) and
     /// [`crate::mcp_adapter::install_on_worker_registry`] (sub-agent registries); a second

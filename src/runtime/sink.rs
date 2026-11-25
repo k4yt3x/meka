@@ -47,6 +47,7 @@ use super::{
         NoticeKind, PartDelta, PartEvent, PartKind, PartRef, Preview, Recorded, Row, RowPosition,
     },
     history::{HistoryEdge, history},
+    prompt::{Ask, Asks},
 };
 
 /// How many reports the turn's side may have sent that the session's side has not taken, before
@@ -81,6 +82,9 @@ pub(crate) enum Report {
     SessionCreated { session: Uuid },
     /// A turn sweep deleted rows of the session.
     Swept { session: Uuid },
+    /// A question the session's work asks the people attached to it, sent by its asker behind
+    /// what the engine said before asking.
+    Asked(Box<Ask>),
 }
 
 impl Report {
@@ -150,65 +154,6 @@ struct WrittenRow {
     takes_back: bool,
 }
 
-// What the session's side asks of whoever answers prompts.
-
-/// What a turn asks of the people attached to its session: approvals, an MCP server's prompts,
-/// and an editor's files. Answered by the session's prompts; until those exist, by a stand-in.
-#[async_trait]
-pub(crate) trait Asks: Send + Sync {
-    async fn approve(&self, request: PermissionRequest) -> PermissionOutcome;
-    async fn elicit(&self, prompt: ElicitationPrompt) -> ElicitationResponse;
-    /// How long an elicitation stays answerable before it is declined for the person.
-    fn elicitation_timeout(&self) -> std::time::Duration;
-    async fn read_file(
-        &self,
-        path: &Path,
-        line: Option<u32>,
-        limit: Option<u32>,
-    ) -> Delegation<String>;
-    async fn write_file(&self, path: &Path, content: &str) -> Delegation<()>;
-    /// Whether writes are served too.
-    fn writes_files(&self) -> bool;
-}
-
-/// The stand-in for prompts in the runtime's tests: allows every call, declines every
-/// elicitation, and leaves files to the local disk.
-#[cfg(test)]
-pub(crate) struct AllowingAsks;
-
-#[cfg(test)]
-#[async_trait]
-impl Asks for AllowingAsks {
-    async fn approve(&self, _request: PermissionRequest) -> PermissionOutcome {
-        PermissionOutcome::Allow
-    }
-
-    async fn elicit(&self, _prompt: ElicitationPrompt) -> ElicitationResponse {
-        ElicitationResponse::Decline
-    }
-
-    fn elicitation_timeout(&self) -> std::time::Duration {
-        meka_base::frontend::ELICITATION_TIMEOUT
-    }
-
-    async fn read_file(
-        &self,
-        _path: &Path,
-        _line: Option<u32>,
-        _limit: Option<u32>,
-    ) -> Delegation<String> {
-        Delegation::Local
-    }
-
-    async fn write_file(&self, _path: &Path, _content: &str) -> Delegation<()> {
-        Delegation::Local
-    }
-
-    fn writes_files(&self) -> bool {
-        false
-    }
-}
-
 // The turn's side.
 
 /// The turn's side: what the engine emits to and writes through, for one session. It sends each
@@ -237,28 +182,26 @@ impl Sink {
         asks: Arc<dyn Asks>,
         shows_reasoning: Arc<AtomicBool>,
     ) -> (Arc<Self>, mpsc::Receiver<Report>) {
-        Self::holding(store, asks, shows_reasoning, SINK_BUFFER_REPORTS)
+        let (reports, received) = Self::channel();
+        (Self::on(store, reports, asks, shows_reasoning), received)
     }
 
-    /// [`Self::new`] with a channel that holds `reports`, for a test that fills it.
-    #[cfg(test)]
-    pub(crate) fn holding_for_test(
-        store: Store,
-        asks: Arc<dyn Asks>,
-        shows_reasoning: Arc<AtomicBool>,
-        reports: usize,
-    ) -> (Arc<Self>, mpsc::Receiver<Report>) {
-        Self::holding(store, asks, shows_reasoning, reports)
+    /// The channel of one session's reports: what its sink and its asker send, and the end the
+    /// session's side reads. One channel, so a question reaches the session behind what the engine
+    /// said before asking it.
+    pub(crate) fn channel() -> (mpsc::Sender<Report>, mpsc::Receiver<Report>) {
+        mpsc::channel(SINK_BUFFER_REPORTS)
     }
 
-    fn holding(
+    /// A sink writing onto `store` and sending on `reports`, which the session's asker sends on
+    /// too.
+    pub(crate) fn on(
         store: Store,
+        reports: mpsc::Sender<Report>,
         asks: Arc<dyn Asks>,
         shows_reasoning: Arc<AtomicBool>,
-        bound: usize,
-    ) -> (Arc<Self>, mpsc::Receiver<Report>) {
-        let (reports, received) = mpsc::channel(bound);
-        let sink = Self {
+    ) -> Arc<Self> {
+        Arc::new(Self {
             journal: StoreJournal::new(store),
             asks,
             shows_reasoning,
@@ -266,8 +209,7 @@ impl Sink {
                 reports,
                 drafts: Drafts::default(),
             }),
-        };
-        (Arc::new(sink), received)
+        })
     }
 
     /// Work out what to send under the lock, then send it, in order. A session's side that is gone
@@ -323,6 +265,10 @@ impl Frontend for Sink {
 
     async fn handle_elicitation(&self, prompt: ElicitationPrompt) -> ElicitationResponse {
         self.asks.elicit(prompt).await
+    }
+
+    fn prompts_reach(&self) -> Option<Uuid> {
+        self.asks.prompts_reach()
     }
 }
 
@@ -975,12 +921,13 @@ fn part_event(event: PartEvent) -> Report {
 
 // The session's side.
 
-/// What the session's side answers for a report: an event to publish, or a fact of the engine's
-/// for the session to fold into its own.
+/// What the session's side answers for a report: an event to publish, a fact of the engine's for
+/// the session to fold into its own, or a question for the session's prompts.
 #[derive(Debug)]
 pub(crate) enum Taken {
     Publish(Box<Event>),
     Fact(EngineFact),
+    Ask(Box<Ask>),
 }
 
 impl Taken {
@@ -1106,6 +1053,7 @@ impl Intake {
                 }
             },
             Report::Wrote(written) => self.wrote(written, &mut out).await,
+            Report::Asked(ask) => out.push(Taken::Ask(ask)),
         }
         out
     }
@@ -1139,7 +1087,7 @@ impl Intake {
             .into_iter()
             .filter_map(|taken| match taken {
                 Taken::Publish(event) => Some(*event),
-                Taken::Fact(_) => None,
+                Taken::Fact(_) | Taken::Ask(_) => None,
             })
             .collect();
         self.delivered.clear();

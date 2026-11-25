@@ -40,7 +40,8 @@ use super::*;
 use crate::runtime::{
     event::{PartKind, Published},
     handle::TurnInput,
-    sink::{AllowingAsks, Sink},
+    prompt::{AllowingAsks, Asking, Asks},
+    sink::Sink,
 };
 
 fn start_of_the_tests() -> DateTime<Utc> {
@@ -56,7 +57,7 @@ async fn store() -> Store {
 
 /// `future`, which must end: under a paused clock the bound is reached only when nothing else can
 /// run, which is a deadlock.
-async fn within<T>(future: impl Future<Output = T>) -> T {
+pub(in crate::runtime) async fn within<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(3600), future)
         .await
         .expect("the session does not wait forever")
@@ -65,7 +66,7 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
 // The parts of a session, built as `src/runtime/sink/tests.rs` builds them.
 
 /// What a session is opened with in a test.
-struct Setup {
+pub(in crate::runtime) struct Setup {
     rounds: Vec<Vec<MockEvent>>,
     tools: Vec<Arc<dyn meka_tools::Tool>>,
     written: bool,
@@ -82,25 +83,29 @@ struct Setup {
     opens_turns: bool,
     mcp_down: bool,
     background: bool,
+    answers: Option<ClientAnswers>,
+    approving: Option<Permission>,
+    file_tools: bool,
+    blocking: bool,
 }
 
 /// A session opened in a test, and what the test reads beside it.
-struct Opened {
-    handle: SessionHandle,
-    store: Store,
-    provider: Arc<MockProvider>,
+pub(in crate::runtime) struct Opened {
+    pub(in crate::runtime) handle: SessionHandle,
+    pub(in crate::runtime) store: Store,
+    pub(in crate::runtime) provider: Arc<MockProvider>,
     /// The session's row, when it was written ahead of the first turn.
-    row: Option<Uuid>,
+    pub(in crate::runtime) row: Option<Uuid>,
     /// What the sink reads to know whether reasoning is shown.
     shows_reasoning: Arc<AtomicBool>,
     /// The engine, whose cells a turn reads.
-    agent: Arc<Agent>,
+    pub(in crate::runtime) agent: Arc<Agent>,
     /// The MCP client the engine's turns are gated by, kept for as long as the session.
     _mcp: Option<Arc<meka_mcp::McpClientManager>>,
 }
 
 /// How long a held turn runs on with nobody attached, in every test.
-const GRACE: Duration = Duration::from_secs(30);
+pub(in crate::runtime) const GRACE: Duration = Duration::from_secs(30);
 
 /// How long an inbox item is tried again for, from its enqueue, in every test.
 const CEILING: Duration = Duration::from_secs(60);
@@ -131,7 +136,7 @@ impl Profiles for Configured {
 }
 
 impl Setup {
-    fn new(rounds: Vec<Vec<MockEvent>>) -> Self {
+    pub(in crate::runtime) fn new(rounds: Vec<Vec<MockEvent>>) -> Self {
         Self {
             rounds,
             tools: Vec::new(),
@@ -149,7 +154,36 @@ impl Setup {
             opens_turns: true,
             mcp_down: false,
             background: false,
+            answers: None,
+            approving: None,
+            file_tools: false,
+            blocking: false,
         }
+    }
+
+    /// On an engine that asks for whole replies, which tells of a reply's calls as it runs them.
+    pub(in crate::runtime) fn blocking(mut self) -> Self {
+        self.blocking = true;
+        self
+    }
+
+    /// With prompts: the session's asker in place of the stand-in that allows everything, on a
+    /// session created with `answers`.
+    pub(in crate::runtime) fn asking(mut self, answers: ClientAnswers) -> Self {
+        self.answers = Some(answers);
+        self
+    }
+
+    /// At `level`, with the approvals switch on: a call above it is put to a person.
+    pub(in crate::runtime) fn approving_at(mut self, level: Permission) -> Self {
+        self.approving = Some(level);
+        self
+    }
+
+    /// With the file tools, `file_read`, `file_edit` and `file_write`.
+    pub(in crate::runtime) fn file_tools(mut self) -> Self {
+        self.file_tools = true;
+        self
     }
 
     /// With background work, whose outcomes ride with a turn and earn one of their own.
@@ -196,13 +230,13 @@ impl Setup {
         self
     }
 
-    fn tools(mut self, tools: Vec<Arc<dyn meka_tools::Tool>>) -> Self {
+    pub(in crate::runtime) fn tools(mut self, tools: Vec<Arc<dyn meka_tools::Tool>>) -> Self {
         self.tools = tools;
         self
     }
 
     /// A session whose row its first turn writes.
-    fn unwritten(mut self) -> Self {
+    pub(in crate::runtime) fn unwritten(mut self) -> Self {
         self.written = false;
         self
     }
@@ -212,7 +246,7 @@ impl Setup {
         self
     }
 
-    fn slots(mut self, slots: Arc<dyn TurnSlots>) -> Self {
+    pub(in crate::runtime) fn slots(mut self, slots: Arc<dyn TurnSlots>) -> Self {
         self.slots = slots;
         self
     }
@@ -224,7 +258,7 @@ impl Setup {
     }
 
     /// The engine's journal with `trap` in it.
-    fn trapped(mut self, trap: Arc<Trap>) -> Self {
+    pub(in crate::runtime) fn trapped(mut self, trap: Arc<Trap>) -> Self {
         self.journal = Some(trap);
         self
     }
@@ -370,12 +404,24 @@ impl Setup {
         if self.background {
             agent.enable_background_for_test(2);
         }
+        if self.blocking {
+            agent = agent.blocking_for_test();
+        }
         if let Some(occupancy) = self.occupancy {
             agent = agent.compacting_for_test();
             agent.cells().record_context_tokens(occupancy);
         }
         if let Some(enabled) = self.enabled {
             agent.set_permission_for_test(SharedPermission::new(Permission::Read, enabled));
+        }
+        if let Some(level) = self.approving {
+            agent.cells().permission.set_unchecked(level);
+            agent.cells().permission.set_approvals(true);
+        }
+        if self.file_tools {
+            agent
+                .tool_registry()
+                .register_file_tools_for_test(agent.cells().site());
         }
         let settings = SessionSettings {
             level: agent.cells().permission.get(),
@@ -388,19 +434,16 @@ impl Setup {
             pinned: false,
         };
         let shows_reasoning = Arc::new(AtomicBool::new(false));
-        let (sink, reports) = match self.bound {
-            Some(bound) => Sink::holding_for_test(
-                store.clone(),
-                Arc::new(AllowingAsks),
-                Arc::clone(&shows_reasoning),
-                bound,
-            ),
-            None => Sink::new(
-                store.clone(),
-                Arc::new(AllowingAsks),
-                Arc::clone(&shows_reasoning),
-            ),
+        let (sender, reports) = match self.bound {
+            Some(bound) => tokio::sync::mpsc::channel(bound),
+            None => Sink::channel(),
         };
+        let desk = Arc::new(Desk::default());
+        let asks: Arc<dyn Asks> = match self.answers {
+            Some(answers) => Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk))),
+            None => Arc::new(AllowingAsks),
+        };
+        let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
         if self.dies_at_session_started {
             agent.set_frontend_for_test(Arc::new(DiesAtSessionStarted(sink.clone())));
         } else {
@@ -436,11 +479,13 @@ impl Setup {
             slots: self.slots,
             mark: HighWaterMark::default(),
             replay_events: 256,
+            answers: self.answers.unwrap_or_default(),
+            desk,
         };
         (parts, store, provider, row, mcp)
     }
 
-    async fn open(self) -> Opened {
+    pub(in crate::runtime) async fn open(self) -> Opened {
         let (parts, store, provider, row, mcp) = self.parts().await;
         let shows_reasoning = Arc::clone(&parts.shows_reasoning);
         let agent = Arc::clone(&parts.agent);
@@ -481,7 +526,7 @@ impl meka_base::frontend::Frontend for DiesAtSessionStarted {
 
 /// Slots without a limit that say when one is given back: how a test knows that a turn nobody
 /// watches has ended.
-struct GivenBack(Arc<Notify>);
+pub(in crate::runtime) struct GivenBack(pub(in crate::runtime) Arc<Notify>);
 
 impl TurnSlots for GivenBack {
     fn take(&self) -> Result<TurnSlot> {
@@ -524,7 +569,7 @@ impl TurnSlots for Leaving {
 
 /// Where in the engine's journal a [`Trap`] is set.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Spot {
+pub(in crate::runtime) enum Spot {
     /// The session's row, written at the first turn, before the turn's.
     SessionsRow,
     /// The turn's row, written before the engine announces the turn.
@@ -537,7 +582,7 @@ enum Spot {
 
 /// What a [`Trap`] does where it is set.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Act {
+pub(in crate::runtime) enum Act {
     /// Kill the turn's task, with a panic: once its spot's write is done, or ahead of the session's
     /// row.
     Die,
@@ -553,14 +598,14 @@ enum Act {
 /// Traps in the engine's journal, each sprung the first time the engine passes its spot: a turn
 /// whose task dies, whose write is refused or that waits, where nothing outside the engine can
 /// reach it.
-struct Trap {
+pub(in crate::runtime) struct Trap {
     sets: Vec<(Spot, Act, AtomicBool)>,
-    reached: Notify,
-    open: Notify,
+    pub(in crate::runtime) reached: Notify,
+    pub(in crate::runtime) open: Notify,
 }
 
 impl Trap {
-    fn at(spot: Spot, act: Act) -> Arc<Self> {
+    pub(in crate::runtime) fn at(spot: Spot, act: Act) -> Arc<Self> {
         Self::all(&[(spot, act)])
     }
 
@@ -717,7 +762,7 @@ impl Journal for Trapped {
 }
 
 /// A tool that says back what it was given.
-struct Echo;
+pub(in crate::runtime) struct Echo;
 
 #[async_trait]
 impl meka_tools::Tool for Echo {
@@ -750,7 +795,7 @@ impl meka_tools::Tool for Echo {
     }
 }
 
-fn echo(id: &str, text: &str) -> Vec<MockEvent> {
+pub(in crate::runtime) fn echo(id: &str, text: &str) -> Vec<MockEvent> {
     call(id, "echo", serde_json::json!({"text": text}))
 }
 
@@ -818,9 +863,9 @@ impl meka_tools::Tool for WaitsToBeStopped {
 }
 
 /// A tool any level may call that says it was reached and finishes once it is let go.
-struct Gate {
-    reached: Arc<Notify>,
-    open: Arc<Notify>,
+pub(in crate::runtime) struct Gate {
+    pub(in crate::runtime) reached: Arc<Notify>,
+    pub(in crate::runtime) open: Arc<Notify>,
 }
 
 #[async_trait]
@@ -851,7 +896,7 @@ impl meka_tools::Tool for Gate {
 
 // Turns and what is seen of them.
 
-fn says(words: &str) -> NewTurn {
+pub(in crate::runtime) fn says(words: &str) -> NewTurn {
     NewTurn {
         input: TurnInput::words(words.to_string(), Vec::new()).expect("words"),
         origin: TurnOrigin::Person,
@@ -861,7 +906,7 @@ fn says(words: &str) -> NewTurn {
 }
 
 /// A prompt whose turn its caller holds: stopped once nobody has been attached for the grace.
-fn holding_on(words: &str) -> NewTurn {
+pub(in crate::runtime) fn holding_on(words: &str) -> NewTurn {
     NewTurn {
         held: true,
         ..says(words)
@@ -902,17 +947,20 @@ fn held(gate: &CancellationToken) -> Vec<MockEvent> {
 }
 
 /// A round that holds before anything streams, until `gate`.
-fn holding(gate: &CancellationToken) -> Vec<MockEvent> {
+pub(in crate::runtime) fn holding(gate: &CancellationToken) -> Vec<MockEvent> {
     vec![MockEvent::Hold { gate: gate.clone() }]
 }
 
 /// Wait until the provider has been sent `count` requests.
-async fn requests_reach(provider: &MockProvider, count: usize) {
+pub(in crate::runtime) async fn requests_reach(provider: &MockProvider, count: usize) {
     within(provider.streams_reach(count)).await;
 }
 
 /// Attach with `observer`: the subscription and the snapshot it was handed first.
-async fn attach(handle: &SessionHandle, observer: Observer) -> (Subscription, Snapshot) {
+pub(in crate::runtime) async fn attach(
+    handle: &SessionHandle,
+    observer: Observer,
+) -> (Subscription, Snapshot) {
     let mut subscription = within(handle.attach(observer)).await.expect("attached");
     let first = within(subscription.next())
         .await
@@ -925,18 +973,20 @@ async fn attach(handle: &SessionHandle, observer: Observer) -> (Subscription, Sn
 }
 
 /// A subscription from now on, its snapshot set aside.
-async fn watch(handle: &SessionHandle) -> Subscription {
+pub(in crate::runtime) async fn watch(handle: &SessionHandle) -> Subscription {
     attach(handle, Observer::default()).await.0
 }
 
-async fn next(subscription: &mut Subscription) -> Published {
+pub(in crate::runtime) async fn next(subscription: &mut Subscription) -> Published {
     within(subscription.next())
         .await
         .expect("the subscription goes on")
 }
 
 /// What the subscription is handed up to the next turn's end, that end included, and the end.
-async fn until_ended(subscription: &mut Subscription) -> (Vec<Arc<Event>>, TurnClosing) {
+pub(in crate::runtime) async fn until_ended(
+    subscription: &mut Subscription,
+) -> (Vec<Arc<Event>>, TurnClosing) {
     let mut seen = Vec::new();
     loop {
         let event = next(subscription).await.event;
@@ -950,7 +1000,7 @@ async fn until_ended(subscription: &mut Subscription) -> (Vec<Arc<Event>>, TurnC
 }
 
 /// What the subscription holds now, without waiting.
-fn waiting(subscription: &mut Subscription) -> Vec<Arc<Event>> {
+pub(in crate::runtime) fn waiting(subscription: &mut Subscription) -> Vec<Arc<Event>> {
     let mut held = Vec::new();
     while let Some(Some(published)) = subscription.next().now_or_never() {
         held.push(published.event);
@@ -974,11 +1024,11 @@ fn of_a_turn(event: &Event) -> bool {
     matches!(event, Event::Turn(_) | Event::Part(_) | Event::Recorded(_))
 }
 
-fn is_started(event: &Event) -> bool {
+pub(in crate::runtime) fn is_started(event: &Event) -> bool {
     matches!(event, Event::Turn(TurnEvent::Started(_)))
 }
 
-fn is_ended(event: &Event) -> bool {
+pub(in crate::runtime) fn is_ended(event: &Event) -> bool {
     matches!(event, Event::Turn(TurnEvent::Ended(_)))
 }
 

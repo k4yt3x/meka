@@ -31,7 +31,10 @@ use meka_base::{
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 
 use super::*;
-use crate::runtime::event::{HighWaterMark, Publisher, Reader};
+use crate::runtime::{
+    event::{HighWaterMark, Publisher, Reader},
+    prompt::AllowingAsks,
+};
 
 fn start() -> DateTime<Utc> {
     "2030-01-01T00:00:00Z".parse().expect("a time")
@@ -150,6 +153,7 @@ impl Stand {
             match taken {
                 Taken::Publish(event) => self.publish(*event),
                 Taken::Fact(fact) => self.facts.push(fact),
+                Taken::Ask(ask) => panic!("the stand-in asks nothing: {ask:?}"),
             }
         }
         if let Some((session, positions)) = written {
@@ -487,7 +491,7 @@ fn event_of(report: &Report) -> Option<&Event> {
 fn published_of(taken: &Taken) -> Option<&Event> {
     match taken {
         Taken::Publish(event) => Some(event),
-        Taken::Fact(_) => None,
+        Taken::Fact(_) | Taken::Ask(_) => None,
     }
 }
 
@@ -1890,7 +1894,7 @@ fn said(taken: &[Taken]) -> Vec<String> {
         .iter()
         .filter_map(|taken| match taken {
             Taken::Publish(event) => Some(event_said(event)),
-            Taken::Fact(_) => None,
+            Taken::Fact(_) | Taken::Ask(_) => None,
         })
         .collect()
 }
@@ -2249,6 +2253,7 @@ fn reported(reports: &[Report]) -> Vec<String> {
             Report::Wrote(written) => format!("wrote {}", written.rows.len()),
             Report::SessionCreated { .. } => "session created".to_string(),
             Report::Swept { .. } => "swept".to_string(),
+            Report::Asked(_) => "asked".to_string(),
         })
         .collect()
 }

@@ -49,6 +49,14 @@ pub(crate) struct EventId(pub(crate) u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ObserverId(u64);
 
+impl ObserverId {
+    /// Observer `number`, for a test that keeps observers of its own beside no publisher.
+    #[cfg(test)]
+    pub(crate) fn for_test(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 /// Everything a session tells its observers.
 #[derive(Debug, Clone)]
 pub(crate) enum Event {
@@ -504,20 +512,33 @@ pub(crate) enum NoticeKind {
     StageDirection,
     /// Images were taken out of a request.
     Redaction(Redaction),
-    /// A prompt nobody attached could answer was not asked: the call was denied, or the
-    /// elicitation declined.
-    NobodyToAsk { tool: String, unasked: Unasked },
+    /// A prompt nobody could answer was not asked: the call was denied, or the elicitation
+    /// declined.
+    NobodyToAsk {
+        unasked: Unasked,
+        because: Unanswerable,
+    },
 }
 
 /// What a prompt nobody could answer would have asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unasked {
-    /// An approval: nobody attached answers them.
-    Approval,
-    /// An MCP server's form: nobody attached can show one.
+    /// An approval of a call to `tool`.
+    Approval { tool: String },
+    /// An MCP server's form.
     Form { server: String },
-    /// An MCP server's link to visit: nobody attached can show one.
+    /// An MCP server's link to visit.
     Url { server: String },
+}
+
+/// Why nobody could answer a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unanswerable {
+    /// Nobody attached answers prompts of its kind.
+    NobodyAttached,
+    /// The session was created to take none of its kind: its client shows no approvals, or no
+    /// elicitations.
+    SessionTakesNone,
 }
 
 // The snapshot.

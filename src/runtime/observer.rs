@@ -1,18 +1,71 @@
 //! Who watches a session: what an observer says of itself as it attaches, and the subscription it
 //! is handed, whose first event is the session as it was when it attached.
 
-use super::event::{Event, EventId, ObserverId, Published, Reader, Snapshot};
+use std::{sync::Arc, time::Duration};
+
+use meka_base::frontend::ElicitationKind;
+
+use super::{
+    event::{Event, EventId, ObserverId, Published, Reader, Snapshot},
+    prompt::FileService,
+};
 
 /// What an observer says of itself as it attaches.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Observer {
     /// Resume after this event: what the session still holds since then is handed over first.
     pub(crate) after: Option<EventId>,
+    /// Answers approvals, letting one expire after this long; `Some(None)`: never lets one expire
+    /// (a person at the screen).
+    pub(crate) attends: Option<Option<Duration>>,
+    /// Can show an MCP server's elicitations of these kinds.
+    pub(crate) elicits: Option<ElicitationKinds>,
+    /// Serves this session's file reads and writes (an editor). At most one per session.
+    pub(crate) files: Option<Arc<dyn FileService>>,
     /// Is shown reasoning as it streams, so a provider attempt that streamed some cannot be
     /// retried silently.
     pub(crate) shows_reasoning: bool,
     /// Keeps the session resident while attached: it is not released for idleness.
     pub(crate) keeps_loaded: bool,
+}
+
+impl std::fmt::Debug for Observer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Observer")
+            .field("after", &self.after)
+            .field("attends", &self.attends)
+            .field("elicits", &self.elicits)
+            .field("files", &self.files.is_some())
+            .field("shows_reasoning", &self.shows_reasoning)
+            .field("keeps_loaded", &self.keeps_loaded)
+            .finish()
+    }
+}
+
+/// The kinds of an MCP server's elicitation an observer can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ElicitationKinds {
+    /// A form of fields to fill.
+    pub(crate) form: bool,
+    /// A link to visit and come back from.
+    pub(crate) url: bool,
+}
+
+impl ElicitationKinds {
+    /// Both kinds.
+    pub(crate) const BOTH: Self = Self {
+        form: true,
+        url: true,
+    };
+
+    /// Whether an elicitation of `kind` is one of these.
+    pub(crate) fn covers(self, kind: &ElicitationKind) -> bool {
+        match kind {
+            ElicitationKind::Form { .. } => self.form,
+            ElicitationKind::Url { .. } => self.url,
+        }
+    }
 }
 
 /// One observer's events: `Attached`, then what the session still held after the observer's

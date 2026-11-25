@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::{
-    event::{SessionRecord, SessionState},
+    event::{Answer as PromptAnswer, ObserverId, PromptId, SessionRecord, SessionState},
     observer::{Observer, Subscription},
 };
 
@@ -50,6 +50,13 @@ pub(super) enum Command {
         turn: Option<Uuid>,
         reason: CancelReason,
         answer: Answer<Stopped>,
+    },
+    /// The observer `by` answers the prompt `prompt` with `given`.
+    Answer {
+        by: ObserverId,
+        prompt: PromptId,
+        given: PromptAnswer,
+        answer: Answer<()>,
     },
     Status {
         answer: Answer<SessionStatus>,
@@ -118,6 +125,24 @@ impl SessionHandle {
             turn,
             reason,
             answer,
+        })
+    }
+
+    /// Answer a prompt the session has open, as the observer `by`: refused as
+    /// [`MekaError::PromptGone`] when it is no longer open, the first answer having won,
+    /// [`MekaError::NotAnAnswerer`] when `by` did not attach as one that answers its kind, and
+    /// [`MekaError::AnswerMismatch`] for an answer of the other kind.
+    pub(crate) fn answer(
+        &self,
+        by: ObserverId,
+        prompt: PromptId,
+        answer: PromptAnswer,
+    ) -> Pending<()> {
+        self.send(|reply| Command::Answer {
+            by,
+            prompt,
+            given: answer,
+            answer: reply,
         })
     }
 
@@ -330,6 +355,8 @@ pub(crate) struct SessionStatus {
     /// Its settings, and its row as the store has it now.
     pub(crate) record: SessionRecord,
     pub(crate) state: SessionState,
+    /// How many prompts are open, waiting on an answer.
+    pub(crate) prompts_open: usize,
 }
 
 /// A change of one of a session's settings.

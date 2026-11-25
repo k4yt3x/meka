@@ -1172,6 +1172,13 @@ pub mod testing {
             self.set_context_window_for_test(200_000);
             self
         }
+
+        /// This agent asking its provider for whole replies rather than streams, so it tells of a
+        /// reply's calls only as it runs them, for a test above.
+        pub fn blocking_for_test(mut self) -> Self {
+            self.options.streaming = false;
+            self
+        }
     }
 
     /// A tool that enqueues an inbox item for its own session while it runs: the one way to land

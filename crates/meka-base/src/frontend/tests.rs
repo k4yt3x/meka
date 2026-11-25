@@ -188,6 +188,31 @@ async fn permission_forwarding_frontend_names_the_sub_agent_on_an_elicitation() 
     assert_eq!(shown(&capturing), Some(grandchild));
 }
 
+/// A sub-agent's frontend reaches the session its parent's reaches: an MCP server's question that
+/// names no call takes the parent's call and the sub-agent's for one route.
+#[test]
+fn permission_forwarding_frontend_reaches_where_its_delegate_does() {
+    struct Reaching(Uuid);
+
+    #[async_trait]
+    impl Frontend for Reaching {
+        async fn emit(&self, _event: FrontendEvent) {}
+
+        async fn request_permission(&self, _request: PermissionRequest) -> PermissionOutcome {
+            PermissionOutcome::Deny
+        }
+
+        fn prompts_reach(&self) -> Option<Uuid> {
+            Some(self.0)
+        }
+    }
+
+    let root = Uuid::new_v4();
+    let forwarder =
+        PermissionForwardingFrontend::new(Arc::new(Reaching(root)), None, Some(Uuid::new_v4()));
+    assert_eq!(forwarder.prompts_reach(), Some(root));
+}
+
 #[tokio::test]
 async fn permission_forwarding_frontend_drops_sub_agent_chrome() {
     // Sub-agent chrome (text, lifecycle, tool indicators) must NOT bubble up to the parent's

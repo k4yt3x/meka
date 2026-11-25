@@ -43,16 +43,17 @@ use uuid::Uuid;
 
 use super::{
     event::{
-        ClosedBecause, Event, EventId, HighWaterMark, InboxChange, ObserverId, OpenedOn, PartDelta,
-        PartEvent, PartRef, Preview, Publisher, Recorded, Row, RowPosition, SessionRecord,
-        SessionSettings, SessionState, Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening,
-        Work,
+        Answer as PromptAnswer, ClosedBecause, Event, EventId, HighWaterMark, InboxChange,
+        ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview, PromptId, Publisher,
+        Recorded, Row, RowPosition, SessionRecord, SessionSettings, SessionState, Snapshot,
+        TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
     },
     handle::{
         Answer, Command, Enqueued, NewInboxItem, NewTurn, Released, SessionHandle, SessionStatus,
         SettingChange, Stopped, ToolEntry, TurnAdmitted, TurnOrigin, Undelivered, reply,
     },
     observer::{Observer, Subscription},
+    prompt::{self, Ask, ClientAnswers, CurrentTurn, Desk, Due, Prompts},
     sink::{EngineFact, Intake, Report, Taken},
 };
 
@@ -136,6 +137,10 @@ pub(crate) struct SessionParts {
     pub(crate) mark: HighWaterMark,
     /// How many events are kept for an observer that comes back.
     pub(crate) replay_events: usize,
+    /// Who answers the session's prompts, as it was created.
+    pub(crate) answers: ClientAnswers,
+    /// What the session posts for the asker its sink was built with.
+    pub(crate) desk: Arc<Desk>,
 }
 
 /// Start a session's task on what `opening` yields, and answer with its handle at once: commands
@@ -330,6 +335,8 @@ struct Session {
     last_turn: Option<TurnClosing>,
     checklist: Vec<ChecklistItem>,
     context: Option<(u64, Option<u64>)>,
+    /// The prompts open and the answers kept for the session.
+    prompts: Prompts,
 }
 
 impl Session {
@@ -353,6 +360,8 @@ impl Session {
             slots,
             mark,
             replay_events,
+            answers,
+            desk,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let session = Self {
@@ -382,6 +391,7 @@ impl Session {
             last_turn: None,
             checklist: Vec::new(),
             context: None,
+            prompts: Prompts::new(answers, reattach_grace, desk),
         };
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
@@ -410,6 +420,7 @@ impl Session {
                 landed = landing(&mut self.state) => self.land(landed).await,
                 observer = self.publisher.next_detached() => self.detached(observer),
                 () = absence(self.abandon_at) => self.abandon(),
+                due = self.prompts.due() => self.prompt_due(due),
             }
         }
         self.close().await;
@@ -423,6 +434,12 @@ impl Session {
                 reason,
                 answer,
             } => reply(answer, self.stop(turn, reason)),
+            Command::Answer {
+                by,
+                prompt,
+                given,
+                answer,
+            } => reply(answer, self.answer_prompt(by, prompt, given)),
             Command::Status { answer } => reply(answer, self.status().await),
             Command::Attach { observer, answer } => reply(answer, self.attach(observer).await),
             Command::Set { change, answer } => reply(answer, self.change(change).await),
@@ -529,6 +546,7 @@ impl Session {
             Begun {
                 prepared,
                 id,
+                held,
                 ledger: ledger.clone(),
             },
             cancellation.clone(),
@@ -579,6 +597,7 @@ impl Session {
         Ok(SessionStatus {
             record,
             state: self.state(),
+            prompts_open: self.prompts.count(),
         })
     }
 
@@ -586,11 +605,13 @@ impl Session {
     /// reader it puts in front of, so nothing is published between the two. The row is read ahead
     /// of that step: only this task publishes, so nothing is published while it waits either.
     async fn attach(&mut self, observer: Observer) -> Result<Subscription> {
+        self.prompts.may_attach(&observer)?;
         let record = self.record().await?;
         let snapshot = self.snapshot(record, self.publisher.last_issued());
         let reader = self.publisher.attach(observer.after);
         let subscription = Subscription::new(snapshot, reader);
         self.observers.insert(subscription.id(), observer);
+        self.prompts.attached(subscription.id(), &self.observers);
         self.show_reasoning_if_anyone_does();
         self.abandon_at = None;
         Ok(subscription)
@@ -598,8 +619,53 @@ impl Session {
 
     fn detached(&mut self, observer: ObserverId) {
         self.observers.remove(&observer);
+        self.prompts.detached(observer, &self.observers);
         self.show_reasoning_if_anyone_does();
         self.abandon_if_nobody_is_attached();
+    }
+
+    // Prompts.
+
+    /// Take a question the session's work asks: answered at once, or its prompt opened, as
+    /// [`Prompts::ask`] decides. One asked off every work's own task is the turn in flight's once
+    /// that turn is announced: one still waiting for the engine's admission has run no call, so
+    /// the question cannot be its own, and the engine may yet refuse it.
+    fn asked(&mut self, ask: Ask) {
+        let current = self
+            .flight()
+            .filter(|flight| flight.turn.announced)
+            .map(|flight| CurrentTurn {
+                turn: flight.turn.id,
+                held: flight.turn.held,
+                stop: flight.turn.cancellation.token().clone(),
+            });
+        let closing = matches!(self.state, State::Closing { .. });
+        let now = self.store.clock().now();
+        if let Some(event) = self
+            .prompts
+            .ask(ask, now, current, closing, &self.observers)
+        {
+            self.publish(event);
+        }
+    }
+
+    fn answer_prompt(
+        &mut self,
+        by: ObserverId,
+        prompt: PromptId,
+        given: PromptAnswer,
+    ) -> Result<()> {
+        let (answered, closed) = self.prompts.answer(by, prompt, given, &self.observers);
+        if let Some(event) = closed {
+            self.publish(event);
+        }
+        answered
+    }
+
+    fn prompt_due(&mut self, due: Due) {
+        for event in self.prompts.settle(due) {
+            self.publish(event);
+        }
     }
 
     /// The tools the session's turns may call, as its registry lists them now.
@@ -1205,13 +1271,18 @@ impl Session {
 
     /// Let the session go: the outcomes not delivered yet handed back when a release asked, every
     /// subscription ended with `Closed`, after what it has not read, and every release answered.
-    async fn close(self) {
+    async fn close(mut self) {
         let State::Closing { release, .. } = &self.state else {
             return;
         };
+        let undelivered = release.undelivered;
+        // What the session still asks is asked of nobody now: every prompt closes before `Closed`.
+        for event in self.prompts.close_all() {
+            self.publish(event);
+        }
         // Claimed whatever ended the turn, unlike the claim a turn makes: nothing starts after
         // this, so a turn that could not start now is no reason to hold them.
-        let outcomes = match (release.undelivered, self.agent.session_id()) {
+        let outcomes = match (undelivered, self.agent.session_id()) {
             (Undelivered::HandBack, Some(session)) if self.agent.background_enabled() => {
                 meka_tools::background::claim_outcomes_now(&self.store, session).await
             }
@@ -1245,6 +1316,7 @@ impl Session {
             match taken {
                 Taken::Publish(event) => self.publish(*event),
                 Taken::Fact(fact) => self.fold(fact).await,
+                Taken::Ask(ask) => self.asked(*ask),
             }
         }
         self.title_if_owed().await;
@@ -1329,7 +1401,11 @@ impl Session {
             opened_on: turn.opened_on.clone(),
         };
         let turn_id = turn.id;
+        let held = turn.held;
         let admitted = turn.admitted.take();
+        // What an ask made off every work's own task reads of the turn in flight, posted once
+        // the turn is one anybody was told of.
+        self.prompts.held_in_flight(held);
         self.publish(Event::Turn(TurnEvent::Started(opening)));
         self.abandon_if_nobody_is_attached();
         if let Some(answer) = admitted {
@@ -1441,6 +1517,12 @@ impl Session {
             return;
         }
         self.announce();
+        // The work that asked them is over: a prompt still open closes ahead of the turn's end.
+        if let Some(turn) = self.flight().map(|flight| flight.turn.id) {
+            for event in self.prompts.close_turn(turn) {
+                self.publish(event);
+            }
+        }
         let position = self.log_end().await;
         // The store finishes a write whose caller stopped waiting, so a task that died inside one
         // left a row whose report never came: it is read back with the rest, ahead of the end.
@@ -1538,6 +1620,7 @@ impl Session {
     }
 
     fn know_id(&self, id: Uuid) {
+        self.prompts.know_session(id);
         if self.id.set(id).is_err() && self.id.get() != Some(&id) {
             tracing::warn!("session {id} was told an id other than the one it has");
         }
@@ -1549,7 +1632,7 @@ impl Session {
             state: self.state(),
             turn: self.in_flight.as_ref().map(InFlight::view),
             last_turn: self.last_turn.clone(),
-            prompts: Vec::new(),
+            prompts: self.prompts.open(),
             checklist: self.checklist.clone(),
             context: self.context,
             children_at_work: Vec::new(),
@@ -1601,6 +1684,7 @@ impl Session {
     /// left in flight.
     fn take_flight(&mut self, conversation: Option<Conversation>) -> Option<Box<Flight>> {
         self.abandon_at = None;
+        self.prompts.held_in_flight(false);
         match std::mem::replace(&mut self.state, State::Idle { conversation }) {
             State::Busy { flight } => Some(flight),
             State::Closing { flight, release } => {
@@ -1788,6 +1872,8 @@ async fn landing(state: &mut State) -> Landed {
 struct Begun {
     prepared: Prepared,
     id: Uuid,
+    /// Whether its caller holds it, which the prompts its work asks follow.
+    held: bool,
     ledger: TurnLedger,
 }
 
@@ -1810,6 +1896,7 @@ async fn run_turn(
     let Begun {
         prepared,
         id,
+        held,
         ledger,
     } = begun;
     let input = match prepared {
@@ -1827,7 +1914,14 @@ async fn run_turn(
     // In the ledger before the first await after the claim, so a turn whose task dies from here
     // on has the outcomes it claimed put back.
     let input = input.identified(id).ledger(ledger);
-    let result = agent.run_turn(&mut conversation, input, cancellation).await;
+    let stop = cancellation.token().clone();
+    let result = prompt::within_turn(
+        id,
+        held,
+        stop,
+        agent.run_turn(&mut conversation, input, cancellation),
+    )
+    .await;
     (Some(conversation), result)
 }
 
@@ -2044,4 +2138,4 @@ fn part_ref(event: &PartEvent) -> PartRef {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

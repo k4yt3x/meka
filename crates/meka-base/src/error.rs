@@ -200,6 +200,24 @@ pub enum MekaError {
     #[error("inbox item {item} is already in the conversation; only a turn can answer it now")]
     InboxItemAppended { item: uuid::Uuid },
 
+    /// A prompt that is not open: it was answered or closed, or this session never opened it.
+    #[error("prompt {prompt} is not open")]
+    PromptGone { prompt: uuid::Uuid },
+
+    /// An answer from an observer that is not attached, or that did not attach as one answering
+    /// prompts of this prompt's kind.
+    #[error("this observer did not attach as one that answers prompt {prompt}")]
+    NotAnAnswerer { prompt: uuid::Uuid },
+
+    /// An answer of the other kind than its prompt: an approval's to an elicitation, or the
+    /// reverse.
+    #[error("prompt {prompt} takes an answer of its own kind")]
+    AnswerMismatch { prompt: uuid::Uuid },
+
+    /// An observer attaching to serve a session's files while another one serves them.
+    #[error("another observer serves this session's files")]
+    FileServiceTaken,
+
     /// A prompt with nothing in it: no text and no image. Refused before admission, which is why
     /// it is not [`Self::InvalidRequest`]; that one means the provider rejected a body.
     #[error("the prompt must contain non-empty text, or at least one image")]
@@ -981,6 +999,10 @@ impl MekaError {
             Self::SessionNotStored => ErrorKind::SessionNotFound,
             Self::InboxItemNotOpen { .. } => ErrorKind::NotFound,
             Self::InboxItemAppended { .. } => ErrorKind::InboxAppended,
+            Self::PromptGone { .. } => ErrorKind::RequestNotFound,
+            Self::NotAnAnswerer { .. } | Self::AnswerMismatch { .. } => ErrorKind::InvalidBody,
+            // Something else holds what was asked for, as another process holds a locked session.
+            Self::FileServiceTaken => ErrorKind::SessionLocked,
             // An installation fault is the operator's to fix and its sentence names their
             // `ca_cert_file`, their proxy URL or their `base_url`; a caller can do nothing with
             // any of it, and reading it as a 422 would have them rewriting a payload forever.
@@ -1036,7 +1058,11 @@ impl MekaError {
             | Self::SessionClosed
             | Self::SessionNotStored
             | Self::InboxItemNotOpen { .. }
-            | Self::InboxItemAppended { .. } => self.to_string(),
+            | Self::InboxItemAppended { .. }
+            | Self::PromptGone { .. }
+            | Self::NotAnAnswerer { .. }
+            | Self::AnswerMismatch { .. }
+            | Self::FileServiceTaken => self.to_string(),
             Self::AccountLoginSpent { account, .. } => format!(
                 "account '{account}' must sign in again; run `meka account login {account}`"
             ),

@@ -376,3 +376,85 @@ fn an_elicitation_with_calls_from_two_frontends_in_flight_is_not_routed() {
         ElicitationRoute::Nobody
     ));
 }
+
+/// A frontend whose prompts the observers of session `0` answer.
+struct Reaching(uuid::Uuid);
+
+#[async_trait::async_trait]
+impl Frontend for Reaching {
+    async fn emit(&self, _event: FrontendEvent) {}
+
+    async fn request_permission(
+        &self,
+        _request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::PermissionOutcome::Deny
+    }
+
+    fn prompts_reach(&self) -> Option<uuid::Uuid> {
+        Some(self.0)
+    }
+}
+
+/// Two frontends that name one session whose observers answer them, a parent's and its
+/// sub-agent's, are one route; two that name different ones are not, nor one that names a session
+/// beside one that names none.
+#[test]
+fn an_elicitation_with_calls_whose_prompts_reach_one_session_is_routed() {
+    let root = uuid::Uuid::new_v4();
+    let parent: Arc<dyn Frontend> = Arc::new(Reaching(root));
+    let child: Arc<dyn Frontend> = Arc::new(Reaching(root));
+    let registry = ProgressRegistry::default();
+    let _parent = registry.register(
+        &minted(10),
+        "srv".into(),
+        "tool".into(),
+        None,
+        Some(Arc::clone(&parent)),
+        far(),
+    );
+    let _child = registry.register(
+        &minted(11),
+        "srv".into(),
+        "tool".into(),
+        None,
+        Some(Arc::clone(&child)),
+        far(),
+    );
+    assert!(
+        matches!(
+            registry.elicitation_route("srv"),
+            ElicitationRoute::To { .. }
+        ),
+        "a parent's call and its sub-agent's reach one session"
+    );
+
+    let elsewhere: Arc<dyn Frontend> = Arc::new(Reaching(uuid::Uuid::new_v4()));
+    let other = registry.register(
+        &minted(12),
+        "srv".into(),
+        "tool".into(),
+        None,
+        Some(elsewhere),
+        far(),
+    );
+    assert!(matches!(
+        registry.elicitation_route("srv"),
+        ElicitationRoute::Ambiguous
+    ));
+    drop(other);
+
+    let its_own: Arc<dyn Frontend> = Arc::new(RecordingFrontend::new());
+    let _its_own = registry.register(
+        &minted(13),
+        "srv".into(),
+        "tool".into(),
+        None,
+        Some(its_own),
+        far(),
+    );
+    assert!(matches!(
+        registry.elicitation_route("srv"),
+        ElicitationRoute::Ambiguous
+    ));
+}

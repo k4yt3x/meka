@@ -143,6 +143,9 @@ impl ProgressRegistry {
     /// in-flight calls are all there is to go on. One session with parallel calls to the server is
     /// unambiguous; two sessions on the same server are not, and picking one would surface the
     /// prompt in the wrong editor and answer the other session's call with what this one typed.
+    /// Frontends that name the session whose observers answer them
+    /// ([`Frontend::prompts_reach`]) are one route when they name the same one, a parent's and
+    /// its sub-agent's included, since one person answers both.
     ///
     /// The route's deadline is the latest of those calls' own: whichever of them asked, the prompt
     /// is answerable for no longer than that call waits, and a call that ends sooner is canceled
@@ -166,12 +169,10 @@ impl ProgressRegistry {
                 ElicitationRoute::To {
                     frontend: known,
                     deadline: latest,
-                } if std::ptr::addr_eq(Arc::as_ptr(&known), Arc::as_ptr(&frontend)) => {
-                    ElicitationRoute::To {
-                        frontend: known,
-                        deadline: latest.max(deadline),
-                    }
-                }
+                } if one_route(&known, &frontend) => ElicitationRoute::To {
+                    frontend: known,
+                    deadline: latest.max(deadline),
+                },
                 _ => return ElicitationRoute::Ambiguous,
             };
         }
@@ -186,6 +187,15 @@ impl ProgressRegistry {
             token: token_key(token),
         })
     }
+}
+
+/// Whether a question may go to either frontend: they are the same one, or both name one session
+/// whose observers answer them.
+fn one_route(known: &Arc<dyn Frontend>, other: &Arc<dyn Frontend>) -> bool {
+    std::ptr::addr_eq(Arc::as_ptr(known), Arc::as_ptr(other))
+        || known
+            .prompts_reach()
+            .is_some_and(|reach| other.prompts_reach() == Some(reach))
 }
 
 /// The registry's spelling of a token: rmcp mints numbers, and a number and its decimal string
