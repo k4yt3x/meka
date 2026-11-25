@@ -1158,6 +1158,12 @@ pub mod testing {
             self.cells.frontend = frontend;
         }
 
+        /// Judge this agent's calls by `permission`, its level and the levels it may be set to,
+        /// for a test above whose installation enables fewer than every level.
+        pub fn set_permission_for_test(&mut self, permission: SharedPermission) {
+            self.cells.permission = permission;
+        }
+
         /// This agent compacting on its own, on a window of 200,000 tokens, as
         /// [`agent_that_compacts_for_test`]'s does, for a test above that built it on a store of
         /// its own.

@@ -6,6 +6,7 @@ use std::{
     collections::VecDeque,
     fmt::Write as _,
     ops::RangeInclusive,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -62,7 +63,7 @@ pub(crate) enum Event {
     Child(ChildEvent),
     /// The session's record as it is now: the first announces the session, another follows each
     /// change of a setting, and one when its title first exists.
-    Session(SessionRecord),
+    Session(Box<SessionRecord>),
     Checklist(Vec<ChecklistItem>),
     /// How much of the context window the conversation fills.
     Context {
@@ -121,6 +122,15 @@ impl Published {
             event: Arc::new(event),
         }
     }
+}
+
+/// What publishing one event did, as its publisher's owner is told.
+#[derive(Debug)]
+pub(crate) struct Publication {
+    /// `None` for an event that is not part of the session's stream ([`Event::is_numbered`]).
+    pub(crate) id: Option<EventId>,
+    /// The readers whose queue was full, so that they lost events and are told their gap.
+    pub(crate) behind: Vec<ObserverId>,
 }
 
 /// Why a subscription ended.
@@ -369,11 +379,38 @@ pub(crate) enum ChildEvent {
     },
 }
 
-/// A session as its row records it. The least the events need for now: which fields it has, and
-/// whether its profile is usable and reads images, are the catalog's to decide.
+/// A session as a host draws it: its settings as the session holds them, and its row once the row
+/// is written. Always there, so a session whose row the first turn writes is drawn and changed
+/// before it has one. Whether its profile is usable and reads images are the catalog's to add.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionRecord {
-    pub(crate) summary: meka_store::SessionSummary,
+    pub(crate) settings: SessionSettings,
+    /// The row as the store had it when the record was handed over; none until it is written.
+    pub(crate) row: Option<meka_store::SessionSummary>,
+}
+
+impl SessionRecord {
+    /// The session's id: its row's, once there is one.
+    pub(crate) fn id(&self) -> Option<Uuid> {
+        self.row.as_ref().map(|row| row.id)
+    }
+}
+
+/// What a session runs as, and what a person changes of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionSettings {
+    pub(crate) level: Permission,
+    /// Whether a call above the level is put to a person rather than refused.
+    pub(crate) approvals: bool,
+    pub(crate) profile: String,
+    pub(crate) project: Option<String>,
+    /// The working directory.
+    pub(crate) directory: PathBuf,
+    /// The workspace roots beyond the directory, as the session was opened with them.
+    pub(crate) roots: Vec<PathBuf>,
+    /// The title a person set; none for a session its row labels by its first words.
+    pub(crate) title: Option<String>,
+    pub(crate) pinned: bool,
 }
 
 // Prompts: the data alone.
@@ -488,8 +525,8 @@ pub(crate) enum Unasked {
 /// What an observer is handed as it attaches: the session as it is now.
 #[derive(Debug, Clone)]
 pub(crate) struct Snapshot {
-    /// None until the row is written: the first [`Event::Session`] announces it.
-    pub(crate) session: Option<SessionRecord>,
+    /// Its settings, and its row as the store had it as the observer attached.
+    pub(crate) session: SessionRecord,
     pub(crate) state: SessionState,
     pub(crate) turn: Option<TurnInFlight>,
     /// The latest ending, however long ago.
@@ -538,7 +575,11 @@ pub(crate) struct TurnInFlight {
 // The publisher.
 
 /// How many events an observer may leave unread beyond what it was replayed on attaching before
-/// it is behind, as HTTP's feed holds ahead of a slow reader.
+/// it is behind, as HTTP's feed holds ahead of a slow reader. A count and no size: whether a
+/// reader is behind is decided as the session publishes, before the reader has had a turn to
+/// read, and a count leaves it room where a size does not. One large event, a file edit's, would
+/// be held alone and let go for the next one published in the same pass, so a reader that did
+/// nothing to fall behind would be told of a gap, and the held turn it alone watches stopped.
 const OBSERVER_BUFFER_EVENTS: usize = 256;
 
 /// The most the replay ring holds, in the size of its events, whatever its count allows: a ring
@@ -696,10 +737,11 @@ struct Queue {
 }
 
 impl Queue {
-    /// Add `published`. A queue that is full drops what it holds, counts the numbered events among
-    /// them into the gap it will say, and goes on from this one, the newest. Output alone is no
-    /// gap: it is progress, never kept.
-    fn deliver(&mut self, published: Published) {
+    /// Add `published`, and answer whether the observer fell behind for it. A queue that is full
+    /// drops what it holds, counts the numbered events among them into the gap it will say, and
+    /// goes on from this one, the newest. Output alone is no gap: it is progress, never kept.
+    fn deliver(&mut self, published: Published) -> bool {
+        let mut behind = false;
         if self.events.len() >= self.allowance {
             let dropped = self
                 .events
@@ -709,6 +751,7 @@ impl Queue {
             self.allowance = OBSERVER_BUFFER_EVENTS;
             let dropped = u64::try_from(dropped).unwrap_or(u64::MAX);
             if dropped > 0 {
+                behind = true;
                 self.gap = Some(match self.gap.take() {
                     Some(earlier) => earlier.map(|missed| missed.saturating_add(dropped)),
                     None => Some(dropped),
@@ -716,6 +759,7 @@ impl Queue {
             }
         }
         self.events.push_back(published);
+        behind
     }
 
     /// The next event to hand over: the gap, then what is held, then the end.
@@ -744,9 +788,11 @@ struct Outlet {
 }
 
 impl Outlet {
-    fn deliver(&self, published: Published) {
-        meka_base::sync::lock(&self.queue).deliver(published);
+    /// Hand `published` to the reader, answering whether it fell behind for it.
+    fn deliver(&self, published: Published) -> bool {
+        let behind = meka_base::sync::lock(&self.queue).deliver(published);
         self.ready.notify_one();
+        behind
     }
 
     fn close(&self, because: ClosedBecause) {
@@ -832,13 +878,14 @@ impl Publisher {
         }
     }
 
-    /// Number `event`, keep it, and hand it to every reader attached, answering with its id. A
-    /// running command's output is handed over and neither numbered nor kept. A caller never
-    /// publishes `Attached`, `Gap` or `Closed`, which are said to one reader: `Attached` by the
-    /// subscription that wraps the reader, `Gap` by the reader's queue when it attached after
-    /// events it is no longer handed or fell behind, and `Closed` by its queue once this
-    /// publisher is closed or dropped.
-    pub(crate) fn publish(&mut self, event: Event) -> Option<EventId> {
+    /// Number `event`, keep it, and hand it to every reader attached, answering with its id and
+    /// the readers that fell behind for it, which are told their gap and nothing else: the owner,
+    /// which called this, is told here. A running command's output is handed over and neither
+    /// numbered nor kept. A caller never publishes `Attached`, `Gap` or `Closed`, which are said
+    /// to one reader: `Attached` by the subscription that wraps the reader, `Gap` by the reader's
+    /// queue when it attached after events it is no longer handed or fell behind, and `Closed` by
+    /// its queue once this publisher is closed or dropped.
+    pub(crate) fn publish(&mut self, event: Event) -> Publication {
         let id = event.is_numbered().then(|| self.ids.issue());
         let published = Published {
             id,
@@ -848,10 +895,13 @@ impl Publisher {
             self.ring.keep(published.clone());
         }
         self.readers.retain(|(_, outlet)| !outlet.is_detached());
-        for (_, outlet) in &self.readers {
-            outlet.deliver(published.clone());
-        }
-        id
+        let behind = self
+            .readers
+            .iter()
+            .filter(|(_, outlet)| outlet.deliver(published.clone()))
+            .map(|(reader, _)| *reader)
+            .collect();
+        Publication { id, behind }
     }
 
     /// The id live events continue after: the last issued, or the first minus one when none has

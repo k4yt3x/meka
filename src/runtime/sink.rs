@@ -45,7 +45,6 @@ use super::{
     event::{
         CheckpointCall, CompactionEvent, Event, InboxChange, LiveExtras, MessageRef, Notice,
         NoticeKind, PartDelta, PartEvent, PartKind, PartRef, Preview, Recorded, Row, RowPosition,
-        SessionRecord,
     },
     history::{HistoryEdge, history},
 };
@@ -94,6 +93,11 @@ impl Report {
 /// session's to publish, once it knows what the engine does not.
 #[derive(Debug, Clone)]
 pub(crate) enum EngineFact {
+    /// The journal wrote the session's row: said ahead of anything the engine does after, its own
+    /// `SessionStarted` included, which a task that dies between the two never says.
+    SessionRowWritten {
+        id: Uuid,
+    },
     SessionStarted {
         id: Uuid,
     },
@@ -1081,17 +1085,11 @@ impl Intake {
             }
             Report::Fact(fact) => out.push(Taken::Fact(fact)),
             Report::Inbox { items, was } => self.inbox(&items, was, &mut out).await,
+            // The session's record is the session's to publish: it holds the settings, and the
+            // title and the pin it writes to the row first.
             Report::SessionCreated { session } => {
                 self.session = Some(session);
-                match self.store.session_info(session).await {
-                    Ok(Some(summary)) => {
-                        out.push(Taken::publish(Event::Session(SessionRecord { summary })));
-                    }
-                    Ok(None) => tracing::warn!("session {session} has no row just after its write"),
-                    Err(error) => {
-                        tracing::warn!("failed to read the row of session {session}: {error}");
-                    }
-                }
+                out.push(Taken::Fact(EngineFact::SessionRowWritten { id: session }));
             }
             Report::Swept { session } => match self.store.last_log_row(session).await {
                 // No row the sweep deleted is named, and nothing cheaper says which was the

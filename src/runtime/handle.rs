@@ -6,6 +6,7 @@
 
 use std::{
     future::Future,
+    path::PathBuf,
     pin::Pin,
     sync::{Arc, OnceLock},
     task::{Context, Poll},
@@ -15,6 +16,7 @@ use meka_base::{
     conversation::PromptRetention,
     error::{MekaError, Result},
     image::ImageSource,
+    permission::Permission,
     turn::CancelReason,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -53,6 +55,13 @@ pub(super) enum Command {
     Attach {
         observer: Observer,
         answer: Answer<Subscription>,
+    },
+    Set {
+        change: SettingChange,
+        answer: Answer<SessionRecord>,
+    },
+    Tools {
+        answer: Answer<Vec<ToolEntry>>,
     },
     /// Let the session go, stopping its turn for `reason`.
     Release {
@@ -105,6 +114,19 @@ impl SessionHandle {
     /// Watch the session: the subscription's first event is the session as it is now.
     pub(crate) fn attach(&self, observer: Observer) -> Pending<Subscription> {
         self.send(|answer| Command::Attach { observer, answer })
+    }
+
+    /// Change a setting, answered with the session's record after it. The level, the approvals
+    /// switch, the title and the pin change any time; the profile, the project and the directory
+    /// only while no turn runs ([`MekaError::TurnInFlight`]). A change is written to the row
+    /// before anything a turn reads moves, so a write the store refuses is a refused change.
+    pub(crate) fn set(&self, change: SettingChange) -> Pending<SessionRecord> {
+        self.send(|answer| Command::Set { change, answer })
+    }
+
+    /// The tools the session's turns may call.
+    pub(crate) fn tools(&self) -> Pending<Vec<ToolEntry>> {
+        self.send(|answer| Command::Tools { answer })
     }
 
     /// Stop the turn, see it settled, and let the session go: every subscription ends with
@@ -231,7 +253,34 @@ pub(crate) struct Released {
 /// The session as it is now.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionStatus {
-    /// None until the row is written.
-    pub(crate) record: Option<SessionRecord>,
+    /// Its settings, and its row as the store has it now.
+    pub(crate) record: SessionRecord,
     pub(crate) state: SessionState,
+}
+
+/// A change of one of a session's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingChange {
+    Level(Permission),
+    Approvals(bool),
+    /// The title to label the session by, or none to label it by its first words again.
+    Title(Option<String>),
+    Pinned(bool),
+    /// The profile, by name, as the installation configures it now.
+    Profile(String),
+    /// The project, by name, or none to take the session off its project.
+    Project(Option<String>),
+    /// The working directory. The workspace roots stay what the session was opened with.
+    Directory(PathBuf),
+}
+
+/// A tool a session's turns may call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolEntry {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    /// The level a call needs.
+    pub(crate) permission: Permission,
+    /// Whether the model is offered it only once it loads it.
+    pub(crate) deferred: bool,
 }

@@ -115,6 +115,8 @@ passing suite was verified against the thing that already missed it.
 
 Don't grow the suite reflexively: a test earns its place by being able to fail.
 
+A wait that a test must be able to advance uses tokio's clock, never the standard library's.
+
 **A test never touches the repository or the developer's installation.** It never runs `git`, never
 calls `set_current_dir`, and writes only under a temporary directory, because the working tree is
 someone's uncommitted work. A test that runs a shell or a file tool works in `tempfile::tempdir()`

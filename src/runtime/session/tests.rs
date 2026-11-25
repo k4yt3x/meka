@@ -24,7 +24,7 @@ use meka_base::{
     error::{MekaError, Result},
     fs::FileLock,
     image::ImageSource,
-    permission::Permission,
+    permission::{EnabledPermissions, Permission, SharedPermission},
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus},
 };
 use meka_provider::{
@@ -76,6 +76,9 @@ struct Setup {
     blind: bool,
     occupancy: Option<u64>,
     checklist: bool,
+    enabled: Option<EnabledPermissions>,
+    compacted: bool,
+    dies_at_session_started: bool,
 }
 
 /// A session opened in a test, and what the test reads beside it.
@@ -87,6 +90,36 @@ struct Opened {
     row: Option<Uuid>,
     /// What the sink reads to know whether reasoning is shown.
     shows_reasoning: Arc<AtomicBool>,
+    /// The engine, whose cells a turn reads.
+    agent: Arc<Agent>,
+}
+
+/// How long a held turn runs on with nobody attached, in every test.
+const GRACE: Duration = Duration::from_secs(30);
+
+/// The profiles a test's installation configures: these names, each on the scripted provider.
+struct Configured {
+    provider: Arc<MockProvider>,
+    names: Vec<String>,
+}
+
+#[async_trait]
+impl Profiles for Configured {
+    async fn resolve(&self, name: &str) -> Result<ResolvedProfile> {
+        if !self.names.iter().any(|known| known == name) {
+            return Err(MekaError::ProfileNotConfigured {
+                name: name.to_string(),
+                known: self.names.clone(),
+            });
+        }
+        Ok(ResolvedProfile {
+            provider: self.provider.clone(),
+            profile: name.to_string(),
+            context_window: 0,
+            vision: true,
+            max_output_tokens: None,
+        })
+    }
 }
 
 impl Setup {
@@ -102,7 +135,30 @@ impl Setup {
             blind: false,
             occupancy: None,
             checklist: false,
+            enabled: None,
+            compacted: false,
+            dies_at_session_started: false,
         }
+    }
+
+    /// With the seed compacted away: the conversation the session opens on is a summary that
+    /// holds no words of a person's, while the log behind it still has the seed.
+    fn compacted(mut self) -> Self {
+        self.compacted = true;
+        self
+    }
+
+    /// An engine whose turn's task dies as it says the session started, once the journal has
+    /// reported the session's row and the engine has set its own cell.
+    fn dying_at_session_started(mut self) -> Self {
+        self.dies_at_session_started = true;
+        self
+    }
+
+    /// In an installation that enables only `enabled` of the levels.
+    fn enabling(mut self, enabled: EnabledPermissions) -> Self {
+        self.enabled = Some(enabled);
+        self
     }
 
     /// With the checklist tools.
@@ -183,6 +239,32 @@ impl Setup {
                 .await
                 .expect("seeded");
         }
+        if let Some(row) = row
+            && self.compacted
+        {
+            let summary = Message {
+                role: Role::User,
+                content: vec![ContentBlock::Summary {
+                    text: "what was said".to_string(),
+                }],
+                provider_fields: None,
+            };
+            let boundary = LogEvent::CompactBoundary {
+                summary,
+                replaced_count: store
+                    .load_conversation(row)
+                    .await
+                    .expect("the conversation")
+                    .len(),
+                record: meka_base::conversation::CompactionRecord::for_test(),
+                loaded_tools_snapshot: Default::default(),
+                checklist_snapshot: Default::default(),
+            };
+            store
+                .save_compaction(row, &boundary, &[], None)
+                .await
+                .expect("compacted");
+        }
         let conversation = match row {
             Some(row) => store
                 .load_conversation(row)
@@ -215,6 +297,19 @@ impl Setup {
             agent = agent.compacting_for_test();
             agent.cells().record_context_tokens(occupancy);
         }
+        if let Some(enabled) = self.enabled {
+            agent.set_permission_for_test(SharedPermission::new(Permission::Read, enabled));
+        }
+        let settings = SessionSettings {
+            level: agent.cells().permission.get(),
+            approvals: agent.cells().permission.approvals(),
+            profile: agent.profile(),
+            project: agent.project(),
+            directory: agent.cells().cwd.get(),
+            roots: agent.cells().roots.get(),
+            title: None,
+            pinned: false,
+        };
         let shows_reasoning = Arc::new(AtomicBool::new(false));
         let (sink, reports) = match self.bound {
             Some(bound) => Sink::holding_for_test(
@@ -229,7 +324,11 @@ impl Setup {
                 Arc::clone(&shows_reasoning),
             ),
         };
-        agent.set_frontend_for_test(sink.clone());
+        if self.dies_at_session_started {
+            agent.set_frontend_for_test(Arc::new(DiesAtSessionStarted(sink.clone())));
+        } else {
+            agent.set_frontend_for_test(sink.clone());
+        }
         let journal: Arc<dyn Journal> = match self.journal {
             Some(trap) => Arc::new(Trapped {
                 sink,
@@ -242,19 +341,16 @@ impl Setup {
         let intake = Intake::open(store.clone(), row)
             .await
             .expect("the intake opens");
-        let record = match row {
-            Some(row) => store
-                .session_info(row)
-                .await
-                .expect("the row reads")
-                .map(|summary| SessionRecord { summary }),
-            None => None,
-        };
         let parts = SessionParts {
             agent,
             store: store.clone(),
             conversation,
-            record,
+            settings,
+            profiles: Arc::new(Configured {
+                provider: provider.clone(),
+                names: vec!["test-profile".to_string(), "other-profile".to_string()],
+            }),
+            reattach_grace: GRACE,
             intake,
             reports,
             shows_reasoning,
@@ -268,13 +364,49 @@ impl Setup {
     async fn open(self) -> Opened {
         let (parts, store, provider, row) = self.parts().await;
         let shows_reasoning = Arc::clone(&parts.shows_reasoning);
+        let agent = Arc::clone(&parts.agent);
         Opened {
             handle: spawn(async move { parts }),
             store,
             provider,
             row,
             shows_reasoning,
+            agent,
         }
+    }
+}
+
+/// The sink as a frontend, but for the session's start, which kills the turn's task.
+struct DiesAtSessionStarted(Arc<Sink>);
+
+#[async_trait]
+impl meka_base::frontend::Frontend for DiesAtSessionStarted {
+    async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
+        if matches!(
+            event,
+            meka_base::frontend::FrontendEvent::SessionStarted { .. }
+        ) {
+            die();
+        }
+        meka_base::frontend::Frontend::emit(&*self.0, event).await;
+    }
+
+    async fn request_permission(
+        &self,
+        request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::Frontend::request_permission(&*self.0, request).await
+    }
+}
+
+/// Slots without a limit that say when one is given back: how a test knows that a turn nobody
+/// watches has ended.
+struct GivenBack(Arc<Notify>);
+
+impl TurnSlots for GivenBack {
+    fn take(&self) -> Result<TurnSlot> {
+        let given_back = Arc::clone(&self.0);
+        Ok(TurnSlot::new(move || given_back.notify_one()))
     }
 }
 
@@ -564,6 +696,72 @@ impl meka_tools::Tool for Waits {
     }
 }
 
+/// A tool that says it was reached, runs until its turn is stopped, and says it was stopped: what a
+/// test keys on when nobody is attached to see the turn end.
+struct WaitsToBeStopped {
+    reached: Arc<Notify>,
+    stopped: Arc<Notify>,
+}
+
+#[async_trait]
+impl meka_tools::Tool for WaitsToBeStopped {
+    fn definition(&self) -> meka_provider::ToolDefinition {
+        meka_provider::ToolDefinition {
+            name: "wait".to_string(),
+            description: "Wait.".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> Permission {
+        Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        self.reached.notify_one();
+        context.cancellation.cancelled().await;
+        self.stopped.notify_one();
+        Err(MekaError::Interrupted)
+    }
+}
+
+/// A tool any level may call that says it was reached and finishes once it is let go.
+struct Gate {
+    reached: Arc<Notify>,
+    open: Arc<Notify>,
+}
+
+#[async_trait]
+impl meka_tools::Tool for Gate {
+    fn definition(&self) -> meka_provider::ToolDefinition {
+        meka_provider::ToolDefinition {
+            name: "gate".to_string(),
+            description: "Pass.".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> Permission {
+        Permission::None
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        self.reached.notify_one();
+        self.open.notified().await;
+        Ok(meka_tools::ToolOutput::text("passed".to_string(), false))
+    }
+}
+
 // Turns and what is seen of them.
 
 fn says(words: &str) -> NewTurn {
@@ -572,6 +770,14 @@ fn says(words: &str) -> NewTurn {
         origin: TurnOrigin::Person,
         if_unanswered: PromptRetention::Keep,
         held: false,
+    }
+}
+
+/// A prompt whose turn its caller holds: stopped once nobody has been attached for the grace.
+fn holding_on(words: &str) -> NewTurn {
+    NewTurn {
+        held: true,
+        ..says(words)
     }
 }
 
@@ -1318,7 +1524,7 @@ async fn a_turn_whose_task_dies_before_its_row_is_a_refusal_told_to_nobody() {
     );
     let status = within(session.handle.status()).await.expect("status");
     assert_eq!(status.state, SessionState::Idle);
-    assert!(status.record.is_none(), "no row was written");
+    assert!(status.record.row.is_none(), "no row was written");
     let published = waiting(&mut events);
     assert!(
         !published.iter().any(|event| of_a_turn(event)),
@@ -1398,10 +1604,7 @@ async fn the_first_event_of_a_subscription_is_the_snapshot() {
     let session = Setup::new(vec![text_round("hello")]).open().await;
     let (mut early, snapshot) = attach(&session.handle, Observer::default()).await;
     assert_eq!(snapshot.state, SessionState::Idle);
-    assert_eq!(
-        snapshot.session.as_ref().map(|record| record.summary.id),
-        session.row
-    );
+    assert_eq!(snapshot.session.id(), session.row);
     within(session.handle.start(says("hi")))
         .await
         .expect("admitted");
@@ -1721,9 +1924,10 @@ async fn a_conversation_the_settle_could_not_read_is_read_first_by_the_next_turn
         matches!(refused, Err(MekaError::Database(_))),
         "{refused:?}"
     );
+    // Restored first: a status reads the row, which reads the log.
+    restore_reads(&session.store).await;
     let status = within(session.handle.status()).await.expect("status");
     assert_eq!(status.state, SessionState::Idle);
-    restore_reads(&session.store).await;
     within(session.handle.start(says("three")))
         .await
         .expect("admitted");
@@ -1928,13 +2132,10 @@ async fn the_sessions_record_is_kept_once_its_row_is_announced() {
         .expect("admitted");
     until_ended(&mut events).await;
     let status = within(session.handle.status()).await.expect("status");
-    let record = status.record.expect("the record its row announced");
-    assert_eq!(session.handle.id(), Some(record.summary.id));
+    let id = status.record.id().expect("the record its row announced");
+    assert_eq!(session.handle.id(), Some(id));
     let (_, snapshot) = attach(&session.handle, Observer::default()).await;
-    assert_eq!(
-        snapshot.session.map(|record| record.summary.id),
-        Some(record.summary.id)
-    );
+    assert_eq!(snapshot.session.id(), Some(id));
 }
 
 /// The snapshot holds the context and the checklist as last published.
@@ -2245,4 +2446,975 @@ async fn a_dropped_part_leaves_the_snapshot() {
             .all(|event| !dropped.contains(&part_ref(event))),
         "nothing of a dropped part: {reply:?}"
     );
+}
+
+// Settings.
+
+/// The records published since the subscription was last read.
+fn records(seen: &[Arc<Event>]) -> Vec<SessionRecord> {
+    seen.iter()
+        .filter_map(|event| match &**event {
+            Event::Session(record) => Some((**record).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Have the store refuse every write of a session's row.
+async fn refuse_session_writes(store: &Store) {
+    store
+        .run_sql_for_test(
+            "CREATE TRIGGER refuse_session_writes BEFORE UPDATE ON sessions \
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
+        .await;
+}
+
+async fn stored_row(session: &Opened) -> meka_store::SessionSummary {
+    session
+        .store
+        .session_info(session.row.expect("the session's row"))
+        .await
+        .expect("the row reads")
+        .expect("the row is there")
+}
+
+/// Each change that may come any time is written to the row before it is answered and published,
+/// the record both carry is the row as the store has it after the write, and what a turn reads of
+/// it holds it. The profile, the project and the directory are the test of the idle settings'.
+#[tokio::test(start_paused = true)]
+async fn each_change_is_answered_and_published_with_the_row_as_written() {
+    let session = Setup::new(Vec::new()).open().await;
+    let mut events = watch(&session.handle).await;
+    type Holds = fn(&meka_store::SessionSummary) -> bool;
+    let changes: [(SettingChange, Holds); 4] = [
+        (SettingChange::Level(Permission::Workspace), |row| {
+            row.permission == Some(Permission::Workspace)
+        }),
+        (SettingChange::Approvals(true), |row| row.approvals),
+        (SettingChange::Title(Some("named".to_string())), |row| {
+            row.title == "named"
+        }),
+        (SettingChange::Pinned(true), |row| row.pinned_at.is_some()),
+    ];
+    for (change, holds) in changes {
+        let record = within(session.handle.set(change.clone()))
+            .await
+            .expect("set");
+        assert!(
+            record.row.as_ref().is_some_and(holds),
+            "answered with it written: {change:?}: {record:?}"
+        );
+        let published = records(&waiting(&mut events));
+        assert!(
+            matches!(published.as_slice(), [record] if record.row.as_ref().is_some_and(holds)),
+            "one change, one event, with it written: {change:?}: {published:?}"
+        );
+        assert!(holds(&stored_row(&session).await), "{change:?}");
+    }
+    let held = within(session.handle.status())
+        .await
+        .expect("status")
+        .record
+        .settings;
+    assert_eq!(
+        (
+            held.level,
+            held.approvals,
+            held.title.as_deref(),
+            held.pinned
+        ),
+        (Permission::Workspace, true, Some("named"), true)
+    );
+    let cell = &session.agent.cells().permission;
+    assert_eq!(
+        (cell.get(), cell.approvals()),
+        (Permission::Workspace, true)
+    );
+}
+
+/// A level changed while a turn runs is what the turn's next call is judged by.
+#[tokio::test(start_paused = true)]
+async fn a_level_set_mid_turn_is_what_the_next_tool_call_is_judged_by() {
+    let reached = Arc::new(Notify::new());
+    let open = Arc::new(Notify::new());
+    let session = Setup::new(vec![
+        tool_round(vec![call("call-1", "gate", serde_json::json!({}))]),
+        tool_round(vec![echo("call-2", "said back")]),
+        text_round("done"),
+    ])
+    .tools(vec![
+        Arc::new(Gate {
+            reached: Arc::clone(&reached),
+            open: Arc::clone(&open),
+        }),
+        Arc::new(Echo),
+    ])
+    .open()
+    .await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    within(reached.notified()).await;
+    let record = within(session.handle.set(SettingChange::Level(Permission::None)))
+        .await
+        .expect("a level changes any time");
+    assert_eq!(record.settings.level, Permission::None);
+    open.notify_one();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let last = session.provider.streams().last().expect("asked").clone();
+    let result = last
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .find_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                is_error,
+                content,
+                ..
+            } if tool_use_id == "call-2" => Some((*is_error, format!("{content:?}"))),
+            _ => None,
+        })
+        .expect("the second call's result");
+    assert!(
+        result.0 && !result.1.contains("said back"),
+        "the call is refused at the new level: {result:?}"
+    );
+}
+
+/// The profile, the project and the directory are refused while a turn runs, and nothing of them
+/// moves.
+#[tokio::test(start_paused = true)]
+async fn a_when_idle_setting_mid_turn_is_refused_as_in_flight_and_changes_nothing() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![held(&gate)]).open().await;
+    session.store.add_project("work").await.expect("a project");
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    for change in [
+        SettingChange::Profile("other-profile".to_string()),
+        SettingChange::Project(Some("work".to_string())),
+        SettingChange::Directory(directory.path().to_path_buf()),
+    ] {
+        let refused = within(session.handle.set(change.clone())).await;
+        assert!(
+            matches!(refused, Err(MekaError::TurnInFlight { .. })),
+            "{change:?}: {refused:?}"
+        );
+    }
+    gate.cancel();
+    let (seen, _) = until_ended(&mut events).await;
+    // The one record is the title the first prompt gave the session.
+    assert!(
+        records(&seen).iter().all(|record| {
+            record.settings.profile == "test-profile" && record.settings.project.is_none()
+        }),
+        "nothing of a refused change was published: {seen:?}"
+    );
+    assert_eq!(session.agent.profile(), "test-profile");
+    assert_eq!(session.agent.project(), None);
+    assert_ne!(session.agent.cells().cwd.get(), directory.path());
+    let row = stored_row(&session).await;
+    assert_eq!(
+        (row.profile.as_str(), row.project.as_str()),
+        ("test-profile", "")
+    );
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.record.settings.profile, "test-profile");
+}
+
+/// While no turn runs, the profile, the project and the directory move what a turn reads and the
+/// row, and the record says so.
+#[tokio::test(start_paused = true)]
+async fn the_settings_changed_while_idle_reach_what_a_turn_reads_and_the_row() {
+    let session = Setup::new(Vec::new()).open().await;
+    session.store.add_project("work").await.expect("a project");
+    let directory = tempfile::tempdir().expect("a directory");
+    within(
+        session
+            .handle
+            .set(SettingChange::Profile("other-profile".to_string())),
+    )
+    .await
+    .expect("the profile");
+    within(
+        session
+            .handle
+            .set(SettingChange::Project(Some("work".to_string()))),
+    )
+    .await
+    .expect("the project");
+    let record = within(
+        session
+            .handle
+            .set(SettingChange::Directory(directory.path().to_path_buf())),
+    )
+    .await
+    .expect("the directory");
+    assert_eq!(session.agent.profile(), "other-profile");
+    assert_eq!(session.agent.project().as_deref(), Some("work"));
+    assert_eq!(session.agent.cells().cwd.get(), record.settings.directory);
+    let row = record.row.expect("the row");
+    assert_eq!(
+        (row.profile.as_str(), row.project.as_str(), row.cwd),
+        (
+            "other-profile",
+            "work",
+            Some(record.settings.directory.clone())
+        )
+    );
+    assert_eq!(
+        (
+            record.settings.profile.as_str(),
+            record.settings.project.as_deref()
+        ),
+        ("other-profile", Some("work"))
+    );
+}
+
+/// A write the store refuses is a refused change: answered with the store's error, nothing a turn
+/// reads moved, the session holds what it held, and nothing is published.
+#[tokio::test(start_paused = true)]
+async fn a_failed_write_answers_the_stores_error_and_applies_and_publishes_nothing() {
+    let session = Setup::new(Vec::new()).open().await;
+    let mut events = watch(&session.handle).await;
+    refuse_session_writes(&session.store).await;
+    let refused = within(
+        session
+            .handle
+            .set(SettingChange::Level(Permission::Workspace)),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::Database(_))),
+        "{refused:?}"
+    );
+    assert_eq!(session.agent.cells().permission.get(), Permission::Read);
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.record.settings.level, Permission::Read);
+    assert!(records(&waiting(&mut events)).is_empty());
+}
+
+/// A change to what the session already holds is answered with the record and writes and
+/// publishes nothing: a store that would refuse the write is never asked.
+#[tokio::test(start_paused = true)]
+async fn a_change_to_the_value_held_writes_and_publishes_nothing() {
+    let session = Setup::new(Vec::new()).open().await;
+    let mut events = watch(&session.handle).await;
+    refuse_session_writes(&session.store).await;
+    let record = within(session.handle.set(SettingChange::Level(Permission::Read)))
+        .await
+        .expect("answered, nothing written");
+    assert_eq!(record.settings.level, Permission::Read);
+    assert!(records(&waiting(&mut events)).is_empty());
+}
+
+/// On a session whose row its first turn writes, a level, a title and a pin set before then are
+/// answered and published with a record that has no row; the row the turn writes carries each, and
+/// its record is published before the turn's start.
+#[tokio::test(start_paused = true)]
+async fn settings_set_before_the_row_are_published_without_one_and_written_with_it() {
+    let session = Setup::new(vec![text_round("hello")])
+        .unwritten()
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    let level = within(
+        session
+            .handle
+            .set(SettingChange::Level(Permission::Workspace)),
+    )
+    .await
+    .expect("the level");
+    assert!(level.row.is_none(), "no row yet");
+    assert_eq!(level.settings.level, Permission::Workspace);
+    let titled = within(
+        session
+            .handle
+            .set(SettingChange::Title(Some("named".to_string()))),
+    )
+    .await
+    .expect("the title");
+    assert_eq!(titled.settings.title.as_deref(), Some("named"));
+    let pinned = within(session.handle.set(SettingChange::Pinned(true)))
+        .await
+        .expect("the pin");
+    assert!(pinned.settings.pinned);
+    let published = records(&waiting(&mut events));
+    assert_eq!(published.len(), 3, "{published:?}");
+    assert!(published.iter().all(|record| record.row.is_none()));
+    within(session.handle.start(says("hi")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    let announced = seen
+        .iter()
+        .position(|event| matches!(&**event, Event::Session(record) if record.row.is_some()))
+        .expect("the row is announced");
+    let started = seen
+        .iter()
+        .position(|event| is_started(event))
+        .expect("started");
+    assert!(announced < started, "the row ahead of the turn: {seen:?}");
+    let Event::Session(record) = &*seen[announced] else {
+        panic!("a record");
+    };
+    let row = record.row.as_ref().expect("the row");
+    assert_eq!(
+        (row.permission, row.title.as_str(), row.pinned_at.is_some()),
+        (Some(Permission::Workspace), "named", true)
+    );
+    assert_eq!(session.handle.id(), Some(row.id));
+}
+
+/// A status and a snapshot hold the row as the store has it when they are answered, a change
+/// another writer made included.
+#[tokio::test(start_paused = true)]
+async fn the_record_in_a_status_and_a_snapshot_holds_the_row_as_the_store_has_it() {
+    let session = Setup::new(Vec::new()).open().await;
+    session
+        .store
+        .update_session(session.row.expect("the row"), meka_store::SessionPatch {
+            title: Some(Some("from elsewhere".to_string())),
+            ..meka_store::SessionPatch::default()
+        })
+        .await
+        .expect("written");
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(
+        status.record.row.map(|row| row.title),
+        Some("from elsewhere".to_string())
+    );
+    let (_, snapshot) = attach(&session.handle, Observer::default()).await;
+    assert_eq!(
+        snapshot.session.row.map(|row| row.title),
+        Some("from elsewhere".to_string())
+    );
+}
+
+/// The store titles an untitled session by its first prompt once that row is written: one record
+/// is published after it, and none in the turns after.
+#[tokio::test(start_paused = true)]
+async fn the_derived_title_is_published_once_after_the_first_prompts_row() {
+    let session = Setup::new(vec![text_round("one"), text_round("two")])
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("hello there")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    let after_prompt: Vec<Arc<Event>> = seen
+        .iter()
+        .skip_while(|event| !matches!(&***event, Event::Recorded(_)))
+        .cloned()
+        .collect();
+    let titled = records(&after_prompt);
+    assert_eq!(titled.len(), 1, "{seen:?}");
+    assert_eq!(
+        titled[0].row.as_ref().map(|row| row.title.as_str()),
+        Some("hello there")
+    );
+    within(session.handle.start(says("and again")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    assert!(records(&seen).is_empty(), "{seen:?}");
+}
+
+/// A level the cell's own set does not admit is refused by that rule, the one every call is
+/// judged by, and nothing moves.
+#[tokio::test(start_paused = true)]
+async fn a_disabled_level_is_refused_by_the_cells_own_set() {
+    let session = Setup::new(Vec::new())
+        .enabling(
+            EnabledPermissions::from_levels([Permission::None, Permission::Read]).expect("a set"),
+        )
+        .open()
+        .await;
+    let refused = within(
+        session
+            .handle
+            .set(SettingChange::Level(Permission::Unrestricted)),
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(MekaError::DisabledLevel { level, .. }) if level == "unrestricted"),
+        "{refused:?}"
+    );
+    assert_eq!(session.agent.cells().permission.get(), Permission::Read);
+}
+
+/// A profile the installation does not configure and a project the store does not have are
+/// refused by their own rules, and nothing moves.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_profile_and_an_unknown_project_are_refused() {
+    let session = Setup::new(Vec::new()).open().await;
+    let profile = within(
+        session
+            .handle
+            .set(SettingChange::Profile("missing".to_string())),
+    )
+    .await;
+    assert!(
+        matches!(&profile, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "missing"),
+        "{profile:?}"
+    );
+    let project = within(
+        session
+            .handle
+            .set(SettingChange::Project(Some("missing".to_string()))),
+    )
+    .await;
+    assert!(
+        matches!(&project, Err(MekaError::UnknownProject { name, .. }) if name == "missing"),
+        "{project:?}"
+    );
+    assert_eq!(session.agent.profile(), "test-profile");
+    assert_eq!(session.agent.project(), None);
+}
+
+/// The tools a session's turns may call, as its registry lists them.
+#[tokio::test(start_paused = true)]
+async fn the_tools_are_what_the_turns_may_call() {
+    let session = Setup::new(Vec::new())
+        .tools(vec![Arc::new(Echo)])
+        .open()
+        .await;
+    let tools = within(session.handle.tools()).await.expect("the tools");
+    let echo = tools
+        .iter()
+        .find(|tool| tool.name == "echo")
+        .expect("the echo tool");
+    assert_eq!(
+        (echo.description.as_str(), echo.permission, echo.deferred),
+        ("Say it back.", Permission::Read, false)
+    );
+}
+
+// Absence.
+
+/// Start `turn` on a session nobody is attached to and see it reach the tool it waits in, with the
+/// clock where the turn started: nothing was waited out yet.
+async fn started_with_nobody_attached(session: &Opened, reached: &Notify, turn: NewTurn) {
+    let start = tokio::time::Instant::now();
+    within(session.handle.start(turn)).await.expect("admitted");
+    within(reached.notified()).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        start,
+        "the clock has stood still"
+    );
+}
+
+/// A session whose turn waits in a tool until it is stopped, and the tool's two signals.
+async fn waiting_in_a_tool() -> (Opened, Arc<Notify>, Arc<Notify>) {
+    let reached = Arc::new(Notify::new());
+    let stopped = Arc::new(Notify::new());
+    let session = Setup::new(vec![
+        tool_round(vec![call("call-1", "wait", serde_json::json!({}))]),
+        text_round("never"),
+    ])
+    .tools(vec![Arc::new(WaitsToBeStopped {
+        reached: Arc::clone(&reached),
+        stopped: Arc::clone(&stopped),
+    })])
+    .open()
+    .await;
+    (session, reached, stopped)
+}
+
+/// How the turn of a session an observer attaches to now ended: from the snapshot when it has,
+/// else from the events that follow it.
+async fn how_it_ended(session: &Opened) -> TurnClosing {
+    let (mut events, snapshot) = attach(&session.handle, Observer::default()).await;
+    match snapshot.last_turn {
+        Some(closing) if snapshot.turn.is_none() => closing,
+        _ => until_ended(&mut events).await.1,
+    }
+}
+
+/// A held turn nobody has been attached to for the grace is stopped as abandoned.
+#[tokio::test(start_paused = true)]
+async fn a_held_turn_with_nobody_attached_past_the_grace_is_stopped_as_abandoned() {
+    let (session, reached, stopped) = waiting_in_a_tool().await;
+    started_with_nobody_attached(&session, &reached, holding_on("wait")).await;
+    tokio::time::advance(GRACE + Duration::from_millis(1)).await;
+    within(stopped.notified()).await;
+    let ended = how_it_ended(&session).await;
+    assert_eq!(
+        (ended.ending.status, ended.ending.reason),
+        (TurnStatus::Canceled, Some(CancelReason::Abandoned))
+    );
+}
+
+/// A held turn nobody has been attached to for just short of the grace runs on; an observer that
+/// attaches then clears the grace.
+#[tokio::test(start_paused = true)]
+async fn a_held_turn_with_nobody_attached_just_short_of_the_grace_runs_on() {
+    let (session, reached, stopped) = waiting_in_a_tool().await;
+    started_with_nobody_attached(&session, &reached, holding_on("wait")).await;
+    // The clock runs on by itself while nothing else can, up to just short of the grace.
+    let short = GRACE - Duration::from_millis(1);
+    assert!(
+        tokio::time::timeout(short, stopped.notified())
+            .await
+            .is_err(),
+        "nothing stopped it"
+    );
+    let (mut events, snapshot) = attach(&session.handle, Observer::default()).await;
+    assert!(
+        matches!(snapshot.state, SessionState::Busy(_)),
+        "{:?}",
+        snapshot.state
+    );
+    tokio::time::advance(GRACE * 2).await;
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.reason, Some(CancelReason::Client));
+}
+
+/// An observer that attaches in time clears the grace, and the absence that follows its leaving
+/// starts a grace of its own, from then.
+#[tokio::test(start_paused = true)]
+async fn an_observer_attaching_in_time_clears_the_grace_and_a_later_absence_starts_a_new_one() {
+    let (session, reached, stopped) = waiting_in_a_tool().await;
+    started_with_nobody_attached(&session, &reached, holding_on("wait")).await;
+    tokio::time::advance(GRACE - Duration::from_millis(1)).await;
+    let left = tokio::time::Instant::now();
+    drop(watch(&session.handle).await);
+    // Waited out by the clock alone: the stop comes when the grace that began as the observer
+    // left runs out, not when the first would have.
+    within(stopped.notified()).await;
+    assert_eq!(tokio::time::Instant::now() - left, GRACE);
+    let ended = how_it_ended(&session).await;
+    assert_eq!(ended.ending.reason, Some(CancelReason::Abandoned));
+}
+
+/// A turn that is not held runs on with nobody attached, however long.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_is_not_held_runs_on_with_nobody_attached() {
+    let (session, reached, stopped) = waiting_in_a_tool().await;
+    started_with_nobody_attached(&session, &reached, says("wait")).await;
+    assert!(
+        tokio::time::timeout(GRACE * 10, stopped.notified())
+            .await
+            .is_err(),
+        "nothing stopped it"
+    );
+    let (mut events, snapshot) = attach(&session.handle, Observer::default()).await;
+    assert!(
+        matches!(snapshot.state, SessionState::Busy(_)),
+        "{:?}",
+        snapshot.state
+    );
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.reason, Some(CancelReason::Client));
+}
+
+// Lag.
+
+/// A round that streams `words` words, one part delta each, then holds until `gate` when there is
+/// one, and ends.
+fn streaming(words: std::ops::Range<usize>, gate: Option<&CancellationToken>) -> Vec<MockEvent> {
+    let mut round: Vec<MockEvent> = words
+        .map(|n| MockEvent::Text {
+            text: format!("{n} "),
+        })
+        .collect();
+    if let Some(gate) = gate {
+        round.push(MockEvent::Hold { gate: gate.clone() });
+    }
+    round.push(MockEvent::MessageEnd {
+        stop_reason: MockStopReason::EndTurn,
+    });
+    round
+}
+
+/// More events than an observer's buffer holds, streamed in one round.
+const FLOOD: usize = 300;
+
+/// The only observer of a held turn falling behind has the turn stopped at once, as lagging.
+#[tokio::test(start_paused = true)]
+async fn the_only_observer_of_a_held_turn_falling_behind_stops_it_at_once() {
+    let never = CancellationToken::new();
+    let closing = Trap::at(Spot::RowsClose, Act::Hold);
+    let session = Setup::new(vec![streaming(0..FLOOD, Some(&never))])
+        .trapped(Arc::clone(&closing))
+        .open()
+        .await;
+    let (mut slow, _) = attach(&session.handle, Observer::default()).await;
+    let start = tokio::time::Instant::now();
+    within(session.handle.start(holding_on("flood")))
+        .await
+        .expect("admitted");
+    // The turn reaches its end without anyone reading: only a stop lets the round go on.
+    within(closing.reached.notified()).await;
+    closing.open.notify_one();
+    let (seen, ended) = until_ended(&mut slow).await;
+    assert!(
+        seen.iter()
+            .any(|event| matches!(**event, Event::Gap { .. })),
+        "it fell behind"
+    );
+    assert_eq!(
+        (ended.ending.status, ended.ending.reason),
+        (TurnStatus::Canceled, Some(CancelReason::SseLag))
+    );
+    assert_eq!(
+        tokio::time::Instant::now(),
+        start,
+        "stopped at once, on no timer"
+    );
+}
+
+/// One of two observers of a held turn falling behind stops nothing: it goes on from its gap.
+#[tokio::test(start_paused = true)]
+async fn one_of_two_observers_falling_behind_stops_nothing() {
+    let between = CancellationToken::new();
+    let mut round = streaming(0..200, Some(&between));
+    round.pop();
+    round.extend(streaming(200..FLOOD, None));
+    let session = Setup::new(vec![round]).open().await;
+    let (mut slow, _) = attach(&session.handle, Observer::default()).await;
+    let (mut reading, _) = attach(&session.handle, Observer::default()).await;
+    within(session.handle.start(holding_on("flood")))
+        .await
+        .expect("admitted");
+    seen_until(&mut reading, |event| says_words(event, "199 ")).await;
+    between.cancel();
+    let (_, ended) = until_ended(&mut reading).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let (seen, _) = until_ended(&mut slow).await;
+    assert!(
+        seen.iter()
+            .any(|event| matches!(**event, Event::Gap { .. })),
+        "the other fell behind"
+    );
+}
+
+/// A turn that is not held is not stopped when its only observer falls behind.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_is_not_held_is_not_stopped_when_its_observer_falls_behind() {
+    let reached = Arc::new(Notify::new());
+    let open = Arc::new(Notify::new());
+    let mut flood = streaming(0..FLOOD, None);
+    flood.pop();
+    flood.extend(tool_round(vec![call(
+        "call-1",
+        "gate",
+        serde_json::json!({}),
+    )]));
+    // A channel of one report keeps the engine a report ahead of the session at most, so the
+    // flood has been published by the time the call after it runs.
+    let session = Setup::new(vec![flood, text_round("done")])
+        .holding(1)
+        .tools(vec![Arc::new(Gate {
+            reached: Arc::clone(&reached),
+            open: Arc::clone(&open),
+        })])
+        .open()
+        .await;
+    let (mut slow, _) = attach(&session.handle, Observer::default()).await;
+    within(session.handle.start(says("flood")))
+        .await
+        .expect("admitted");
+    within(reached.notified()).await;
+    open.notify_one();
+    let (seen, ended) = until_ended(&mut slow).await;
+    assert!(
+        seen.iter()
+            .any(|event| matches!(**event, Event::Gap { .. })),
+        "it fell behind"
+    );
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+}
+
+// What the audit of the settings and the absence rules added.
+
+/// The deadline of a held turn that ended within its grace does not stop the next turn: a turn
+/// that is not held runs on past the moment the first would have been abandoned.
+#[tokio::test(start_paused = true)]
+async fn the_deadline_a_held_turn_left_does_not_stop_the_next_turn() {
+    let reached = Arc::new(Notify::new());
+    let stopped = Arc::new(Notify::new());
+    let given_back = Arc::new(Notify::new());
+    let session = Setup::new(vec![
+        text_round("quick"),
+        tool_round(vec![call("call-1", "wait", serde_json::json!({}))]),
+        text_round("never"),
+    ])
+    .tools(vec![Arc::new(WaitsToBeStopped {
+        reached: Arc::clone(&reached),
+        stopped: Arc::clone(&stopped),
+    })])
+    .slots(Arc::new(GivenBack(Arc::clone(&given_back))))
+    .open()
+    .await;
+    let start = tokio::time::Instant::now();
+    within(session.handle.start(holding_on("quick")))
+        .await
+        .expect("admitted");
+    within(given_back.notified()).await;
+    assert_eq!(
+        tokio::time::Instant::now(),
+        start,
+        "the held turn ended within its grace"
+    );
+    started_with_nobody_attached(&session, &reached, says("wait")).await;
+    assert!(
+        tokio::time::timeout(GRACE * 2, stopped.notified())
+            .await
+            .is_err(),
+        "nothing stopped it"
+    );
+}
+
+/// A setting and the tools asked of a session that is closing are answered that it is closed.
+#[tokio::test(start_paused = true)]
+async fn a_set_and_the_tools_asked_while_the_session_closes_are_answered_that_it_is_closed() {
+    let gate = CancellationToken::new();
+    let closing = Trap::at(Spot::RowsClose, Act::Hold);
+    let session = Setup::new(vec![held(&gate)])
+        .trapped(Arc::clone(&closing))
+        .open()
+        .await;
+    within(session.handle.start(says("one")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let released = session.handle.release();
+    // The stopped turn is held at its end, so the session is closing and still serving.
+    within(closing.reached.notified()).await;
+    let set = within(
+        session
+            .handle
+            .set(SettingChange::Level(Permission::Workspace)),
+    )
+    .await;
+    assert!(matches!(set, Err(MekaError::SessionClosed)), "{set:?}");
+    let tools = within(session.handle.tools()).await;
+    assert!(matches!(tools, Err(MekaError::SessionClosed)), "{tools:?}");
+    closing.open.notify_one();
+    within(released).await.expect("released");
+}
+
+/// A row read between the store taking the first prompt and the session publishing that row does
+/// not take the title's record from those attached: what is owed follows what they were told, not
+/// what a read found. Driven through the session's own steps in that order, which the handle
+/// cannot pace: the loop's `select` is free to serve a read ahead of the row's report.
+#[tokio::test(start_paused = true)]
+async fn a_row_read_ahead_of_the_first_prompts_row_does_not_swallow_its_title() {
+    let (parts, store, _provider, row) = Setup::new(Vec::new()).parts().await;
+    let row = row.expect("the row");
+    let (_mailbox, received) = mpsc::unbounded_channel::<Command>();
+    let mut session = Session::new(parts, received, Arc::new(OnceLock::new()));
+    session.read_the_title_told().await;
+    let mut reader = session.publisher.attach(None);
+    // The store takes the turn's opening message.
+    store
+        .save_events_atomic(
+            row,
+            vec![LogEvent::Append(Message::user("hello there"))],
+            None,
+        )
+        .await
+        .expect("the prompt");
+    // A read is served first, and finds the title.
+    let status = session.status().await.expect("status");
+    assert_eq!(
+        status.record.row.map(|row| row.title).as_deref(),
+        Some("hello there")
+    );
+    // Then the row is published, the opening message of the turn in flight.
+    let turn = Uuid::new_v4();
+    let recorded = crate::runtime::history::history(
+        &store,
+        row,
+        crate::runtime::history::HistoryEdge::After(RowPosition(0)),
+        10,
+    )
+    .await
+    .expect("history reads")
+    .entries
+    .pop()
+    .expect("the prompt's row");
+    session.in_flight = Some(InFlight::new(TurnOpening {
+        turn_id: turn,
+        source: TurnSource::Client,
+        started_at: store.clock().now(),
+        permission: Permission::Read,
+        opened_on: OpenedOn::Nothing,
+    }));
+    session.publish(Event::Recorded(Recorded {
+        turn_id: Some(turn),
+        ..recorded
+    }));
+    session.title_if_owed().await;
+    let told: Vec<String> = std::iter::from_fn(|| reader.next().now_or_never().flatten())
+        .filter_map(|published| match &*published.event {
+            Event::Session(record) => record.row.as_ref().map(|row| row.title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, ["hello there"]);
+}
+
+/// A session opened on a compacted conversation, which holds no words of a person's while its row
+/// has a title, tells no title at its next turn's opening: what was told starts from the row.
+#[tokio::test(start_paused = true)]
+async fn a_session_opened_on_a_compacted_conversation_tells_no_title_at_its_next_turn() {
+    let session = Setup::new(vec![text_round("again")])
+        .seeded(vec![
+            Message::user("earlier words"),
+            Message::assistant_text("Earlier."),
+        ])
+        .compacted()
+        .open()
+        .await;
+    let conversation = session
+        .store
+        .load_conversation(session.row.expect("the row"))
+        .await
+        .expect("the conversation");
+    assert!(
+        conversation.title().is_empty(),
+        "the conversation holds no words of a person's"
+    );
+    assert_eq!(stored_row(&session).await.title, "earlier words");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("and now")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    assert!(records(&seen).is_empty(), "{seen:?}");
+}
+
+/// A title held before the row whose write the store refuses is let go: the record published with
+/// the row has none, and the same title set again is a change, written.
+#[tokio::test(start_paused = true)]
+async fn a_held_title_the_store_refuses_is_let_go_and_written_when_set_again() {
+    let session = Setup::new(vec![text_round("hello")])
+        .unwritten()
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    within(
+        session
+            .handle
+            .set(SettingChange::Title(Some("named".to_string()))),
+    )
+    .await
+    .expect("held");
+    session
+        .store
+        .run_sql_for_test(
+            "CREATE TRIGGER refuse_titles BEFORE UPDATE OF title, pinned_at ON sessions \
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
+        .await;
+    within(session.handle.start(says("hi")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    let announced = records(&seen)
+        .into_iter()
+        .find(|record| record.row.is_some())
+        .expect("the row is announced");
+    assert_eq!(announced.settings.title, None, "{announced:?}");
+    session
+        .store
+        .run_sql_for_test("DROP TRIGGER refuse_titles")
+        .await;
+    let record = within(
+        session
+            .handle
+            .set(SettingChange::Title(Some("named".to_string()))),
+    )
+    .await
+    .expect("written");
+    assert_eq!(record.row.map(|row| row.title).as_deref(), Some("named"));
+}
+
+/// A turn whose task dies as the engine says the session started, after the journal reported the
+/// session's row and the engine set its own cell, leaves the session knowing its row: the first
+/// record with a row was published, and a change after it writes the row.
+#[tokio::test(start_paused = true)]
+async fn a_turn_dying_as_it_says_the_session_started_leaves_the_session_knowing_its_row() {
+    let session = Setup::new(vec![text_round("after")])
+        .unwritten()
+        .dying_at_session_started()
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    let refused = within(session.handle.start(says("one"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::Internal(failure)) if failure == TASK_DIED),
+        "{refused:?}"
+    );
+    let id = session.handle.id().expect("the session knows its id");
+    let announced = records(&waiting(&mut events));
+    assert!(
+        announced.iter().any(|record| record.id() == Some(id)),
+        "{announced:?}"
+    );
+    let record = within(
+        session
+            .handle
+            .set(SettingChange::Title(Some("named".to_string()))),
+    )
+    .await
+    .expect("set");
+    assert_eq!(record.row.map(|row| row.title).as_deref(), Some("named"));
+    let stored = session
+        .store
+        .session_info(id)
+        .await
+        .expect("the row reads")
+        .expect("the row");
+    assert_eq!(stored.title, "named");
+}
+
+/// A directory is held as `accept_cwd` answers it and one it refuses is refused; a title is held
+/// as `normalize_title` answers it and one it refuses is refused.
+#[tokio::test(start_paused = true)]
+async fn a_directory_and_a_title_are_held_as_their_acceptors_answer_them() {
+    let session = Setup::new(Vec::new()).open().await;
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = directory.path().join("a file");
+    std::fs::write(&file, "").expect("a file");
+    let refused = within(session.handle.set(SettingChange::Directory(file))).await;
+    assert!(matches!(refused, Err(MekaError::Usage(_))), "{refused:?}");
+    std::fs::create_dir(directory.path().join("inner")).expect("a directory within");
+    let record = within(session.handle.set(SettingChange::Directory(
+        directory.path().join("inner").join(".."),
+    )))
+    .await
+    .expect("the directory");
+    assert_eq!(
+        record.settings.directory,
+        std::fs::canonicalize(directory.path()).expect("its canonical spelling")
+    );
+    let record = within(session.handle.set(SettingChange::Title(Some(
+        "  a \u{7}named\n title ".to_string(),
+    ))))
+    .await
+    .expect("the title");
+    assert_eq!(record.settings.title.as_deref(), Some("a named title"));
+    let refused = within(session.handle.set(SettingChange::Title(Some(
+        "x".repeat(meka_base::conversation::TITLE_CHARS + 1),
+    ))))
+    .await;
+    assert!(matches!(refused, Err(MekaError::Usage(_))), "{refused:?}");
 }

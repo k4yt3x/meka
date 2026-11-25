@@ -111,9 +111,9 @@ async fn each_event_is_numbered_one_above_the_last_and_a_command_s_output_is_not
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
     let before = publisher.last_issued();
     let mut reader = publisher.attach(None);
-    let first = publisher.publish(notice("first")).expect("numbered");
-    let streamed = publisher.publish(output("streamed"));
-    let second = publisher.publish(notice("second")).expect("numbered");
+    let first = publisher.publish(notice("first")).id.expect("numbered");
+    let streamed = publisher.publish(output("streamed")).id;
+    let second = publisher.publish(notice("second")).id.expect("numbered");
 
     assert_eq!(
         first.0,
@@ -161,6 +161,29 @@ async fn a_reader_whose_buffer_is_full_is_told_its_gap_and_goes_on_from_the_newe
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_owner_is_told_which_reader_fell_behind_and_when() {
+    let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
+    let slow = publisher.attach(None);
+    let mut keeping_up = publisher.attach(None);
+    let mut behind = Vec::new();
+    for n in 0..=OBSERVER_BUFFER_EVENTS {
+        let publication = publisher.publish(notice(&n.to_string()));
+        drain(&mut keeping_up);
+        behind.push(publication.behind);
+    }
+    let (filled, overflowed) = behind.split_at(OBSERVER_BUFFER_EVENTS);
+    assert!(
+        filled.iter().all(Vec::is_empty),
+        "nobody is behind while the buffer holds"
+    );
+    assert_eq!(
+        overflowed,
+        [vec![slow.id()]],
+        "the slow one, at the event it lost the rest for"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_reader_behind_on_a_command_s_output_alone_is_told_of_no_gap() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
     let mut slow = publisher.attach(None);
@@ -174,7 +197,12 @@ async fn a_reader_behind_on_a_command_s_output_alone_is_told_of_no_gap() {
 async fn a_reader_attaching_after_an_id_still_held_is_handed_what_followed_it() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
     let ids: Vec<EventId> = (0..5)
-        .map(|n| publisher.publish(notice(&n.to_string())).expect("numbered"))
+        .map(|n| {
+            publisher
+                .publish(notice(&n.to_string()))
+                .id
+                .expect("numbered")
+        })
         .collect();
     publisher.publish(output("streamed"));
 
@@ -203,7 +231,12 @@ async fn a_reader_attaching_after_a_snapshot_taken_before_any_event_is_owed_ever
 async fn a_reader_attaching_after_an_id_no_longer_held_is_told_of_the_gap_and_nothing_else() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 3);
     let ids: Vec<EventId> = (0..6)
-        .map(|n| publisher.publish(notice(&n.to_string())).expect("numbered"))
+        .map(|n| {
+            publisher
+                .publish(notice(&n.to_string()))
+                .id
+                .expect("numbered")
+        })
         .collect();
 
     // The ring holds the last three; the two after the first are gone, so all five it was owed
@@ -257,7 +290,7 @@ async fn ids_never_repeat_after_a_restart_on_a_later_clock() {
     let clock = clock();
     let mut before = Publisher::new(&clock, &HighWaterMark::default(), 16);
     let last = (0..3)
-        .filter_map(|n| before.publish(notice(&n.to_string())))
+        .filter_map(|n| before.publish(notice(&n.to_string())).id)
         .last()
         .expect("numbered");
     drop(before);
@@ -265,7 +298,7 @@ async fn ids_never_repeat_after_a_restart_on_a_later_clock() {
     tokio::time::advance(Duration::from_secs(1)).await;
     // A new process has a new mark: only the clock stands between its ids and the old ones.
     let mut after = Publisher::new(&clock, &HighWaterMark::default(), 16);
-    let first = after.publish(notice("first")).expect("numbered");
+    let first = after.publish(notice("first")).id.expect("numbered");
     assert!(first > last, "{first:?} after {last:?}");
 }
 
@@ -275,14 +308,14 @@ async fn ids_never_repeat_for_a_session_opened_again_in_the_same_instant() {
     let mark = HighWaterMark::default();
     let mut before = Publisher::new(&clock, &mark, 16);
     let last = (0..3)
-        .filter_map(|n| before.publish(notice(&n.to_string())))
+        .filter_map(|n| before.publish(notice(&n.to_string())).id)
         .last()
         .expect("numbered");
     drop(before);
 
     // The clock has not moved: only the mark stands between the new ids and the old ones.
     let mut again = Publisher::new(&clock, &mark, 16);
-    let first = again.publish(notice("first")).expect("numbered");
+    let first = again.publish(notice("first")).id.expect("numbered");
     assert!(first > last, "{first:?} after {last:?}");
 }
 
@@ -423,8 +456,8 @@ async fn gaps_before_a_read_add_up_and_one_that_cannot_be_counted_stays_uncounte
 #[tokio::test(start_paused = true)]
 async fn a_ring_that_keeps_nothing_replays_nothing() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 0);
-    let first = publisher.publish(notice("one")).expect("numbered");
-    let second = publisher.publish(notice("two")).expect("numbered");
+    let first = publisher.publish(notice("one")).id.expect("numbered");
+    let second = publisher.publish(notice("two")).id.expect("numbered");
     let mut behind = publisher.attach(Some(first));
     assert_eq!(drain(&mut behind), [format!("gap {:?}", Some(1))]);
     let mut current = publisher.attach(Some(second));

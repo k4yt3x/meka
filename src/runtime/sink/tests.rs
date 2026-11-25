@@ -661,14 +661,6 @@ async fn a_plain_reply_is_published_as_history_reads_it_back() {
     let mut harness = Harness::unwritten(vec![text_round("hello there")]).await;
     harness.turn(prompt("hi")).await.expect("the turn ends");
     harness.assert_live_equals_stored().await;
-    assert!(
-        harness
-            .stand
-            .published
-            .iter()
-            .any(|event| matches!(event, Event::Session(_))),
-        "the session's first row is announced"
-    );
     assert_eq!(
         harness.stand.recorded().len(),
         2,

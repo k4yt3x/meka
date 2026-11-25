@@ -12,12 +12,15 @@
 use std::{
     collections::HashMap,
     future::Future,
+    path::PathBuf,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use meka_agent::{Agent, TurnCancellation, TurnLedger, TurnOutcome, TurnSettlement};
 use meka_base::{
@@ -27,22 +30,24 @@ use meka_base::{
     permission::Permission,
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus, TurnUsage},
 };
-use meka_store::Store;
+use meka_provider::ResolvedProfile;
+use meka_store::{SessionPatch, SessionSummary, Store};
 use tokio::{
     sync::mpsc,
     task::{JoinError, JoinHandle},
+    time::Instant,
 };
 use uuid::Uuid;
 
 use super::{
     event::{
         ClosedBecause, Event, EventId, HighWaterMark, ObserverId, OpenedOn, PartDelta, PartEvent,
-        PartRef, Preview, Publisher, Recorded, Row, RowPosition, SessionRecord, SessionState,
-        Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
+        PartRef, Preview, Publisher, Recorded, Row, RowPosition, SessionRecord, SessionSettings,
+        SessionState, Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
     },
     handle::{
-        Answer, Command, NewTurn, Released, SessionHandle, SessionStatus, Stopped, TurnAdmitted,
-        TurnOrigin, reply,
+        Answer, Command, NewTurn, Released, SessionHandle, SessionStatus, SettingChange, Stopped,
+        ToolEntry, TurnAdmitted, TurnOrigin, reply,
     },
     observer::{Observer, Subscription},
     sink::{EngineFact, Intake, Report, Taken},
@@ -89,16 +94,31 @@ impl TurnSlots for Unlimited {
     }
 }
 
+// What the installation says of a setting.
+
+/// The installation's profiles, as configured now: what a session moving to a profile by name is
+/// moved onto.
+#[async_trait]
+pub(crate) trait Profiles: Send + Sync {
+    /// The profile `name`, ready to serve: [`MekaError::ProfileNotConfigured`] when the
+    /// configuration has none by that name, or why it cannot serve (a credential that is missing).
+    async fn resolve(&self, name: &str) -> Result<ResolvedProfile>;
+}
+
 // Opening.
 
 /// A session that is open: what its task is given.
 pub(crate) struct SessionParts {
-    /// The engine, built on the sink whose channel `reports` reads.
+    /// The engine, built on the sink whose channel `reports` reads, with its cells holding
+    /// `settings`.
     pub(crate) agent: Arc<Agent>,
     pub(crate) store: Store,
     pub(crate) conversation: Conversation,
-    /// The session's row, or none until it is written.
-    pub(crate) record: Option<SessionRecord>,
+    /// The settings the session was opened with, which it holds from here on.
+    pub(crate) settings: SessionSettings,
+    pub(crate) profiles: Arc<dyn Profiles>,
+    /// How long a held turn runs on once nobody is attached.
+    pub(crate) reattach_grace: Duration,
     pub(crate) intake: Intake,
     pub(crate) reports: mpsc::Receiver<Report>,
     /// Whether an attached observer is shown reasoning as it streams: the flag the sink was built
@@ -231,12 +251,24 @@ struct Session {
     /// Whether a handle is left to send: once every one is dropped, nothing more arrives.
     mailbox_open: bool,
     state: State,
-    record: Option<SessionRecord>,
+    /// What the session runs as: the one value every change replaces, which the cells a turn reads
+    /// follow and the row records once there is one.
+    settings: SessionSettings,
+    profiles: Arc<dyn Profiles>,
     /// The session's id, which its handles read.
     id: Arc<OnceLock<Uuid>>,
     slots: Arc<dyn TurnSlots>,
     shows_reasoning: Arc<AtomicBool>,
     observers: HashMap<ObserverId, Observer>,
+    reattach_grace: Duration,
+    /// When the held turn in flight is stopped as abandoned, while nobody is attached.
+    abandon_at: Option<Instant>,
+    /// Whether a title has been told: the row the session started with had one, or the last record
+    /// published did. What a read of the row finds moves it not: only what observers were told.
+    title_told: bool,
+    /// The row of a turn's opening message was published while no title had been told: the
+    /// store derives one from the first prompt once its row is written.
+    title_owed: bool,
     /// The turn in flight as a late joiner is told it, kept as the session publishes.
     in_flight: Option<InFlight>,
     last_turn: Option<TurnClosing>,
@@ -254,7 +286,9 @@ impl Session {
             agent,
             store,
             conversation,
-            record,
+            settings,
+            profiles,
+            reattach_grace,
             intake,
             reports,
             shows_reasoning,
@@ -263,7 +297,7 @@ impl Session {
             replay_events,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
-        let mut session = Self {
+        let session = Self {
             agent,
             store,
             intake,
@@ -274,19 +308,23 @@ impl Session {
             state: State::Idle {
                 conversation: Some(conversation),
             },
-            record: None,
+            settings,
+            profiles,
             id,
             slots,
             shows_reasoning,
             observers: HashMap::new(),
+            reattach_grace,
+            abandon_at: None,
+            title_told: false,
+            title_owed: false,
             in_flight: None,
             last_turn: None,
             checklist: Vec::new(),
             context: None,
         };
-        if let Some(record) = record {
-            session.know_id(record.summary.id);
-            session.record = Some(record);
+        if let Some(id) = session.agent.session_id() {
+            session.know_id(id);
         }
         session
     }
@@ -294,6 +332,7 @@ impl Session {
     /// The loop: one `select` serves the mailbox, the sink's channel, the flight's task and the
     /// observers that leave, until the session is let go.
     async fn run(mut self) {
+        self.read_the_title_told().await;
         while !matches!(self.state, State::Closing { flight: None, .. }) {
             // Not read while a start waits for the engine's answer, so commands are served in the
             // order they were sent and nobody is shown a turn the engine may still refuse. What
@@ -303,19 +342,20 @@ impl Session {
             let serving = self.mailbox_open && !self.awaits_the_engine();
             tokio::select! {
                 command = self.mailbox.recv(), if serving => match command {
-                    Some(command) => self.serve(command),
+                    Some(command) => self.serve(command).await,
                     // Every handle is gone: the session goes on, with nothing more to read there.
                     None => self.mailbox_open = false,
                 },
                 Some(report) = self.reports.recv() => self.take(report).await,
                 landed = landing(&mut self.state) => self.land(landed).await,
                 observer = self.publisher.next_detached() => self.detached(observer),
+                () = absence(self.abandon_at) => self.abandon(),
             }
         }
         self.close();
     }
 
-    fn serve(&mut self, command: Command) {
+    async fn serve(&mut self, command: Command) {
         match command {
             Command::Start { turn, answer } => self.start(turn, answer),
             Command::Stop {
@@ -323,17 +363,10 @@ impl Session {
                 reason,
                 answer,
             } => reply(answer, self.stop(turn, reason)),
-            Command::Status { answer } => reply(
-                answer,
-                Ok(SessionStatus {
-                    record: self.record.clone(),
-                    state: self.state(),
-                }),
-            ),
-            Command::Attach { observer, answer } => {
-                let subscription = self.attach(observer);
-                reply(answer, Ok(subscription));
-            }
+            Command::Status { answer } => reply(answer, self.status().await),
+            Command::Attach { observer, answer } => reply(answer, self.attach(observer).await),
+            Command::Set { change, answer } => reply(answer, self.change(change).await),
+            Command::Tools { answer } => reply(answer, self.tools()),
             Command::Release { reason, answer } => self.release(reason, answer),
             #[cfg(test)]
             Command::AbortTurn => {
@@ -436,20 +469,258 @@ impl Session {
         })
     }
 
+    /// The session as it is now, its row read from the store.
+    async fn status(&mut self) -> Result<SessionStatus> {
+        let record = self.record().await?;
+        Ok(SessionStatus {
+            record,
+            state: self.state(),
+        })
+    }
+
     /// A subscription whose first event is the session as it is now, built in the same step as the
-    /// reader it puts in front of, so nothing is published between the two.
-    fn attach(&mut self, observer: Observer) -> Subscription {
-        let snapshot = self.snapshot(self.publisher.last_issued());
+    /// reader it puts in front of, so nothing is published between the two. The row is read ahead
+    /// of that step: only this task publishes, so nothing is published while it waits either.
+    async fn attach(&mut self, observer: Observer) -> Result<Subscription> {
+        let record = self.record().await?;
+        let snapshot = self.snapshot(record, self.publisher.last_issued());
         let reader = self.publisher.attach(observer.after);
         let subscription = Subscription::new(snapshot, reader);
         self.observers.insert(subscription.id(), observer);
         self.show_reasoning_if_anyone_does();
-        subscription
+        self.abandon_at = None;
+        Ok(subscription)
     }
 
     fn detached(&mut self, observer: ObserverId) {
         self.observers.remove(&observer);
         self.show_reasoning_if_anyone_does();
+        self.abandon_if_nobody_is_attached();
+    }
+
+    /// The tools the session's turns may call, as its registry lists them now.
+    fn tools(&self) -> Result<Vec<ToolEntry>> {
+        if matches!(self.state, State::Closing { .. }) {
+            return Err(MekaError::SessionClosed);
+        }
+        Ok(self
+            .agent
+            .tool_registry()
+            .tool_catalog()
+            .into_iter()
+            .map(|(name, description, permission, deferred)| ToolEntry {
+                name,
+                description,
+                permission,
+                deferred,
+            })
+            .collect())
+    }
+
+    // The settings.
+
+    /// Change a setting, in this order: check it, write it to the row when there is one, store it
+    /// into what a turn reads, hold it, and publish the record. Nothing a turn reads moves before
+    /// the write has landed, so a write the store refuses is a refused change with nothing
+    /// applied, and no tool acts on a level that is then taken back. A change to what the
+    /// session already holds writes and publishes nothing. No step emits or writes through the
+    /// sink, whose channel only this task reads, so all of it runs on this task.
+    async fn change(&mut self, change: SettingChange) -> Result<SessionRecord> {
+        if matches!(self.state, State::Closing { .. }) {
+            return Err(MekaError::SessionClosed);
+        }
+        let checked = self.check(change).await?;
+        let settings = checked.held(&self.settings);
+        if settings == self.settings {
+            return self.record().await;
+        }
+        let row = match self.id.get().copied() {
+            Some(id) => Some(self.write(id, checked.patch()).await?),
+            // Held: the engine writes the row from the cells at the first turn, and the title and
+            // the pin once it has ([`Self::row_written`]).
+            None => None,
+        };
+        checked.apply(&self.agent);
+        self.settings = settings;
+        let record = SessionRecord {
+            settings: self.settings.clone(),
+            row,
+        };
+        self.publish(Event::Session(Box::new(record.clone())));
+        Ok(record)
+    }
+
+    /// `change`, checked: refused while a turn runs for a setting that waits for idle, and refused
+    /// by the level cell's own set for a level, by the installation for a profile and by the store
+    /// for a project.
+    async fn check(&self, change: SettingChange) -> Result<Checked> {
+        let idle = matches!(self.state, State::Idle { .. });
+        let when_idle = |doing: &'static str| {
+            if idle {
+                Ok(())
+            } else {
+                Err(MekaError::TurnInFlight { doing })
+            }
+        };
+        Ok(match change {
+            SettingChange::Level(level) => {
+                // The cell's own set, the one its every other setter refuses by.
+                let enabled = self.agent.cells().permission.enabled();
+                if !enabled.is_enabled(level) {
+                    return Err(enabled.disabled_level(level));
+                }
+                Checked::Level(level)
+            }
+            SettingChange::Approvals(approvals) => Checked::Approvals(approvals),
+            SettingChange::Title(title) => Checked::Title(match title {
+                Some(title) => meka_store::normalize_title(&title)?,
+                None => None,
+            }),
+            SettingChange::Pinned(pinned) => Checked::Pinned(pinned),
+            SettingChange::Profile(name) => {
+                when_idle("change the session's profile")?;
+                Checked::Profile(Box::new(self.profiles.resolve(&name).await?))
+            }
+            SettingChange::Project(project) => {
+                when_idle("change the session's project")?;
+                if let Some(name) = &project {
+                    self.store.require_project(name).await?;
+                }
+                Checked::Project(project)
+            }
+            SettingChange::Directory(directory) => {
+                when_idle("change the session's working directory")?;
+                Checked::Directory(meka_base::workspace::accept_cwd(&directory)?)
+            }
+        })
+    }
+
+    /// Write `patch` to the row and read the row back, as one step: a record handed over after a
+    /// change holds the row as the store has it then. A read that fails after the write leaves the
+    /// row ahead of the session, which the same change sent again puts in step.
+    async fn write(&mut self, id: Uuid, patch: SessionPatch) -> Result<SessionSummary> {
+        self.store.update_session(id, patch).await?;
+        self.row().await?.ok_or(MekaError::SessionNotFound(id))
+    }
+
+    /// The session's row as the store has it now, or none before it is written.
+    async fn row(&mut self) -> Result<Option<SessionSummary>> {
+        let Some(id) = self.id.get().copied() else {
+            return Ok(None);
+        };
+        let row = self
+            .store
+            .session_info(id)
+            .await?
+            .ok_or(MekaError::SessionNotFound(id))?;
+        Ok(Some(row))
+    }
+
+    /// The session's record now: what it holds, and its row as the store has it.
+    async fn record(&mut self) -> Result<SessionRecord> {
+        let row = self.row().await?;
+        Ok(SessionRecord {
+            settings: self.settings.clone(),
+            row,
+        })
+    }
+
+    /// The journal reported the session's row, written from the cells: the title and the pin held
+    /// until now are written to it, and the record is published, the first with a row, before
+    /// anything later in the channel is taken, so ahead of the turn's start. A write of them that
+    /// fails made no change, so the session holds them no longer and the record says so: the same
+    /// title or pin set again is then a change, and is written.
+    async fn row_written(&mut self, id: Uuid) {
+        self.know_id(id);
+        let held = SessionPatch {
+            title: self.settings.title.clone().map(Some),
+            pinned: self.settings.pinned.then_some(true),
+            ..SessionPatch::default()
+        };
+        if let Err(error) = self.store.update_session(id, held).await {
+            tracing::warn!(
+                "failed to write the title and the pin held for session {id}; they are let go: \
+                 {error}"
+            );
+            self.settings.title = None;
+            self.settings.pinned = false;
+        }
+        match self.record().await {
+            Ok(record) => self.publish(Event::Session(Box::new(record))),
+            Err(error) => tracing::warn!("failed to read the row of session {id}: {error}"),
+        }
+    }
+
+    /// What has been told of the title starts from the row, read before anything is served. The
+    /// conversation in memory cannot say: after a compaction it can hold none of the words the
+    /// row's title is drawn from.
+    async fn read_the_title_told(&mut self) {
+        self.title_told = match self.row().await {
+            Ok(row) => row.is_some_and(|row| !row.title.is_empty()),
+            Err(error) => {
+                tracing::warn!(
+                    "failed to read the session's row for its title; it is told at the next \
+                     prompt: {error}"
+                );
+                false
+            }
+        };
+    }
+
+    /// The store derives the title of a session no person titled from its first prompt, so one
+    /// whose title nobody was told has one once a turn's opening message is written: the record is
+    /// published again then. A title that changes later (a rewind of the first prompt) is not told
+    /// here.
+    async fn title_if_owed(&mut self) {
+        if !std::mem::take(&mut self.title_owed) {
+            return;
+        }
+        match self.record().await {
+            Ok(record) if record.row.as_ref().is_some_and(|row| !row.title.is_empty()) => {
+                self.publish(Event::Session(Box::new(record)));
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!("failed to read the session's row for its title: {error}"),
+        }
+    }
+
+    // Absence.
+
+    /// Start the grace of the held turn in flight when it has been announced and nobody is
+    /// attached, unless it runs already.
+    fn abandon_if_nobody_is_attached(&mut self) {
+        let grace = self.reattach_grace;
+        if !self.observers.is_empty() || self.abandon_at.is_some() {
+            return;
+        }
+        if self
+            .flight()
+            .is_some_and(|flight| flight.turn.held && flight.turn.announced)
+        {
+            self.abandon_at = Some(Instant::now() + grace);
+        }
+    }
+
+    /// Nobody attached for the whole grace: the held turn is stopped as abandoned.
+    fn abandon(&mut self) {
+        self.abandon_at = None;
+        if let Some(flight) = self.flight() {
+            flight.turn.cancellation.cancel(CancelReason::Abandoned);
+        }
+    }
+
+    /// Readers fell behind on what was just published. The only one attached to a held turn has
+    /// it stopped at once: what it missed cannot be sent to it again in order, and a host that
+    /// ends its stream there can say the turn was stopped. One of several goes on from its gap.
+    fn fell_behind(&mut self) {
+        if self.publisher.attached() != 1 {
+            return;
+        }
+        if let Some(flight) = self.flight()
+            && flight.turn.held
+        {
+            flight.turn.cancellation.cancel(CancelReason::SseLag);
+        }
     }
 
     fn show_reasoning_if_anyone_does(&self) {
@@ -502,7 +773,7 @@ impl Session {
             return;
         };
         // The outcomes that had not been delivered are handed back here, marked delivered (step
-        // 3.3b); the background runs and the children are stopped here (step 3.8); and the
+        // 3.3c); the background runs and the children are stopped here (step 3.8); and the
         // session's lock is given up here, last (step 3.5).
         publisher.close(ClosedBecause::Released);
         let stopped = release.stopped;
@@ -517,9 +788,10 @@ impl Session {
         for taken in self.intake.take(report).await {
             match taken {
                 Taken::Publish(event) => self.publish(*event),
-                Taken::Fact(fact) => self.fold(fact),
+                Taken::Fact(fact) => self.fold(fact).await,
             }
         }
+        self.title_if_owed().await;
     }
 
     /// Take everything the channel holds now.
@@ -530,8 +802,10 @@ impl Session {
     }
 
     /// Fold what the engine says of the session and its turn into the session's own knowledge.
-    fn fold(&mut self, fact: EngineFact) {
+    async fn fold(&mut self, fact: EngineFact) {
         match fact {
+            EngineFact::SessionRowWritten { id } => self.row_written(id).await,
+            // The row's report came first, so this is only the id again.
             EngineFact::SessionStarted { id } => self.know_id(id),
             EngineFact::TurnRowOpened {
                 turn_id,
@@ -601,6 +875,7 @@ impl Session {
         let turn_id = turn.id;
         let admitted = turn.admitted.take();
         self.publish(Event::Turn(TurnEvent::Started(opening)));
+        self.abandon_if_nobody_is_attached();
         if let Some(answer) = admitted {
             reply(answer, Ok(TurnAdmitted { turn_id }));
         }
@@ -711,8 +986,10 @@ impl Session {
         for event in self.intake.finish_turn().await {
             self.publish(event);
         }
+        // For an opening message whose row is first read back here, at the turn's end.
+        self.title_if_owed().await;
         // What becomes of the work that opened the turn is decided here, by one policy for every
-        // origin (step 3.3b).
+        // origin (step 3.3c).
         let ended_at = self.store.clock().now();
         let Some(flight) = self.flight() else {
             return;
@@ -722,7 +999,7 @@ impl Session {
         // dead turn did.
         drop(self.take_flight(conversation));
         self.publish(Event::Turn(TurnEvent::Ended(closing)));
-        // Work that waits for the session opens its turn here, in the same pass (step 3.3b).
+        // Work that waits for the session opens its turn here, in the same pass (step 3.3c).
     }
 
     /// The log's end, which a turn's end names.
@@ -743,15 +1020,19 @@ impl Session {
 
     fn publish(&mut self, event: Event) {
         self.note(&event);
-        self.publisher.publish(event);
+        if !self.publisher.publish(event).behind.is_empty() {
+            self.fell_behind();
+        }
     }
 
     /// Keep what an observer that attaches later is told of `event`.
     fn note(&mut self, event: &Event) {
         match event {
             Event::Session(record) => {
-                self.know_id(record.summary.id);
-                self.record = Some(record.clone());
+                if let Some(id) = record.id() {
+                    self.know_id(id);
+                }
+                self.title_told = record.row.as_ref().is_some_and(|row| !row.title.is_empty());
             }
             Event::Checklist(items) => self.checklist.clone_from(items),
             Event::Context { used, window } => self.context = Some((*used, *window)),
@@ -768,8 +1049,11 @@ impl Session {
                 }
             }
             Event::Recorded(recorded) => {
-                if let Some(in_flight) = &mut self.in_flight {
-                    in_flight.recorded(recorded);
+                if let Some(in_flight) = &mut self.in_flight
+                    && in_flight.recorded(recorded)
+                    && !self.title_told
+                {
+                    self.title_owed = true;
                 }
             }
             _ => {}
@@ -782,9 +1066,9 @@ impl Session {
         }
     }
 
-    fn snapshot(&self, event: EventId) -> Snapshot {
+    fn snapshot(&self, session: SessionRecord, event: EventId) -> Snapshot {
         Snapshot {
-            session: self.record.clone(),
+            session,
             state: self.state(),
             turn: self.in_flight.as_ref().map(InFlight::view),
             last_turn: self.last_turn.clone(),
@@ -838,6 +1122,7 @@ impl Session {
     /// Take the flight out, the session idle again with `conversation`, or closing with nothing
     /// left in flight.
     fn take_flight(&mut self, conversation: Option<Conversation>) -> Option<Box<Flight>> {
+        self.abandon_at = None;
         match std::mem::replace(&mut self.state, State::Idle { conversation }) {
             State::Busy { flight } => Some(flight),
             State::Closing { flight, release } => {
@@ -851,6 +1136,93 @@ impl Session {
                 self.state = idle;
                 None
             }
+        }
+    }
+}
+
+/// Until `deadline`, on tokio's clock so a test can advance it; never without one.
+async fn absence(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A change of a setting once it is checked: what it holds, what the row is written with, and
+/// what a turn reads of it.
+enum Checked {
+    Level(Permission),
+    Approvals(bool),
+    Title(Option<String>),
+    Pinned(bool),
+    Profile(Box<ResolvedProfile>),
+    Project(Option<String>),
+    Directory(PathBuf),
+}
+
+impl Checked {
+    /// `settings` with this change made.
+    fn held(&self, settings: &SessionSettings) -> SessionSettings {
+        let mut held = settings.clone();
+        match self {
+            Self::Level(level) => held.level = *level,
+            Self::Approvals(approvals) => held.approvals = *approvals,
+            Self::Title(title) => held.title.clone_from(title),
+            Self::Pinned(pinned) => held.pinned = *pinned,
+            Self::Profile(resolved) => held.profile.clone_from(&resolved.profile),
+            Self::Project(project) => held.project.clone_from(project),
+            Self::Directory(directory) => held.directory.clone_from(directory),
+        }
+        held
+    }
+
+    /// What the row is written with.
+    fn patch(&self) -> SessionPatch {
+        match self {
+            Self::Level(level) => SessionPatch {
+                permission: Some(*level),
+                ..SessionPatch::default()
+            },
+            Self::Approvals(approvals) => SessionPatch {
+                approvals: Some(*approvals),
+                ..SessionPatch::default()
+            },
+            Self::Title(title) => SessionPatch {
+                title: Some(title.clone()),
+                ..SessionPatch::default()
+            },
+            Self::Pinned(pinned) => SessionPatch {
+                pinned: Some(*pinned),
+                ..SessionPatch::default()
+            },
+            Self::Profile(resolved) => SessionPatch {
+                profile: Some(resolved.profile.clone()),
+                ..SessionPatch::default()
+            },
+            // The row's spelling of no project is the empty name.
+            Self::Project(project) => SessionPatch {
+                project: Some(project.clone().unwrap_or_default()),
+                ..SessionPatch::default()
+            },
+            Self::Directory(directory) => SessionPatch {
+                cwd: Some(directory.clone()),
+                ..SessionPatch::default()
+            },
+        }
+    }
+
+    /// Store the change into the cells `agent`'s turns read, and through them its sub-agents'. A
+    /// title and a pin are the row's alone.
+    fn apply(self, agent: &Agent) {
+        let cells = agent.cells();
+        match self {
+            // Checked against the cell's own set already.
+            Self::Level(level) => cells.permission.set_unchecked(level),
+            Self::Approvals(approvals) => cells.permission.set_approvals(approvals),
+            Self::Profile(resolved) => agent.set_provider(*resolved),
+            Self::Project(project) => agent.set_project(project),
+            Self::Directory(directory) => cells.cwd.set(directory),
+            Self::Title(_) | Self::Pinned(_) => {}
         }
     }
 }
@@ -997,7 +1369,9 @@ impl InFlight {
         }
     }
 
-    fn recorded(&mut self, recorded: &Recorded) {
+    /// Keep what `recorded` changes of the turn, answering whether it is the turn's opening
+    /// message.
+    fn recorded(&mut self, recorded: &Recorded) -> bool {
         // A join took the opening message: the message it joined, the next row, takes its place.
         if let Row::Join { rows } = &recorded.row
             && self
@@ -1007,17 +1381,18 @@ impl InFlight {
         {
             self.message = None;
         }
-        if self.message.is_none()
+        let opening = self.message.is_none()
             && recorded.turn_id == Some(self.opening.turn_id)
             && recorded.preview.is_none()
-            && matches!(&recorded.row, Row::Message { body, .. } if body.role == Role::User)
-        {
+            && matches!(&recorded.row, Row::Message { body, .. } if body.role == Role::User);
+        if opening {
             self.message = Some(recorded.clone());
         }
         // The row holds what its parts drew, and history says it from here on.
         if let Some(Preview::Message(message)) = &recorded.preview {
             self.parts.retain(|kept| part_ref(kept).message != *message);
         }
+        opening
     }
 
     /// Keep `event`, a delta joined to its part's last delta of the same kind. A running command's
