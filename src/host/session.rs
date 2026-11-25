@@ -103,30 +103,6 @@ pub(crate) async fn fork_and_lock(
         }),
     }
 }
-/// Retire whatever the previous owner left running, for a process that has just taken this session.
-///
-/// Every path that hydrates a conversation has to call this: the CLI resume, `meka serve`
-/// reattaching an evicted session, and ACP's `session/load`, `session/resume` and `session/fork`
-/// all take the same lease and inherit the same wreckage. Missing one does not merely skip a
-/// report, it strands the row:
-/// `list_undelivered_background_tasks` ignores `running`, so the outcome is never delivered, while
-/// `list_running_background_tasks` keeps injecting the dead task into `[Background]` on every later
-/// turn, telling the model not to restart work that died days ago.
-///
-/// Non-fatal: a session that cannot sweep must still open.
-pub(crate) async fn claim_session(store: &Store, session_id: uuid::Uuid) {
-    match store
-        .background_store()
-        .sweep_interrupted_background_tasks(session_id)
-        .await
-    {
-        Ok(0) => {}
-        Ok(swept) => tracing::info!(
-            "{swept} background task(s) did not survive the last run; reporting them as interrupted"
-        ),
-        Err(error) => tracing::warn!("failed to retire interrupted background tasks: {error}"),
-    }
-}
 /// Take this session's undelivered outcomes and stamp them, ready to ride on a turn.
 ///
 /// Empty on a database error rather than propagating, because failing to *report* a finished task

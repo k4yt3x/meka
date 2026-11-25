@@ -535,8 +535,17 @@ pub enum WarnContext {
 ///   one was auto-picked because the stronger was not usable. Names what the weaker one gives up,
 ///   with an explicit escape hatch (pin it to suppress). Startup only.
 pub fn warn_if_sandbox_issues(state: &SandboxState, context: WarnContext) {
+    for warning in sandbox_warnings(state, context) {
+        tracing::warn!("{warning}");
+    }
+}
+
+/// The warnings [`warn_if_sandbox_issues`] logs for `state` in `context`, as the lines a person
+/// reads, in the order it logs them.
+pub(crate) fn sandbox_warnings(state: &SandboxState, context: WarnContext) -> Vec<String> {
+    let mut warnings = Vec::new();
     if !state.enabled {
-        return;
+        return warnings;
     }
 
     let label = backend_label(state.backend, &state.probe);
@@ -561,15 +570,15 @@ pub fn warn_if_sandbox_issues(state: &SandboxState, context: WarnContext) {
         } else {
             String::new()
         };
-        tracing::warn!(
+        warnings.push(format!(
             "no usable `read` sandbox ({named}{reason}{passed_over}); shell commands at `read` \
              fail{remedy}"
-        );
-        return;
+        ));
+        return warnings;
     }
 
     if context != WarnContext::Startup {
-        return;
+        return warnings;
     }
 
     // Every usable backend has a name: a platform with values names the value, and one without
@@ -585,25 +594,25 @@ pub fn warn_if_sandbox_issues(state: &SandboxState, context: WarnContext) {
     let held = held_network(&capability, configured);
     if held != configured {
         if held.narrowest(configured) == held {
-            tracing::warn!(
+            warnings.push(format!(
                 "`[permissions].network = \"{configured}\"` is held as `{held}` by {label}; set \
                  `[permissions].network = \"{held}\"` to silence this warning"
-            );
+            ));
         } else {
-            tracing::warn!(
+            warnings.push(format!(
                 "`[permissions].network = \"{configured}\"` holds for `web_fetch` only: the \
                  {label} backend cannot cut a command off the network"
-            );
+            ));
         }
     }
 
     // The same, once, for the read boundary: the file tools keep it, a command under this backend
     // does not, and the environment block tells the model so.
     if state.confine_reads && !shell_confines_reads(&capability) {
-        tracing::warn!(
+        warnings.push(format!(
             "`[permissions].confine_reads` holds for the file tools only: the {label} backend \
              cannot confine a command's reads"
-        );
+        ));
     }
 
     // Quiet once the backend is pinned: a user who wrote the fallback into the config chose it
@@ -611,8 +620,9 @@ pub fn warn_if_sandbox_issues(state: &SandboxState, context: WarnContext) {
     if state.auto_resolved
         && let Some(warning) = fallback_warning(state.backend, state.fallback_from.as_ref())
     {
-        tracing::warn!("{warning}");
+        warnings.push(warning);
     }
+    warnings
 }
 
 /// What the platform's automatic fallback gives up and the pin that accepts it, or `None` for a

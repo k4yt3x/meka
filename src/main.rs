@@ -34,11 +34,10 @@ mod runtime;
 mod scheduler;
 mod view;
 
-use std::sync::Arc;
-
 use clap::Parser;
 use meka_base::config::ResolvedConfig;
 use meka_store::Store;
+use runtime::assembly::{FactsUnread, migration_context, prepare_mcp_client, store_path};
 
 fn main() -> anyhow::Result<()> {
     let mut cli = cli::Cli::parse();
@@ -209,50 +208,35 @@ fn run_on_runtime(
             // the raw document through `toml_edit` and are how a user *repairs* such a file;
             // refusing every subcommand would close the only door out. The migration refuses
             // instead, and only when it actually has rows to stamp.
-            let (context, memory_inline_max_bytes) =
-                match meka_base::config::default_profile_on_disk(directories, None) {
-                    Ok(adopted) => {
-                        // The file is read again for its profile table and its memory table,
-                        // which the default reader does not hand back.
-                        let file = meka_base::config::load_config_file_or_err(directories)?;
-                        let memory_inline_max_bytes =
-                            meka_base::config::MemoryConfig::inline_max_bytes(file.memory.as_ref());
-                        let context = match meka_base::config::default_permission_on_disk(directories) {
-                            Ok(permission) => {
-                                meka_store::migrations::Context::adopting(adopted.as_deref())
-                                    .starting_at(&permission.to_string())
-                                    .binding_mcp_credentials_to(installation::mcp::endpoints_of(
-                                        &file.mcp_servers(),
-                                    ))
-                                    .sealing_chatgpt_reasoning_at(
-                                        meka_provider::chatgpt_reasoning_origins(
-                                            &file.accounts,
-                                            &file.profiles,
-                                        ),
-                                    )
-                            }
-                            // A `[permissions]` that names no start level is to the ledger a file
-                            // it cannot read: a level stamped once is read by every later process.
-                            // Not a hard error, for the reason an unparsable file is none; the
-                            // commands that read the settings refuse it themselves.
-                            Err(error) => {
-                                tracing::warn!("{error}");
-                                meka_store::migrations::Context::on_unreadable_config()
-                            }
-                        };
-                        (context, memory_inline_max_bytes)
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            "failed to read config.toml, so its settings are ignored and no \
-                             profile is adopted for older sessions: {error}"
-                        );
-                        (
-                            meka_store::migrations::Context::on_unreadable_config(),
-                            meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
-                        )
-                    }
-                };
+            // The file is read again for its memory table, which the facts do not hand back.
+            let memory_inline_max_bytes = || -> meka_base::error::Result<usize> {
+                let file = meka_base::config::load_config_file_or_err(directories)?;
+                Ok(meka_base::config::MemoryConfig::inline_max_bytes(file.memory.as_ref()))
+            };
+            let (context, memory_inline_max_bytes) = match migration_context(directories) {
+                Ok(context) => (context, memory_inline_max_bytes()?),
+                // A `[permissions]` that names no start level is to the ledger a file it cannot
+                // read: a level stamped once is read by every later process. Not a hard error, for
+                // the reason an unparsable file is none; the commands that read the settings
+                // refuse it themselves.
+                Err(FactsUnread::StartLevel(error)) => {
+                    tracing::warn!("{error}");
+                    (
+                        meka_store::migrations::Context::on_unreadable_config(),
+                        memory_inline_max_bytes()?,
+                    )
+                }
+                Err(FactsUnread::File(error)) => {
+                    tracing::warn!(
+                        "failed to read config.toml, so its settings are ignored and no profile is \
+                         adopted for older sessions: {error}"
+                    );
+                    (
+                        meka_store::migrations::Context::on_unreadable_config(),
+                        meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
+                    )
+                }
+            };
             let store =
                 Store::open(&store_path(directories)?, &context, meka_base::clock::Clock::system()).await?;
             match command {
@@ -429,25 +413,6 @@ fn run_on_runtime(
     runtime.block_on(async_main(config, skill_invocation, acp_mode, serve_mode))
 }
 
-/// Where the store lives: `meka.db` in the installation's data directory, or the refusal when the
-/// platform names none and `MEKA_DATA_DIR` is unset. Beside the two opens that use it rather than
-/// on [`meka_base::paths::Directories`], because the refusal is a
-/// [`meka_base::error::MekaError::Config`], which the leaf `paths` cannot name.
-fn store_path(
-    directories: &meka_base::paths::Directories,
-) -> meka_base::error::Result<std::path::PathBuf> {
-    // Joined from the same directories the sandbox masks are computed from: two answers to "where
-    // is the store" would leave one of them unmasked.
-    let directory = directories.data_dir().ok_or_else(|| {
-        meka_base::error::MekaError::Config(
-            "failed to determine a data directory for the store; set `MEKA_DATA_DIR` to an \
-             absolute path"
-                .into(),
-        )
-    })?;
-    Ok(directory.join("meka.db"))
-}
-
 /// Build the `tracing` filter for Meka.
 ///
 /// `RUST_LOG` is honored verbatim. Otherwise the `-v` level is the floor, with three library log
@@ -533,15 +498,7 @@ async fn async_main(
     // The file's default rather than this run's level: a row the migration stamps is read by every
     // later process, and a `--permission` given once must not become what old sessions run at.
     let context =
-        meka_store::migrations::Context::adopting(config.configured_default_profile.as_deref())
-            .starting_at(
-                &meka_base::config::default_permission_on_disk(&config.directories)?.to_string(),
-            )
-            .binding_mcp_credentials_to(installation::mcp::endpoints_of(&config.mcp_servers))
-            .sealing_chatgpt_reasoning_at(meka_provider::chatgpt_reasoning_origins(
-                &config.accounts,
-                &config.profiles,
-            ));
+        migration_context(&config.directories).map_err(meka_base::error::MekaError::from)?;
     let store = Store::open(
         &store_path(&config.directories)?,
         &context,
@@ -557,22 +514,10 @@ async fn async_main(
         host::sweep_expired(host::RetentionWindows::from_config(&config), &store).await?;
     }
 
-    let mcp_context = meka_mcp::McpClientContext::new();
     // `meka serve` holds a manager with no servers too: a server added over its API joins the
     // running manager, which has to exist for that.
     let mcp_manager = if serve_mode || !config.mcp_servers.is_empty() {
-        let manager = meka_mcp::McpClientManager::prepare_with_overlay(
-            &config.mcp_servers,
-            config.mcp_overlay.clone(),
-            config.mcp_default_permission,
-            Some(token_store.clone()),
-            Arc::clone(&mcp_context),
-            config.mcp_tool_timeout,
-            &config.directories,
-        )
-        .await?;
-        mcp_context.set_manager(Arc::downgrade(&manager));
-        Some(manager)
+        Some(prepare_mcp_client(&config, token_store.clone()).await?)
     } else {
         None
     };

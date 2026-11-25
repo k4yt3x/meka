@@ -3,6 +3,15 @@
 //! resume-time reconciliation of what its row recorded.
 
 use super::*;
+pub(crate) use crate::runtime::assembly::{
+    Assembly, RetentionWindows, SessionSpec, build_session_agent, hydrate_conversation,
+    refuse_a_spawned_session, refuse_an_unbuildable_web_client, resolve_profile_switch,
+    resume_working_directory, shutdown_mcp_manager, spawn_expiry_sweeper, sweep_expired,
+};
+#[cfg(test)]
+pub(crate) use crate::runtime::assembly::{
+    EXPIRY_SWEEP_INTERVAL, assemble_agent, session_stats_for,
+};
 
 /// Process-wide dependencies that every ACP session shares. Built once at `meka acp` startup by
 /// [`build_shared_deps`]; sessions hold an [`Arc<SharedDeps>`] and read fields by reference.
@@ -11,36 +20,8 @@ use super::*;
 /// through the same [`build_session_agent`].
 #[derive(Clone)]
 pub(crate) struct SharedDeps {
-    pub(crate) config: Arc<ResolvedConfig>,
-    pub(crate) store: Store,
-    /// Providers by profile, built on demand.
-    ///
-    /// A registry rather than one `Arc<dyn Provider>` because a session records the profile it
-    /// runs with, and one `meka serve` may host sessions naming different ones.
-    pub(crate) providers: Arc<meka_provider::ProviderRegistry>,
-    pub(crate) mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
-    pub(crate) skills: Arc<meka_base::skills::SkillCache>,
-    pub(crate) memories: Arc<meka_store::memory::MemoryStore>,
-    pub(crate) builtin_filter: meka_base::config::BuiltinToolFilter,
-    pub(crate) agent_options: AgentOptions,
-    /// What the sandbox probe found at startup; every session's materials are built from it.
-    pub(crate) sandbox: meka_base::sandbox::SandboxResolution,
-    /// What `[permissions].confine_reads` and `[shell].additional_readable_directories` resolve
-    /// to, once: every session this host builds reads within it.
-    pub(crate) read_boundary: meka_base::workspace::ReadBoundary,
-    /// The dispatcher a scheduled gate's tool probe resolves against.
-    pub(crate) gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
-    /// The standing instructions and where they came from, resolved at startup and again when
-    /// `PUT /v1/instructions` writes them, so a session that opens after the write runs under
-    /// it; the text alone, since a session appends the files `[instructions].files` names when
-    /// it opens, through [`session_agent_options`]. A session already open keeps what it opened
-    /// under, as it keeps its provider.
-    pub(crate) instructions: Arc<std::sync::RwLock<Option<meka_base::instructions::Instructions>>>,
-    /// Shared by every session this host builds, so two of them writing one file serialize.
-    pub(crate) write_locks: meka_base::workspace::WriteLocks,
-    /// Shared by every session this host builds, so the host can say which sub-agents are in a
-    /// turn.
-    pub(crate) running_subagents: meka_tools::session::RunningSubagents,
+    /// What every session this host builds is made of, which the host reads through this value.
+    assembly: Assembly,
     /// Holds each write of the installation together with the read that serves the file after
     /// it: the file's own lock is released between an edit and its serving, and two writes
     /// interleaved across it would leave the manager running an entry the file no longer states,
@@ -52,6 +33,20 @@ pub(crate) struct SharedDeps {
     /// What a host serves of `config.toml` beyond what every host serves, applied to each file
     /// [`Self::serve_installation`] serves, under the same doors: `meka serve`'s tokens.
     serve_also: Arc<std::sync::OnceLock<ServeHook>>,
+}
+
+impl std::ops::Deref for SharedDeps {
+    type Target = Assembly;
+
+    fn deref(&self) -> &Assembly {
+        &self.assembly
+    }
+}
+
+impl std::ops::DerefMut for SharedDeps {
+    fn deref_mut(&mut self) -> &mut Assembly {
+        &mut self.assembly
+    }
 }
 
 /// A host's part of serving `config.toml`; see [`SharedDeps::serve_also`].
@@ -469,78 +464,6 @@ pub(crate) fn relay_provider_errors(serve: Option<&meka_base::config::ServeConfi
         .and_then(|serve| serve.relay_provider_errors)
         .unwrap_or(true)
 }
-/// Warn once about `[tools]` and `[subagents]` entries that match nothing.
-///
-/// Called from both agent-assembly entry points. `meka acp` and `meka serve` build their agents
-/// through `build_shared_deps`, so without a call here a typo in either block denies nothing,
-/// silently, at every verbosity.
-pub(crate) fn warn_on_stale_tool_config(
-    config: &ResolvedConfig,
-    builtin_filter: &meka_base::config::BuiltinToolFilter,
-) {
-    meka_tools::warn_on_stale_builtin_tool_config(builtin_filter);
-    meka_tools::warn_on_stale_subagent_config(
-        &meka_tools::ToolScope::new(
-            config.subagents.disabled_servers.clone(),
-            config.subagents.disabled_tools.clone(),
-        ),
-        &config
-            .mcp_servers
-            .iter()
-            .map(|server| server.name.clone())
-            .collect::<Vec<_>>(),
-    );
-}
-/// Refuse to build a plain agent for a session another one spawned.
-///
-/// A sub-agent's authority is not its host's. The `[subagents]` denials it was spawned under, its
-/// memory and instruction grants, and the permission ceiling its spawn call set all live in
-/// `sessions.subagent_spec_json`, and both builders below assemble from `config` alone. A sub-agent
-/// built by either would run the conversation it was *given narrow tools for* with the full
-/// built-in set at the host's level, which is the escalation `[subagents]` exists to prevent.
-///
-/// Called at the doors *and* kept in both builders. The doors are where a refusal has to land to
-/// come before the side effects each one performs -- a lock taken, a `cwd` rewritten, background
-/// work retired, a row repinned -- and the builders are the backstop that catches a door nobody
-/// thought of. A rule placed only in the builders arrives too late to prevent a write; a rule
-/// placed only at the doors is one the next door forgets, which is how this came to be enforced
-/// for schedules alone.
-///
-/// Nothing about a previous release is encoded here: a sub-agent session must not be driven this
-/// way on a store Meka created a minute ago, and the check reads the same column either way.
-///
-/// [`meka_tools::subagent`]'s `agent_followup` is unaffected. It goes through `build_subagent`,
-/// which reads the spec and clamps the level against the parent's live one, and is the only thing
-/// that can reconstruct what the sub-agent was spawned with.
-///
-/// Reading the session is the whole check, so an id with no row is not this function's business:
-/// `None` means there is nothing to refuse, and whatever follows answers for a session that is not
-/// there.
-pub(crate) async fn refuse_a_spawned_session(
-    store: &Store,
-    session_id: Option<uuid::Uuid>,
-) -> anyhow::Result<()> {
-    let Some(session_id) = session_id else {
-        return Ok(());
-    };
-    // Refused here rather than at the import, because import restoring a whole tree is a case it
-    // has to keep: a child whose parent *is* in the archive keeps its link and is caught by the
-    // parent check. What no legitimate door produces is spawn terms with no parent.
-    let Some(terms) = store.spawn_terms(session_id).await? else {
-        return Ok(());
-    };
-    let remedy = match terms.parent {
-        Some(_) => "; continue it with `agent_followup` there",
-        // An imported sub-agent whose parent did not come with it. There is no session to point at,
-        // so say what it is rather than naming a door that is not there.
-        None => ", so it cannot be driven",
-    };
-    Err(meka_base::error::MekaError::SessionNotDrivable(format!(
-        "{}{remedy}",
-        terms.describe(session_id)
-    ))
-    .into())
-}
 /// Move a session's agent onto whatever its row currently names, before a turn runs on it.
 ///
 /// **The row is the carrier, and the only one.** A host's own profile switch moves the agent
@@ -609,20 +532,6 @@ pub(crate) async fn apply_recorded_bindings(
     apply_recorded_project(shared, agent, session_id).await
 }
 
-/// Refuse `[web]` settings no client can be built from. Built here and dropped, because what it
-/// produces is a refusal rather than a client: every registry builds its own from the same
-/// settings, and the one thing no session can do is fail the *process* before it exists. Otherwise
-/// a `ca_cert_file` that is not there or a proxy URL that is not one surfaces on the first turn,
-/// per session, as whatever that host reports a registry failure as, which on `serve` hands the
-/// operator's path to a remote caller. Asked at startup and of every file served.
-fn refuse_an_unbuildable_web_client(config: &ResolvedConfig) -> meka_base::error::Result<()> {
-    meka_tools::build_web_client(
-        &config.web_client,
-        meka_tools::web::web_fetch_refuses_own_addresses(config.network),
-    )
-    .map(|_| ())
-}
-
 /// Build the process-wide [`SharedDeps`] for `meka acp`. Sets up the provider, MCP wiring, skill
 /// cache, sandbox capability probe, and the shared `agent_options` template. Each ACP session later
 /// calls [`build_session_agent`] against the resulting struct to spin up its own per-session
@@ -632,116 +541,8 @@ pub(crate) async fn build_shared_deps(
     store: Store,
     mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
 ) -> anyhow::Result<SharedDeps> {
-    config.validate()?;
-
-    // Nothing is built here. The registry resolves a profile and loads its credential when a
-    // session first asks, because which profiles this process will need is a property of the
-    // sessions it ends up serving rather than of its configuration.
-    let providers = Arc::new(meka_provider::ProviderRegistry::new(
-        &config,
-        store.token_store(),
-    ));
-    // Once, off the worker threads: a first ask would otherwise resolve a subscription profile's
-    // device id inline, writing `config.toml` under the config lock on whatever thread asked.
-    let wrote_device_ids = providers.preload_device_ids().await;
-    // Test-only: hand the registry a scripted provider to return for every profile, whichever host
-    // this process is. Installed rather than swapped into a rebuilt registry, so a harness driving
-    // sessions on different profiles gets the script for all of them.
-    #[cfg(any(debug_assertions, feature = "mock-provider"))]
-    if let Some(request) = &config.mock_provider {
-        let rounds = match &request.script {
-            Some(path) => meka_provider::mock::load_script(path).map_err(|error| {
-                anyhow::anyhow!("failed to load the mock provider script: {error}")
-            })?,
-            None => Vec::new(),
-        };
-        tracing::info!("MEKA_MOCK_PROVIDER=1: using scripted mock provider");
-        providers.install_scripted(Arc::new(meka_provider::mock::MockProvider::from_rounds(
-            rounds,
-        )));
-    }
-
-    refuse_an_unbuildable_web_client(&config)?;
-
-    // Detection, not configuration: which backend this machine can run is probed once here, and
-    // the startup warning about an unusable or improvable sandbox is given from the same answer.
-    let sandbox = meka_base::sandbox::resolve_backend(config.sandbox_backend, config.sandbox);
-    meka_base::sandbox::warn_if_sandbox_issues(
-        &meka_base::sandbox::SandboxState::new(
-            config.sandbox,
-            config.confine_reads,
-            config.network,
-            &sandbox,
-        ),
-        meka_base::sandbox::WarnContext::Startup,
-    );
-    let sandbox_capability = meka_base::sandbox::capability_from_probe(&sandbox.probe);
-    // Resolved once: the base paths are canonicalized here, and an extra that does not resolve
-    // is warned about once rather than per session.
-    let read_boundary = meka_base::workspace::ReadBoundary::from_config(&config);
-    let sandboxed_shell = config.sandbox
-        && !matches!(
-            sandbox_capability,
-            meka_base::sandbox::SandboxCapability::Unavailable
-        );
-
-    // Both stores are instance-scoped, so one cache each serves every session this process runs.
-    // `disabled()` is distinct from an empty store: it keeps the subsystem's tools out of the
-    // registry entirely, which is the point of the config switch.
-    let skills = if config.skills_enabled {
-        meka_base::skills::SkillCache::discover(
-            &config.directories,
-            config.skills_additional_directories.clone(),
-        )
-    } else {
-        meka_base::skills::SkillCache::disabled()
-    };
-    // Always connected, `enabled` carrying the config switch: it gates the agent's tools, not the
-    // operator's access to a store that already exists.
-    let memories = store.memory_store(config.memory_enabled, config.memory_inline_max_bytes);
-    let builtin_filter = meka_base::config::BuiltinToolFilter::from_config(
-        config.builtin_allowed_tools.clone(),
-        config.builtin_disabled_tools.clone(),
-        config.builtin_tool_permissions.clone(),
-    );
-    warn_on_stale_tool_config(&config, &builtin_filter);
-
-    // One dispatcher for the whole process, for the same reason the MCP manager is process-wide: a
-    // gate's tool probe is answered by the process that picks the schedule up, not by the session
-    // that wrote it.
-    let gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>> =
-        Some(Arc::new(meka_tools::GateToolset::new(
-            mcp_manager.clone(),
-            CoreMaterials::from_config(&config, builtin_filter.clone(), &sandbox),
-            read_boundary.clone(),
-            config.network,
-        )));
-
-    // Read here rather than during configuration: the tier is config's choice, the text is a
-    // file's, and a run that cannot load the guidance the user named must not start.
-    let instructions =
-        meka_base::instructions::resolve(&config.standing_instructions, &config.directories)?;
-    if let Some(found) = &instructions {
-        tracing::info!("instructions loaded from {source}", source = found.source);
-    }
-    let user_instructions_count = instructions.as_ref().map_or(0, |found| found.count());
-    let user_instructions = instructions.as_ref().map(|found| found.text.clone());
-
-    let mut agent_options = AgentOptions::from_config(
-        &config,
-        sandboxed_shell,
-        gate_tools.clone(),
-        user_instructions,
-    );
-    agent_options.user_instructions_count = user_instructions_count;
-
-    // Kick off the MCP background connector once for the whole process. The connector writes tool
-    // discoveries through `update_server_tools`, which fans them out to every attached registry,
-    // so per-session registries built later via `build_session_agent` see the tools as servers
-    // come online. Idempotent on second call.
-    if let Some(manager) = &mcp_manager {
-        manager.start_connector(meka_mcp::McpRuntimeConfig::from_config(&config));
-    }
+    let (assembly, wrote_device_ids) = Assembly::build(config, store, mcp_manager).await?;
+    let config = &assembly.config;
 
     // A device id the preload wrote is Meka's own write of the file this read saw, so the read
     // takes the file's time after it rather than reporting the write as an edit unread.
@@ -754,217 +555,11 @@ pub(crate) async fn build_shared_deps(
         },
     }));
     Ok(SharedDeps {
-        config,
-        sandbox,
-        read_boundary,
-        gate_tools,
-        instructions: Arc::new(std::sync::RwLock::new(instructions)),
-        store,
-        providers,
-        mcp_manager,
-        skills,
-        memories,
-        builtin_filter,
-        agent_options,
-        write_locks: meka_base::workspace::WriteLocks::default(),
-        running_subagents: meka_tools::session::RunningSubagents::default(),
+        assembly,
         installation_doors: Arc::new(tokio::sync::Mutex::new(())),
         whole_read,
         serve_also: Arc::new(std::sync::OnceLock::new()),
     })
-}
-/// Per-session agent assembly behind [`build_session_agent`]. Builds the tool registry (with the
-/// session's cwd / permission / frontend baked into the builtins, and `agent_spawn` and the
-/// `context_*` tools registered by the builder itself), adds the MCP resource meta-tools, attaches
-/// the registry to the MCP manager, and finally constructs the `Agent` itself.
-///
-/// The order this runs in relative to `start_connector` does not matter. `build_shared_deps` runs
-/// the connector once for ACP and `serve`, before any session exists; the screen runs it after this
-/// returns. Either way every attached registry converges on the same tool set, because
-/// [`meka_mcp::McpClientManager::update_server_tools`] writes the snapshot before fanning out and
-/// [`meka_mcp::McpClientManager::subscribe`] replays the whole of it. What a late attach
-/// costs is latency, not state: a session created while a slow server is still connecting sees that
-/// server's tools when it lands.
-pub(crate) async fn assemble_agent(
-    materials: SessionMaterials,
-    cells: SessionCells,
-    agent_options: AgentOptions,
-) -> anyhow::Result<Agent> {
-    let tool_registry = ToolRegistry::build_default(
-        &materials,
-        &cells,
-        &agent_options,
-        Arc::new(crate::runtime::children::ChildAgents),
-    )?;
-    // Attached so the MCP connector and tools/list_changed handler propagate updates into this
-    // session's registry, and so it picks up whatever has already been discovered.
-    let subscription = match materials
-        .mcp_manager
-        .as_ref()
-        .and_then(std::sync::Weak::upgrade)
-    {
-        Some(manager) => Some(
-            meka_tools::mcp_adapter::attach_session_registry(&manager, tool_registry.clone()).await,
-        ),
-        None => None,
-    };
-    let mut agent = Agent::new(
-        &materials,
-        cells,
-        tool_registry,
-        agent_options,
-        meka_agent::AgentRole::Root,
-    );
-    if let Some(subscription) = subscription {
-        agent.hold_mcp_subscription(subscription);
-    }
-    Ok(agent)
-}
-/// What one session is built around: its row, if it exists yet, and the handles the host holds
-/// before the agent exists. The gauges are the host's because a frontend built before the agent
-/// (the screen prompt, ACP's `usage_update`) has to hold the cell the agent publishes into rather
-/// than a copy something re-stores beside every provider switch; `serve` keeps them so
-/// `GET /v1/sessions/{id}/context` never waits on a turn.
-pub(crate) struct SessionSpec {
-    /// Which session this agent serves, or `None` for one that does not exist yet. It decides
-    /// which profile the agent runs on: see `meka_provider::resolve_session_profile`.
-    pub(crate) session_id: Option<uuid::Uuid>,
-    pub(crate) permission: SharedPermission,
-    pub(crate) frontend: Arc<dyn meka_base::frontend::Frontend>,
-    pub(crate) cwd: meka_base::workspace::SharedCwd,
-    pub(crate) roots: meka_base::workspace::SharedRoots,
-    /// What the session reads beyond its workspace: each `--additional-readable-directory` on a
-    /// run, under the screen, a one-shot run or ACP; nothing for a served session.
-    pub(crate) read_only_roots: meka_base::workspace::SharedRoots,
-    pub(crate) context_tokens: Arc<std::sync::atomic::AtomicU64>,
-    pub(crate) context_overhead: Arc<std::sync::atomic::AtomicU64>,
-    pub(crate) context_window: Arc<std::sync::atomic::AtomicU64>,
-    /// The project the session is on: what a session that does not exist yet opens on and records
-    /// at creation. Beside a `session_id` the row is read instead, since the row is the carrier,
-    /// so a value here is at most the row's own repeated.
-    pub(crate) project: Option<String>,
-}
-/// A session's lifetime counters, its turn position and the tools it called: the row's, when it
-/// has one, so a resumed session continues them wherever it is resumed; fresh for a session with
-/// no row yet. A row that cannot be read refuses the session, as the screen's `/resume` does:
-/// starting fresh would save the fresh counters over the row at the turn's end.
-pub(crate) async fn session_stats_for(
-    store: &Store,
-    session_id: Option<uuid::Uuid>,
-) -> meka_base::error::Result<Arc<meka_base::stats::SessionStats>> {
-    let Some(id) = session_id else {
-        return Ok(Arc::new(meka_base::stats::SessionStats::default()));
-    };
-    let snapshot = store.load_session_stats(id).await?;
-    Ok(Arc::new(meka_base::stats::SessionStats::from_snapshot(
-        &snapshot,
-    )))
-}
-/// Build one session's `Agent` from the already-prepared [`SharedDeps`]: the one door every host
-/// creates or reopens a session through. The registry it dispatches through and the cells it drives
-/// are reachable from the agent; the registry is already attached to the MCP manager, and a host
-/// detaches it again on the way out.
-pub(crate) async fn build_session_agent(
-    shared: &SharedDeps,
-    spec: SessionSpec,
-) -> anyhow::Result<Agent> {
-    let SessionSpec {
-        session_id,
-        permission: shared_permission,
-        frontend,
-        cwd,
-        roots,
-        read_only_roots,
-        context_tokens,
-        context_overhead,
-        context_window,
-        project,
-    } = spec;
-    refuse_a_spawned_session(&shared.store, session_id).await?;
-    let resolved = meka_provider::resolved_profile(
-        &shared.providers,
-        meka_provider::profile_for_config(&shared.store, &shared.config, session_id).await?,
-    )
-    .await?;
-    // The row's project where there is a row, refused by name when the store no longer has it,
-    // as the profile is: a session cannot be opened on a tier that does not exist.
-    let project = match session_id {
-        Some(id) => shared
-            .store
-            .recorded_project(id)
-            .await?
-            .filter(|project| !project.is_empty()),
-        None => project,
-    };
-    if let Some(name) = &project {
-        shared.store.require_project(name).await?;
-    }
-    let agent_options = session_agent_options(shared, &cwd.get(), &resolved);
-    let mut cells = SessionCells::new(
-        shared_permission,
-        cwd,
-        roots,
-        // Published before the tools that read it are registered, and handed to the agent, which
-        // is its only writer. This is what makes `/profile` and its two siblings reach
-        // `agent_spawn` and the `context_*` gauge instead of moving the agent alone. The window
-        // cell comes from the caller, so the host's own gauge *is* this one rather than a copy.
-        meka_provider::PublishedProfile::new(&resolved, context_window),
-        frontend,
-        &shared.config.directories,
-    );
-    cells.context_tokens = context_tokens;
-    cells.context_overhead = context_overhead;
-    cells.project = meka_tools::session::SharedProject::new(project);
-    // The process's read boundary, before the tools that judge by it are registered.
-    cells.read_boundary = shared.read_boundary.clone();
-    cells.read_only_roots = read_only_roots;
-    cells.network = shared.config.network;
-    if let Some(id) = session_id {
-        cells.seed_context_tokens(&shared.store, id).await;
-    }
-    let cells = match session_id {
-        Some(id) => cells.with_session(id),
-        None => cells,
-    };
-    let session_stats = session_stats_for(&shared.store, session_id).await?;
-    assemble_agent(shared.materials(session_stats), cells, agent_options).await
-}
-/// This session's copy of the process-wide options: the standing text, with the files
-/// `[instructions].files` names read against `directory` and appended, the whole of it measured
-/// against the window of `profile`, which the session runs on.
-///
-/// Read here rather than beside the standing text at startup because a relative entry means the
-/// session's directory, which `serve` and ACP take from the client per session and a resume from
-/// the row, so the process has no one answer to give; and a set is large or not by the window it
-/// rides in, which is the session's.
-fn session_agent_options(
-    shared: &SharedDeps,
-    directory: &std::path::Path,
-    profile: &meka_provider::ResolvedProfile,
-) -> AgentOptions {
-    let mut options = shared.agent_options.clone();
-    // The standing text as it stands now, not as the process started: a `PUT /v1/instructions`
-    // between the two is for the sessions that open after it.
-    let standing = meka_base::sync::read(&shared.instructions).clone();
-    let listed = if shared.config.instruction_files.is_empty() {
-        None
-    } else {
-        meka_base::instructions::read_files(&shared.config.instruction_files, directory)
-    };
-    if let Some(found) = &listed {
-        tracing::info!("instructions loaded from {source}", source = found.source);
-    }
-    meka_base::instructions::warn_if_large(
-        &standing.iter().chain(listed.iter()).collect::<Vec<_>>(),
-        &profile.profile,
-        profile.context_window,
-    );
-    options.user_instructions_count = standing.as_ref().map_or(0, |found| found.count());
-    options.user_instructions = standing.map(|found| found.text);
-    options.user_instructions_count += listed.as_ref().map_or(0, |found| found.count());
-    options.user_instructions =
-        meka_base::instructions::join(options.user_instructions.take(), listed);
-    options
 }
 /// What [`ResidentSession::release`] does, for an agent that never became a session: a screen that
 /// exits before its first turn has a lock slot, a registry and a cancel cell to let go of, and no
@@ -1036,19 +631,6 @@ pub(crate) async fn open_session(
         cancel,
         session_lock,
     ))
-}
-/// The profile a live session is asked to move to, as configured: refused by name when the
-/// configuration has no such profile, and resolved through the registry otherwise so a missing
-/// credential is refused here rather than on the next turn. The three mid-session switches ask
-/// this: `/profile`, a resident `PATCH /v1/sessions/{id}` and ACP's `session/set_config_option`.
-/// `--profile` on a resume and a dormant `PATCH` repin the row before any agent exists, so they
-/// ask [`meka_base::config::require_profile`] directly and resolve at build.
-pub(crate) async fn resolve_profile_switch(
-    shared: &SharedDeps,
-    name: &str,
-) -> anyhow::Result<meka_provider::ResolvedProfile> {
-    shared.providers.require_profile(name)?;
-    Ok(meka_provider::resolved_profile(&shared.providers, name.to_string()).await?)
 }
 /// The project a live session is asked to move onto, refused by name when the store has no such
 /// project. The mid-session moves ask this: `/project open`, a resident `PATCH
@@ -1153,15 +735,6 @@ pub(crate) async fn collect_background_outcomes(
         return Vec::new();
     };
     crate::host::claim_undelivered_outcomes(agent, store, session_id).await
-}
-/// Close the MCP servers on the way out.
-///
-/// [`meka_mcp::McpClientManager::shutdown`] takes `&self`, so this runs regardless of how many
-/// owners the `Arc` still has. A `try_unwrap` here fails while a session lives, since its registry
-/// holds six tools that each hold the manager, so the graceful path would be unreachable and every
-/// run would end by leaving its stdio children to rmcp's drop guard.
-pub(crate) async fn shutdown_mcp_manager(manager: Arc<meka_mcp::McpClientManager>) {
-    manager.shutdown_within(meka_mcp::SHUTDOWN_BUDGET).await;
 }
 /// What `meka -c` / `-r` resolved to, and the settings the resumed session brings with it.
 pub(crate) struct ResumedSession {
@@ -1354,41 +927,6 @@ pub(crate) async fn record_session_cwd(
         tracing::warn!("{error}");
     }
 }
-/// The directory a run opens in: the one its session recorded, or where Meka was launched.
-///
-/// A session's directory is its own, so a resume reopens it rather than adopting whatever shell
-/// started the process. At `workspace` that directory is also the writable boundary, and taking the
-/// shell's instead would silently widen it: resume a project session from `$HOME` and the whole
-/// home directory becomes writable, with a schedule able to fire before the user can react.
-/// `meka serve` reads the column the same way (`crate::host::http::reattach`).
-///
-/// The launch directory is the fallback for two cases, both of which have to keep the run going:
-/// a row that carries no directory (`meka session import` records none where the archive's is not
-/// a directory here, and an archive may omit it) and one naming a directory that has since been
-/// removed.
-pub(crate) fn resume_working_directory(
-    recorded: Option<std::path::PathBuf>,
-    launch_cwd: &std::path::Path,
-    session_id: Option<uuid::Uuid>,
-) -> std::path::PathBuf {
-    let Some(recorded) = recorded else {
-        return launch_cwd.to_path_buf();
-    };
-    if recorded.is_dir() {
-        return recorded;
-    }
-    // Warn rather than fail: the conversation is still worth resuming, and the alternative is
-    // refusing to open a session because a directory moved. Matches how a scheduled gate reports
-    // the same loss (`meka_base::schedule`'s `run_shell_probe`).
-    let session = session_id.map_or_else(|| "?".to_string(), |id| id.to_string());
-    let recorded = recorded.display();
-    let launch = launch_cwd.display();
-    tracing::warn!(
-        "session {session} records working directory '{recorded}', which no longer exists; \
-         opening in '{launch}' instead"
-    );
-    launch_cwd.to_path_buf()
-}
 /// Commit a resume's `--profile` repin, ahead of building the agent, which resolves the row.
 ///
 /// The repin and the level a resume asks for are written on opposite sides of the build. The repin
@@ -1454,17 +992,6 @@ pub(crate) async fn apply_session_repin(
     );
     Ok(())
 }
-/// Make a persisted conversation resident for a host: retire whatever the last process left
-/// running on the session, then load the view through `Store::load_conversation`.
-pub(crate) async fn hydrate_conversation(
-    store: &Store,
-    session_id: uuid::Uuid,
-) -> anyhow::Result<meka_base::conversation::Conversation> {
-    // Retire whatever the last process left running before hydrating anything else; see
-    // `crate::host::claim_session`.
-    crate::host::claim_session(store, session_id).await;
-    Ok(store.load_conversation(session_id).await?)
-}
 
 impl SharedDeps {
     /// Whether this host may repeat an upstream's own response text to whoever it is answering.
@@ -1483,46 +1010,6 @@ impl SharedDeps {
         &self,
     ) -> std::result::Result<String, meka_base::config::ProfileRefusal> {
         self.providers.catalog().default_profile.clone()
-    }
-
-    /// Read the standing instructions again from the tier this process resolves them from, after
-    /// a write this process made to the conventional file, for the sessions that open after it.
-    pub(crate) fn reload_instructions(&self) -> meka_base::error::Result<()> {
-        let found = meka_base::instructions::resolve(
-            &self.config.standing_instructions,
-            &self.config.directories,
-        )?;
-        *meka_base::sync::write(&self.instructions) = found;
-        Ok(())
-    }
-}
-impl SharedDeps {
-    /// What every session this host builds is made of, around the one session's own counters.
-    pub(crate) fn materials(
-        &self,
-        session_stats: Arc<meka_base::stats::SessionStats>,
-    ) -> SessionMaterials {
-        SessionMaterials {
-            core: CoreMaterials {
-                write_locks: self.write_locks.clone(),
-                running_subagents: self.running_subagents.clone(),
-                ..CoreMaterials::from_config(
-                    &self.config,
-                    self.builtin_filter.clone(),
-                    &self.sandbox,
-                )
-            },
-            skills: self.skills.clone(),
-            skills_agent_managed: self.config.skills_agent_managed,
-            memories: self.memories.clone(),
-            store: self.store.clone(),
-            providers: Arc::clone(&self.providers),
-            mcp_manager: self.mcp_manager.as_ref().map(Arc::downgrade),
-            session_stats,
-            schedule: self.config.schedule.clone(),
-            background: self.config.background.clone(),
-            subagents: self.config.subagents.clone(),
-        }
     }
 }
 

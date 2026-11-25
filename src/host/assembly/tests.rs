@@ -57,7 +57,7 @@ async fn a_session_another_one_spawned_cannot_be_built_as_a_plain_agent() {
         .expect_err("a session with a parent cannot be built as a plain agent");
     assert!(
         matches!(
-            error.downcast_ref::<meka_base::error::MekaError>(),
+            Some(&error),
             Some(meka_base::error::MekaError::SessionNotDrivable(_))
         ),
         "the refusal has to be the variant the HTTP layer answers 422 for: {error}"
@@ -121,7 +121,7 @@ async fn spawn_terms_without_a_parent_are_still_a_sub_agent() {
         .expect_err("spawn terms with no parent are what an imported sub-agent looks like");
     assert!(
         matches!(
-            error.downcast_ref::<meka_base::error::MekaError>(),
+            Some(&error),
             Some(meka_base::error::MekaError::SessionNotDrivable(_))
         ),
         "the same refusal the parented case gets: {error}"

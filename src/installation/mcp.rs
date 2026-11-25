@@ -47,42 +47,12 @@ pub(crate) fn require_server<'a>(
 /// leaves a reference in the `url` unresolved: a binding made from the literal would hold the
 /// credential for a URL no connect reaches, for good.
 pub(crate) fn endpoint_of(config: &McpServerConfig) -> Result<String> {
-    resolved_endpoint(config).map_err(|what| {
+    meka_mcp::auth::resolved_endpoint(config).map_err(|what| {
         config_err(format!(
             "the `url` of MCP server '{name}' does not resolve here: {what}",
             name = config.name
         ))
     })
-}
-
-/// [`endpoint_of`], or what the environment leaves unresolved in the `url`.
-fn resolved_endpoint(config: &McpServerConfig) -> std::result::Result<String, String> {
-    let Some(url) = config.url.as_deref() else {
-        return Ok(String::new());
-    };
-    let expansion = meka_base::config::expand_env_vars(url, |name| std::env::var(name).ok());
-    if expansion.missing.is_empty() && expansion.malformed.is_empty() {
-        return Ok(meka_mcp::auth::canonical_endpoint(&expansion.text));
-    }
-    Err(meka_mcp::expand::Unresolved {
-        names: expansion.missing,
-        malformed: expansion.malformed,
-        ..Default::default()
-    }
-    .describe())
-}
-
-/// Each http server in `servers` by name, with the endpoint its credentials are bound to or what
-/// the environment leaves unresolved in its `url`: what the store binds a credential stored
-/// before the binding existed to.
-pub(crate) fn endpoints_of(
-    servers: &[McpServerConfig],
-) -> Vec<(String, std::result::Result<String, String>)> {
-    servers
-        .iter()
-        .filter(|server| server.transport == McpTransport::Http)
-        .map(|server| (server.name.clone(), resolved_endpoint(server)))
-        .collect()
 }
 
 /// One server's configuration in full, as `meka mcp get` prints it and `GET /v1/mcp/{name}`

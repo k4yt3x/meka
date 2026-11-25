@@ -2,6 +2,7 @@
 //! session: what `agent_spawn` and `agent_followup` ask for through
 //! [`meka_tools::subagent::ChildSessions`].
 
+pub(crate) mod assembly;
 pub(crate) mod children;
 #[allow(
     dead_code,

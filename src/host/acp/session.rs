@@ -276,7 +276,9 @@ async fn reopen_released(
     let relay = state.shared.relay_provider_errors();
     crate::host::refuse_a_spawned_session(&state.shared.store, Some(session_uuid))
         .await
-        .map_err(|error| build_failure_error("failed to read session", &error, relay))?;
+        .map_err(|error| {
+            build_failure_error("failed to read session", &anyhow::Error::from(error), relay)
+        })?;
     let (session_lock, summary) = state
         .shared
         .store
@@ -406,7 +408,7 @@ pub(super) async fn handle_load_session(
     {
         return responder.respond_with_error(build_failure_error(
             "failed to read session",
-            &error,
+            &anyhow::Error::from(error),
             state.shared.relay_provider_errors(),
         ));
     }
@@ -657,7 +659,7 @@ pub(super) async fn handle_resume_session(
     {
         return responder.respond_with_error(build_failure_error(
             "failed to read session",
-            &error,
+            &anyhow::Error::from(error),
             state.shared.relay_provider_errors(),
         ));
     }
@@ -1300,7 +1302,7 @@ pub(super) async fn handle_set_session_config_option(
                 Err(error) => {
                     return responder.respond_with_error(build_failure_error(
                         "failed to resolve the profile",
-                        &error,
+                        &anyhow::Error::from(error),
                         state.shared.relay_provider_errors(),
                     ));
                 }

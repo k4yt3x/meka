@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use meka_base::{
-    config::McpAuthConfig,
+    config::{McpAuthConfig, McpServerConfig, McpTransport},
     error::{MekaError, Result},
     oauth::{Completion, LoginPrompt, Paste},
 };
@@ -36,6 +36,36 @@ pub fn canonical_endpoint(url: &str) -> String {
         canonical.push_str(query);
     }
     canonical
+}
+
+/// The installation's `endpoint_of`, or what the environment leaves unresolved in the `url`.
+pub fn resolved_endpoint(config: &McpServerConfig) -> std::result::Result<String, String> {
+    let Some(url) = config.url.as_deref() else {
+        return Ok(String::new());
+    };
+    let expansion = meka_base::config::expand_env_vars(url, |name| std::env::var(name).ok());
+    if expansion.missing.is_empty() && expansion.malformed.is_empty() {
+        return Ok(canonical_endpoint(&expansion.text));
+    }
+    Err(crate::expand::Unresolved {
+        names: expansion.missing,
+        malformed: expansion.malformed,
+        ..Default::default()
+    }
+    .describe())
+}
+
+/// Each http server in `servers` by name, with the endpoint its credentials are bound to or what
+/// the environment leaves unresolved in its `url`: what the store binds a credential stored
+/// before the binding existed to.
+pub fn endpoints_of(
+    servers: &[McpServerConfig],
+) -> Vec<(String, std::result::Result<String, String>)> {
+    servers
+        .iter()
+        .filter(|server| server.transport == McpTransport::Http)
+        .map(|server| (server.name.clone(), resolved_endpoint(server)))
+        .collect()
 }
 
 /// Whether a credential of `kind` stored for `bound` may be presented to the server at `url`. An
