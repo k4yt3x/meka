@@ -40,6 +40,7 @@ use uuid::Uuid;
 mod compaction;
 mod dispatch;
 mod fallback;
+mod journal;
 mod ledger;
 pub mod prompt;
 mod recovery;
@@ -47,7 +48,11 @@ mod turn;
 
 use meka_tools::session::{AgentOptions, SessionCells};
 
-pub use self::{compaction::compaction_refusal, turn::*};
+pub use self::{
+    compaction::compaction_refusal,
+    journal::{Journal, NewSessionRow, StoreJournal},
+    turn::*,
+};
 use self::{compaction::*, recovery::*};
 
 /// What a request went to: the profile, and the model it named where that is known.
@@ -97,6 +102,9 @@ pub struct Agent {
     /// takes the tools once at its spawn, and where the process has no manager.
     mcp_subscription: Option<meka_tools::mcp_adapter::McpSubscription>,
     store: Store,
+    /// Where every write to the session's rows goes: the store itself unless the agent was built
+    /// [`Self::with_journal`].
+    journal: Arc<dyn Journal>,
     options: AgentOptions,
     /// Last checklist state pushed to the frontend, so a `checklist_*` call that changes nothing
     /// doesn't re-render the list. Private to this `Agent`; sub-agents route through `Agent::new`
@@ -290,6 +298,7 @@ impl Agent {
             tool_registry,
             mcp_subscription: None,
             store: materials.store.clone(),
+            journal: Arc::new(StoreJournal::new(materials.store.clone())),
             last_rendered_checklist: tokio::sync::RwLock::new(None),
             last_rendered_world: tokio::sync::RwLock::new(None),
             current_turn: std::sync::Mutex::new(None),
@@ -322,6 +331,13 @@ impl Agent {
     /// The cells this agent drives, for a host that reads them without going through a turn.
     pub fn cells(&self) -> &SessionCells {
         &self.cells
+    }
+
+    /// This agent, writing its session's rows through `journal` instead of straight onto the
+    /// store: how the session that owns it learns which row each write wrote.
+    pub fn with_journal(mut self, journal: Arc<dyn Journal>) -> Self {
+        self.journal = journal;
+        self
     }
 
     /// Keep the registry following the MCP manager for as long as this agent lives.
@@ -806,7 +822,7 @@ impl Agent {
                 matched,
             });
         };
-        if let Err(error) = self.store.save_rewind(session_id, &event).await {
+        if let Err(error) = self.journal.save_rewind(session_id, &event).await {
             conversation.pop_repair();
             return Err(error);
         }
@@ -1139,6 +1155,15 @@ pub mod testing {
         /// Draw this agent's turns on `frontend`, for a test above that watches them.
         pub fn set_frontend_for_test(&mut self, frontend: Arc<dyn meka_base::frontend::Frontend>) {
             self.cells.frontend = frontend;
+        }
+
+        /// This agent compacting on its own, on a window of 200,000 tokens, as
+        /// [`agent_that_compacts_for_test`]'s does, for a test above that built it on a store of
+        /// its own.
+        pub fn compacting_for_test(mut self) -> Self {
+            self.options.auto_compact = true;
+            self.set_context_window_for_test(200_000);
+            self
         }
     }
 

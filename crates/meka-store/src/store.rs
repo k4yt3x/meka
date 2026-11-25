@@ -83,10 +83,10 @@ pub use self::{
     scratchpad::{RenameOutcome, ScratchpadEntry},
     search::SessionMatch,
     sessions::{
-        ForkOverrides, HistoryEdge, HistoryEntry, HistoryKind, HistoryReply, ImportSessionRecord,
-        LogPage, LogRow, RecordedEvent, Rewound, Said, SaidStamp, SessionFilter, SessionMetaRow,
-        SessionPatch, SessionReach, SessionSummary, SessionSweep, SourceLock, SpawnTerms,
-        is_rewound, normalize_title,
+        CreatedSession, ForkOverrides, HistoryEdge, HistoryEntry, HistoryKind, HistoryReply,
+        ImportSessionRecord, LogPage, LogRow, RecordedEvent, Rewound, Said, SaidStamp,
+        SessionFilter, SessionMetaRow, SessionPatch, SessionReach, SessionSummary, SessionSweep,
+        SourceLock, SpawnTerms, TurnSweep, is_rewound, normalize_title,
     },
 };
 

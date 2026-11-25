@@ -12,14 +12,13 @@ path = "src/agent.rs"
 
 [features]
 testing = [
-    "dep:async-trait",
     "meka-base/testing",
     "meka-store/testing",
     "meka-tools/testing",
 ]
 
 [dependencies]
-async-trait = { workspace = true, optional = true }
+async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
 meka-base = { path = "../meka-base" }
@@ -34,7 +33,6 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-async-trait = { workspace = true }
 meka-base = { path = "../meka-base", features = ["testing"] }
 meka-mcp = { path = "../meka-mcp", features = ["testing"] }
 meka-provider = { path = "../meka-provider", features = ["testing"] }

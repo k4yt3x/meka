@@ -22,8 +22,7 @@ use meka_base::{
     },
     error::MekaError,
     frontend::{
-        ElicitationKind, ElicitationResponse, FireLateness, NoticeLevel, PromptedCall,
-        ToolOutputMetadata,
+        ElicitationKind, ElicitationResponse, NoticeLevel, PromptedCall, ToolOutputMetadata,
     },
     inbox::{InboxItem, InboxState},
     permission::Permission,
@@ -261,7 +260,6 @@ pub(crate) enum LiveExtras {
     ToolUse {
         display_summary: Option<String>,
     },
-    Late(FireLateness),
 }
 
 // Recorded rows.

@@ -13,3 +13,8 @@ pub(crate) mod event;
     reason = "no host calls the runtime; its tests are its only callers"
 )]
 pub(crate) mod history;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
+pub(crate) mod sink;

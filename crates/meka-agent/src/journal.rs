@@ -1,0 +1,223 @@
+//! The journal: every write the engine makes to its session's rows, through one port. The engine
+//! is built with [`StoreJournal`], which writes straight onto the store; a runtime that owns the
+//! session wraps it to learn which row each write wrote, and so reads back what history now says.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use meka_base::{
+    conversation::{Event, Message},
+    error::{MekaError, Result},
+    fs::FileLock,
+    permission::Permission,
+    turn::{TurnEnding, TurnSource},
+};
+use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep};
+use uuid::Uuid;
+
+/// The session row the engine writes at its first turn: what the session opens with.
+#[derive(Debug, Clone)]
+pub struct NewSessionRow {
+    /// The working directory the session runs in.
+    pub cwd: Option<std::path::PathBuf>,
+    /// The level the session starts at, which a scheduled gate reads from the row.
+    pub permission: Permission,
+    /// Whether calls above the level are put to a person, carried to a resume.
+    pub approvals: bool,
+    /// The profile the session runs on, by name.
+    pub profile: String,
+    /// The project the session opens on, empty for none.
+    pub project: String,
+}
+
+/// Every write to a session's rows the engine makes. Each write of the conversation answers the
+/// position of each row it wrote, the row's id in the store, in the order written.
+#[async_trait]
+pub trait Journal: Send + Sync {
+    /// Create the session's row, locked: the lock is taken first, and the second half says
+    /// whether it could be ([`Store::create_session_locked`]).
+    async fn ensure_session(
+        &self,
+        row: NewSessionRow,
+    ) -> Result<(CreatedSession, std::result::Result<FileLock, MekaError>)>;
+
+    /// Record that turn `turn_id` began, before it is announced.
+    async fn open_turn(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+        source: TurnSource,
+        permission: Permission,
+        started_at: DateTime<Utc>,
+    ) -> Result<()>;
+
+    /// Record how turn `turn_id` ended.
+    async fn close_turn(&self, turn_id: Uuid, ending: &TurnEnding) -> Result<()>;
+
+    /// One row, stamping `marking` as appended in the same write.
+    async fn save_event(
+        &self,
+        session_id: Uuid,
+        event: &Event,
+        marking: &[Uuid],
+        turn: Option<Uuid>,
+    ) -> Result<i64>;
+
+    /// One row, offering `resetting` again from `not_before` in the same write.
+    async fn save_event_resetting_inbox(
+        &self,
+        session_id: Uuid,
+        event: &Event,
+        resetting: &[Uuid],
+        not_before: DateTime<Utc>,
+        turn: Option<Uuid>,
+    ) -> Result<i64>;
+
+    /// Rows that land together or not at all, stamping `marking` as appended with them.
+    async fn save_events(
+        &self,
+        session_id: Uuid,
+        events: Vec<RecordedEvent>,
+        marking: &[Uuid],
+        turn: Option<Uuid>,
+    ) -> Result<Vec<i64>>;
+
+    /// A compaction's boundary and the copies of what it kept, in one write.
+    async fn save_compaction(
+        &self,
+        session_id: Uuid,
+        boundary: &Event,
+        kept: &[Message],
+        turn: Option<Uuid>,
+    ) -> Result<Vec<i64>>;
+
+    /// A rewind, written between turns.
+    async fn save_rewind(&self, session_id: Uuid, event: &Event) -> Result<i64>;
+
+    /// Delete the session's turns that ended before `cutoff` and the rows only they name.
+    async fn sweep_expired_turns(
+        &self,
+        session_id: Uuid,
+        cutoff: DateTime<Utc>,
+    ) -> Result<TurnSweep>;
+}
+
+/// The journal every engine has unless it is built with another: each write straight onto the
+/// store.
+#[derive(Clone)]
+pub struct StoreJournal {
+    store: Store,
+}
+
+impl StoreJournal {
+    /// The journal that writes onto `store`.
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
+#[async_trait]
+impl Journal for StoreJournal {
+    async fn ensure_session(
+        &self,
+        row: NewSessionRow,
+    ) -> Result<(CreatedSession, std::result::Result<FileLock, MekaError>)> {
+        self.store
+            .create_session_locked(
+                row.cwd,
+                row.permission.to_string(),
+                row.approvals,
+                None,
+                None,
+                row.profile,
+                row.project,
+            )
+            .await
+    }
+
+    async fn open_turn(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+        source: TurnSource,
+        permission: Permission,
+        started_at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.store
+            .turn_store()
+            .open_turn(
+                session_id,
+                turn_id,
+                source,
+                permission,
+                &started_at.to_rfc3339(),
+            )
+            .await
+    }
+
+    async fn close_turn(&self, turn_id: Uuid, ending: &TurnEnding) -> Result<()> {
+        self.store.turn_store().close_turn(turn_id, ending).await
+    }
+
+    async fn save_event(
+        &self,
+        session_id: Uuid,
+        event: &Event,
+        marking: &[Uuid],
+        turn: Option<Uuid>,
+    ) -> Result<i64> {
+        self.store
+            .save_event_marking_inbox(session_id, event, marking, turn)
+            .await
+    }
+
+    async fn save_event_resetting_inbox(
+        &self,
+        session_id: Uuid,
+        event: &Event,
+        resetting: &[Uuid],
+        not_before: DateTime<Utc>,
+        turn: Option<Uuid>,
+    ) -> Result<i64> {
+        self.store
+            .save_event_resetting_inbox(session_id, event, resetting, not_before, turn)
+            .await
+    }
+
+    async fn save_events(
+        &self,
+        session_id: Uuid,
+        events: Vec<RecordedEvent>,
+        marking: &[Uuid],
+        turn: Option<Uuid>,
+    ) -> Result<Vec<i64>> {
+        self.store
+            .save_events_atomic_marking_inbox(session_id, events, marking, turn)
+            .await
+    }
+
+    async fn save_compaction(
+        &self,
+        session_id: Uuid,
+        boundary: &Event,
+        kept: &[Message],
+        turn: Option<Uuid>,
+    ) -> Result<Vec<i64>> {
+        self.store
+            .save_compaction(session_id, boundary, kept, turn)
+            .await
+    }
+
+    async fn save_rewind(&self, session_id: Uuid, event: &Event) -> Result<i64> {
+        self.store.save_rewind(session_id, event).await
+    }
+
+    async fn sweep_expired_turns(
+        &self,
+        session_id: Uuid,
+        cutoff: DateTime<Utc>,
+    ) -> Result<TurnSweep> {
+        self.store
+            .delete_expired_turns(cutoff, Some(session_id))
+            .await
+    }
+}

@@ -354,11 +354,7 @@ impl Agent {
         // parent's totals off the child, and a turn is the child's own.
         if matches!(row, Row::Opening | Row::Open)
             && let Some(turn_id) = turn_id
-            && let Err(error) = self
-                .store
-                .turn_store()
-                .close_turn(turn_id, &closing.ending)
-                .await
+            && let Err(error) = self.journal.close_turn(turn_id, &closing.ending).await
         {
             tracing::warn!("failed to record the turn's ending: {error}");
         }
@@ -544,16 +540,11 @@ impl Agent {
                 PromptRetention::Keep => {
                     let event = meka_base::conversation::Event::Append(prompt.message);
                     match self
-                        .store
-                        .save_event_marking_inbox(
-                            session_id,
-                            &event,
-                            &prompt.inbox_ids,
-                            Some(turn_id),
-                        )
+                        .journal
+                        .save_event(session_id, &event, &prompt.inbox_ids, Some(turn_id))
                         .await
                     {
-                        Ok(()) => ledger.prompt_saved(),
+                        Ok(_) => ledger.prompt_saved(),
                         Err(error) => {
                             tracing::warn!("failed to save a dead turn's prompt: {error}");
                         }
@@ -573,7 +564,7 @@ impl Agent {
         }
         let withdrawal = stored.replace_tail(1, Vec::new());
         match self
-            .store
+            .journal
             .save_event_resetting_inbox(
                 session_id,
                 &withdrawal,
@@ -583,7 +574,7 @@ impl Agent {
             )
             .await
         {
-            Ok(()) => {
+            Ok(_) => {
                 ledger.prompt_withdrawn();
                 true
             }

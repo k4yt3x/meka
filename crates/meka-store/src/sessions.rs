@@ -2921,12 +2921,14 @@ impl Store {
     ///   `assistant` / `tool_results`).
     /// - `Event::CompactBoundary { … }` writes one row of kind `compact_boundary` and a
     ///   JSON-serialized envelope in `content`.
+    ///
+    /// Answers the row's id, its position in the log.
     pub async fn save_event(
         &self,
         session_id: Uuid,
         event: &meka_base::conversation::Event,
         turn: Option<Uuid>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         self.save_event_marking_inbox(session_id, event, &[], turn)
             .await
     }
@@ -2941,7 +2943,7 @@ impl Store {
         event: &meka_base::conversation::Event,
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let appended = inbox_items.iter().map(Uuid::to_string).collect();
         self.save_row(session_id, PreparedEvent::from_event(event), appended, turn)
             .await
@@ -2950,7 +2952,8 @@ impl Store {
     /// Persist the withdrawal of a prompt and offer the inbox items it carried again, in one
     /// transaction: the inverse of [`Self::save_event_marking_inbox`], for the same reason. A
     /// withdrawal written without the reset would leave the items claiming a place in a log that
-    /// no longer holds them, and the next accepted request would report them read.
+    /// no longer holds them, and the next accepted request would report them read. Answers the
+    /// row's id.
     pub async fn save_event_resetting_inbox(
         &self,
         session_id: Uuid,
@@ -2958,7 +2961,7 @@ impl Store {
         inbox_items: &[Uuid],
         not_before: chrono::DateTime<chrono::Utc>,
         turn: Option<Uuid>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let prepared = PreparedEvent::from_event(event);
         let ids: Vec<String> = inbox_items.iter().map(Uuid::to_string).collect();
         let not_before = not_before.to_rfc3339();
@@ -2968,13 +2971,15 @@ impl Store {
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection.transaction()?;
-                insert_event(&transaction, &session_id, &prepared, &now, turn.as_deref())?;
+                let position =
+                    insert_event(&transaction, &session_id, &prepared, &now, turn.as_deref())?;
                 super::inbox::reset_pending_in(&transaction, &ids, &not_before)?;
                 transaction.execute(
                     "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id],
                 )?;
-                transaction.commit()
+                transaction.commit()?;
+                Ok(position)
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to save message: {error}")))
@@ -2987,13 +2992,14 @@ impl Store {
     /// turn.
     ///
     /// An empty batch is a no-op. `updated_at` is bumped once at the end of the batch rather than
-    /// once per row, so the row reflects the batch's commit time.
+    /// once per row, so the row reflects the batch's commit time. Answers the rows' ids, in the
+    /// batch's order.
     pub async fn save_events_atomic(
         &self,
         session_id: Uuid,
         events: Vec<impl Into<RecordedEvent>>,
         turn: Option<Uuid>,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         self.save_events_atomic_marking_inbox(session_id, events, &[], turn)
             .await
     }
@@ -3006,7 +3012,7 @@ impl Store {
         events: Vec<impl Into<RecordedEvent>>,
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let prepared: Vec<PreparedEvent> = events
             .into_iter()
             .map(|event| PreparedEvent::from_recorded(&event.into()))
@@ -3018,14 +3024,14 @@ impl Store {
     /// A compaction's rows in one transaction, for the reason [`Self::save_events_atomic`] gives:
     /// its boundary, then each message it kept, written as a copy so that every reader that shows
     /// history says the kept turn once, where it was first said, while the model reads it after
-    /// the boundary.
+    /// the boundary. Answers the rows' ids: the boundary's, then each copy's.
     pub async fn save_compaction(
         &self,
         session_id: Uuid,
         boundary: &meka_base::conversation::Event,
         kept: &[meka_base::conversation::Message],
         turn: Option<Uuid>,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let prepared: Vec<PreparedEvent> = std::iter::once(PreparedEvent::from_event(boundary))
             .chain(kept.iter().map(|message| {
                 PreparedEvent::from_event(&meka_base::conversation::Event::Append(message.clone()))
@@ -3043,9 +3049,9 @@ impl Store {
         prepared: Vec<PreparedEvent>,
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         if prepared.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let appended: Vec<String> = inbox_items.iter().map(Uuid::to_string).collect();
         let now = self.clock.now().to_rfc3339();
@@ -3061,14 +3067,15 @@ impl Store {
                 let transaction = connection
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 link_kept_copies(&transaction, &session_id_str, &mut prepared)?;
+                let mut positions = Vec::with_capacity(prepared.len());
                 for prepared in &prepared {
-                    insert_event(
+                    positions.push(insert_event(
                         &transaction,
                         &session_id_str,
                         prepared,
                         &now,
                         turn.as_deref(),
-                    )?;
+                    )?);
                 }
                 super::inbox::stamp_appended(&transaction, &appended, &now)?;
                 transaction.execute(
@@ -3076,7 +3083,7 @@ impl Store {
                     rusqlite::params![now, session_id_str],
                 )?;
                 transaction.commit()?;
-                Ok(())
+                Ok(positions)
             })
             .await
             .map_err(|error| {
@@ -3610,7 +3617,7 @@ impl Store {
         prepared: PreparedEvent,
         appended_inbox_items: Vec<String>,
         turn: Option<Uuid>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let now = self.clock.now().to_rfc3339();
         let turn = turn.map(|turn| turn.to_string());
         self.connection
@@ -3619,7 +3626,7 @@ impl Store {
                 // session's `updated_at` moving is ordered wrong in every listing and judged
                 // expired by the retention sweep despite the turn that wrote it.
                 let transaction = connection.transaction()?;
-                insert_event(
+                let position = insert_event(
                     &transaction,
                     &session_id.to_string(),
                     &prepared,
@@ -3631,7 +3638,8 @@ impl Store {
                     "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id.to_string()],
                 )?;
-                transaction.commit()
+                transaction.commit()?;
+                Ok(position)
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to save message: {error}")))
@@ -3778,12 +3786,12 @@ impl Store {
     /// whose text the rewind took, in one transaction. The occupancy counted turns that are gone,
     /// and a resume that seeded from it would compact against a conversation that no longer
     /// exists; the items are the appended, undelivered ones, whose text sat in the tail no
-    /// accepted request had carried yet, which is what a rewind removes.
+    /// accepted request had carried yet, which is what a rewind removes. Answers the row's id.
     pub async fn save_rewind(
         &self,
         session_id: Uuid,
         event: &meka_base::conversation::Event,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let prepared = PreparedEvent::from_event(event);
         let now = self.clock.now().to_rfc3339();
         let session_id = session_id.to_string();
@@ -3791,13 +3799,14 @@ impl Store {
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection.transaction()?;
                 // A rewind is written between turns, so its repair names none.
-                insert_event(&transaction, &session_id, &prepared, &now, None)?;
+                let position = insert_event(&transaction, &session_id, &prepared, &now, None)?;
                 super::inbox::reset_appended_in(&transaction, &session_id)?;
                 transaction.execute(
                     "UPDATE sessions SET context_tokens = NULL, updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id],
                 )?;
-                transaction.commit()
+                transaction.commit()?;
+                Ok(position)
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to save the rewind: {error}")))

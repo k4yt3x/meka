@@ -588,14 +588,13 @@ impl Agent {
             permission,
         );
         let recorded = match self
-            .store
-            .turn_store()
+            .journal
             .open_turn(
                 session_id,
                 id,
                 meka_base::turn::TurnSource::Compaction,
                 permission,
-                &self.store.clock().now().to_rfc3339(),
+                self.store.clock().now(),
             )
             .await
         {
@@ -642,7 +641,7 @@ impl Agent {
             Err(error) => meka_base::turn::TurnEnding::failed(error, usage),
         }
         .served_by(self.serving_fallback());
-        if let Err(error) = self.store.turn_store().close_turn(id, &ending).await {
+        if let Err(error) = self.journal.close_turn(id, &ending).await {
             tracing::warn!("failed to record the compaction turn's ending: {error}");
         }
         if outcome.is_ok() {
@@ -1048,7 +1047,7 @@ impl Agent {
         // truncated tail, which puts those messages permanently outside the materialized view of
         // every future load.
         if let Err(error) = self
-            .store
+            .journal
             .save_compaction(session_id, &boundary_event, &to_keep, self.current_turn())
             .await
         {

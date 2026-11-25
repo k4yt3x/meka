@@ -735,16 +735,15 @@ pub(crate) async fn fork_session(
     // The branch is the copy rewound, written while the copy is still no runtime's, so the
     // runtime built below hydrates the conversation as it stood before the turn.
     let branched = match branch {
-        Some(count) => {
-            state
-                .shared
-                .store
-                .save_rewind(forked.id, &meka_base::conversation::Event::Repair {
-                    replaced_count: count,
-                    messages: Vec::new(),
-                })
-                .await
-        }
+        Some(count) => state
+            .shared
+            .store
+            .save_rewind(forked.id, &meka_base::conversation::Event::Repair {
+                replaced_count: count,
+                messages: Vec::new(),
+            })
+            .await
+            .map(drop),
         None => Ok(()),
     };
     let forked_info = match branched {

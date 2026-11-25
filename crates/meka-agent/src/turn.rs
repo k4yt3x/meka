@@ -769,20 +769,17 @@ impl Agent {
         *meka_base::sync::lock(&self.current_turn)
     }
 
-    /// [`Store::save_event`] naming the turn this agent is running.
+    /// [`crate::Journal::save_event`] naming the turn this agent is running.
     pub(super) async fn save_event(
         &self,
         session_id: Uuid,
         event: &meka_base::conversation::Event,
     ) -> Result<()> {
-        self.note_save(
-            self.store
-                .save_event(session_id, event, self.current_turn())
-                .await,
-        )
+        self.save_event_marking_inbox(session_id, event, &[]).await
     }
 
-    /// [`Store::save_event_marking_inbox`] naming the turn this agent is running.
+    /// [`crate::Journal::save_event`] stamping `inbox_items`, naming the turn this agent is
+    /// running.
     pub(super) async fn save_event_marking_inbox(
         &self,
         session_id: Uuid,
@@ -790,13 +787,14 @@ impl Agent {
         inbox_items: &[Uuid],
     ) -> Result<()> {
         self.note_save(
-            self.store
-                .save_event_marking_inbox(session_id, event, inbox_items, self.current_turn())
-                .await,
+            self.journal
+                .save_event(session_id, event, inbox_items, self.current_turn())
+                .await
+                .map(drop),
         )
     }
 
-    /// [`Store::save_event_resetting_inbox`] naming the turn this agent is running.
+    /// [`crate::Journal::save_event_resetting_inbox`] naming the turn this agent is running.
     pub(super) async fn save_event_resetting_inbox(
         &self,
         session_id: Uuid,
@@ -805,7 +803,7 @@ impl Agent {
         not_before: chrono::DateTime<chrono::Utc>,
     ) -> Result<()> {
         self.note_save(
-            self.store
+            self.journal
                 .save_event_resetting_inbox(
                     session_id,
                     event,
@@ -813,7 +811,8 @@ impl Agent {
                     not_before,
                     self.current_turn(),
                 )
-                .await,
+                .await
+                .map(drop),
         )
     }
 
@@ -838,16 +837,22 @@ impl Agent {
         }
     }
 
-    /// [`Store::save_events_atomic`] naming the turn this agent is running.
+    /// [`crate::Journal::save_events`] naming the turn this agent is running.
     pub(super) async fn save_events_atomic(
         &self,
         session_id: Uuid,
         events: Vec<impl Into<meka_store::RecordedEvent>>,
     ) -> Result<()> {
         self.note_save(
-            self.store
-                .save_events_atomic(session_id, events, self.current_turn())
-                .await,
+            self.journal
+                .save_events(
+                    session_id,
+                    events.into_iter().map(Into::into).collect(),
+                    &[],
+                    self.current_turn(),
+                )
+                .await
+                .map(drop),
         )
     }
 
@@ -864,14 +869,15 @@ impl Agent {
         arrivals: &Arrivals,
     ) -> Result<()> {
         let saved = self.note_save(
-            self.store
-                .save_events_atomic_marking_inbox(
+            self.journal
+                .save_events(
                     session_id,
-                    events,
+                    events.into_iter().map(Into::into).collect(),
                     &arrivals.item_ids(),
                     self.current_turn(),
                 )
-                .await,
+                .await
+                .map(drop),
         );
         match &saved {
             Ok(()) => self.in_ledger(|ledger| ledger.unclaim(arrivals.outcomes())),
@@ -1459,14 +1465,13 @@ impl Agent {
         // the turn its bookkeeping, not its run.
         ledger.opening_the_row(session_id, source, permission);
         let recorded = match self
-            .store
-            .turn_store()
+            .journal
             .open_turn(
                 session_id,
                 turn_id,
                 source,
                 permission,
-                &self.store.clock().now().to_rfc3339(),
+                self.store.clock().now(),
             )
             .await
         {
@@ -1591,20 +1596,18 @@ impl Agent {
         // Created and locked in one step, the lock taken first. See
         // [`meka_store::Store::create_session_locked`] for why the order is the whole of it.
         let (created, lock) = self
-            .store
-            .create_session_locked(
-                Some(self.cells.cwd.get()),
+            .journal
+            .ensure_session(crate::NewSessionRow {
+                cwd: Some(self.cells.cwd.get()),
                 // The level this session starts at. The row is the one answer every process
                 // reads for a scheduled gate, and a row with no level runs nothing; the screen
                 // keeps it current through `HostEvent::PermissionChanged`, ACP through
                 // `session/set_mode`. The approvals switch travels beside it for a resume.
-                self.cells.permission.get().to_string(),
-                self.cells.permission.approvals(),
-                None,
-                None,
-                self.profile(),
-                self.project().unwrap_or_default(),
-            )
+                permission: self.cells.permission.get(),
+                approvals: self.cells.permission.approvals(),
+                profile: self.profile(),
+                project: self.project().unwrap_or_default(),
+            })
             .await?;
         let id = created.id;
         self.hold_the_lock_on_a_created_session(lock.ok());
@@ -1719,11 +1722,7 @@ impl Agent {
             return;
         };
         let cutoff = meka_base::text::horizon_before(self.store.clock().now(), window);
-        match self
-            .store
-            .delete_expired_turns(cutoff, Some(session_id))
-            .await
-        {
+        match self.journal.sweep_expired_turns(session_id, cutoff).await {
             Ok(sweep) if !sweep.is_empty() => {
                 let line = sweep.describe(window);
                 tracing::warn!("{line}");
