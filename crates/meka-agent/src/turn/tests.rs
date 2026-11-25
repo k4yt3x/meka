@@ -12095,3 +12095,269 @@ async fn every_compaction_is_spent_on_a_turn_row() {
         "the record is its rows"
     );
 }
+
+/// A profile named `text-only` on `provider`, reading images or not.
+fn text_only_profile(
+    provider: Arc<dyn meka_provider::Provider>,
+    vision: bool,
+) -> meka_provider::ResolvedProfile {
+    meka_provider::ResolvedProfile {
+        provider,
+        profile: "text-only".to_string(),
+        context_window: 200_000,
+        vision,
+        max_output_tokens: None,
+    }
+}
+
+/// A required MCP server that is down refuses the turn in the engine's admission, ahead of the
+/// session's row, the turn's row and every event: only the caller hears of it.
+#[tokio::test]
+async fn a_turn_refused_for_a_required_mcp_server_writes_no_row_and_says_nothing() {
+    let provider = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
+        text_round("never asked"),
+    ]));
+    let store = Store::for_test().await;
+    let mut bridge = meka_base::config::McpServerConfig::for_test("bridge");
+    bridge.required = Some(true);
+    let manager = meka_mcp::McpClientManager::prepare(
+        &[bridge],
+        None,
+        None,
+        meka_mcp::McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    let agent = crate::testing::build_test_agent_on(
+        meka_tools::session::SessionMaterials {
+            mcp_manager: Some(Arc::downgrade(&manager)),
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
+        },
+        meka_provider::ResolvedProfile {
+            provider: provider.clone(),
+            profile: "test-profile".to_string(),
+            context_window: 0,
+            vision: true,
+            max_output_tokens: None,
+        },
+        frontend.clone(),
+        meka_tools::ToolRegistry::new(),
+    );
+    let mut messages = Conversation::new();
+    let refused = agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("hello".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect_err("a required server that is down refuses the turn");
+    assert!(
+        matches!(&refused, MekaError::McpTurnGated { servers } if servers[0].0 == "bridge"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        agent.session_id(),
+        None,
+        "no session row was written for it"
+    );
+    assert!(
+        frontend.events().is_empty(),
+        "nothing was announced: {:?}",
+        frontend.events()
+    );
+    assert!(provider.streams().is_empty(), "nothing was asked");
+    assert!(messages.is_empty());
+}
+
+/// A profile that reads no image refuses a turn over a history holding one in the engine's
+/// admission: the session's turns and events are as they were before it was asked.
+#[tokio::test]
+async fn a_turn_refused_for_the_images_its_history_holds_writes_no_row_and_says_nothing() {
+    let (agent, provider, store, session_id, frontend) =
+        agent_with_session(vec![text_round("seen")]).await;
+    let mut messages = Conversation::new();
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+                .expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("a profile that reads images runs the turn");
+    agent.set_provider(text_only_profile(provider.clone(), false));
+    let turns_before = store
+        .turn_store()
+        .load_turns(session_id)
+        .await
+        .expect("turns")
+        .len();
+    let events_before = frontend.events().len();
+
+    let refused = agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("and now?".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect_err("a profile without vision is refused the history's image");
+    assert!(
+        matches!(&refused, MekaError::Config(message) if message.contains("does not read images")),
+        "{refused}"
+    );
+    assert_eq!(
+        store
+            .turn_store()
+            .load_turns(session_id)
+            .await
+            .expect("turns")
+            .len(),
+        turns_before,
+        "no row for the refused turn"
+    );
+    assert_eq!(
+        frontend.events().len(),
+        events_before,
+        "nothing was announced: {:?}",
+        &frontend.events()[events_before..]
+    );
+    assert_eq!(provider.streams().len(), 1, "nothing was asked");
+}
+
+/// The prompt's own image, on a profile that reads none, is refused by the engine's admission
+/// in the same words as an image the history holds, before the session's row or anything else
+/// is written, and the admission asked on its own answers the same.
+#[tokio::test]
+async fn a_prompt_carrying_an_image_on_a_profile_that_reads_none_is_refused_before_anything_is_written()
+ {
+    let provider = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
+        text_round("never asked"),
+    ]));
+    let (mut agent, _store) =
+        agent_for_test(Arc::clone(&provider) as Arc<dyn meka_provider::Provider>).await;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = frontend.clone();
+    agent.set_provider(text_only_profile(provider.clone(), false));
+    let refused_as = |refused: &MekaError| {
+        matches!(refused, MekaError::Config(message)
+            if message.contains("'text-only' does not read images") && message.contains("1 image;"))
+    };
+
+    let input = crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+        .expect("a prompt");
+    let asked = agent
+        .admit_turn(&Conversation::new(), &input)
+        .await
+        .expect_err("the admission refuses the prompt's own image");
+    assert!(refused_as(&asked), "{asked}");
+    let mut messages = Conversation::new();
+    let refused = agent
+        .run_turn(&mut messages, input, crate::TurnCancellation::new())
+        .await
+        .expect_err("the turn is refused the prompt's own image");
+    assert!(refused_as(&refused), "{refused}");
+    assert_eq!(
+        agent.session_id(),
+        None,
+        "no session row was written for it"
+    );
+    assert!(
+        frontend.events().is_empty(),
+        "nothing was announced: {:?}",
+        frontend.events()
+    );
+    assert!(provider.streams().is_empty(), "nothing was asked");
+    assert!(messages.is_empty());
+}
+
+/// An expansion can replace an admitted prompt's words with nothing, the one way an input past
+/// its constructors says nothing; the admission asks the constructors' own question of it again
+/// and refuses it before the turn's row or its start is written.
+#[tokio::test]
+async fn an_input_an_expansion_left_saying_nothing_is_refused_before_anything_is_written() {
+    let (agent, provider, store, session_id, frontend) =
+        agent_with_session(vec![text_round("never asked")]).await;
+    let mut messages = Conversation::new();
+    let refused = agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("/expands".to_string(), Vec::new())
+                .expect("a prompt")
+                .expanded(vec![ContentBlock::Text {
+                    text: " ".to_string(),
+                    provider_fields: None,
+                }]),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect_err("an input that says nothing is refused");
+    assert!(matches!(refused, MekaError::EmptyPrompt), "{refused:?}");
+    assert!(
+        store
+            .turn_store()
+            .load_turns(session_id)
+            .await
+            .expect("turns")
+            .is_empty(),
+        "no row for it"
+    );
+    assert!(
+        frontend.events().is_empty(),
+        "nothing was announced: {:?}",
+        frontend.events()
+    );
+    assert!(provider.streams().is_empty(), "nothing was asked");
+}
+
+/// An image block among the parts a prompt was sent as is an image the opening carries like an
+/// attached one, and the admission counts it: a profile that reads none refuses it before anything
+/// is written.
+#[tokio::test]
+async fn an_image_sent_among_a_prompts_parts_is_refused_on_a_profile_that_reads_none() {
+    let provider = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
+        text_round("never asked"),
+    ]));
+    let (mut agent, _store) =
+        agent_for_test(Arc::clone(&provider) as Arc<dyn meka_provider::Provider>).await;
+    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    agent.cells.frontend = frontend.clone();
+    agent.set_provider(text_only_profile(provider.clone(), false));
+    let input = crate::TurnInput::sent(
+        vec![
+            ContentBlock::Text {
+                text: "look at this".to_string(),
+                provider_fields: None,
+            },
+            ContentBlock::Image {
+                source: image_source(),
+            },
+        ],
+        Vec::new(),
+    )
+    .expect("a prompt");
+
+    let refused = agent
+        .run_turn(
+            &mut Conversation::new(),
+            input,
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect_err("the image among the parts is refused");
+    assert!(
+        matches!(&refused, MekaError::Config(message)
+            if message.contains("'text-only' does not read images") && message.contains("1 image;")),
+        "{refused}"
+    );
+    assert_eq!(
+        agent.session_id(),
+        None,
+        "no session row was written for it"
+    );
+    assert!(frontend.events().is_empty(), "{:?}", frontend.events());
+    assert!(provider.streams().is_empty(), "nothing was asked");
+}

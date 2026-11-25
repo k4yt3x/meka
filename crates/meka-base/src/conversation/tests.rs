@@ -628,6 +628,33 @@ fn a_turn_opening_is_recognized_only_while_it_is_the_tail() {
     );
 }
 
+/// A compaction that failed is on record and changes nothing in the view, so a log that holds one
+/// after a prompt, as a stored log does where the log in memory never does, still ends on that
+/// prompt; looking past it looks past nothing else.
+#[test]
+fn a_failed_compaction_after_a_prompt_leaves_the_log_ending_on_it() {
+    let failed = Event::CompactionFailed(FailedCompaction {
+        trigger: CompactionTrigger::Proactive,
+        memories_written: Vec::new(),
+        checkpoint: Vec::new(),
+        summarizer: Vec::new(),
+        error: None,
+    });
+    let prompt = Event::Append(Message::user("check the news"));
+    assert!(
+        Conversation::from_events(vec![prompt.clone(), failed.clone()]).ends_on_a_turn_opening()
+    );
+    assert!(
+        !Conversation::from_events(vec![
+            prompt,
+            Event::Append(Message::assistant_text("done")),
+            failed,
+        ])
+        .ends_on_a_turn_opening(),
+        "a reply before the failed compaction still answered the prompt"
+    );
+}
+
 /// The trap this guard exists for. A compaction summary is itself a plain `User` message, so a
 /// compaction that keeps no tail leaves a materialized view whose last entry looks exactly like
 /// a turn-opening prompt. Withdrawing it would delete the summary standing in for the entire

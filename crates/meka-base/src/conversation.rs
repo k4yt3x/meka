@@ -861,21 +861,24 @@ impl Conversation {
     ///
     /// A reply cut short that the context keeps none of is recorded and taken back at once, an
     /// `Append` of the model's and a repair of it to nothing, which leaves the opening standing as
-    /// it stood: such pairs at the end are looked past.
+    /// it stood: such pairs at the end are looked past. So is a compaction that failed, which is
+    /// on record and changes nothing in the view: a stored log holds one after the opening where
+    /// the log in memory never does, and a turn settled from the stored log asks this too.
     pub fn ends_on_a_turn_opening(&self) -> bool {
         let mut events = self.events.as_slice();
-        while let [
-            earlier @ ..,
-            Event::Append(reply),
-            Event::Repair {
-                replaced_count: 1,
-                messages,
-            },
-        ] = events
-            && reply.role == Role::Assistant
-            && messages.is_empty()
-        {
-            events = earlier;
+        loop {
+            match events {
+                [earlier @ .., Event::CompactionFailed(_)] => events = earlier,
+                [
+                    earlier @ ..,
+                    Event::Append(reply),
+                    Event::Repair {
+                        replaced_count: 1,
+                        messages,
+                    },
+                ] if reply.role == Role::Assistant && messages.is_empty() => events = earlier,
+                _ => break,
+            }
         }
         matches!(events.last(), Some(Event::Append(_)))
             && self.materialized.last().is_some_and(opens_turn)

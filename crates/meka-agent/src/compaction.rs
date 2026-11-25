@@ -462,8 +462,37 @@ impl Agent {
         request: CompactRequest,
         cancellation: CancellationToken,
     ) -> Result<CompactionRecord> {
-        self.compact(messages, request, cancellation, None, uuid::Uuid::new_v4())
-            .await
+        self.compact(
+            messages,
+            request,
+            cancellation,
+            None,
+            uuid::Uuid::new_v4(),
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::compact_session`] run by a turn ahead of its opening, whose summary's context
+    /// states `permission`, the level the turn's row records and its opening will state: the turn
+    /// reads its level once, so no block of the turn's opening speaks of a newer level than the
+    /// one that follows it.
+    pub(super) async fn compact_ahead_of_the_opening(
+        &self,
+        messages: &mut Conversation,
+        request: CompactRequest,
+        cancellation: CancellationToken,
+        permission: meka_base::permission::Permission,
+    ) -> Result<CompactionRecord> {
+        self.compact(
+            messages,
+            request,
+            cancellation,
+            None,
+            uuid::Uuid::new_v4(),
+            Some(permission),
+        )
+        .await
     }
 
     /// [`Self::compact_session`] under an id the caller minted: the HTTP door announces the
@@ -487,12 +516,14 @@ impl Agent {
             cancellation.token().clone(),
             Some(cancellation),
             id,
+            None,
         )
         .await
     }
 
-    /// The compaction both doors run; `stopped_by`, when the caller has one, says why a stop
-    /// came, for the row of a compaction that is its own turn.
+    /// The compaction every door runs; `stopped_by`, when the caller has one, says why a stop
+    /// came, for the row of a compaction that is its own turn, and `permission`, when the caller
+    /// has read the level already, is the one the summary's context states.
     async fn compact(
         &self,
         messages: &mut Conversation,
@@ -500,6 +531,7 @@ impl Agent {
         cancellation: CancellationToken,
         stopped_by: Option<&crate::TurnCancellation>,
         id: uuid::Uuid,
+        permission: Option<meka_base::permission::Permission>,
     ) -> Result<CompactionRecord> {
         let Some(session_id) = self.cells.session_id.get() else {
             return Err(MekaError::Config(
@@ -524,7 +556,7 @@ impl Agent {
             self.open_compaction_turn(session_id, id).await;
         }
         let outcome = self
-            .compact_announced(session_id, messages, request, cancellation, id)
+            .compact_announced(session_id, messages, request, cancellation, id, permission)
             .await;
         // Every position a reload left known accepted up to is gone with the old shape.
         if outcome.is_ok() {
@@ -546,21 +578,34 @@ impl Agent {
     /// the compaction its bookkeeping, not its run.
     async fn open_compaction_turn(&self, session_id: Uuid, id: uuid::Uuid) {
         *meka_base::sync::lock(&self.current_turn) = Some(id);
-        *meka_base::sync::lock(&self.compaction_spend) = meka_base::stats::TokenUsage::default();
-        if let Err(error) = self
+        let ledger = crate::ledger::TurnLedger::default();
+        ledger.begin(id, Vec::new());
+        *meka_base::sync::lock(&self.ledger) = Some(ledger.clone());
+        let permission = self.cells.permission.get();
+        ledger.opening_the_row(
+            session_id,
+            meka_base::turn::TurnSource::Compaction,
+            permission,
+        );
+        let recorded = match self
             .store
             .turn_store()
             .open_turn(
                 session_id,
                 id,
                 meka_base::turn::TurnSource::Compaction,
-                self.cells.permission.get(),
+                permission,
                 &self.store.clock().now().to_rfc3339(),
             )
             .await
         {
-            tracing::warn!("failed to record the compaction's turn: {error}");
-        }
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!("failed to record the compaction's turn: {error}");
+                false
+            }
+        };
+        ledger.row_written(recorded);
     }
 
     /// Close the row [`Self::open_compaction_turn`] opened with how the compaction ended and what
@@ -572,7 +617,10 @@ impl Agent {
         outcome: &Result<CompactionRecord>,
         reason: Option<meka_base::turn::CancelReason>,
     ) {
-        let spent = std::mem::take(&mut *meka_base::sync::lock(&self.compaction_spend));
+        let spent = self
+            .turn_ledger()
+            .map(|ledger| ledger.compaction_spend())
+            .unwrap_or_default();
         // As a turn's end persists them, so a resume's `/status` still counts what this spent.
         if !spent.is_empty()
             && self.role.is_root()
@@ -609,7 +657,7 @@ impl Agent {
     /// turn, and toward the row of the turn it runs in.
     fn record_compaction_spend(&self, usage: &meka_base::stats::TokenUsage) {
         self.session_stats.record_untracked_tokens(usage);
-        meka_base::sync::lock(&self.compaction_spend).add(usage);
+        self.in_ledger(|ledger| ledger.add_compaction(usage));
     }
 
     /// The compaction itself, opened and closed on the frontend under `id`.
@@ -620,6 +668,7 @@ impl Agent {
         request: CompactRequest,
         cancellation: CancellationToken,
         id: uuid::Uuid,
+        permission: Option<meka_base::permission::Permission>,
     ) -> Result<CompactionRecord> {
         // Opened on the frontend before any request is made, since the checkpoint turn is up to
         // eight round trips long and a client with a compaction entry shows it running; whichever
@@ -641,6 +690,7 @@ impl Agent {
                 request,
                 cancellation,
                 &id,
+                permission,
                 &mut progress,
             )
             .await
@@ -683,6 +733,10 @@ impl Agent {
 
     /// [`Self::compact_session`] past its opening: everything from the checkpoint turn to the
     /// persisted boundary, announced on the frontend under `compaction_id`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the compaction's session, conversation, request, stop, id, level and progress"
+    )]
     async fn replace_with_summary(
         &self,
         session_id: Uuid,
@@ -690,6 +744,7 @@ impl Agent {
         request: CompactRequest,
         cancellation: CancellationToken,
         compaction_id: &str,
+        permission: Option<meka_base::permission::Permission>,
         // Owned by the caller rather than returned, because a `memory_write` is durable the moment
         // it runs and the compaction can still fail or be canceled afterwards; returned by value
         // it would be dropped on exactly those paths, and the record would not say what was done.
@@ -837,8 +892,8 @@ impl Agent {
         };
 
         // Read once, so the world state's gates, the block and the guidance after it speak of
-        // the same level.
-        let permission = self.cells.permission.get();
+        // the same level: the one the caller read already, when it has.
+        let permission = permission.unwrap_or_else(|| self.cells.permission.get());
         let world = self.read_world_snapshot(session_id, permission).await;
         let post_context = self
             .build_post_compact_context(session_id, &world, permission)
@@ -1007,6 +1062,9 @@ impl Agent {
             progress.summarizer = record.summarizer;
             return Err(error);
         }
+        // In the same stretch as the rows' commit, ahead of every await that follows it, so a
+        // task that dies after the rewrite reached the disk has its ledger say so.
+        self.in_ledger(crate::ledger::TurnLedger::log_rewritten);
 
         // Pre-boundary events are now fully superseded and already persisted; drop them so the
         // in-memory log doesn't grow unbounded across repeated compactions.

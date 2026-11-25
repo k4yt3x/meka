@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Log targets name their crate: `meka_base::sandbox`, where it was `meka::sandbox`.
+- A turn whose inbox items are all withdrawn while it starts is recorded as a canceled turn.
 
 ## [0.96.2] - 2026-11-22
 

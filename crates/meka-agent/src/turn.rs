@@ -98,6 +98,19 @@ pub struct TurnInput {
     /// The id the turn's row and every event about it carry. Minted here, and replaced by a host
     /// that announces the turn under an id of its own, so the feed and the rows agree.
     turn_id: Uuid,
+    /// Where the turn records what its ending accounts for, for whoever holds a clone of it: a
+    /// fresh one unless the caller handed its own in with [`Self::ledger`].
+    ledger: crate::ledger::TurnLedger,
+}
+
+/// Whether `parts` say anything: a block that is not words, or words that are not blank. The test
+/// every constructor of a typed prompt applies, and the admission applies again to an input an
+/// expansion has since replaced the words of.
+fn says_something(parts: &[ContentBlock]) -> bool {
+    parts.iter().any(|part| match part {
+        ContentBlock::Text { text, .. } => !meka_base::text::is_blank(text),
+        _ => true,
+    })
 }
 
 enum Prompt {
@@ -133,6 +146,7 @@ impl TurnInput {
             opened_on: OpenedOn::default(),
             origin: meka_base::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
+            ledger: crate::ledger::TurnLedger::default(),
         })
     }
 
@@ -144,11 +158,7 @@ impl TurnInput {
         parts: Vec<ContentBlock>,
         images: Vec<ImageSource>,
     ) -> meka_base::error::Result<Self> {
-        let says_something = parts.iter().any(|part| match part {
-            ContentBlock::Text { text, .. } => !meka_base::text::is_blank(text),
-            _ => true,
-        });
-        if !says_something && images.is_empty() {
+        if !says_something(&parts) && images.is_empty() {
             return Err(MekaError::EmptyPrompt);
         }
         Ok(Self {
@@ -160,6 +170,7 @@ impl TurnInput {
             opened_on: OpenedOn::default(),
             origin: meka_base::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
+            ledger: crate::ledger::TurnLedger::default(),
         })
     }
 
@@ -183,6 +194,7 @@ impl TurnInput {
             opened_on: OpenedOn::default(),
             origin,
             turn_id: Uuid::new_v4(),
+            ledger: crate::ledger::TurnLedger::default(),
         })
     }
 
@@ -209,12 +221,14 @@ impl TurnInput {
             opened_on: OpenedOn::default(),
             origin: meka_base::turn::TurnSource::Background,
             turn_id: Uuid::new_v4(),
+            ledger: crate::ledger::TurnLedger::default(),
         }
     }
 
     /// Run the turn under the id a host has already announced it by.
     pub fn identified(mut self, turn_id: Uuid) -> Self {
         self.turn_id = turn_id;
+        self.begin_the_ledger();
         self
     }
 
@@ -236,7 +250,52 @@ impl TurnInput {
     pub fn riding(mut self, outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
         self.retention = meka_tools::background::retention_carrying(&outcomes, self.retention);
         self.riding = outcomes;
+        self.begin_the_ledger();
         self
+    }
+
+    /// Record the turn in `ledger`, which the caller keeps: what it holds once the turn's task is
+    /// gone is what [`Agent::settle_dead_turn`] settles. One ledger per turn.
+    #[allow(dead_code, reason = "only this crate's tests hand a ledger in")]
+    pub(crate) fn ledger(mut self, ledger: crate::ledger::TurnLedger) -> Self {
+        self.ledger = ledger;
+        self.begin_the_ledger();
+        self
+    }
+
+    /// Tell the ledger the turn and the outcomes it starts out holding, as soon as the input
+    /// knows them: a turn whose future is dropped before it is first polled never reaches its own
+    /// start, and the outcomes riding it are the ledger's to put back all the same.
+    fn begin_the_ledger(&self) {
+        self.ledger.begin(self.turn_id, self.outcome_rows());
+    }
+
+    /// Every image the turn's opening would carry: the ones attached, and any image block among
+    /// the parts sent, which an editor's prompt can hold.
+    fn image_count(&self) -> usize {
+        let sent = match &self.prompt {
+            Prompt::Sent(parts) => parts
+                .iter()
+                .filter(|part| matches!(part, ContentBlock::Image { .. }))
+                .count(),
+            Prompt::Outcomes(_) => 0,
+        };
+        self.images.len() + sent
+    }
+
+    /// Whether the input holds nothing to open a turn on: words that say nothing, no image, no
+    /// item and no outcome. Every constructor refuses such an input; an expansion can still
+    /// replace its words with nothing.
+    fn says_nothing(&self) -> bool {
+        match &self.prompt {
+            Prompt::Sent(parts) => {
+                !says_something(parts)
+                    && self.images.is_empty()
+                    && self.inbox.is_empty()
+                    && self.riding.is_empty()
+            }
+            Prompt::Outcomes(_) => false,
+        }
     }
 
     /// The words the turn answers, for a compaction to quote: what was sent as the model reads
@@ -650,13 +709,16 @@ struct TurnMaterials {
     report: Option<ContentBlock>,
     /// The rows behind `report`, for the announcement of the opening.
     outcomes: Vec<meka_base::task::BackgroundTask>,
-    turn_id: Uuid,
-    /// Who opened the turn, in the API's words, for its row.
-    source: meka_base::turn::TurnSource,
+    /// What becomes of the prompt if the turn ends unanswered; see [`PromptRetention`].
+    retention: PromptRetention,
+    /// The level the turn's row records, read once where the row was written, which the context
+    /// block, the world state's gates and `TurnOpened` state too.
+    permission: meka_base::permission::Permission,
 }
 
 /// Clears the agent's current turn on every exit of the run that set it, so a row written after
-/// the turn, by the next host door, names no turn that has ended.
+/// the turn, by the next host door, names no turn that has ended, and no write after it lands in
+/// the turn's ledger.
 pub(super) struct TurnScope<'a> {
     pub(super) agent: &'a Agent,
 }
@@ -664,6 +726,12 @@ pub(super) struct TurnScope<'a> {
 impl Drop for TurnScope<'_> {
     fn drop(&mut self) {
         *meka_base::sync::lock(&self.agent.current_turn) = None;
+        // The ledger keeps the profile that served the turn, which settling a turn whose task
+        // ended here reads: from here on the named one is back.
+        let ledger = meka_base::sync::lock(&self.agent.ledger).take();
+        if let Some(ledger) = ledger {
+            ledger.serving(self.agent.serving_fallback());
+        }
         // A fallback serves one turn; the session's own profile is what the next one starts on.
         self.agent.restore_named_profile();
     }
@@ -678,12 +746,14 @@ impl Agent {
     /// (`config::validate_fallback_chains`). Asked ahead of the session row and `TurnStarted`, as
     /// the MCP gate is, so the refusal leaves no trace.
     pub fn refuse_images_the_profile_cannot_read(&self, messages: &Conversation) -> Result<()> {
+        self.refuse_images(meka_base::conversation::count_images(messages.as_slice()))
+    }
+
+    /// Refuse `images` the serving profile cannot read, the history's or a prompt's: one sentence
+    /// for both, since either way the request would carry them.
+    fn refuse_images(&self, images: usize) -> Result<()> {
         let serving = self.cells.profile.current();
-        if serving.vision {
-            return Ok(());
-        }
-        let images = meka_base::conversation::count_images(messages.as_slice());
-        if images == 0 {
+        if serving.vision || images == 0 {
             return Ok(());
         }
         Err(MekaError::Config(format!(
@@ -803,18 +873,21 @@ impl Agent {
                 )
                 .await,
         );
-        if saved.is_err() {
-            self.put_back(arrivals.outcomes()).await;
+        match &saved {
+            Ok(()) => self.in_ledger(|ledger| ledger.unclaim(arrivals.outcomes())),
+            Err(_) => self.put_back(arrivals.outcomes()).await,
         }
         saved
     }
 
     /// Put `outcomes`, claimed for a message that will not carry them after all, back in the
-    /// undelivered pool: a later turn then reads them, where otherwise nothing would.
+    /// undelivered pool: a later turn then reads them, where otherwise nothing would. The running
+    /// turn holds them no longer.
     pub(super) async fn put_back(&self, outcomes: &[meka_base::task::BackgroundTask]) {
         if outcomes.is_empty() {
             return;
         }
+        self.in_ledger(|ledger| ledger.unclaim(outcomes));
         let ids: Vec<String> = outcomes.iter().map(|task| task.id.clone()).collect();
         if let Err(error) = self
             .store
@@ -915,10 +988,6 @@ impl Arrivals {
 struct TurnOpening {
     user_message: Message,
     inbox_ids: Vec<Uuid>,
-    /// The outcomes the message carries, claimed already, which a message that fails to save puts
-    /// back, as a round's failed save does ([`Agent::save_carrying`]), on the same terms: a
-    /// session that stays loaded may read them twice.
-    outcomes: Vec<meka_base::task::BackgroundTask>,
     /// The world snapshot the model had seen before this turn rendered its own, for a turn that
     /// is withdrawn.
     world_state_rollback: Option<prompt::WorldSnapshot>,
@@ -991,8 +1060,9 @@ struct TurnRun {
     system_prompt: Arc<str>,
     user_message: Message,
     recovery: TurnRecovery,
-    /// Token usage across every provider call within the turn.
-    turn_usage: meka_base::stats::TokenUsage,
+    /// The turn's ledger, which keeps the token usage across every provider call within the turn
+    /// and everything else the turn's ending accounts for.
+    ledger: crate::ledger::TurnLedger,
     /// What the previous round ran, for every request until the next round replaces it: a repair
     /// or a mid-turn compaction re-sends the same continuation, which Claude Code reports the
     /// same way.
@@ -1227,8 +1297,33 @@ impl Agent {
         input: TurnInput,
         cancellation: TurnCancellation,
     ) -> Result<TurnOutcome> {
-        self.run_attributed_turn(messages, input, cancellation)
-            .await
+        let ledger = input.ledger.clone();
+        let result = self
+            .run_attributed_turn(messages, input, cancellation)
+            .await;
+        // Only once the turn has returned, which a task aborted or dropped mid-turn never does:
+        // its ledger then still says there is a turn to settle.
+        ledger.mark_settled();
+        result
+    }
+
+    /// Whether the engine would open a turn on `input` over `messages` now. Three questions,
+    /// asked before anything is written for the turn, so a refusal leaves no trace: whether the
+    /// input says anything at all, which an expansion can take away from one every constructor
+    /// admitted; whether the required MCP servers are up, waited for up to the grace; and whether
+    /// the serving profile reads every image the request would carry, the history's and the
+    /// prompt's own. Changes nothing and says nothing.
+    pub(crate) async fn admit_turn(
+        &self,
+        messages: &Conversation,
+        input: &TurnInput,
+    ) -> Result<()> {
+        if input.says_nothing() {
+            return Err(MekaError::EmptyPrompt);
+        }
+        self.await_mcp_ready().await?;
+        self.refuse_images_the_profile_cannot_read(messages)?;
+        self.refuse_images(input.image_count())
     }
 
     /// Who this turn's requests are for. The root agent mints an id per turn and reports where
@@ -1300,21 +1395,17 @@ impl Agent {
         let spoken = input.spoken();
         let report = input.report();
         let outcomes = input.outcome_rows();
-        let TurnInput {
-            images,
-            inbox,
-            opened_on,
-            origin,
-            turn_id,
-            ..
-        } = input;
+        let ledger = input.ledger.clone();
+        let turn_id = input.turn_id;
+        ledger.begin(turn_id, outcomes.clone());
         *meka_base::sync::lock(&self.current_turn) = Some(turn_id);
+        // A compaction that ran in a turn no row closed belongs to no turn: this one's is counted
+        // in this turn's ledger, which takes the place of whatever ledger the slot held.
+        *meka_base::sync::lock(&self.ledger) = Some(ledger.clone());
         let _turn_scope = TurnScope { agent: self };
-        // A compaction that ran in a turn no row closed belongs to no turn.
-        *meka_base::sync::lock(&self.compaction_spend) = meka_base::stats::TokenUsage::default();
         // Every repair and redaction this turn records is counted on memory and replayed on the
-        // store, so a turn after a failed save starts from what the store holds, and the gates
-        // below judge that.
+        // store, so a turn after a failed save starts from what the store holds, and the
+        // admission below judges that.
         if let Some(session_id) = self.cells.session_id.get()
             && let Err(error) = self
                 .match_the_store_after_a_failed_save(session_id, messages)
@@ -1323,25 +1414,69 @@ impl Agent {
             self.put_back(&outcomes).await;
             return Err(error);
         }
-        // Gate on MCP readiness BEFORE touching session state / message history so a rejected turn
-        // leaves no trace in the conversation, and the outcomes it was to carry go back for a turn
-        // that can.
-        let ready = match self.await_mcp_ready().await {
-            Ok(()) => self.refuse_images_the_profile_cannot_read(messages),
-            Err(error) => Err(error),
-        };
-        if let Err(refused) = ready {
+        // Admitted BEFORE touching session state / message history so a refused turn leaves no
+        // trace, no row and no event, and the outcomes it was to carry go back for a turn that
+        // can.
+        if let Err(refused) = self.admit_turn(messages, &input).await {
             self.put_back(&outcomes).await;
             return Err(refused);
         }
+        let TurnInput {
+            images,
+            inbox,
+            opened_on,
+            origin,
+            ..
+        } = input;
 
         let session_id = match self.cells.session_id.get() {
             Some(session_id) => session_id,
-            None => self.create_session_for_turn().await?,
+            None => match self.create_session_for_turn().await {
+                Ok(session_id) => session_id,
+                Err(error) => {
+                    self.put_back(&outcomes).await;
+                    return Err(error);
+                }
+            },
         };
         // After the session exists, so the first turn's requests name it as the others do.
         let turn_position = self.open_turn_position(origin);
         let attribution = self.turn_attribution(origin, turn_position);
+
+        // A worker's turns are opened by its parent, through a spawn or a follow-up.
+        let source = if self.role.is_worker() {
+            meka_base::turn::TurnSource::Parent
+        } else {
+            origin
+        };
+        // Read once, so the level the turn's row records, the one the context block tells the
+        // model, the one the world state's gates are judged at and the one a compaction ahead of
+        // the opening restates are one, whatever moves the level while the turn opens.
+        let permission = self.cells.permission.get();
+        // The row every message of this turn names, written before the turn is announced, so
+        // nothing is announced that has no row and every row the compactions below write names a
+        // turn on record. Best-effort like the counters: a row that could not be written costs
+        // the turn its bookkeeping, not its run.
+        ledger.opening_the_row(session_id, source, permission);
+        let recorded = match self
+            .store
+            .turn_store()
+            .open_turn(
+                session_id,
+                turn_id,
+                source,
+                permission,
+                &self.store.clock().now().to_rfc3339(),
+            )
+            .await
+        {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!("failed to record the turn's opening: {error}");
+                false
+            }
+        };
+        ledger.row_written(recorded);
 
         self.cells
             .frontend
@@ -1351,46 +1486,38 @@ impl Agent {
         self.bind_serving_profile().await;
 
         let mut compacted_before_the_loop = self
-            .compact_before_the_loop(messages, cancellation.token())
+            .compact_before_the_loop(messages, cancellation.token(), permission)
             .await;
         // A ceiling compaction that ran re-dates what it kept under this turn, and one that failed
         // would fail here the same way again.
         if !compacted_before_the_loop {
             compacted_before_the_loop = self
-                .compact_for_retention(messages, session_id, cancellation.token())
+                .compact_for_retention(messages, session_id, cancellation.token(), permission)
                 .await;
         }
         self.sweep_expired_turns(session_id).await;
 
-        // A worker's turns are opened by its parent, through a spawn or a follow-up.
-        let source = if self.role.is_worker() {
-            meka_base::turn::TurnSource::Parent
-        } else {
-            origin
-        };
         let mut opening = match self
-            .open_turn(messages, session_id, TurnMaterials {
+            .open_turn(messages, session_id, &ledger, TurnMaterials {
                 spoken,
                 images,
                 inbox,
                 opened_on,
                 report,
                 outcomes,
-                turn_id,
-                source,
+                retention,
+                permission,
             })
             .await
         {
             Ok(opening) => opening,
+            // Announced and on record, so it ends as every turn does, from its ledger, and says
+            // nothing more: its driver closes a turn that found nothing to open on as one
+            // somebody stopped.
             Err(error) => {
-                self.settle_unopened_turn(
-                    session_id,
-                    turn_id,
-                    source,
-                    &error,
-                    compacted_before_the_loop,
-                )
-                .await;
+                self.close_from_ledger(&ledger, Err(&error), None, self.serving_fallback())
+                    .await;
+                self.put_back(&ledger.claimed()).await;
                 return Err(error);
             }
         };
@@ -1441,10 +1568,10 @@ impl Agent {
                 checklist_nudges_this_turn: 0,
                 outage_reprieve_used: false,
             },
-            // Accumulated across every provider call within this turn so the per-turn display
-            // reflects the whole turn (including tool-execution loops), not just the final
+            // Accumulates the usage across every provider call within this turn so the per-turn
+            // display reflects the whole turn (including tool-execution loops), not just the final
             // round-trip.
-            turn_usage: meka_base::stats::TokenUsage::default(),
+            ledger,
             last_round_durations: Vec::new(),
         };
 
@@ -1454,8 +1581,7 @@ impl Agent {
         self.hydrate_checklist(messages).await;
         self.note_tools_called(messages.as_slice());
         let result = self.run_rounds(messages, &mut run).await;
-        self.settle_turn(messages, run, &opening, retention, &result)
-            .await;
+        self.settle_turn(messages, run, &opening, &result).await;
         result
     }
 
@@ -1500,11 +1626,13 @@ impl Agent {
     /// and re-anchor through `TurnRecovery::after_conversation_rewrite`. The answer lets the check
     /// between rounds treat the crossing as answered: a first round still over the ceiling after
     /// one gets nothing from a second pass against the same conversation, and one that failed
-    /// would fail the same way.
+    /// would fail the same way. The summary's context states `permission`, the level of the turn
+    /// it opens ahead of.
     async fn compact_before_the_loop(
         &self,
         messages: &mut Conversation,
         cancellation: &CancellationToken,
+        permission: meka_base::permission::Permission,
     ) -> bool {
         let Some(ceiling) = self.auto_compact_ceiling() else {
             return false;
@@ -1519,10 +1647,11 @@ impl Agent {
              on the {window} window"
         );
         if let Err(error) = self
-            .compact_session(
+            .compact_ahead_of_the_opening(
                 messages,
                 CompactRequest::new(meka_base::conversation::CompactionTrigger::Reactive),
                 cancellation.clone(),
+                permission,
             )
             .await
         {
@@ -1534,12 +1663,14 @@ impl Agent {
     /// Compact first when a turn in the model's view ended longer ago than
     /// `[session].turn_retention`, so the sweep that follows has a summary to leave in the turn's
     /// place; whether a compaction was attempted. Runs only when the ceiling check attempted none,
-    /// so the two never both run on one start.
+    /// so the two never both run on one start. The summary's context states `permission`, as the
+    /// ceiling's does.
     async fn compact_for_retention(
         &self,
         messages: &mut Conversation,
         session_id: Uuid,
         cancellation: &CancellationToken,
+        permission: meka_base::permission::Permission,
     ) -> bool {
         let Some(window) = self.options.turn_retention else {
             return false;
@@ -1572,7 +1703,7 @@ impl Agent {
             request_in_flight: None,
         };
         if let Err(error) = self
-            .compact_session(messages, request, cancellation.clone())
+            .compact_ahead_of_the_opening(messages, request, cancellation.clone(), permission)
             .await
         {
             warn_unless_interrupted("retention compaction", &error);
@@ -1605,11 +1736,13 @@ impl Agent {
     /// Open the turn: render the world state, read what arrived in the inbox, build the user
     /// message, append it and persist it. [`MekaError::EmptyPrompt`] when everything the turn was
     /// opened on was withdrawn while it was starting, with the world snapshot rolled back to what
-    /// the model has seen.
+    /// the model has seen. The prompt goes in `ledger` once it is appended, and as saved once it
+    /// is on disk.
     async fn open_turn(
         &self,
         messages: &mut Conversation,
         session_id: Uuid,
+        ledger: &crate::ledger::TurnLedger,
         materials: TurnMaterials,
     ) -> Result<TurnOpening> {
         let TurnMaterials {
@@ -1619,13 +1752,9 @@ impl Agent {
             opened_on,
             report,
             outcomes,
-            turn_id,
-            source,
+            retention,
+            permission,
         } = materials;
-        // Read once, so the level the context block tells the model, the one the world state's
-        // gates are judged at and the one the turn's row records are one, whatever moves the
-        // level while the block is built.
-        let permission = self.cells.permission.get();
         // The snapshot rolls back with a withdrawn opening; compaction publishes its own snapshot
         // only after saving the replacement context.
         let current = self.read_world_snapshot(session_id, permission).await;
@@ -1716,32 +1845,25 @@ impl Agent {
         let suspect_floor = messages.len();
         messages.append(user_message.clone());
         let prompt_only_events = messages.events_len();
+        ledger.open_prompt(
+            user_message.clone(),
+            &outcomes,
+            inbox_ids.clone(),
+            retention,
+            messages.len(),
+        );
         // Persist the user message eagerly, before the first provider call, or a crash during the
         // provider round trip would lose it from disk. On a transient database failure the lazy
         // save path retries; `user_eagerly_saved` suppresses double-writes on the happy path.
         let user_event = meka_base::conversation::Event::Append(user_message.clone());
-        // The row every message of this turn names, written ahead of the prompt so the prompt is
-        // the first row to name it. Best-effort like the counters: a row that could not be
-        // written costs the turn its bookkeeping, not its run.
-        if let Err(error) = self
-            .store
-            .turn_store()
-            .open_turn(
-                session_id,
-                turn_id,
-                source,
-                permission,
-                &self.store.clock().now().to_rfc3339(),
-            )
-            .await
-        {
-            tracing::warn!("failed to record the turn's opening: {error}");
-        }
         let user_eagerly_saved = match self
             .save_event_marking_inbox(session_id, &user_event, &inbox_ids)
             .await
         {
-            Ok(()) => true,
+            Ok(()) => {
+                ledger.prompt_saved();
+                true
+            }
             Err(error) => {
                 tracing::warn!(
                     "failed to persist the user message; retrying on the first provider \
@@ -1769,7 +1891,6 @@ impl Agent {
         Ok(TurnOpening {
             user_message,
             inbox_ids,
-            outcomes,
             world_state_rollback,
             resumed,
             suspect_floor,
@@ -2043,6 +2164,9 @@ impl Agent {
             // undelivered item of this session was in this body. After the prompt's save, which is
             // what stamps the opening's items when the eager save had failed; asked before it,
             // they would not be appended yet and would be reported read by some later request.
+            // Ahead of the stamp, which a task that dies inside it leaves done: from here on the
+            // prompt's items may be delivered, and taking the prompt back would lose them.
+            run.ledger.request_accepted();
             match self.store.inbox_store().mark_delivered(session_id).await {
                 Ok(item_ids) if !item_ids.is_empty() => {
                     self.cells
@@ -2362,6 +2486,8 @@ impl Agent {
         } else {
             Vec::new()
         };
+        // Held by the turn until the message that carries them is saved, or they are put back.
+        self.in_ledger(|ledger| ledger.claim(&outcomes));
         Arrivals::new(items, outcomes)
     }
 
@@ -2494,6 +2620,9 @@ impl Agent {
         self.note_served();
         *meka_base::sync::lock(&self.unaccepted_from) = None;
         run.recovery.note_request_accepted();
+        // Counted toward the turn before anything here is awaited, so a task that dies in the
+        // gauge's write below has its row closed with what the round spent.
+        run.ledger.add_rounds(usage);
 
         // Total of all tiers including output = everything in context as of this exchange, which
         // is what the next request re-sends (minus the new user prompt). Summing the input tiers
@@ -2517,7 +2646,6 @@ impl Agent {
             )
             .await;
         }
-        run.turn_usage.add(usage);
         tracing::debug!(
             "round usage: input={input} cache_creation={cache_creation} cache_read={cache_read} \
              output={output} messages={sent_len} subagent={subagent}",
@@ -2792,69 +2920,14 @@ impl Agent {
         }
     }
 
-    /// Record a turn that ended before its row was written, when the compactions it ran on its
-    /// way in spent something or may have written rows that name it: the row they name, closed
-    /// with how the turn ended and what they spent, so the session's turns account for both.
-    async fn settle_unopened_turn(
-        &self,
-        session_id: Uuid,
-        turn_id: Uuid,
-        source: meka_base::turn::TurnSource,
-        error: &MekaError,
-        compacted: bool,
-    ) {
-        let spent = std::mem::take(&mut *meka_base::sync::lock(&self.compaction_spend));
-        if spent.is_empty() && !compacted {
-            return;
-        }
-        if !spent.is_empty()
-            && self.role.is_root()
-            && let Err(error) = self
-                .store
-                .save_session_stats(session_id, &self.session_stats.snapshot())
-                .await
-        {
-            tracing::warn!("failed to persist session stats: {error}");
-        }
-        if let Err(error) = self
-            .store
-            .turn_store()
-            .open_turn(
-                session_id,
-                turn_id,
-                source,
-                self.cells.permission.get(),
-                &self.store.clock().now().to_rfc3339(),
-            )
-            .await
-        {
-            tracing::warn!("failed to record the turn: {error}");
-            return;
-        }
-        let usage = meka_base::turn::TurnUsage::from(&spent);
-        let ending = match error {
-            // Everything the turn was opened on was taken back while it was starting. Nothing
-            // failed, and its driver closes it as a turn somebody stopped; the row says the same.
-            MekaError::EmptyPrompt => {
-                meka_base::turn::TurnEnding::canceled(usage, CancelReason::Client)
-            }
-            _ => meka_base::turn::TurnEnding::failed(error, usage),
-        }
-        .served_by(self.serving_fallback());
-        if let Err(error) = self.store.turn_store().close_turn(turn_id, &ending).await {
-            tracing::warn!("failed to record the turn's ending: {error}");
-        }
-    }
-
-    /// Settle the turn whatever its result: the counters, the usage event, what becomes of a
-    /// prompt the turn could not answer, and a compaction request the loop's own drain never
-    /// reached.
+    /// Settle the turn whatever its result, from its ledger: the counters and the row, the usage
+    /// event, what becomes of a prompt the turn could not answer, the outcomes no saved message
+    /// carries, and a compaction request the loop's own drain never reached.
     async fn settle_turn(
         &self,
         messages: &mut Conversation,
         run: TurnRun,
         opening: &TurnOpening,
-        retention: PromptRetention,
         result: &Result<TurnOutcome>,
     ) {
         let TurnRun {
@@ -2862,58 +2935,21 @@ impl Agent {
             turn_id,
             cancellation,
             recovery,
-            turn_usage,
+            ledger,
             ..
         } = run;
         // Rolled into the session-level counters surfaced by `/status` here rather than inside
-        // the round, so a single reading reflects whole turns. A completed turn counts as one; a
-        // turn that failed or was canceled still spent what its finished rounds reported, and
-        // that spend is kept the way compaction's is, without counting a turn. A worker shares its
-        // root's counters, so its turns are the root's spend and not the root's turns.
-        if result.is_ok() && self.role.is_root() {
-            self.session_stats.record_turn(&turn_usage);
-        } else {
-            self.session_stats.record_untracked_tokens(&turn_usage);
-        }
-        // Its rounds and the compactions it ran, whose spend the counters took as each ran.
-        let mut spent = turn_usage;
-        spent.add(&std::mem::take(&mut *meka_base::sync::lock(
-            &self.compaction_spend,
-        )));
-        // Persist the cumulative counters onto the session row so `/status` survives resume.
-        // Best-effort: a DB hiccup must not fail the turn. Only the root agent writes; a
-        // sub-agent shares the parent's `SessionStats` (rolling its usage into the parent's
-        // totals) but owns a child session row, so letting it write would stamp the
-        // parent-inclusive totals onto the child.
-        if (result.is_ok() || !spent.is_empty())
-            && self.role.is_root()
-            && let Err(error) = self
-                .store
-                .save_session_stats(session_id, &self.session_stats.snapshot())
-                .await
-        {
-            tracing::warn!("failed to persist session stats: {error}");
-        }
-        // The turn's row closes beside the counters, so a reader that was not watching learns how
-        // it ended and what it spent. Closed for a sub-agent's turn as well: the counter write
-        // skips a sub-agent to keep the parent's totals off the child, and a turn is the child's
-        // own.
-        let usage = meka_base::turn::TurnUsage::from(&spent);
-        let ending = match result {
-            Ok(outcome) => meka_base::turn::TurnEnding::succeeded(outcome.stop_reason, usage),
-            // Every stop goes through the signal and names itself; a bare one, which nothing
-            // fires, reads as asked for.
-            Err(MekaError::Interrupted) => meka_base::turn::TurnEnding::canceled(
-                usage,
-                cancellation.reason().unwrap_or(CancelReason::Client),
-            ),
-            Err(error) => meka_base::turn::TurnEnding::failed(error, usage),
-        }
-        // Read before the turn's scope drops and the named profile comes back.
-        .served_by(self.serving_fallback());
-        if let Err(error) = self.store.turn_store().close_turn(turn_id, &ending).await {
-            tracing::warn!("failed to record the turn's ending: {error}");
-        }
+        // the round, so a single reading reflects whole turns; the row closes beside them, so a
+        // reader that was not watching learns how the turn ended and what it spent. The serving
+        // fallback is read before the turn's scope drops and the named profile comes back.
+        let (ending, spent) = self
+            .close_from_ledger(
+                &ledger,
+                result.as_ref().map(|outcome| outcome.stop_reason),
+                cancellation.reason(),
+                self.serving_fallback(),
+            )
+            .await;
         if result.is_ok() {
             // The usage event doubles as the completed turn's summary (the HTTP blocking response
             // carries it); a failed turn answers with its error, and `/status` reads the stats.
@@ -2929,6 +2965,65 @@ impl Agent {
             .emit(FrontendEvent::TurnEnded { turn_id, ending })
             .await;
 
+        // What settling decides on is the ledger's, which `TurnRecovery` mirrors where the
+        // recovery paths read and write it as the turn goes. A site that moves one and not the
+        // other fails here, under every test that ends a turn, rather than in a dead turn's
+        // settle, which reads the ledger alone.
+        let prompt = ledger.prompt();
+        debug_assert!(
+            prompt.is_some(),
+            "a turn that opened has its prompt in its ledger"
+        );
+        if let Some(prompt) = prompt {
+            debug_assert_eq!(
+                (prompt.saved, &prompt.inbox_ids, prompt.retention),
+                (recovery.user_saved, &recovery.inbox_ids, recovery.retention),
+                "the ledger's prompt agrees with the turn's working copy"
+            );
+            self.settle_prompt(
+                messages, session_id, &recovery, &ledger, &prompt, opening, result,
+            )
+            .await;
+        }
+        // What no saved message carries is the turn's to hand back: the outcomes of a prompt no
+        // save took, as a round's failed save does ([`Agent::save_carrying`]), on the same terms:
+        // a session that stays loaded may read them twice. Every claim a round made was saved or
+        // put back as it was made, so a prompt on disk leaves the turn holding nothing, and a
+        // site that saves without telling the ledger fails here rather than handing a delivered
+        // outcome out again.
+        let claimed = ledger.claimed();
+        debug_assert!(
+            claimed.is_empty() || ledger.prompt().is_some_and(|prompt| !prompt.saved),
+            "a turn whose prompt is on disk holds no outcome claimed: {claimed:?}"
+        );
+        self.put_back(&claimed).await;
+
+        // The sweeper for a request the tool loop's own drain never reached: a turn that parked
+        // one and then failed before that drain. Dropped rather than acted on, since that turn has
+        // just popped or repaired its own messages, and emptied so it cannot fire against a later,
+        // unrelated turn; the agent can ask again on a turn that works. A turn that ended well
+        // drained its request already, since a tool call is never a turn's last round.
+        drop(meka_base::sync::lock(&self.cells.pending_compaction).take());
+    }
+
+    /// What becomes of a prompt its turn did not answer, by the turn's `result` and the ledger's
+    /// `prompt`: withdrawn when its caller produces it again and nothing followed it, saved when it
+    /// is kept and never reached the disk, popped when it carries nothing that exists nowhere
+    /// else and never reached the disk.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the turn's state, its ledger, the prompt it opened with and how it ended"
+    )]
+    async fn settle_prompt(
+        &self,
+        messages: &mut Conversation,
+        session_id: Uuid,
+        recovery: &TurnRecovery,
+        ledger: &crate::ledger::TurnLedger,
+        prompt: &crate::ledger::LedgerPrompt,
+        opening: &TurnOpening,
+        result: &Result<TurnOutcome>,
+    ) {
         match result {
             // A prompt its caller will produce again is withdrawn when the turn produced nothing
             // at all, however it ended: a recurring schedule regenerates it on its next occurrence,
@@ -2938,7 +3033,7 @@ impl Agent {
             // where the materialized tail alone cannot tell a prompt from a compaction summary.
             // `a_fire_interrupted_before_it_began_withdraws_its_prompt` pins the shape.
             Err(_)
-                if recovery.retention == PromptRetention::Withdraw
+                if prompt.retention == PromptRetention::Withdraw
                     && messages.events_len() == recovery.prompt_only_events
                     && messages.ends_on_a_turn_opening() =>
             {
@@ -2948,21 +3043,23 @@ impl Agent {
                     .withdraw_unanswered_prompt(self, session_id, messages)
                     .await
                 {
+                    ledger.prompt_withdrawn();
                     *self.last_rendered_world.write().await = opening.world_state_rollback.clone();
                     if opening.resumed {
                         messages.restore_resumed_notice();
                     }
                 }
             }
-            Err(MekaError::Interrupted) if !recovery.user_saved => {
-                let user_event =
-                    meka_base::conversation::Event::Append(opening.user_message.clone());
-                if let Err(error) = self
-                    .save_event_marking_inbox(session_id, &user_event, &recovery.inbox_ids)
+            Err(MekaError::Interrupted) if !prompt.saved => {
+                let user_event = meka_base::conversation::Event::Append(prompt.message.clone());
+                match self
+                    .save_event_marking_inbox(session_id, &user_event, &prompt.inbox_ids)
                     .await
                 {
-                    tracing::warn!("failed to save user message on interruption: {error}");
-                    self.put_back(&opening.outcomes).await;
+                    Ok(()) => ledger.prompt_saved(),
+                    Err(error) => {
+                        tracing::warn!("failed to save user message on interruption: {error}");
+                    }
                 }
             }
             // Saved rather than popped, because `Keep` means the prompt carries something that
@@ -2974,21 +3071,23 @@ impl Agent {
             // `a_kept_prompt_survives_a_turn_whose_store_could_not_persist_it`.
             Err(error)
                 if !matches!(error, MekaError::Interrupted)
-                    && !recovery.user_saved
-                    && retention == PromptRetention::Keep =>
+                    && !prompt.saved
+                    && prompt.retention == PromptRetention::Keep =>
             {
-                let user_event =
-                    meka_base::conversation::Event::Append(opening.user_message.clone());
-                if let Err(error) = self
-                    .save_event_marking_inbox(session_id, &user_event, &recovery.inbox_ids)
+                let user_event = meka_base::conversation::Event::Append(prompt.message.clone());
+                match self
+                    .save_event_marking_inbox(session_id, &user_event, &prompt.inbox_ids)
                     .await
                 {
-                    tracing::warn!("failed to save user message after a failed turn: {error}");
-                    self.put_back(&opening.outcomes).await;
+                    Ok(()) => ledger.prompt_saved(),
+                    Err(error) => {
+                        tracing::warn!("failed to save user message after a failed turn: {error}");
+                    }
                 }
             }
-            Err(error) if !matches!(error, MekaError::Interrupted) && !recovery.user_saved => {
+            Err(error) if !matches!(error, MekaError::Interrupted) && !prompt.saved => {
                 if messages.pop_unsaved().is_some() {
+                    ledger.prompt_withdrawn();
                     self.cells
                         .frontend
                         .emit(FrontendEvent::PromptWithdrawn)
@@ -3006,13 +3105,6 @@ impl Agent {
             }
             _ => {}
         }
-
-        // The sweeper for a request the tool loop's own drain never reached: a turn that parked
-        // one and then failed before that drain. Dropped rather than acted on, since that turn has
-        // just popped or repaired its own messages, and emptied so it cannot fire against a later,
-        // unrelated turn; the agent can ask again on a turn that works. A turn that ended well
-        // drained its request already, since a tool call is never a turn's last round.
-        drop(meka_base::sync::lock(&self.cells.pending_compaction).take());
     }
 
     /// Hand a provider advisory to the frontend, counting what it reports against this session.
@@ -3239,6 +3331,7 @@ impl Agent {
                 );
                 rows.push(Event::Append(joined.clone()).into());
                 self.save_carrying(session_id, rows, &arrivals).await?;
+                let joined_the_prompt = prompt_stood_alone.then(|| (joined.clone(), ids.clone()));
                 apply_leading(messages);
                 messages.replace_tail(1, Vec::new());
                 messages.append(joined);
@@ -3255,6 +3348,8 @@ impl Agent {
                     arrivals.outcomes(),
                     recovery.retention,
                 );
+                let retention = recovery.retention;
+                self.in_ledger(|ledger| ledger.prompt_joined(joined_the_prompt, retention));
             }
             (None, false) => {
                 let arrived = Message {

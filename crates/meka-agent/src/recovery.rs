@@ -555,6 +555,7 @@ impl TurnRecovery {
             .save_event_marking_inbox(session_id, &event, &self.inbox_ids)
             .await?;
         self.user_saved = true;
+        agent.in_ledger(crate::ledger::TurnLedger::prompt_saved);
         Ok(())
     }
 

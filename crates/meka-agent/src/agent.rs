@@ -40,6 +40,7 @@ use uuid::Uuid;
 mod compaction;
 mod dispatch;
 mod fallback;
+mod ledger;
 pub mod prompt;
 mod recovery;
 mod turn;
@@ -109,10 +110,10 @@ pub struct Agent {
     /// included, since that is a turn of its own. Every row the agent writes names it; the store
     /// is told rather than left to find an open turn, which a dead process can leave behind.
     current_turn: std::sync::Mutex<Option<uuid::Uuid>>,
-    /// What the compactions run since the current turn opened have spent, for the turn's row: a
-    /// turn's spend is its rounds and the compactions it ran. Never shared with a sub-agent, whose
-    /// turns are rows of its own session.
-    compaction_spend: std::sync::Mutex<meka_base::stats::TokenUsage>,
+    /// The ledger of the turn [`Self::current_turn`] names, while it runs: where the doors that
+    /// take `&self` record what the turn spends and claims, its compactions' spend included, for
+    /// the turn's row. Never shared with a sub-agent, whose turns are rows of its own session.
+    ledger: std::sync::Mutex<Option<crate::ledger::TurnLedger>>,
     /// Whether a write of the conversation failed since memory last matched the store, so memory
     /// may hold what the store lacks; see [`Agent::match_the_store`].
     store_behind: std::sync::atomic::AtomicBool,
@@ -292,7 +293,7 @@ impl Agent {
             last_rendered_checklist: tokio::sync::RwLock::new(None),
             last_rendered_world: tokio::sync::RwLock::new(None),
             current_turn: std::sync::Mutex::new(None),
-            compaction_spend: std::sync::Mutex::new(meka_base::stats::TokenUsage::default()),
+            ledger: std::sync::Mutex::new(None),
             store_behind: std::sync::atomic::AtomicBool::new(false),
             unaccepted_from: std::sync::Mutex::new(None),
             skills: materials.skills.clone(),
