@@ -746,6 +746,27 @@ impl ProfileCatalog {
     }
 }
 
+/// Whether a session on `profile` may run on `account`: the profile or one it falls back to bills
+/// it, or one of them is no longer configured, since a session on a profile since removed still
+/// runs on the provider it was built with and cannot be shown not to bill it.
+pub fn chain_may_bill(catalog: &ProfileCatalog, profile: &str, account: &str) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = vec![profile.to_string()];
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let Some(config) = catalog.profiles.get(&current) else {
+            return true;
+        };
+        if config.account == account {
+            return true;
+        }
+        pending.extend(config.fallbacks.iter().cloned());
+    }
+    false
+}
+
 /// The profile a session that names none runs on, or why there is none: [`select_profile`]'s
 /// pick. Selection alone: whether a profile can run is [`refuse_an_unrunnable_profile`]'s to say,
 /// asked of every profile wherever a file is held to what startup refuses. The one definition,

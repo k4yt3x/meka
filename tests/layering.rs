@@ -39,16 +39,17 @@ const RANKS: &[(&str, u32)] = &[
     // the subcommands and run their handlers, so `host` sits above `cli`.
     ("host", 1),
     ("cli", 2),
-    // The installation's editor: the doors both surfaces write `config.toml` and the credential
-    // rows through, below them so neither prompts nor bodies reach it.
-    ("installation", 3),
     // The layer that owns sessions, between the hosts and the agent.
     ("runtime", 4),
+    // The installation's editor: the doors both surfaces write `config.toml` and the credential
+    // rows through, below them so neither prompts nor bodies reach it, and below the runtime,
+    // which serves the file after each write.
+    ("installation", 5),
     // Presentation, reached only from the layers that own a terminal.
     ("relay", 2),
     ("render", 4),
     // The JSON shapes both hosts print, converted from the domain types below them.
-    ("view", 5),
+    ("view", 6),
     // The scheduler runs schedules; `schedule`, in the base, is what a schedule is.
     ("scheduler", 9),
     // `meka-agent`. The system prompt reads the scheduled and background state it describes.

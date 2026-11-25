@@ -56,6 +56,36 @@ pub(crate) fn resolve_serve(
     Ok(serve)
 }
 
+/// `meka serve`'s own part of serving `config.toml`: its `[serve]` section, held to what its
+/// startup holds it to, and the tokens it names.
+struct ServeSection {
+    auth: AuthRegistry,
+}
+
+impl crate::host::HostServing for ServeSection {
+    fn check(&self, resolved: &ResolvedConfig) -> std::result::Result<(), crate::host::Unservable> {
+        resolve_serve(resolved.serve.clone())
+            .map(drop)
+            .map_err(|refusal| {
+                tracing::warn!("config.toml's `[serve]` cannot be started on: {refusal}");
+                crate::host::Unservable::Startup(meka_base::error::MekaError::Config(
+                    "the `[serve]` settings cannot be started on; the server log says why"
+                        .to_string(),
+                ))
+            })
+    }
+
+    fn serve(&self, file: &meka_base::config::ConfigFile) {
+        match resolve_serve(file.serve.clone()) {
+            Ok(serve) => self.auth.replace(serve.tokens),
+            Err(error) => tracing::warn!(
+                "failed to apply `[serve]` tokens from config.toml; the last ones stay in force: \
+                 {error}"
+            ),
+        }
+    }
+}
+
 /// Resolve when standard input reaches end of file, for a server whose parent holds it open for as
 /// long as the server should run. What arrives before that is discarded: the pipe carries a
 /// lifetime, not a protocol. A read that fails resolves too, since a server that can no longer see
@@ -133,16 +163,7 @@ pub(crate) async fn run_serve(
     // Each serving of `config.toml` replaces the tokens with the file's, so a token removed or
     // rescoped there stops being honored without a restart. The serving has held the section to
     // what startup holds it to, so it resolves.
-    state.shared.serve_also({
-        let auth = auth.clone();
-        move |file: &meka_base::config::ConfigFile| match resolve_serve(file.serve.clone()) {
-            Ok(serve) => auth.replace(serve.tokens),
-            Err(error) => tracing::warn!(
-                "failed to apply `[serve]` tokens from config.toml; the last ones stay in force: \
-                 {error}"
-            ),
-        }
-    });
+    state.shared.serve_also(ServeSection { auth: auth.clone() });
 
     let gc_handle = gc::spawn(state.clone());
     let expiry_sweeper = crate::host::spawn_expiry_sweeper(

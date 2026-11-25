@@ -27,7 +27,7 @@ pub use profile::PROFILE_KEY_ORDER;
 pub(crate) use profile::refuse_unrunnable_profiles;
 pub use profile::{
     ANTHROPIC_MAX_REQUEST_BYTES, AccountConfig, Backend, DEFAULT_CONTEXT_WINDOW, ProfileCatalog,
-    ProfileConfig, ProfileRefusal, ProfileRequest, ProfileSettings, account_for,
+    ProfileConfig, ProfileRefusal, ProfileRequest, ProfileSettings, account_for, chain_may_bill,
     default_profile_on_disk, refuse_an_unrunnable_profile, request_parameters, require_model,
     require_profile, resolve_device_id, resolve_profile, select_profile, sort_account_keys,
     sort_profile_keys, stated_text, validate_max_output_tokens,

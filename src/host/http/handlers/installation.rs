@@ -566,7 +566,9 @@ async fn refuse_renaming_under_a_session(
             .map_err(|error| {
                 ProblemDetail::internal_sanitized("failed to read a session's profile", error)
             })?;
-        if recorded.is_some_and(|profile| chain_may_bill(&catalog, &profile, name)) {
+        if recorded
+            .is_some_and(|profile| meka_base::config::chain_may_bill(&catalog, &profile, name))
+        {
             on_the_account += 1;
         }
     }
@@ -581,31 +583,6 @@ async fn refuse_renaming_under_a_session(
              they have closed"
         ),
     ))
-}
-
-/// Whether a session on `profile` may run on `account`: the profile or one it falls back to bills
-/// it, or one of them is no longer configured, since a session on a profile since removed still
-/// runs on the provider it was built with and cannot be shown not to bill it.
-fn chain_may_bill(
-    catalog: &meka_base::config::ProfileCatalog,
-    profile: &str,
-    account: &str,
-) -> bool {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut pending = vec![profile.to_string()];
-    while let Some(current) = pending.pop() {
-        if !seen.insert(current.clone()) {
-            continue;
-        }
-        let Some(config) = catalog.profiles.get(&current) else {
-            return true;
-        };
-        if config.account == account {
-            return true;
-        }
-        pending.extend(config.fallbacks.iter().cloned());
-    }
-    false
 }
 
 /// `DELETE /v1/accounts/{name}`: remove an account and the credential stored under its name,
