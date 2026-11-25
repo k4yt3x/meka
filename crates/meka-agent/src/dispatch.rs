@@ -540,7 +540,7 @@ impl Agent {
     ///
     /// One predicate for the two doors that ask it, the approval prompt and the start itself, so
     /// the user is never asked about a call that cannot detach. The slot check here is a
-    /// preview: [`meka_tools::background::BackgroundTasks::try_reserve`] is the atomic
+    /// preview: [`crate::Runs::reserve`] is the atomic
     /// claim, and both refuse in the same words.
     pub(super) async fn admit_detach(
         &self,
@@ -562,15 +562,14 @@ impl Agent {
                 true,
             ));
         }
-        if self.cells.background_tasks.running_count(session_id).await >= self.background_max_tasks
-        {
+        if self.runs.count(session_id).await >= self.background_max_tasks {
             return Err(background_limit_refusal(self.background_max_tasks));
         }
         Ok(session_id)
     }
 
-    /// Detach one call: record it, start it, spawn its run, and hand the model the started answer
-    /// instead of a result.
+    /// Detach one call: record it, start it, hand its run to the session's [`crate::Runs`], and
+    /// hand the model the started answer instead of a result.
     ///
     /// The row is written before the start step, so a process that dies anywhere after leaves a
     /// `running` row the sweep retires rather than work, or a worker's session, nobody recorded.
@@ -619,10 +618,9 @@ impl Agent {
         // them start.
         let cancellation = CancellationToken::new();
         if !self
-            .cells
-            .background_tasks
-            .try_reserve(
-                task.id.clone(),
+            .runs
+            .reserve(
+                &task.id,
                 session_id,
                 cancellation.clone(),
                 self.background_max_tasks,
@@ -639,7 +637,7 @@ impl Agent {
         {
             // Hand the slot back, or a failed start would shrink the ceiling for the session's
             // lifetime.
-            self.cells.background_tasks.forget(&task.id).await;
+            self.runs.withdraw(&task.id).await;
             return meka_tools::ToolOutput::text(
                 format!("Error: could not record the background task: {error}"),
                 true,
@@ -698,72 +696,37 @@ impl Agent {
         let subagent = running.subagent;
         // A failed write is a warning: the model holds the sub-agent's id from the answer below
         // either way, and what goes without the link is the listings' word on which task runs it.
-        if let Some(subagent) = subagent
-            && let Err(error) = self
+        // The run's record carries the link only once the row does, so it says what the row says.
+        let mut started = task.clone();
+        if let Some(subagent) = subagent {
+            match self
                 .store
                 .background_store()
                 .record_task_subagent(&task.id, subagent)
                 .await
-        {
-            let task_id = &task.id;
-            tracing::warn!("failed to record the sub-agent of task {task_id}: {error}");
+            {
+                Ok(()) => started.subagent_id = Some(subagent),
+                Err(error) => {
+                    let task_id = &task.id;
+                    tracing::warn!("failed to record the sub-agent of task {task_id}: {error}");
+                }
+            }
         }
 
         let requested_entry = meka_tools::scratchpad::requested_entry(input).map(str::to_string);
         let inherited_names = self.tool_registry.inherited_scratchpad_names();
-        let context = context(cancellation.clone());
-        let join = tokio::spawn({
-            let tool = Arc::clone(tool);
-            let store = self.store.clone();
-            let tasks = self.cells.background_tasks.clone();
-            let task_id = task.id.clone();
-            let tool_name = task.tool.clone();
-            async move {
-                let run = meka_base::frontend::scope_call_cancellation(
-                    cancellation,
-                    running.run(context),
-                );
-                // A panic must not escape this task. Nothing awaits its `JoinHandle` outside
-                // `--oneshot`, so an unwind here would skip both the outcome write and the slot
-                // release: the agent would wait forever on a report that is never coming, and the
-                // ceiling would be permanently one lower. Turning it into a `failed` outcome is
-                // what the rest of the machinery already knows how to deliver.
-                use futures::FutureExt;
-                let output = match std::panic::AssertUnwindSafe(run).catch_unwind().await {
-                    Ok(result) => Self::tool_result(&*tool, result),
-                    Err(_) => {
-                        tracing::error!("background task {task_id} panicked");
-                        meka_tools::ToolOutput::text(
-                            "The tool panicked while running in the background.".to_string(),
-                            true,
-                        )
-                    }
-                };
-
-                let status = tasks.outcome_status(&task_id, output.is_error).await;
-                let (outcome, scratchpad_entry, named_entry) = background_outcome(
-                    &store,
-                    session_id,
-                    &task_id,
-                    &tool_name,
-                    output,
-                    requested_entry.as_deref(),
-                    &inherited_names,
-                )
-                .await;
-                record_background_outcome(
-                    &store,
-                    &task_id,
-                    status,
-                    outcome,
-                    scratchpad_entry,
-                    named_entry,
-                )
-                .await;
-                tasks.forget(&task_id).await;
-            }
-        });
-        self.cells.background_tasks.attach(&task.id, join).await;
+        let context = context(cancellation);
+        self.runs
+            .detach(crate::Run {
+                task: started,
+                tool: Arc::clone(tool),
+                work: running,
+                context,
+                store: self.store.clone(),
+                requested_entry,
+                inherited_names,
+            })
+            .await;
 
         let mut notice = meka_tools::background::started_notice(task.short_id(), &task.label);
         if let Some(subagent) = subagent {
@@ -798,7 +761,7 @@ impl Agent {
         {
             tracing::warn!("failed to withdraw background task {task_id}: {error}");
         }
-        self.cells.background_tasks.forget(task_id).await;
+        self.runs.withdraw(task_id).await;
     }
 
     /// Invoke a tool and turn what it returned into the output the model reads; see
@@ -881,7 +844,7 @@ fn background_limit_refusal(max_tasks: usize) -> meka_tools::ToolOutput {
 /// the report's bound spills whole, the report keeping its head, under the name the tool hinted.
 /// The bound is the report's own, below any a tool sizes its result to, so it cuts a result the
 /// tool sized to the context too; the note on a refused entry follows the head, not the tail.
-async fn background_outcome(
+pub(super) async fn background_outcome(
     store: &meka_store::Store,
     session_id: Uuid,
     task_id: &str,
@@ -961,7 +924,7 @@ const OUTCOME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_milli
 /// its outcome. Warning and moving on left the row `running`, which the next session open swept
 /// to `interrupted`: the model was then told the work died, when it finished and merely went
 /// unrecorded.
-async fn record_background_outcome(
+pub(super) async fn record_background_outcome(
     store: &meka_store::Store,
     task_id: &str,
     status: meka_base::task::TaskStatus,

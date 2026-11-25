@@ -44,6 +44,7 @@ mod journal;
 mod ledger;
 pub mod prompt;
 mod recovery;
+mod runs;
 mod turn;
 
 use meka_tools::session::{AgentOptions, SessionCells};
@@ -52,9 +53,10 @@ pub use self::{
     compaction::compaction_refusal,
     journal::{Journal, NewSessionRow, StoreJournal},
     ledger::{TurnLedger, TurnSettlement},
+    runs::{Run, Runs},
     turn::*,
 };
-use self::{compaction::*, recovery::*};
+use self::{compaction::*, recovery::*, runs::RegisteredRuns};
 
 /// What a request went to: the profile, and the model it named where that is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +108,9 @@ pub struct Agent {
     /// Where every write to the session's rows goes: the store itself unless the agent was built
     /// [`Self::with_journal`].
     journal: Arc<dyn Journal>,
+    /// Who holds the slots of this session's detached calls and owns each run once it starts: the
+    /// cells' registry of background tasks unless the agent was built [`Self::with_runs`].
+    runs: Arc<dyn Runs>,
     options: AgentOptions,
     /// Last checklist state pushed to the frontend, so a `checklist_*` call that changes nothing
     /// doesn't re-render the list. Private to this `Agent`; sub-agents route through `Agent::new`
@@ -289,6 +294,7 @@ impl Agent {
             meka_base::sandbox::held_network(&materials.core.sandbox_capability, cells.network);
         let shell_confines_reads =
             meka_base::sandbox::shell_confines_reads(&materials.core.sandbox_capability);
+        let runs = Arc::new(RegisteredRuns::of(&cells));
         Self {
             cells,
             shell_network,
@@ -300,6 +306,7 @@ impl Agent {
             mcp_subscription: None,
             store: materials.store.clone(),
             journal: Arc::new(StoreJournal::new(materials.store.clone())),
+            runs,
             last_rendered_checklist: tokio::sync::RwLock::new(None),
             last_rendered_world: tokio::sync::RwLock::new(None),
             current_turn: std::sync::Mutex::new(None),
@@ -338,6 +345,13 @@ impl Agent {
     /// store: how the session that owns it learns which row each write wrote.
     pub fn with_journal(mut self, journal: Arc<dyn Journal>) -> Self {
         self.journal = journal;
+        self
+    }
+
+    /// This agent, handing its detached calls to `runs` instead of its cells' registry of
+    /// background tasks: how the session that owns it comes to own their runs.
+    pub fn with_runs(mut self, runs: Arc<dyn Runs>) -> Self {
+        self.runs = runs;
         self
     }
 
