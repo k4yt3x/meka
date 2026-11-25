@@ -51,6 +51,7 @@ use meka_tools::session::{AgentOptions, SessionCells};
 pub use self::{
     compaction::compaction_refusal,
     journal::{Journal, NewSessionRow, StoreJournal},
+    ledger::{TurnLedger, TurnSettlement},
     turn::*,
 };
 use self::{compaction::*, recovery::*};

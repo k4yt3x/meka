@@ -12,7 +12,22 @@ pub(crate) mod event;
     dead_code,
     reason = "no host calls the runtime; its tests are its only callers"
 )]
+pub(crate) mod handle;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
 pub(crate) mod history;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
+pub(crate) mod observer;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
+pub(crate) mod session;
 #[allow(
     dead_code,
     reason = "no host calls the runtime; its tests are its only callers"

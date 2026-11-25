@@ -233,7 +233,27 @@ impl Sink {
         asks: Arc<dyn Asks>,
         shows_reasoning: Arc<AtomicBool>,
     ) -> (Arc<Self>, mpsc::Receiver<Report>) {
-        let (reports, received) = mpsc::channel(SINK_BUFFER_REPORTS);
+        Self::holding(store, asks, shows_reasoning, SINK_BUFFER_REPORTS)
+    }
+
+    /// [`Self::new`] with a channel that holds `reports`, for a test that fills it.
+    #[cfg(test)]
+    pub(crate) fn holding_for_test(
+        store: Store,
+        asks: Arc<dyn Asks>,
+        shows_reasoning: Arc<AtomicBool>,
+        reports: usize,
+    ) -> (Arc<Self>, mpsc::Receiver<Report>) {
+        Self::holding(store, asks, shows_reasoning, reports)
+    }
+
+    fn holding(
+        store: Store,
+        asks: Arc<dyn Asks>,
+        shows_reasoning: Arc<AtomicBool>,
+        bound: usize,
+    ) -> (Arc<Self>, mpsc::Receiver<Report>) {
+        let (reports, received) = mpsc::channel(bound);
         let sink = Self {
             journal: StoreJournal::new(store),
             asks,
@@ -1033,6 +1053,22 @@ impl Intake {
             intake.unsettled = Some((last, shown));
         }
         Ok(intake)
+    }
+
+    /// The turn's task died and the log ends at `end`: what lies above the last write this side
+    /// was told of was written by a write whose report never came, since the store finishes a
+    /// write whose caller stopped waiting. Its read-back is owed, as a failed read's is, and
+    /// [`Self::finish_turn`] reads it.
+    pub(crate) fn owed_through(&mut self, end: RowPosition) {
+        if end > self.last_written {
+            self.unread = Some(self.unread.map_or(end, |unread| unread.max(end)));
+        }
+    }
+
+    /// The highest position published: a row at or below it is history, and one above it is
+    /// still to be published.
+    pub(crate) fn published_through(&self) -> RowPosition {
+        self.published_through
     }
 
     /// Take `report`: what to publish for it, in order, and the facts it carries.

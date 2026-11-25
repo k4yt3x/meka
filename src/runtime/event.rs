@@ -115,7 +115,7 @@ pub(crate) struct Published {
 
 impl Published {
     /// An event said to one observer, which no other is handed and no id names.
-    fn to_one(event: Event) -> Self {
+    pub(crate) fn to_one(event: Event) -> Self {
         Self {
             id: None,
             event: Arc::new(event),
@@ -488,7 +488,8 @@ pub(crate) enum Unasked {
 /// What an observer is handed as it attaches: the session as it is now.
 #[derive(Debug, Clone)]
 pub(crate) struct Snapshot {
-    pub(crate) session: SessionRecord,
+    /// None until the row is written: the first [`Event::Session`] announces it.
+    pub(crate) session: Option<SessionRecord>,
     pub(crate) state: SessionState,
     pub(crate) turn: Option<TurnInFlight>,
     /// The latest ending, however long ago.
@@ -497,7 +498,9 @@ pub(crate) struct Snapshot {
     pub(crate) checklist: Vec<ChecklistItem>,
     pub(crate) context: Option<(u64, Option<u64>)>,
     pub(crate) children_at_work: Vec<Uuid>,
-    /// The log's end: history is paged from below it.
+    /// The last row published: history is read up to it, and every row above it arrives as an
+    /// event. Not the log's end, which a turn's end names: a row written and not yet published is
+    /// above this one.
     pub(crate) position: RowPosition,
     /// Live events continue after it ([`Publisher::last_issued`]).
     pub(crate) event: EventId,

@@ -208,13 +208,13 @@ impl Store {
                 })?;
         }
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         let opened = if clock.follows_tokio() {
             Connection::open_waiting_as_work(&database_path).await
         } else {
             Connection::open(&database_path).await
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let opened = Connection::open(&database_path).await;
         let connection = opened.map_err(|error| {
             MekaError::Database(format!(

@@ -22,7 +22,7 @@ use crate::Agent;
 /// record, so a caller that hands one in through [`crate::TurnInput::ledger`] reads what the turn
 /// wrote however its task ended. One per turn: the turn's start clears what an earlier one wrote.
 #[derive(Clone, Default)]
-pub(crate) struct TurnLedger(Arc<std::sync::Mutex<Entries>>);
+pub struct TurnLedger(Arc<std::sync::Mutex<Entries>>);
 
 #[derive(Default)]
 struct Entries {
@@ -99,13 +99,18 @@ struct Closing {
 }
 
 /// What [`Agent::settle_dead_turn`] recorded of a turn its task did not see to the end.
-#[allow(
-    dead_code,
-    reason = "only this crate's tests read a dead turn's settlement"
-)]
-pub(crate) struct TurnSettlement {
+pub struct TurnSettlement {
+    #[allow(
+        dead_code,
+        reason = "only this crate's tests read which turn was settled"
+    )]
     pub(crate) turn_id: Uuid,
-    pub(crate) ending: TurnEnding,
+    /// How the turn ended, as its row now records it.
+    pub ending: TurnEnding,
+    #[allow(
+        dead_code,
+        reason = "only this crate's tests read it; the ledger answers it for every ending"
+    )]
     pub(crate) prompt_withdrawn: bool,
 }
 
@@ -270,7 +275,7 @@ impl TurnLedger {
     }
 
     /// How the turn ended, once the engine decided it.
-    pub(crate) fn ending(&self) -> Option<TurnEnding> {
+    pub fn ending(&self) -> Option<TurnEnding> {
         self.entries()
             .closing
             .as_ref()
@@ -278,17 +283,12 @@ impl TurnLedger {
     }
 
     /// Whether the turn took its prompt back.
-    #[allow(
-        dead_code,
-        reason = "only this crate's tests read whether a prompt was withdrawn"
-    )]
-    pub(crate) fn took_its_prompt_back(&self) -> bool {
+    pub fn took_its_prompt_back(&self) -> bool {
         self.entries().prompt_withdrawn
     }
 
-    /// Who opened the turn and at what level, once its row was written.
-    #[allow(dead_code, reason = "only this crate's tests read a ledger's opening")]
-    pub(crate) fn opening(&self) -> Option<(TurnSource, Permission)> {
+    /// Who opened the turn and at what level, from the moment its row is about to be written.
+    pub fn opening(&self) -> Option<(TurnSource, Permission)> {
         self.entries().opening
     }
 }
@@ -425,8 +425,7 @@ impl Agent {
     /// it again and resets what this agent keeps against it, with these two calls in this order:
     /// [`meka_store::Store::load_conversation`] for the session, then
     /// [`Agent::reset_conversation_markers`] on what it answered.
-    #[allow(dead_code, reason = "only this crate's tests settle a dead turn")]
-    pub(crate) async fn settle_dead_turn(
+    pub async fn settle_dead_turn(
         &self,
         ledger: &TurnLedger,
         failure: &MekaError,

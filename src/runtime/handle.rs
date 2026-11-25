@@ -1,0 +1,237 @@
+//! A session's handle: the one way to send it a command, and the answers that come back.
+//!
+//! The handle is the mailbox. Each command method puts its message in the session's mailbox before
+//! it returns and answers with a [`Pending`], so two commands called one after the other are served
+//! in that order whether or not anyone awaited the first, also while the session is still opening.
+
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    task::{Context, Poll},
+};
+
+use meka_base::{
+    conversation::PromptRetention,
+    error::{MekaError, Result},
+    image::ImageSource,
+    turn::CancelReason,
+};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+use super::{
+    event::{SessionRecord, SessionState},
+    observer::{Observer, Subscription},
+};
+
+/// Where the session's task sends a command's answer.
+pub(super) type Answer<T> = oneshot::Sender<Result<T>>;
+
+/// Send `answer` its `result`. A caller that dropped its [`Pending`] has stopped listening, and
+/// the command it sent was served all the same.
+pub(super) fn reply<T>(answer: Answer<T>, result: Result<T>) {
+    if answer.send(result).is_err() {
+        tracing::debug!("a command's caller stopped waiting for its answer");
+    }
+}
+
+/// What the mailbox carries: one message per command, each with where its answer goes.
+pub(super) enum Command {
+    Start {
+        turn: NewTurn,
+        answer: Answer<TurnAdmitted>,
+    },
+    Stop {
+        turn: Option<Uuid>,
+        reason: CancelReason,
+        answer: Answer<Stopped>,
+    },
+    Status {
+        answer: Answer<SessionStatus>,
+    },
+    Attach {
+        observer: Observer,
+        answer: Answer<Subscription>,
+    },
+    /// Let the session go, stopping its turn for `reason`.
+    Release {
+        reason: CancelReason,
+        answer: Answer<Released>,
+    },
+    /// Abort the running turn's task, as a task that is dropped or panics ends.
+    #[cfg(test)]
+    AbortTurn,
+}
+
+/// A session's mailbox, which exists before the session is open. Clones send to the same session;
+/// dropping every one of them does not end it.
+#[derive(Clone)]
+pub(crate) struct SessionHandle {
+    mailbox: mpsc::UnboundedSender<Command>,
+    /// The session's id once its row is written, which only the session's task sets.
+    id: Arc<OnceLock<Uuid>>,
+}
+
+impl SessionHandle {
+    pub(super) fn new(mailbox: mpsc::UnboundedSender<Command>, id: Arc<OnceLock<Uuid>>) -> Self {
+        Self { mailbox, id }
+    }
+
+    /// The session's id, or none until its row is written.
+    pub(crate) fn id(&self) -> Option<Uuid> {
+        self.id.get().copied()
+    }
+
+    /// Start a turn: answered with its id once the session's admission and the engine's have both
+    /// passed. A refused start is told to its caller alone.
+    pub(crate) fn start(&self, turn: NewTurn) -> Pending<TurnAdmitted> {
+        self.send(|answer| Command::Start { turn, answer })
+    }
+
+    /// Stop the running turn for `reason`, or only if it is `turn` when one is named.
+    pub(crate) fn stop(&self, turn: Option<Uuid>, reason: CancelReason) -> Pending<Stopped> {
+        self.send(|answer| Command::Stop {
+            turn,
+            reason,
+            answer,
+        })
+    }
+
+    pub(crate) fn status(&self) -> Pending<SessionStatus> {
+        self.send(|answer| Command::Status { answer })
+    }
+
+    /// Watch the session: the subscription's first event is the session as it is now.
+    pub(crate) fn attach(&self, observer: Observer) -> Pending<Subscription> {
+        self.send(|answer| Command::Attach { observer, answer })
+    }
+
+    /// Stop the turn, see it settled, and let the session go: every subscription ends with
+    /// `Closed`. Never refused: a release that reaches a session already gone answers that nothing
+    /// was stopped, and once the session has closed every other command is answered
+    /// [`MekaError::SessionClosed`].
+    pub(crate) fn release(&self) -> Pending<Released> {
+        self.send(|answer| Command::Release {
+            reason: CancelReason::Client,
+            answer,
+        })
+        .when_gone(|| Released { stopped: None })
+    }
+
+    /// Abort the running turn's task from outside, as a task that is dropped or panics ends.
+    #[cfg(test)]
+    pub(crate) fn abort_turn_for_test(&self) {
+        if self.mailbox.send(Command::AbortTurn).is_err() {
+            tracing::debug!("an abort reached a session that is gone");
+        }
+    }
+
+    /// Put the command `make` builds in the mailbox now, and answer with where its answer comes.
+    /// A session that is gone drops the command, and with it the answer's sender.
+    fn send<T>(&self, make: impl FnOnce(Answer<T>) -> Command) -> Pending<T> {
+        let (answer, answered) = oneshot::channel();
+        if self.mailbox.send(make(answer)).is_err() {
+            tracing::debug!("a command reached a session that is gone");
+        }
+        Pending {
+            answered,
+            gone: None,
+        }
+    }
+}
+
+/// The answer to a command already sent: awaiting it, or not, changes nothing about when the
+/// command is served. A session that is gone answers [`MekaError::SessionClosed`], unless the
+/// command has an answer of its own for that.
+pub(crate) struct Pending<T> {
+    answered: oneshot::Receiver<Result<T>>,
+    /// What the command answers when the session is gone.
+    gone: Option<fn() -> T>,
+}
+
+impl<T> Pending<T> {
+    /// The same answer, `gone` when the session is gone.
+    fn when_gone(self, gone: fn() -> T) -> Self {
+        Self {
+            gone: Some(gone),
+            ..self
+        }
+    }
+}
+
+impl<T> Future for Pending<T> {
+    type Output = Result<T>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let gone = self.gone;
+        Pin::new(&mut self.answered).poll(context).map(|answered| {
+            answered
+                .unwrap_or_else(|_| gone.map_or(Err(MekaError::SessionClosed), |gone| Ok(gone())))
+        })
+    }
+}
+
+// What a command carries and answers.
+
+/// A turn to start, built and checked before it is sent.
+pub(crate) struct NewTurn {
+    pub(crate) input: TurnInput,
+    pub(crate) origin: TurnOrigin,
+    /// Keep the prompt, or take it back if the turn produces nothing.
+    pub(crate) if_unanswered: PromptRetention,
+    /// Stopped as abandoned once the session has had no observer at all for the grace; a turn
+    /// that is not held is detached and goes on.
+    pub(crate) held: bool,
+}
+
+/// What a turn opens on, as a host sends it. An empty prompt is refused as it is built, before any
+/// session is asked.
+pub(crate) struct TurnInput(meka_agent::TurnInput);
+
+impl TurnInput {
+    /// Words, with the images attached to them; [`MekaError::EmptyPrompt`] for blank words with no
+    /// image.
+    pub(crate) fn words(words: String, images: Vec<ImageSource>) -> Result<Self> {
+        meka_agent::TurnInput::from_parts(words, images).map(Self)
+    }
+
+    /// The engine's input, for the turn's task.
+    pub(super) fn into_engine(self) -> meka_agent::TurnInput {
+        self.0
+    }
+}
+
+/// Who opens a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnOrigin {
+    /// A person, or a client acting for one, whichever host it arrived through.
+    Person,
+}
+
+/// A start that was admitted: the turn's id, which every event of the turn carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TurnAdmitted {
+    pub(crate) turn_id: Uuid,
+}
+
+/// Whether a turn was running when a stop arrived, and which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stopped {
+    pub(crate) turn: Option<Uuid>,
+}
+
+/// What a release stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Released {
+    /// The turn that was running, which was stopped and seen to its end first.
+    pub(crate) stopped: Option<Uuid>,
+}
+
+/// The session as it is now.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionStatus {
+    /// None until the row is written.
+    pub(crate) record: Option<SessionRecord>,
+    pub(crate) state: SessionState,
+}

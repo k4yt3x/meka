@@ -15,7 +15,7 @@ pub struct Connection {
     /// Whether a caller waits for the connection's thread on a blocking task, which a paused tokio
     /// clock counts as work. A wait on the thread itself is invisible to tokio, so a paused clock
     /// would jump to its next timer during every call.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     waits_as_work: bool,
 }
 
@@ -79,7 +79,7 @@ impl Connection {
         let path = path.as_ref().to_owned();
         Self::start(
             move || rusqlite::Connection::open(path),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             false,
         )
         .await
@@ -87,7 +87,7 @@ impl Connection {
 
     /// [`Self::open`] with every wait for the connection's thread made on a blocking task, the wait
     /// for it to open included, for a store whose clock follows tokio's.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) async fn open_waiting_as_work(path: impl AsRef<Path>) -> Result<Self, OpenError> {
         let path = path.as_ref().to_owned();
         Self::start(move || rusqlite::Connection::open(path), true).await
@@ -98,7 +98,7 @@ impl Connection {
     pub(crate) async fn open_in_memory() -> Result<Self, OpenError> {
         Self::start(
             rusqlite::Connection::open_in_memory,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             false,
         )
         .await
@@ -108,7 +108,7 @@ impl Connection {
     /// is open.
     async fn start(
         open: impl FnOnce() -> rusqlite::Result<rusqlite::Connection> + Send + 'static,
-        #[cfg(test)] waits_as_work: bool,
+        #[cfg(any(test, feature = "testing"))] waits_as_work: bool,
     ) -> Result<Self, OpenError> {
         let (jobs, received) = mpsc::channel::<Job>();
         let (opened, opening) = tokio::sync::oneshot::channel::<rusqlite::Result<()>>();
@@ -133,7 +133,7 @@ impl Connection {
                 }
             })
             .map_err(|error| OpenError::Thread(format!("did not start: {error}")))?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         let opening = if waits_as_work {
             tokio::task::spawn_blocking(move || opening.blocking_recv())
                 .await
@@ -141,12 +141,12 @@ impl Connection {
         } else {
             opening.await
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testing")))]
         let opening = opening.await;
         match opening {
             Ok(Ok(())) => Ok(Self {
                 jobs,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testing"))]
                 waits_as_work,
             }),
             Ok(Err(error)) => Err(OpenError::Sqlite(error)),
@@ -172,7 +172,7 @@ impl Connection {
                 }
             }))
             .map_err(|_| Error::ConnectionClosed)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         if self.waits_as_work {
             return tokio::task::spawn_blocking(move || answered.blocking_recv())
                 .await

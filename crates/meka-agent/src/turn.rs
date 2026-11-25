@@ -256,8 +256,7 @@ impl TurnInput {
 
     /// Record the turn in `ledger`, which the caller keeps: what it holds once the turn's task is
     /// gone is what [`Agent::settle_dead_turn`] settles. One ledger per turn.
-    #[allow(dead_code, reason = "only this crate's tests hand a ledger in")]
-    pub(crate) fn ledger(mut self, ledger: crate::ledger::TurnLedger) -> Self {
+    pub fn ledger(mut self, ledger: crate::ledger::TurnLedger) -> Self {
         self.ledger = ledger;
         self.begin_the_ledger();
         self

@@ -161,6 +161,31 @@ pub enum MekaError {
     #[error("cannot {doing} while a turn is in flight; cancel it first")]
     TurnInFlight { doing: &'static str },
 
+    /// The process runs as many turns at once as it may: a turn can start once one of them ends,
+    /// and `retry_after` is how long a caller waits before it asks again.
+    #[error(
+        "as many turns are running as this process allows; retry in {}",
+        crate::text::format_duration_words(*retry_after)
+    )]
+    TooManyTurns { retry_after: Duration },
+
+    /// The process is leaving: what runs goes on, and nothing new starts.
+    #[error("no turn starts while the process is shutting down")]
+    Leaving,
+
+    /// A stop named turn `named`, and `running` is the one in flight: whatever the caller aimed at
+    /// has ended, and the turn running now is somebody else's.
+    #[error("turn {named} is not in flight; turn {running} is")]
+    TurnMismatch {
+        named: uuid::Uuid,
+        running: uuid::Uuid,
+    },
+
+    /// A command reached a session that is no longer served here: it was released, or its task
+    /// ended.
+    #[error("the session is no longer open here")]
+    SessionClosed,
+
     /// A prompt with nothing in it: no text and no image. Refused before admission, which is why
     /// it is not [`Self::InvalidRequest`]; that one means the provider rejected a body.
     #[error("the prompt must contain non-empty text, or at least one image")]
@@ -935,6 +960,10 @@ impl MekaError {
             Self::SessionLocked(_) => ErrorKind::SessionLocked,
             Self::SessionNotFound(_) => ErrorKind::SessionNotFound,
             Self::TurnInFlight { .. } => ErrorKind::TurnInFlight,
+            Self::TooManyTurns { .. } => ErrorKind::ConcurrencyLimit,
+            Self::Leaving => ErrorKind::ShuttingDown,
+            Self::TurnMismatch { .. } => ErrorKind::TurnMismatch,
+            Self::SessionClosed => ErrorKind::SessionNotLoaded,
             // An installation fault is the operator's to fix and its sentence names their
             // `ca_cert_file`, their proxy URL or their `base_url`; a caller can do nothing with
             // any of it, and reading it as a 422 would have them rewriting a payload forever.
@@ -983,7 +1012,11 @@ impl MekaError {
             | Self::McpSecretForAnotherUrl { .. }
             | Self::OutputCapTooLarge { .. }
             | Self::SessionNotFound(_)
-            | Self::TurnInFlight { .. } => self.to_string(),
+            | Self::TurnInFlight { .. }
+            | Self::TooManyTurns { .. }
+            | Self::Leaving
+            | Self::TurnMismatch { .. }
+            | Self::SessionClosed => self.to_string(),
             Self::AccountLoginSpent { account, .. } => format!(
                 "account '{account}' must sign in again; run `meka account login {account}`"
             ),

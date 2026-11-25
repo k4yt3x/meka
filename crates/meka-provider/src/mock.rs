@@ -263,6 +263,9 @@ pub struct MockProvider {
     /// in the response at all, so a test that did not record this had nothing to assert against
     /// and passed with the production path reverted.
     streams: Mutex<Vec<StreamRequest>>,
+    /// Told each time a `stream` call is recorded, for a test that waits for the provider to be
+    /// asked rather than yielding until it has been.
+    recorded: tokio::sync::Notify,
     /// How this mock says its wire carries deferred tools; unset reads as appended, like a wire
     /// with no declaration of its own.
     delivery: Mutex<Option<crate::DeferredToolDelivery>>,
@@ -313,6 +316,20 @@ impl MockProvider {
     #[cfg(any(test, feature = "testing"))]
     pub fn streams(&self) -> Vec<StreamRequest> {
         meka_base::sync::lock(&self.streams).clone()
+    }
+
+    /// Wait until `count` `stream` calls have been recorded.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn streams_reach(&self, count: usize) {
+        loop {
+            // Made before the count is read: a `Notified` receives the wakeups that come after it
+            // is made, so a stream recorded between the two is not missed.
+            let recorded = self.recorded.notified();
+            if meka_base::sync::lock(&self.streams).len() >= count {
+                return;
+            }
+            recorded.await;
+        }
     }
 
     /// The messages behind each `complete` call so far, in order.
@@ -655,6 +672,7 @@ impl Provider for MockProvider {
             response_before_compaction: attribution.response_before_compaction(),
             tools_used: attribution.tools_used.clone(),
         });
+        self.recorded.notify_waiters();
 
         let events = {
             let mut rounds = meka_base::sync::lock(&self.rounds);
