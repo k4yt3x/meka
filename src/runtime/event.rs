@@ -1,0 +1,931 @@
+//! What a session tells its observers: one vocabulary of events, live and stored, and the
+//! publisher a session's task owns, which numbers each event, keeps the newest for an observer
+//! that comes back, and hands each to every observer attached without ever waiting for one.
+
+use std::{
+    collections::VecDeque,
+    fmt::Write as _,
+    ops::RangeInclusive,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+
+use chrono::{DateTime, Utc};
+use meka_base::{
+    checklist::ChecklistItem,
+    clock::Clock,
+    conversation::{
+        CompactionRecord, CompactionTrigger, ContentBlock, FailedCompaction, Message, ReplyRecord,
+        ResultDisplay, ToolResultContent,
+    },
+    error::MekaError,
+    frontend::{
+        ElicitationKind, ElicitationResponse, FireLateness, NoticeLevel, PromptedCall,
+        ToolOutputMetadata,
+    },
+    inbox::{InboxItem, InboxState},
+    permission::Permission,
+    stats::Redaction,
+    task::BackgroundTask,
+    turn::{TurnEnding, TurnSource, TurnUsage},
+};
+use tokio::sync::{Notify, mpsc};
+use uuid::Uuid;
+
+/// Where in the conversation: a message row's id, assigned by the store when the row is written.
+/// History is paged by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct RowPosition(pub(crate) i64);
+
+/// Where in a session's live stream: assigned by the session's [`Publisher`] to each event it
+/// publishes, increasing, and never issued twice, across a release of the session or a restart of
+/// the process (see [`HighWaterMark`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct EventId(pub(crate) u64);
+
+/// One observer attached to a session, as its publisher numbers them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ObserverId(u64);
+
+/// Everything a session tells its observers.
+#[derive(Debug, Clone)]
+pub(crate) enum Event {
+    /// Said to one observer as it attaches, ahead of everything else it is handed.
+    Attached(Box<Snapshot>),
+    Turn(TurnEvent),
+    Part(PartEvent),
+    Recorded(Recorded),
+    Compaction(CompactionEvent),
+    Inbox(InboxChange),
+    Task(BackgroundTask),
+    Child(ChildEvent),
+    /// The session's record as it is now: the first announces the session, another follows each
+    /// change of a setting, and one when its title first exists.
+    Session(SessionRecord),
+    Checklist(Vec<ChecklistItem>),
+    /// How much of the context window the conversation fills.
+    Context {
+        used: u64,
+        window: Option<u64>,
+    },
+    Prompt(PromptEvent),
+    Notice(Notice),
+    /// A rewind, a compaction or a derived title changed what earlier rows mean: history read
+    /// before this position is to be read again.
+    HistoryChanged {
+        position: RowPosition,
+    },
+    /// Said to one observer: events it was owed are lost to it, this many when that can be
+    /// counted. It reads its snapshot and history again.
+    Gap {
+        missed: Option<u64>,
+    },
+    /// Said to one observer, last: the session is no longer served here.
+    Closed(ClosedBecause),
+}
+
+impl Event {
+    /// Whether the event is part of the session's stream, numbered and kept for an observer that
+    /// comes back. Three are said to one observer alone, and a running command's output is
+    /// progress, not history: it is handed to whoever reads now and kept nowhere, so a chatty
+    /// command cannot push out of the ring what a returning observer needs.
+    fn is_numbered(&self) -> bool {
+        !matches!(
+            self,
+            Self::Attached(_)
+                | Self::Gap { .. }
+                | Self::Closed(_)
+                | Self::Part(PartEvent::Delta {
+                    delta: PartDelta::Output(_),
+                    ..
+                })
+        )
+    }
+}
+
+/// An event as an observer is handed it. Shared, never copied: every observer and the replay ring
+/// hold the same value.
+#[derive(Debug, Clone)]
+pub(crate) struct Published {
+    /// `None` for an event that is not part of the session's stream ([`Event::is_numbered`]).
+    pub(crate) id: Option<EventId>,
+    pub(crate) event: Arc<Event>,
+}
+
+impl Published {
+    /// An event said to one observer, which no other is handed and no id names.
+    fn to_one(event: Event) -> Self {
+        Self {
+            id: None,
+            event: Arc::new(event),
+        }
+    }
+}
+
+/// Why a subscription ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClosedBecause {
+    /// The session was let go, and may be opened again.
+    Released,
+    /// The session was deleted.
+    Deleted,
+    /// The process is shutting down.
+    ShutDown,
+}
+
+// Turns.
+
+/// A turn's start and its end.
+#[derive(Debug, Clone)]
+pub(crate) enum TurnEvent {
+    Started(TurnOpening),
+    Ended(TurnClosing),
+}
+
+/// A turn as it starts, once its row is written.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnOpening {
+    pub(crate) turn_id: Uuid,
+    pub(crate) source: TurnSource,
+    pub(crate) started_at: DateTime<Utc>,
+    pub(crate) permission: Permission,
+    pub(crate) opened_on: OpenedOn,
+}
+
+/// What a turn was opened on, beside the source its row records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenedOn {
+    /// Nothing that waited for it by an id: a person's prompt, an outcome, a compaction.
+    Nothing,
+    /// These inbox items.
+    Inbox { items: Vec<Uuid> },
+    /// These inbox items, every one a fire of these schedules.
+    Schedules {
+        items: Vec<Uuid>,
+        schedules: Vec<String>,
+    },
+    /// A sub-agent's turn: its parent, and the parent's tool call that opened it.
+    Parent { parent: Uuid, call: Option<String> },
+}
+
+/// A turn as it ends: after its task has been joined, its record closed and the session is idle.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnClosing {
+    pub(crate) turn_id: Uuid,
+    pub(crate) ended_at: DateTime<Utc>,
+    pub(crate) ending: TurnEnding,
+    /// What the turn spent with what its sub-agents spent; `ending` has the turn's own.
+    pub(crate) tree_usage: TurnUsage,
+    pub(crate) refusal_text: Option<String>,
+    pub(crate) prompt_withdrawn: bool,
+    /// The conversation's position once the turn was settled.
+    pub(crate) position: RowPosition,
+    /// Live only: the error itself, with the provider's own text, which the record keeps none of
+    /// on purpose.
+    pub(crate) failure: Option<Arc<MekaError>>,
+}
+
+// Parts.
+
+/// A content block of a message, as it is written.
+#[derive(Debug, Clone)]
+pub(crate) enum PartEvent {
+    Started {
+        part: PartRef,
+        kind: PartKind,
+    },
+    Delta {
+        part: PartRef,
+        delta: PartDelta,
+    },
+    Completed {
+        part: PartRef,
+        block: Box<ContentBlock>,
+        live: Option<LiveExtras>,
+    },
+    /// A call nothing will run; a reply that was cut.
+    Dropped {
+        part: PartRef,
+    },
+}
+
+/// Which block of which message a part is: its index is the block's in the stored message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PartRef {
+    pub(crate) turn_id: Option<Uuid>,
+    pub(crate) message: MessageRef,
+    pub(crate) index: usize,
+}
+
+/// A message while it is being written: what joins its parts to each other and to its row.
+/// Opaque and live only: assigned when the message's first part is published, it means nothing
+/// once the session is released, and the store keeps no such thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MessageRef(pub(crate) u64);
+
+/// What a part that has started holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PartKind {
+    Text,
+    Reasoning,
+    ToolUse { call: String, name: String },
+    ToolResult { call: String },
+}
+
+/// What arrived of a part that has started.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PartDelta {
+    Text(String),
+    Reasoning(String),
+    ReasoningEstimate(Option<u64>),
+    /// A running command's output: not numbered and not kept ([`Event::is_numbered`]).
+    Output(String),
+    Progress {
+        server: String,
+        tool: String,
+        progress: f64,
+        total: Option<f64>,
+        message: Option<String>,
+    },
+    /// A sub-agent at work under this call.
+    Activity(String),
+}
+
+/// What a live completion knows that the store does not keep.
+#[derive(Debug, Clone)]
+pub(crate) enum LiveExtras {
+    /// A change's old and new text, a command's exit and signal.
+    ToolResult(ToolOutputMetadata),
+    ToolUse {
+        display_summary: Option<String>,
+    },
+    Late(FireLateness),
+}
+
+// Recorded rows.
+
+/// A row of the conversation once it is durable: the same value live and read back from the
+/// store, but for `preview`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Recorded {
+    pub(crate) position: RowPosition,
+    /// The turn that said it: the one that wrote the row, or for a copy a compaction kept that
+    /// stands alone, the one that said what it copies.
+    pub(crate) turn_id: Option<Uuid>,
+    pub(crate) at: DateTime<Utc>,
+    pub(crate) row: Row,
+    /// Live only: what was published ahead of this row and stood for it until now. A row read
+    /// back from the store has none.
+    pub(crate) preview: Option<Preview>,
+}
+
+/// What a live row was published ahead of itself as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Preview {
+    /// The parts sent under this ref are this row's blocks.
+    Message(MessageRef),
+    /// The id of the [`CompactionEvent`]s that led to this row.
+    Compaction(String),
+}
+
+/// What a recorded row is, holding nothing but what the store holds.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Row {
+    /// The whole message, its `provider_fields` included, and the reply's record.
+    Message {
+        body: Arc<Message>,
+        reply: Option<ReplyRecord>,
+    },
+    /// A compaction, and which it was, counting from 1.
+    Compaction {
+        record: CompactionRecord,
+        generation: u64,
+    },
+    /// A compaction that failed, or was stopped when `interrupted`.
+    CompactionFailed {
+        failure: FailedCompaction,
+        interrupted: bool,
+    },
+    /// A rewind: the runs of positions it took out of the history, and how many turns they held.
+    Rewind {
+        rows: Vec<RangeInclusive<RowPosition>>,
+        turns: usize,
+    },
+    /// A prompt a turn took back to join a message to it, at the runs of positions it held; the
+    /// message it joined follows.
+    Join {
+        rows: Vec<RangeInclusive<RowPosition>>,
+    },
+}
+
+// A compaction in progress.
+
+/// A compaction between its start and its row, under the id its row's preview names.
+#[derive(Debug, Clone)]
+pub(crate) enum CompactionEvent {
+    Started {
+        id: String,
+        trigger: CompactionTrigger,
+    },
+    /// One checkpoint call, whole, as it finishes.
+    Call {
+        id: String,
+        call: Box<CheckpointCall>,
+    },
+}
+
+/// A call a compaction's checkpoint made, as it finished.
+#[derive(Debug, Clone)]
+pub(crate) struct CheckpointCall {
+    /// The id it is shown under: the compaction's and its place among the checkpoint's calls.
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) input: serde_json::Value,
+    pub(crate) content: Vec<ToolResultContent>,
+    pub(crate) is_error: bool,
+    pub(crate) display: Option<ResultDisplay>,
+}
+
+// Records that change state.
+
+/// An inbox item as it is now, the state it left, and which waiting fire a new one replaced.
+#[derive(Debug, Clone)]
+pub(crate) struct InboxChange {
+    pub(crate) item: InboxItem,
+    pub(crate) was: Option<InboxState>,
+    pub(crate) replaces: Option<Uuid>,
+}
+
+/// A child session starting and ending its work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChildEvent {
+    Started {
+        child: Uuid,
+        call: String,
+        background: bool,
+    },
+    Ended {
+        child: Uuid,
+    },
+}
+
+/// A session as its row records it. The least the events need for now: which fields it has, and
+/// whether its profile is usable and reads images, are the catalog's to decide.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionRecord {
+    pub(crate) summary: meka_store::SessionSummary,
+}
+
+// Prompts: the data alone.
+
+/// A prompt opening, and closing.
+#[derive(Debug, Clone)]
+pub(crate) enum PromptEvent {
+    Opened(Prompt),
+    Closed {
+        id: PromptId,
+        outcome: PromptOutcome,
+    },
+}
+
+/// Names one prompt of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PromptId(pub(crate) Uuid);
+
+/// A question the session's work asks an observer.
+#[derive(Debug, Clone)]
+pub(crate) struct Prompt {
+    pub(crate) id: PromptId,
+    /// The session or sub-agent whose work asks.
+    pub(crate) asked_by: Uuid,
+    /// `None` for a background run's.
+    pub(crate) turn_id: Option<Uuid>,
+    pub(crate) opened_at: DateTime<Utc>,
+    pub(crate) expires_at: Option<DateTime<Utc>>,
+    pub(crate) kind: PromptKind,
+}
+
+/// What a prompt asks.
+#[derive(Debug, Clone)]
+pub(crate) enum PromptKind {
+    Approval {
+        tool_name: String,
+        input: serde_json::Value,
+        primary_param: Option<String>,
+        call: Option<PromptedCall>,
+    },
+    Elicitation {
+        server: String,
+        message: String,
+        kind: ElicitationKind,
+    },
+}
+
+/// What an observer answers a prompt with.
+#[derive(Debug, Clone)]
+pub(crate) enum Answer {
+    Approval(ApprovalAnswer),
+    Elicitation(ElicitationResponse),
+}
+
+/// What an observer answers an approval prompt with. One "for the session" is kept by the session
+/// while it is resident and answers that tool's next prompts without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalAnswer {
+    Allow,
+    AllowForTheSession,
+    Deny,
+    DenyForTheSession,
+}
+
+/// How a prompt that was opened closed.
+#[derive(Debug, Clone)]
+pub(crate) enum PromptOutcome {
+    Answered(Answer),
+    Expired,
+    /// Nobody who could answer stayed attached, or the work that asked was stopped.
+    Canceled,
+}
+
+// Notices.
+
+/// Something said about the session that is no row of it. `text` is for an observer that has no
+/// better wording of its own for `kind`.
+#[derive(Debug, Clone)]
+pub(crate) struct Notice {
+    pub(crate) level: NoticeLevel,
+    pub(crate) text: String,
+    pub(crate) kind: NoticeKind,
+}
+
+/// What a notice is, with what an observer needs to word it.
+#[derive(Debug, Clone)]
+pub(crate) enum NoticeKind {
+    /// Meka or a provider saying something to the user.
+    Advisory,
+    /// A note on the transcript about the turn itself.
+    StageDirection,
+    /// Images were taken out of a request.
+    Redaction(Redaction),
+    /// A prompt nobody attached could answer was not asked: the call was denied, or the
+    /// elicitation declined.
+    NobodyToAsk { tool: String, unasked: Unasked },
+}
+
+/// What a prompt nobody could answer would have asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unasked {
+    /// An approval: nobody attached answers them.
+    Approval,
+    /// An MCP server's form: nobody attached can show one.
+    Form { server: String },
+    /// An MCP server's link to visit: nobody attached can show one.
+    Url { server: String },
+}
+
+// The snapshot.
+
+/// What an observer is handed as it attaches: the session as it is now.
+#[derive(Debug, Clone)]
+pub(crate) struct Snapshot {
+    pub(crate) session: SessionRecord,
+    pub(crate) state: SessionState,
+    pub(crate) turn: Option<TurnInFlight>,
+    /// The latest ending, however long ago.
+    pub(crate) last_turn: Option<TurnClosing>,
+    pub(crate) prompts: Vec<Prompt>,
+    pub(crate) checklist: Vec<ChecklistItem>,
+    pub(crate) context: Option<(u64, Option<u64>)>,
+    pub(crate) children_at_work: Vec<Uuid>,
+    /// The log's end: history is paged from below it.
+    pub(crate) position: RowPosition,
+    /// Live events continue after it ([`Publisher::last_issued`]).
+    pub(crate) event: EventId,
+}
+
+/// Whether a session is busy, and with what. The least the snapshot needs; the session's task
+/// decides its moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SessionState {
+    Opening,
+    Idle,
+    Busy(Work),
+    Closing,
+}
+
+/// What a busy session is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Work {
+    Turn { turn_id: Uuid, source: TurnSource },
+    Compaction,
+    Edit,
+}
+
+/// The turn in flight as an observer attaching meanwhile is told it. The least the snapshot
+/// needs.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnInFlight {
+    pub(crate) opening: TurnOpening,
+    /// Its opening message, once its row is written.
+    pub(crate) message: Option<Recorded>,
+    /// The parts of the reply so far, as they were published.
+    pub(crate) reply: Vec<PartEvent>,
+}
+
+// The publisher.
+
+/// How many events an observer may leave unread beyond what it was replayed on attaching before
+/// it is behind, as HTTP's feed holds ahead of a slow reader.
+const OBSERVER_BUFFER_EVENTS: usize = 256;
+
+/// The most the replay ring holds, in the size of its events, whatever its count allows: a ring
+/// lives as long as its session is resident, and one file edit's event carries the file before
+/// and after, so a count alone would hold hundreds of megabytes for a day.
+const REPLAY_RING_BYTES: usize = 16 * meka_base::text::MIB;
+
+/// The highest event id issued in this process, which every session's publisher starts above.
+/// The runtime holds one and hands a clone to each publisher it builds, so a session released and
+/// opened again within one tick of the clock still numbers on from where it was.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HighWaterMark(Arc<AtomicU64>);
+
+/// One publisher's sequence of ids: where it began and the id it issues next.
+///
+/// It starts at the clock's microseconds since the epoch, or past the highest id issued in this
+/// process when that is later. Started at zero, an observer resuming from an id of an earlier
+/// incarnation of the session, before a release or a restart, would be handed only what the new
+/// one issued after it, with nothing to say it missed the rest. The microseconds stay inside a
+/// JSON number's exact range.
+#[derive(Debug)]
+struct EventIds {
+    origin: u64,
+    next: u64,
+    mark: HighWaterMark,
+}
+
+impl EventIds {
+    fn starting(clock: &Clock, mark: HighWaterMark) -> Self {
+        let now = u64::try_from(clock.now().timestamp_micros()).unwrap_or(0);
+        let origin = now.max(mark.0.load(Ordering::SeqCst).saturating_add(1));
+        Self {
+            origin,
+            next: origin,
+            mark,
+        }
+    }
+
+    fn issue(&mut self) -> EventId {
+        let id = self.next;
+        self.next = id.saturating_add(1);
+        self.mark.0.fetch_max(id, Ordering::SeqCst);
+        EventId(id)
+    }
+
+    /// The last id issued, or the first id minus one when none has been.
+    fn last(&self) -> EventId {
+        EventId(self.next.saturating_sub(1))
+    }
+
+    /// Whether `id` is a position in this sequence: one issued here, or the one before the first,
+    /// which a snapshot taken before anything was published names.
+    fn is_position(&self, id: EventId) -> bool {
+        id.0 >= self.origin.saturating_sub(1) && id.0 < self.next
+    }
+}
+
+/// The newest numbered events, oldest first, for an observer that attaches after one of them:
+/// at most `capacity`, and at most `bytes` in their size ([`size_bytes`]).
+#[derive(Debug)]
+struct Ring {
+    events: VecDeque<(Published, usize)>,
+    capacity: usize,
+    bytes: usize,
+    held: usize,
+}
+
+impl Ring {
+    fn new(capacity: usize, bytes: usize) -> Self {
+        Self {
+            events: VecDeque::new(),
+            capacity,
+            bytes,
+            held: 0,
+        }
+    }
+
+    /// Keep `published`, letting the oldest go once the ring is full by count or by size. An
+    /// event larger than the whole budget empties the ring rather than leaving a hole in the
+    /// middle of what it holds: an observer resuming from before it is then told of the hole.
+    fn keep(&mut self, published: Published) {
+        if self.capacity == 0 {
+            return;
+        }
+        let size = size_bytes(&published.event);
+        if size > self.bytes {
+            self.events.clear();
+            self.held = 0;
+            return;
+        }
+        while self.events.len() >= self.capacity || self.held.saturating_add(size) > self.bytes {
+            let Some((_, dropped)) = self.events.pop_front() else {
+                break;
+            };
+            self.held -= dropped;
+        }
+        self.held += size;
+        self.events.push_back((published, size));
+    }
+
+    /// What an observer resuming after `after` is owed: every event since, when the ring still
+    /// holds them all, or the gap otherwise, counted when `after` is a position of `ids`.
+    fn after(&self, after: EventId, ids: &EventIds) -> Result<Vec<Published>, Option<u64>> {
+        if !ids.is_position(after) {
+            return Err(None);
+        }
+        let oldest = self
+            .events
+            .front()
+            .and_then(|(published, _)| published.id)
+            .unwrap_or(EventId(ids.next));
+        if oldest.0 > after.0.saturating_add(1) {
+            return Err(Some(ids.last().0 - after.0));
+        }
+        Ok(self
+            .events
+            .iter()
+            .filter(|(published, _)| published.id.is_some_and(|id| id > after))
+            .map(|(published, _)| published.clone())
+            .collect())
+    }
+}
+
+/// An event's size, for the ring's bound: the length of its `Debug` rendering, counted without
+/// being kept. Every string and value an event carries is in it, and a variant added later is
+/// counted without anyone remembering to, which a size method on each type would leave to them.
+fn size_bytes(event: &Event) -> usize {
+    struct Counted(usize);
+    impl std::fmt::Write for Counted {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 = self.0.saturating_add(text.len());
+            Ok(())
+        }
+    }
+    let mut counted = Counted(0);
+    if write!(counted, "{event:?}").is_err() {
+        tracing::debug!("an event's rendering stopped early; its size is what was counted");
+    }
+    counted.0
+}
+
+/// What one observer has not read yet.
+#[derive(Debug)]
+struct Queue {
+    events: VecDeque<Published>,
+    /// How many unread events it may hold before it is behind: [`OBSERVER_BUFFER_EVENTS`] beyond
+    /// what it was replayed on attaching and has not read.
+    allowance: usize,
+    /// A gap to be said at its next read, with the count when there is one.
+    gap: Option<Option<u64>>,
+    /// The subscription's last event, said once everything ahead of it has been.
+    closed: Option<ClosedBecause>,
+    /// Whether it has been said.
+    ended: bool,
+}
+
+impl Queue {
+    /// Add `published`. A queue that is full drops what it holds, counts the numbered events among
+    /// them into the gap it will say, and goes on from this one, the newest. Output alone is no
+    /// gap: it is progress, never kept.
+    fn deliver(&mut self, published: Published) {
+        if self.events.len() >= self.allowance {
+            let dropped = self
+                .events
+                .drain(..)
+                .filter(|dropped| dropped.id.is_some())
+                .count();
+            self.allowance = OBSERVER_BUFFER_EVENTS;
+            let dropped = u64::try_from(dropped).unwrap_or(u64::MAX);
+            if dropped > 0 {
+                self.gap = Some(match self.gap.take() {
+                    Some(earlier) => earlier.map(|missed| missed.saturating_add(dropped)),
+                    None => Some(dropped),
+                });
+            }
+        }
+        self.events.push_back(published);
+    }
+
+    /// The next event to hand over: the gap, then what is held, then the end.
+    fn take(&mut self) -> Option<Published> {
+        if let Some(missed) = self.gap.take() {
+            return Some(Published::to_one(Event::Gap { missed }));
+        }
+        if let Some(published) = self.events.pop_front() {
+            if self.allowance > OBSERVER_BUFFER_EVENTS {
+                self.allowance -= 1;
+            }
+            return Some(published);
+        }
+        let because = self.closed.take()?;
+        self.ended = true;
+        Some(Published::to_one(Event::Closed(because)))
+    }
+}
+
+/// What a publisher and one reader share.
+#[derive(Debug)]
+struct Outlet {
+    queue: Mutex<Queue>,
+    ready: Notify,
+    detached: AtomicBool,
+}
+
+impl Outlet {
+    fn deliver(&self, published: Published) {
+        meka_base::sync::lock(&self.queue).deliver(published);
+        self.ready.notify_one();
+    }
+
+    fn close(&self, because: ClosedBecause) {
+        meka_base::sync::lock(&self.queue).closed = Some(because);
+        self.ready.notify_one();
+    }
+
+    fn is_detached(&self) -> bool {
+        self.detached.load(Ordering::SeqCst)
+    }
+}
+
+/// One observer's end of a session's events, as the [`Publisher`] hands it out. Dropping it
+/// detaches, and the publisher's owner is told ([`Publisher::next_detached`]).
+#[derive(Debug)]
+pub(crate) struct Reader {
+    id: ObserverId,
+    outlet: Arc<Outlet>,
+    detaches: mpsc::UnboundedSender<ObserverId>,
+}
+
+impl Reader {
+    pub(crate) fn id(&self) -> ObserverId {
+        self.id
+    }
+
+    /// The next event: what this reader was owed on attaching, then live events, then `Closed`,
+    /// and nothing after it.
+    pub(crate) async fn next(&mut self) -> Option<Published> {
+        loop {
+            {
+                let mut queue = meka_base::sync::lock(&self.outlet.queue);
+                if let Some(published) = queue.take() {
+                    return Some(published);
+                }
+                if queue.ended {
+                    return None;
+                }
+            }
+            self.outlet.ready.notified().await;
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.outlet.detached.store(true, Ordering::SeqCst);
+        if self.detaches.send(self.id).is_err() {
+            tracing::trace!("a reader detached from a session whose publisher is gone");
+        }
+    }
+}
+
+/// A session's events, numbered and handed to every reader attached, which a session's task owns.
+/// Nothing here waits for a reader: each has a bounded queue of its own, and one that falls
+/// behind is told so and goes on from the newest event.
+#[derive(Debug)]
+pub(crate) struct Publisher {
+    ids: EventIds,
+    ring: Ring,
+    readers: Vec<(ObserverId, Arc<Outlet>)>,
+    next_reader: u64,
+    detaches: mpsc::UnboundedSender<ObserverId>,
+    detached: mpsc::UnboundedReceiver<ObserverId>,
+    /// Why its readers' subscriptions end, once that is known; dropped without one, they end as
+    /// released.
+    closing: Option<ClosedBecause>,
+}
+
+impl Publisher {
+    /// A publisher whose ids start from `clock` and above `mark`, keeping the newest
+    /// `replay_events` events for a reader that attaches after one of them.
+    pub(crate) fn new(clock: &Clock, mark: &HighWaterMark, replay_events: usize) -> Self {
+        let (detaches, detached) = mpsc::unbounded_channel();
+        Self {
+            ids: EventIds::starting(clock, mark.clone()),
+            ring: Ring::new(replay_events, REPLAY_RING_BYTES),
+            readers: Vec::new(),
+            next_reader: 1,
+            detaches,
+            detached,
+            closing: None,
+        }
+    }
+
+    /// Number `event`, keep it, and hand it to every reader attached, answering with its id. A
+    /// running command's output is handed over and neither numbered nor kept. A caller never
+    /// publishes `Attached`, `Gap` or `Closed`, which are said to one reader: `Attached` by the
+    /// subscription that wraps the reader, `Gap` by the reader's queue when it attached after
+    /// events it is no longer handed or fell behind, and `Closed` by its queue once this
+    /// publisher is closed or dropped.
+    pub(crate) fn publish(&mut self, event: Event) -> Option<EventId> {
+        let id = event.is_numbered().then(|| self.ids.issue());
+        let published = Published {
+            id,
+            event: Arc::new(event),
+        };
+        if id.is_some() {
+            self.ring.keep(published.clone());
+        }
+        self.readers.retain(|(_, outlet)| !outlet.is_detached());
+        for (_, outlet) in &self.readers {
+            outlet.deliver(published.clone());
+        }
+        id
+    }
+
+    /// The id live events continue after: the last issued, or the first minus one when none has
+    /// been. What a snapshot names, and what a reader attaching after it is owed nothing before.
+    pub(crate) fn last_issued(&self) -> EventId {
+        self.ids.last()
+    }
+
+    /// A reader of the events published from now on. After `Some(id)` it is first handed what
+    /// followed `id`, when the ring still holds all of it, and otherwise a `Gap` alone, counted
+    /// when `id` is a position of this publisher's, one it issued or the one before its first:
+    /// the snapshot it is attached with, and history, say the rest. With `None` it is owed
+    /// nothing before now.
+    pub(crate) fn attach(&mut self, after: Option<EventId>) -> Reader {
+        let id = ObserverId(self.next_reader);
+        self.next_reader = self.next_reader.saturating_add(1);
+        let (events, gap) = match after.map(|after| self.ring.after(after, &self.ids)) {
+            None => (VecDeque::new(), None),
+            Some(Ok(replay)) => (VecDeque::from(replay), None),
+            Some(Err(missed)) => (VecDeque::new(), Some(missed)),
+        };
+        let outlet = Arc::new(Outlet {
+            queue: Mutex::new(Queue {
+                allowance: OBSERVER_BUFFER_EVENTS.saturating_add(events.len()),
+                events,
+                gap,
+                closed: None,
+                ended: false,
+            }),
+            ready: Notify::new(),
+            detached: AtomicBool::new(false),
+        });
+        self.readers.push((id, Arc::clone(&outlet)));
+        Reader {
+            id,
+            outlet,
+            detaches: self.detaches.clone(),
+        }
+    }
+
+    /// How many readers are attached.
+    pub(crate) fn attached(&self) -> usize {
+        self.readers
+            .iter()
+            .filter(|(_, outlet)| !outlet.is_detached())
+            .count()
+    }
+
+    /// Wait for a reader to detach, by being dropped, and say which. Safe to race against other
+    /// work: a detach is kept until it is taken.
+    pub(crate) async fn next_detached(&mut self) -> ObserverId {
+        match self.detached.recv().await {
+            Some(id) => {
+                self.readers.retain(|(reader, _)| *reader != id);
+                id
+            }
+            // The publisher holds a sender of its own, so the channel outlives every reader.
+            None => std::future::pending().await,
+        }
+    }
+
+    /// End every reader's subscription with `because`, after what it has not read yet.
+    pub(crate) fn close(mut self, because: ClosedBecause) {
+        self.closing = Some(because);
+    }
+}
+
+impl Drop for Publisher {
+    fn drop(&mut self) {
+        let because = self.closing.unwrap_or(ClosedBecause::Released);
+        for (_, outlet) in &self.readers {
+            outlet.close(because);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

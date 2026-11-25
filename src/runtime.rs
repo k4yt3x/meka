@@ -3,3 +3,13 @@
 //! [`meka_tools::subagent::ChildSessions`].
 
 pub(crate) mod children;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
+pub(crate) mod event;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
+pub(crate) mod history;

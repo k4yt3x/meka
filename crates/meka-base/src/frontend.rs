@@ -1260,7 +1260,7 @@ impl ElicitationPrompt {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ElicitationKind {
     /// Structured form: the server sent a JSON schema of fields to fill.
     Form { schema: serde_json::Value },
