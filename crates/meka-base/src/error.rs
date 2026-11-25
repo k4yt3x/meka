@@ -186,6 +186,20 @@ pub enum MekaError {
     #[error("the session is no longer open here")]
     SessionClosed,
 
+    /// What waits for a session belongs to its row, and this session's is not written yet: it is
+    /// written at its first turn.
+    #[error("the session is not stored yet")]
+    SessionNotStored,
+
+    /// An inbox item that is not open on this session: none by that id, another session's, or
+    /// one already delivered or taken back, which is the same "nothing to take back" from outside.
+    #[error("no inbox item {item} is open on this session")]
+    InboxItemNotOpen { item: uuid::Uuid },
+
+    /// An inbox item whose words are in the conversation already: only a turn can answer it now.
+    #[error("inbox item {item} is already in the conversation; only a turn can answer it now")]
+    InboxItemAppended { item: uuid::Uuid },
+
     /// A prompt with nothing in it: no text and no image. Refused before admission, which is why
     /// it is not [`Self::InvalidRequest`]; that one means the provider rejected a body.
     #[error("the prompt must contain non-empty text, or at least one image")]
@@ -964,6 +978,9 @@ impl MekaError {
             Self::Leaving => ErrorKind::ShuttingDown,
             Self::TurnMismatch { .. } => ErrorKind::TurnMismatch,
             Self::SessionClosed => ErrorKind::SessionNotLoaded,
+            Self::SessionNotStored => ErrorKind::SessionNotFound,
+            Self::InboxItemNotOpen { .. } => ErrorKind::NotFound,
+            Self::InboxItemAppended { .. } => ErrorKind::InboxAppended,
             // An installation fault is the operator's to fix and its sentence names their
             // `ca_cert_file`, their proxy URL or their `base_url`; a caller can do nothing with
             // any of it, and reading it as a 422 would have them rewriting a payload forever.
@@ -1016,7 +1033,10 @@ impl MekaError {
             | Self::TooManyTurns { .. }
             | Self::Leaving
             | Self::TurnMismatch { .. }
-            | Self::SessionClosed => self.to_string(),
+            | Self::SessionClosed
+            | Self::SessionNotStored
+            | Self::InboxItemNotOpen { .. }
+            | Self::InboxItemAppended { .. } => self.to_string(),
             Self::AccountLoginSpent { account, .. } => format!(
                 "account '{account}' must sign in again; run `meka account login {account}`"
             ),

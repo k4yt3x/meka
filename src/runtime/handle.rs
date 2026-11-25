@@ -13,10 +13,12 @@ use std::{
 };
 
 use meka_base::{
-    conversation::PromptRetention,
+    conversation::{InboxClass, PromptRetention},
     error::{MekaError, Result},
     image::ImageSource,
+    inbox::InboxItem,
     permission::Permission,
+    task::BackgroundTask,
     turn::CancelReason,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -63,9 +65,21 @@ pub(super) enum Command {
     Tools {
         answer: Answer<Vec<ToolEntry>>,
     },
-    /// Let the session go, stopping its turn for `reason`.
+    Enqueue {
+        item: NewInboxItem,
+        answer: Answer<Enqueued>,
+    },
+    Withdraw {
+        item: Uuid,
+        answer: Answer<InboxItem>,
+    },
+    /// Work may wait for the session: open a turn for it if it may.
+    Wake,
+    /// Let the session go, stopping its turn for `reason`, and with `undelivered` what becomes of
+    /// the outcomes not delivered yet.
     Release {
         reason: CancelReason,
+        undelivered: Undelivered,
         answer: Answer<Released>,
     },
     /// Abort the running turn's task, as a task that is dropped or panics ends.
@@ -129,16 +143,43 @@ impl SessionHandle {
         self.send(|answer| Command::Tools { answer })
     }
 
+    /// Leave an item for the session: answered with it as the store has it, and whether its key
+    /// was used before. One that arrives while no turn runs opens a turn when the session may
+    /// open one; one that arrives mid-turn is the turn's to read at its next pause.
+    pub(crate) fn enqueue(&self, item: NewInboxItem) -> Pending<Enqueued> {
+        self.send(|answer| Command::Enqueue { item, answer })
+    }
+
+    /// Take back an item of this session's that is still waiting, answered with it as it is
+    /// after.
+    pub(crate) fn withdraw(&self, item: Uuid) -> Pending<InboxItem> {
+        self.send(|answer| Command::Withdraw { item, answer })
+    }
+
+    /// Say that work may wait for the session, which opens a turn for it if the session is idle
+    /// and may: what the watcher sends.
+    pub(crate) fn wake(&self) {
+        if self.mailbox.send(Command::Wake).is_err() {
+            tracing::debug!("a wake reached a session that is gone");
+        }
+    }
+
     /// Stop the turn, see it settled, and let the session go: every subscription ends with
-    /// `Closed`. Never refused: a release that reaches a session already gone answers that nothing
-    /// was stopped, and once the session has closed every other command is answered
+    /// `Closed`. The outcomes not delivered yet are handed back, marked delivered, only when
+    /// `undelivered` asks; otherwise they stay for the session's next turn, wherever it runs.
+    /// Never refused: a release that reaches a session already gone answers that nothing was
+    /// stopped, and once the session has closed every other command is answered
     /// [`MekaError::SessionClosed`].
-    pub(crate) fn release(&self) -> Pending<Released> {
+    pub(crate) fn release(&self, undelivered: Undelivered) -> Pending<Released> {
         self.send(|answer| Command::Release {
             reason: CancelReason::Client,
+            undelivered,
             answer,
         })
-        .when_gone(|| Released { stopped: None })
+        .when_gone(|| Released {
+            stopped: None,
+            outcomes: Vec::new(),
+        })
     }
 
     /// Abort the running turn's task from outside, as a task that is dropped or panics ends.
@@ -243,11 +284,44 @@ pub(crate) struct Stopped {
     pub(crate) turn: Option<Uuid>,
 }
 
-/// What a release stopped.
+/// What becomes, at a release, of the session's outcomes not delivered yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Undelivered {
+    /// They stay undelivered, for the session's next turn: a session let go for idleness or at a
+    /// shutdown has nobody to show them to.
+    Stay,
+    /// They are handed back, marked delivered: a run that ends with its session shows them itself.
+    HandBack,
+}
+
+/// What a release stopped, and the outcomes it handed back.
+#[derive(Debug, Clone)]
 pub(crate) struct Released {
     /// The turn that was running, which was stopped and seen to its end first.
     pub(crate) stopped: Option<Uuid>,
+    /// The outcomes not delivered yet, marked delivered, when the release asked for them.
+    pub(crate) outcomes: Vec<BackgroundTask>,
+}
+
+/// An item to leave for a session, as a host sends it: the store refuses a blank one.
+#[derive(Debug, Clone)]
+pub(crate) struct NewInboxItem {
+    pub(crate) class: InboxClass,
+    /// Who sent it, as the model is shown.
+    pub(crate) source: Option<String>,
+    pub(crate) body: String,
+    /// The token that sent it and its idempotency key: a key already used on the session by the
+    /// same token answers the earlier item.
+    pub(crate) key: Option<(String, String)>,
+}
+
+/// An item left for a session.
+#[derive(Debug, Clone)]
+pub(crate) struct Enqueued {
+    /// The item as the store has it.
+    pub(crate) item: InboxItem,
+    /// The key was used before on this session, so the item is the earlier one.
+    pub(crate) replayed: bool,
 }
 
 /// The session as it is now.

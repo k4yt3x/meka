@@ -79,6 +79,9 @@ struct Setup {
     enabled: Option<EnabledPermissions>,
     compacted: bool,
     dies_at_session_started: bool,
+    opens_turns: bool,
+    mcp_down: bool,
+    background: bool,
 }
 
 /// A session opened in a test, and what the test reads beside it.
@@ -92,10 +95,15 @@ struct Opened {
     shows_reasoning: Arc<AtomicBool>,
     /// The engine, whose cells a turn reads.
     agent: Arc<Agent>,
+    /// The MCP client the engine's turns are gated by, kept for as long as the session.
+    _mcp: Option<Arc<meka_mcp::McpClientManager>>,
 }
 
 /// How long a held turn runs on with nobody attached, in every test.
 const GRACE: Duration = Duration::from_secs(30);
+
+/// How long an inbox item is tried again for, from its enqueue, in every test.
+const CEILING: Duration = Duration::from_secs(60);
 
 /// The profiles a test's installation configures: these names, each on the scripted provider.
 struct Configured {
@@ -138,7 +146,28 @@ impl Setup {
             enabled: None,
             compacted: false,
             dies_at_session_started: false,
+            opens_turns: true,
+            mcp_down: false,
+            background: false,
         }
+    }
+
+    /// With background work, whose outcomes ride with a turn and earn one of their own.
+    fn with_background(mut self) -> Self {
+        self.background = true;
+        self
+    }
+
+    /// In a process that opens no turn on its own for what waits for the session.
+    fn serving_nothing(mut self) -> Self {
+        self.opens_turns = false;
+        self
+    }
+
+    /// With a required MCP server that is down, which refuses every turn at its admission.
+    fn gated_by_a_server_down(mut self) -> Self {
+        self.mcp_down = true;
+        self
     }
 
     /// With the seed compacted away: the conversation the session opens on is a summary that
@@ -212,7 +241,18 @@ impl Setup {
         self
     }
 
-    async fn parts(self) -> (SessionParts, Store, Arc<MockProvider>, Option<Uuid>) {
+    /// The session's parts, its store, its provider, its row when one was written ahead of the
+    /// first turn, and the MCP client its engine's tools are gated by, when there is one, which
+    /// lives as long as the session does.
+    async fn parts(
+        self,
+    ) -> (
+        SessionParts,
+        Store,
+        Arc<MockProvider>,
+        Option<Uuid>,
+        Option<Arc<meka_mcp::McpClientManager>>,
+    ) {
         let store = store().await;
         let row = if self.written {
             Some(
@@ -277,7 +317,41 @@ impl Setup {
         for tool in self.tools {
             registry.register(tool).expect("the tool registers");
         }
-        let mut agent = build_test_agent(provider.clone(), registry, &store);
+        let mcp = if self.mcp_down {
+            let mut bridge = meka_base::config::McpServerConfig::for_test("bridge");
+            bridge.required = Some(true);
+            Some(
+                meka_mcp::McpClientManager::prepare(
+                    &[bridge],
+                    None,
+                    None,
+                    meka_mcp::McpClientContext::new(),
+                    meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+                )
+                .await
+                .expect("the MCP client prepares"),
+            )
+        } else {
+            None
+        };
+        let mut agent = match &mcp {
+            Some(manager) => meka_agent::testing::build_test_agent_on(
+                meka_tools::session::SessionMaterials {
+                    mcp_manager: Some(Arc::downgrade(manager)),
+                    ..meka_tools::session::SessionMaterials::for_test(store.clone())
+                },
+                ResolvedProfile {
+                    provider: provider.clone(),
+                    profile: "test-profile".to_string(),
+                    context_window: 0,
+                    vision: true,
+                    max_output_tokens: None,
+                },
+                Arc::new(meka_base::frontend::SilentFrontend),
+                registry,
+            ),
+            None => build_test_agent(provider.clone(), registry, &store),
+        };
         if let Some(row) = row {
             agent.cells().session_id.set(row);
         }
@@ -292,6 +366,9 @@ impl Setup {
         }
         if self.checklist {
             meka_agent::testing::register_checklist_tools(&agent, &store);
+        }
+        if self.background {
+            agent.enable_background_for_test(2);
         }
         if let Some(occupancy) = self.occupancy {
             agent = agent.compacting_for_test();
@@ -351,6 +428,8 @@ impl Setup {
                 names: vec!["test-profile".to_string(), "other-profile".to_string()],
             }),
             reattach_grace: GRACE,
+            inbox_retry_ceiling: CEILING,
+            opens_turns: self.opens_turns,
             intake,
             reports,
             shows_reasoning,
@@ -358,11 +437,11 @@ impl Setup {
             mark: HighWaterMark::default(),
             replay_events: 256,
         };
-        (parts, store, provider, row)
+        (parts, store, provider, row, mcp)
     }
 
     async fn open(self) -> Opened {
-        let (parts, store, provider, row) = self.parts().await;
+        let (parts, store, provider, row, mcp) = self.parts().await;
         let shows_reasoning = Arc::clone(&parts.shows_reasoning);
         let agent = Arc::clone(&parts.agent);
         Opened {
@@ -372,6 +451,7 @@ impl Setup {
             row,
             shows_reasoning,
             agent,
+            _mcp: mcp,
         }
     }
 }
@@ -536,10 +616,17 @@ impl Journal for Trapped {
         started_at: DateTime<Utc>,
     ) -> Result<()> {
         let act = self.trap.sprung(Spot::TurnsRow);
-        if act == Some(Act::Refuse) {
-            return Err(MekaError::Database(
-                "the test refuses the turn's row".to_string(),
-            ));
+        match act {
+            Some(Act::Refuse) => {
+                return Err(MekaError::Database(
+                    "the test refuses the turn's row".to_string(),
+                ));
+            }
+            Some(Act::Hold) => {
+                self.trap.reached.notify_one();
+                self.trap.open.notified().await;
+            }
+            _ => {}
         }
         self.sink
             .open_turn(session_id, turn_id, source, permission, started_at)
@@ -1153,7 +1240,9 @@ async fn assert_framed(session: &Opened, events: &mut Subscription, turn: Uuid) 
     assert_eq!(seen.iter().filter(|event| is_started(event)).count(), 1);
     assert_eq!(seen.iter().filter(|event| is_ended(event)).count(), 1);
     assert!(waiting(events).is_empty(), "nothing follows the turn's end");
-    within(session.handle.release()).await.expect("released");
+    within(session.handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
     let last = next(events).await;
     assert!(
         matches!(*last.event, Event::Closed(ClosedBecause::Released)),
@@ -1263,7 +1352,7 @@ async fn a_stopped_turn_is_framed_by_its_start_and_its_end() {
 #[tokio::test(start_paused = true)]
 async fn commands_called_while_the_session_opens_are_served_in_the_order_called() {
     let gate = CancellationToken::new();
-    let (parts, _store, _provider, _row) = Setup::new(vec![holding(&gate)]).parts().await;
+    let (parts, _store, _provider, _row, _mcp) = Setup::new(vec![holding(&gate)]).parts().await;
     let opening = Arc::new(Notify::new());
     let handle = spawn({
         let opening = Arc::clone(&opening);
@@ -1796,7 +1885,7 @@ async fn closed_is_the_last_event_of_a_subscription_on_a_release() {
         .expect("admitted")
         .turn_id;
     requests_reach(&session.provider, 1).await;
-    let release = session.handle.release();
+    let release = session.handle.release(Undelivered::Stay);
     let status = within(session.handle.status()).await.expect("status");
     assert_eq!(status.state, SessionState::Closing);
     let refused = within(session.handle.start(says("two"))).await;
@@ -1804,7 +1893,7 @@ async fn closed_is_the_last_event_of_a_subscription_on_a_release() {
         matches!(refused, Err(MekaError::SessionClosed)),
         "{refused:?}"
     );
-    let again = session.handle.release();
+    let again = session.handle.release(Undelivered::Stay);
     let released = within(release).await.expect("released");
     assert_eq!(released.stopped, Some(turn));
     let again = within(again).await.expect("released again");
@@ -1824,9 +1913,9 @@ async fn closed_is_the_last_event_of_a_subscription_on_a_release() {
     assert!(within(events.next()).await.is_none(), "nothing after it");
     let after = within(session.handle.status()).await;
     assert!(matches!(after, Err(MekaError::SessionClosed)), "{after:?}");
-    let gone = within(session.handle.release()).await;
+    let gone = within(session.handle.release(Undelivered::Stay)).await;
     assert!(
-        matches!(gone, Ok(Released { stopped: None })),
+        matches!(gone, Ok(Released { stopped: None, .. })),
         "a release is never refused: {gone:?}"
     );
 }
@@ -3194,7 +3283,7 @@ async fn a_set_and_the_tools_asked_while_the_session_closes_are_answered_that_it
         .await
         .expect("admitted");
     requests_reach(&session.provider, 1).await;
-    let released = session.handle.release();
+    let released = session.handle.release(Undelivered::Stay);
     // The stopped turn is held at its end, so the session is closing and still serving.
     within(closing.reached.notified()).await;
     let set = within(
@@ -3206,6 +3295,16 @@ async fn a_set_and_the_tools_asked_while_the_session_closes_are_answered_that_it
     assert!(matches!(set, Err(MekaError::SessionClosed)), "{set:?}");
     let tools = within(session.handle.tools()).await;
     assert!(matches!(tools, Err(MekaError::SessionClosed)), "{tools:?}");
+    let enqueued = within(session.handle.enqueue(followup("late"))).await;
+    assert!(
+        matches!(enqueued, Err(MekaError::SessionClosed)),
+        "{enqueued:?}"
+    );
+    let withdrawn = within(session.handle.withdraw(Uuid::new_v4())).await;
+    assert!(
+        matches!(withdrawn, Err(MekaError::SessionClosed)),
+        "{withdrawn:?}"
+    );
     closing.open.notify_one();
     within(released).await.expect("released");
 }
@@ -3216,7 +3315,7 @@ async fn a_set_and_the_tools_asked_while_the_session_closes_are_answered_that_it
 /// cannot pace: the loop's `select` is free to serve a read ahead of the row's report.
 #[tokio::test(start_paused = true)]
 async fn a_row_read_ahead_of_the_first_prompts_row_does_not_swallow_its_title() {
-    let (parts, store, _provider, row) = Setup::new(Vec::new()).parts().await;
+    let (parts, store, _provider, row, _mcp) = Setup::new(Vec::new()).parts().await;
     let row = row.expect("the row");
     let (_mailbox, received) = mpsc::unbounded_channel::<Command>();
     let mut session = Session::new(parts, received, Arc::new(OnceLock::new()));
@@ -3417,4 +3516,1365 @@ async fn a_directory_and_a_title_are_held_as_their_acceptors_answer_them() {
     ))))
     .await;
     assert!(matches!(refused, Err(MekaError::Usage(_))), "{refused:?}");
+}
+
+// What waits for the session.
+
+/// An item left for `row`'s session through another door, as a peer sends one.
+async fn left_for(store: &Store, row: Uuid, class: meka_base::conversation::InboxClass) -> Uuid {
+    store
+        .inbox_store()
+        .enqueue(
+            meka_store::inbox::NewInboxItem::from_parts(
+                row,
+                class,
+                Some("peer".to_string()),
+                "a word from a peer",
+            )
+            .expect("an item"),
+        )
+        .await
+        .expect("enqueued")
+        .id
+}
+
+async fn item(store: &Store, id: Uuid) -> InboxItem {
+    store
+        .inbox_store()
+        .get(id)
+        .await
+        .expect("the item reads")
+        .expect("the item")
+}
+
+/// A message to leave for the session through its handle.
+fn followup(body: &str) -> NewInboxItem {
+    NewInboxItem {
+        class: meka_base::conversation::InboxClass::Followup,
+        source: Some("peer".to_string()),
+        body: body.to_string(),
+        key: None,
+    }
+}
+
+/// The inbox changes among `seen`, each with the state it left.
+fn inbox_changes(seen: &[Arc<Event>]) -> Vec<(Uuid, Option<InboxState>, InboxState)> {
+    seen.iter()
+        .filter_map(|event| match &**event {
+            Event::Inbox(change) => Some((change.item.id, change.was, change.item.state())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A finished background task of `row`'s session whose outcome no turn has read.
+async fn finished_outcome(store: &Store, row: Uuid) -> String {
+    ended_outcome(store, row, meka_base::task::TaskStatus::Completed).await
+}
+
+/// A background task of `row`'s session that ended as `status`, whose outcome no turn has read.
+async fn ended_outcome(store: &Store, row: Uuid, status: meka_base::task::TaskStatus) -> String {
+    let task = meka_base::task::BackgroundTask {
+        id: Uuid::new_v4().to_string(),
+        session_id: row,
+        tool: "shell_execute".to_string(),
+        label: "a long build".to_string(),
+        status: meka_base::task::TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: start_of_the_tests(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    let background = store.background_store();
+    background
+        .start_background_task(&task)
+        .await
+        .expect("started");
+    background
+        .finish_background_task(&task.id, status, Some("it built".to_string()), None)
+        .await
+        .expect("finished");
+    task.id
+}
+
+async fn delivered(store: &Store, task: &str) -> bool {
+    store
+        .background_store()
+        .background_task_by_id(task)
+        .await
+        .expect("the task reads")
+        .expect("the task")
+        .delivered_at
+        .is_some()
+}
+
+/// A wake opens a turn on an item another door left, which the turn delivers.
+#[tokio::test(start_paused = true)]
+async fn a_wake_opens_a_turn_on_an_item_that_waits() {
+    let session = Setup::new(vec![text_round("read it")]).open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (seen, ended) = until_ended(&mut events).await;
+    let Some(Event::Turn(TurnEvent::Started(opening))) = seen.first().map(|event| &**event) else {
+        panic!("a turn started: {seen:?}");
+    };
+    assert_eq!(
+        (opening.source, &opening.opened_on),
+        (TurnSource::Inbox, &OpenedOn::Inbox { items: vec![id] })
+    );
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert_eq!(
+        item(&session.store, id).await.state(),
+        InboxState::Delivered
+    );
+    assert!(
+        inbox_changes(&seen)
+            .iter()
+            .any(|(changed, _, state)| *changed == id && *state == InboxState::Delivered),
+        "its delivery is published: {seen:?}"
+    );
+}
+
+/// An item left through the handle while the session is idle is published and opens a turn.
+#[tokio::test(start_paused = true)]
+async fn an_item_left_while_the_session_is_idle_opens_a_turn() {
+    let session = Setup::new(vec![text_round("read it")]).open().await;
+    let mut events = watch(&session.handle).await;
+    let enqueued = within(session.handle.enqueue(followup("hello")))
+        .await
+        .expect("enqueued");
+    assert!(!enqueued.replayed);
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        inbox_changes(&seen).first(),
+        Some(&(enqueued.item.id, None, InboxState::Pending)),
+        "the item is published as it arrives: {seen:?}"
+    );
+    assert!(seen.iter().any(|event| is_started(event)));
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert_eq!(
+        item(&session.store, enqueued.item.id).await.state(),
+        InboxState::Delivered
+    );
+}
+
+/// An item left through the handle while a turn runs opens no turn of its own: the running turn
+/// reads it at its next pause.
+#[tokio::test(start_paused = true)]
+async fn an_item_left_while_a_turn_runs_is_read_by_that_turn() {
+    let reached = Arc::new(Notify::new());
+    let open = Arc::new(Notify::new());
+    let session = Setup::new(vec![
+        tool_round(vec![call("call-1", "gate", serde_json::json!({}))]),
+        text_round("read it"),
+    ])
+    .tools(vec![Arc::new(Gate {
+        reached: Arc::clone(&reached),
+        open: Arc::clone(&open),
+    })])
+    .open()
+    .await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    within(reached.notified()).await;
+    let steer = NewInboxItem {
+        class: meka_base::conversation::InboxClass::Steer,
+        ..followup("and this")
+    };
+    let enqueued = within(session.handle.enqueue(steer))
+        .await
+        .expect("enqueued mid-turn");
+    open.notify_one();
+    let (seen, _) = until_ended(&mut events).await;
+    assert_eq!(seen.iter().filter(|event| is_started(event)).count(), 1);
+    assert_eq!(
+        item(&session.store, enqueued.item.id).await.state(),
+        InboxState::Delivered,
+        "the running turn read it"
+    );
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle);
+}
+
+/// A stopped turn opens nothing after it: what still waits is opened by a later wake.
+#[tokio::test(start_paused = true)]
+async fn no_turn_opens_after_a_stopped_one_until_a_later_wake() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate), text_round("read it")])
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let waits = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.reason, Some(CancelReason::Client));
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle, "no turn opened after it");
+    assert_eq!(
+        item(&session.store, waits).await.state(),
+        InboxState::Pending
+    );
+    session.handle.wake();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert_eq!(
+        item(&session.store, waits).await.state(),
+        InboxState::Delivered
+    );
+}
+
+/// A turn on an item that was taken back while the turn started opens on nothing and changes
+/// nothing, and what waits besides opens the next turn.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_opened_on_nothing_lets_what_waits_open_the_next() {
+    let starting = Trap::at(Spot::TurnsRow, Act::Hold);
+    let session = Setup::new(vec![text_round("read it")])
+        .trapped(Arc::clone(&starting))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let first = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    within(starting.reached.notified()).await;
+    let second = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    session
+        .store
+        .inbox_store()
+        .withdraw(first, None, None)
+        .await
+        .expect("taken back");
+    starting.open.notify_one();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        ended.ending.status,
+        TurnStatus::Canceled,
+        "it opened on nothing"
+    );
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert_eq!(
+        item(&session.store, second).await.state(),
+        InboxState::Delivered
+    );
+}
+
+/// The items a stopped turn was opened on and did not read are taken back, published.
+#[tokio::test(start_paused = true)]
+async fn the_items_a_stopped_turn_did_not_read_are_taken_back() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate)]).open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (seen, _) = until_ended(&mut events).await;
+    let taken = item(&session.store, id).await;
+    assert_eq!(
+        (taken.state(), taken.failure.as_deref()),
+        (
+            InboxState::Withdrawn,
+            Some("the turn opened on it was canceled")
+        )
+    );
+    assert!(
+        inbox_changes(&seen).contains(&(id, Some(InboxState::Pending), InboxState::Withdrawn)),
+        "{seen:?}"
+    );
+}
+
+/// The items a turn stopped for the process shutting down did not read are left waiting, for
+/// whoever serves the session next.
+#[tokio::test(start_paused = true)]
+async fn the_items_a_turn_stopped_at_shutdown_did_not_read_wait_on() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate)]).open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    within(session.handle.stop(None, CancelReason::ServerShutdown))
+        .await
+        .expect("stopped");
+    until_ended(&mut events).await;
+    assert_eq!(item(&session.store, id).await.state(), InboxState::Pending);
+}
+
+/// The items a turn failed on, where waiting cannot help, are given up on at once with the
+/// failure as the reason; nothing opens again on them.
+#[tokio::test(start_paused = true)]
+async fn the_items_of_a_turn_that_failed_for_good_are_given_up_at_once() {
+    let session = Setup::new(vec![vec![MockEvent::Fail {
+        message: "no".to_string(),
+    }]])
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    let given_up = item(&session.store, id).await;
+    assert_eq!(given_up.state(), InboxState::Withdrawn);
+    assert!(
+        given_up.failure.as_deref().is_some_and(|reason| reason
+            .starts_with("the turn opened on it failed, and waiting would not change that")),
+        "{given_up:?}"
+    );
+    assert!(inbox_changes(&seen).contains(&(id, Some(InboxState::Pending), InboxState::Withdrawn)));
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(
+        status.state,
+        SessionState::Idle,
+        "nothing opens again on it"
+    );
+    assert_eq!(session.provider.streams().len(), 1);
+}
+
+/// A turn on items that the engine refuses at its admission is told to nobody, and its items wait
+/// on, put off.
+#[tokio::test(start_paused = true)]
+async fn a_wake_turn_the_engine_refuses_is_told_to_nobody_and_its_item_waits() {
+    let session = Setup::new(Vec::new()).gated_by_a_server_down().open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    // Served once the refusal is settled: the mailbox is not read while the engine admits.
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle);
+    let published = waiting(&mut events);
+    assert!(
+        !published.iter().any(|event| of_a_turn(event)),
+        "{published:?}"
+    );
+    let waits = item(&session.store, id).await;
+    assert_eq!((waits.state(), waits.attempts), (InboxState::Pending, 1));
+    assert!(waits.not_before.is_some(), "put off");
+    assert_eq!(inbox_changes(&published), [(
+        id,
+        Some(InboxState::Pending),
+        InboxState::Pending
+    )]);
+}
+
+/// The items a turn failed on, where waiting can help, are put off by a delay that grows with
+/// each attempt, and given up on once the next would land past the ceiling.
+#[tokio::test(start_paused = true)]
+async fn the_items_of_a_turn_that_failed_for_now_are_put_off_until_the_ceiling() {
+    let session = Setup::new(Vec::new()).gated_by_a_server_down().open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let enqueued_at = item(&session.store, id).await.created_at;
+    let mut not_before = Vec::new();
+    for _ in 0..2 {
+        session.handle.wake();
+        within(session.handle.status()).await.expect("status");
+        let waits = item(&session.store, id).await;
+        let at = waits.not_before.expect("put off");
+        not_before.push((at - enqueued_at).num_seconds());
+        tokio::time::advance((at - session.store.clock().now()).to_std().expect("ahead")).await;
+    }
+    assert_eq!(not_before, [10, 30], "ten seconds, then twenty more");
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    let given_up = item(&session.store, id).await;
+    assert_eq!(given_up.state(), InboxState::Withdrawn);
+    assert_eq!(
+        given_up.failure.as_deref(),
+        Some("no turn could deliver it in 3 attempt(s) within the retry ceiling of 1 minute"),
+        "the third would land past the ceiling"
+    );
+}
+
+/// An item tried before that waited past the ceiling is given up on as the session wakes, and
+/// opens no turn.
+#[tokio::test(start_paused = true)]
+async fn an_item_tried_and_waiting_past_the_ceiling_is_given_up_as_the_session_wakes() {
+    let session = Setup::new(Vec::new()).gated_by_a_server_down().open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    assert_eq!(item(&session.store, id).await.attempts, 1);
+    tokio::time::advance(CEILING + Duration::from_secs(1)).await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    let given_up = item(&session.store, id).await;
+    assert_eq!(
+        (given_up.state(), given_up.failure.as_deref()),
+        (
+            InboxState::Withdrawn,
+            Some("no turn could deliver it in 1 attempt(s) within the retry ceiling of 1 minute")
+        )
+    );
+}
+
+/// The mailbox is not read while a turn a wake opened waits for the engine's admission, as it is
+/// not for a start.
+#[tokio::test(start_paused = true)]
+async fn the_mailbox_is_not_read_while_a_wake_turn_waits_for_the_engine() {
+    let starting = Trap::at(Spot::TurnsRow, Act::Hold);
+    let session = Setup::new(vec![text_round("read it")])
+        .trapped(Arc::clone(&starting))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    within(starting.reached.notified()).await;
+    // Answered by the session without an await of its own, so a read of the mailbox now would
+    // answer it within these yields.
+    let mut tools = session.handle.tools();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        (&mut tools).now_or_never().is_none(),
+        "not answered while the engine admits the turn"
+    );
+    starting.open.notify_one();
+    within(tools).await.expect("the tools");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+}
+
+/// A wake opens a turn on the outcomes that are ready when no item waits.
+#[tokio::test(start_paused = true)]
+async fn a_wake_opens_a_turn_on_the_outcomes_ready_when_no_item_waits() {
+    let session = Setup::new(vec![text_round("noted")])
+        .with_background()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (seen, ended) = until_ended(&mut events).await;
+    let Some(Event::Turn(TurnEvent::Started(opening))) = seen.first().map(|event| &**event) else {
+        panic!("a turn started: {seen:?}");
+    };
+    assert_eq!(opening.source, TurnSource::Background);
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert!(delivered(&session.store, &task).await);
+}
+
+/// A person's turn carries the outcomes that are ready in its opening message.
+#[tokio::test(start_paused = true)]
+async fn a_turn_carries_the_outcomes_ready_in_its_opening() {
+    let session = Setup::new(vec![text_round("noted")])
+        .with_background()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    within(session.handle.start(says("and?")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let request = session.provider.streams().first().expect("asked").clone();
+    assert!(
+        request
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(block,
+                ContentBlock::BackgroundReport { task_ids, .. } if task_ids.contains(&task))),
+        "the report rides with the prompt"
+    );
+}
+
+/// An outcome a turn claimed and did not read is put back, for the next turn.
+#[tokio::test(start_paused = true)]
+async fn an_outcome_a_turn_claimed_and_did_not_read_is_put_back() {
+    let session = Setup::new(Vec::new())
+        .with_background()
+        .blind()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let refused = within(session.handle.start(showing("look"))).await;
+    assert!(refused.is_err(), "a profile that reads no images refuses");
+    assert!(!delivered(&session.store, &task).await, "put back");
+}
+
+/// A release hands the outcomes not delivered yet back, marked delivered, when asked; and leaves
+/// them for a later turn when not.
+#[tokio::test(start_paused = true)]
+async fn a_release_hands_the_outcomes_back_only_when_asked() {
+    let session = Setup::new(Vec::new()).with_background().open().await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let released = within(session.handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    assert!(released.outcomes.is_empty());
+    assert!(
+        !delivered(&session.store, &task).await,
+        "left for a later turn"
+    );
+
+    let session = Setup::new(Vec::new()).with_background().open().await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let released = within(session.handle.release(Undelivered::HandBack))
+        .await
+        .expect("released");
+    assert_eq!(
+        released
+            .outcomes
+            .iter()
+            .map(|outcome| outcome.id.as_str())
+            .collect::<Vec<_>>(),
+        [task.as_str()]
+    );
+    assert!(delivered(&session.store, &task).await, "marked delivered");
+}
+
+/// An item is refused for a session whose row is not written yet: an item belongs to a row.
+#[tokio::test(start_paused = true)]
+async fn an_item_for_a_session_not_stored_yet_is_refused() {
+    let session = Setup::new(Vec::new()).unwritten().open().await;
+    let refused = within(session.handle.enqueue(followup("hello"))).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotStored)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.err().map(|refused| refused.kind()),
+        Some(meka_base::error::ErrorKind::SessionNotFound)
+    );
+}
+
+/// A withdrawal takes back an item that waits, published, and is refused as the store answers
+/// for one that is another session's, one already taken back, and one already in the
+/// conversation.
+#[tokio::test(start_paused = true)]
+async fn a_withdrawal_takes_back_what_waits_and_is_refused_for_the_rest() {
+    let session = Setup::new(Vec::new()).serving_nothing().open().await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    let waits = within(session.handle.enqueue(followup("hello")))
+        .await
+        .expect("enqueued")
+        .item
+        .id;
+    let taken = within(session.handle.withdraw(waits))
+        .await
+        .expect("taken back");
+    assert_eq!(taken.state(), InboxState::Withdrawn);
+    assert!(inbox_changes(&waiting(&mut events)).contains(&(
+        waits,
+        Some(InboxState::Pending),
+        InboxState::Withdrawn
+    )));
+    let again = within(session.handle.withdraw(waits)).await;
+    assert!(
+        matches!(again, Err(MekaError::InboxItemNotOpen { item }) if item == waits),
+        "{again:?}"
+    );
+    assert_eq!(
+        again.err().map(|refused| refused.kind()),
+        Some(meka_base::error::ErrorKind::NotFound)
+    );
+    let elsewhere = session
+        .store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("another session");
+    let theirs = left_for(
+        &session.store,
+        elsewhere,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let refused = within(session.handle.withdraw(theirs)).await;
+    assert!(
+        matches!(refused, Err(MekaError::InboxItemNotOpen { item }) if item == theirs),
+        "{refused:?}"
+    );
+    assert_eq!(
+        item(&session.store, theirs).await.state(),
+        InboxState::Pending
+    );
+    let appended = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    session
+        .store
+        .save_events_atomic_marking_inbox(
+            row,
+            vec![LogEvent::Append(Message::user("carried"))],
+            &[appended],
+            None,
+        )
+        .await
+        .expect("appended");
+    let refused = within(session.handle.withdraw(appended)).await;
+    assert!(
+        matches!(refused, Err(MekaError::InboxItemAppended { item }) if item == appended),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.err().map(|refused| refused.kind()),
+        Some(meka_base::error::ErrorKind::InboxAppended)
+    );
+}
+
+/// A reproduction, for a decision that is k4yt3x's and not this suite's: what happens today to a
+/// peer's message on a turn opened with its prompt to be withdrawn when unanswered, whose first
+/// request was accepted, whose reply an interrupt cut with nothing kept, and which was then
+/// stopped. The accepted request stamped the message delivered, the stop withdrew the prompt, and
+/// the store offers again only what was not delivered: the message is in no queue and not in the
+/// conversation. The assertions state that as it is; they are not a rule to keep.
+#[tokio::test(start_paused = true)]
+async fn a_peers_message_on_a_withdrawn_prompt_whose_request_was_accepted_is_in_no_queue() {
+    let first = CancellationToken::new();
+    let second = CancellationToken::new();
+    let session = Setup::new(vec![
+        vec![
+            MockEvent::ThinkingProgress {
+                estimated_tokens: Some(2),
+            },
+            MockEvent::Hold {
+                gate: first.clone(),
+            },
+        ],
+        holding(&second),
+    ])
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let peer = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    interrupt(&session.store, row).await;
+    requests_reach(&session.provider, 2).await;
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (_, ended) = until_ended(&mut events).await;
+    assert!(ended.prompt_withdrawn, "the prompt was withdrawn");
+    let message = item(&session.store, peer).await;
+    assert_eq!(
+        (message.state(), message.withdrawn_at),
+        (InboxState::Delivered, None),
+        "stamped delivered, and not taken back"
+    );
+    let pending = session
+        .store
+        .inbox_store()
+        .take_pending(row, &[], session.store.clock().now())
+        .await
+        .expect("the inbox reads");
+    assert!(
+        pending.iter().all(|waiting| waiting.id != peer),
+        "not offered again"
+    );
+    let conversation = session
+        .store
+        .load_conversation(row)
+        .await
+        .expect("the conversation");
+    assert!(
+        !conversation
+            .as_slice()
+            .iter()
+            .flat_map(|said| &said.content)
+            .any(|block| matches!(block,
+                ContentBlock::Inbox { item_id: Some(id), .. } if *id == peer)),
+        "and not in the conversation"
+    );
+}
+
+// What waits after a turn, and the rules the wake copies.
+
+/// What follows a turn that failed or died while an outcome became ready: no turn opens after it,
+/// and a later wake opens the outcome's.
+async fn the_outcome_waits_for_a_later_wake(
+    session: &Opened,
+    events: &mut Subscription,
+    task: &str,
+) {
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle, "no turn opened after it");
+    assert_eq!(session.provider.streams().len(), 1, "one request was sent");
+    assert!(!delivered(&session.store, task).await);
+    session.handle.wake();
+    let (seen, ended) = until_ended(events).await;
+    assert!(
+        seen.iter().any(|event| matches!(&**event,
+            Event::Turn(TurnEvent::Started(opening)) if opening.source == TurnSource::Background)),
+        "{seen:?}"
+    );
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert!(delivered(&session.store, task).await);
+}
+
+/// After a turn that failed, the wake at its end opens on items only: an outcome that became
+/// ready while the turn ran waits for a later wake.
+#[tokio::test(start_paused = true)]
+async fn after_a_failed_turn_the_outcomes_ready_wait_for_a_later_wake() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![
+        vec![MockEvent::Hold { gate: gate.clone() }, MockEvent::Fail {
+            message: "no".to_string(),
+        }],
+        text_round("noted"),
+    ])
+    .with_background()
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let task = finished_outcome(&session.store, row).await;
+    gate.cancel();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    the_outcome_waits_for_a_later_wake(&session, &mut events, &task).await;
+}
+
+/// After a turn whose task died, the wake at its end opens on items only: an outcome that became
+/// ready while the turn ran waits for a later wake.
+#[tokio::test(start_paused = true)]
+async fn after_a_turn_whose_task_died_the_outcomes_ready_wait_for_a_later_wake() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate), text_round("noted")])
+        .with_background()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let task = finished_outcome(&session.store, row).await;
+    session.handle.abort_turn_for_test();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    the_outcome_waits_for_a_later_wake(&session, &mut events, &task).await;
+}
+
+/// The next attempt on items waits the backoff for the attempts made, doubling from ten seconds
+/// up to five minutes, or less when the upstream said it would be back sooner; a stated time
+/// never lengthens the wait, and one already past still waits the floor.
+#[test]
+fn an_inbox_retry_waits_the_backoff_or_the_upstreams_sooner_word() {
+    assert_eq!(inbox_retry_delay(0, None), Duration::from_secs(10));
+    assert_eq!(inbox_retry_delay(1, None), Duration::from_secs(20));
+    assert_eq!(inbox_retry_delay(3, None), Duration::from_secs(80));
+    assert_eq!(inbox_retry_delay(5, None), Duration::from_secs(300));
+    assert_eq!(inbox_retry_delay(20, None), Duration::from_secs(300));
+    assert_eq!(
+        inbox_retry_delay(5, Some(Duration::from_secs(45))),
+        Duration::from_secs(45)
+    );
+    assert_eq!(
+        inbox_retry_delay(0, Some(Duration::from_secs(7_200))),
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        inbox_retry_delay(2, Some(Duration::ZERO)),
+        Duration::from_secs(10)
+    );
+}
+
+/// An item given up on past the ceiling is told the attempts made and the ceiling, or, with no
+/// ceiling at all, the setting that says so.
+#[test]
+fn a_give_up_past_the_ceiling_names_the_attempts_and_the_ceiling() {
+    assert_eq!(
+        ceiling_reason(3, Duration::from_secs(3_600)),
+        "no turn could deliver it in 3 attempt(s) within the retry ceiling of 1 hour"
+    );
+    assert_eq!(
+        ceiling_reason(1, Duration::ZERO),
+        "it could not be delivered at once and `[serve] inbox_retry_ceiling` is 0s"
+    );
+}
+
+/// An item is past the ceiling from its enqueue plus the ceiling on, and a ceiling too long to add
+/// leaves it never past rather than failing the arithmetic.
+#[test]
+fn an_item_is_past_the_ceiling_from_its_enqueue_plus_the_ceiling() {
+    let created_at = start_of_the_tests();
+    let waits = InboxItem {
+        id: Uuid::nil(),
+        session_id: Uuid::nil(),
+        class: meka_base::conversation::InboxClass::Steer,
+        origin: meka_base::inbox::InboxOrigin::Sent { source: None },
+        body: "hi".to_string(),
+        created_at,
+        attempts: 0,
+        not_before: None,
+        last_error: None,
+        appended_at: None,
+        delivered_at: None,
+        withdrawn_at: None,
+        failure: None,
+    };
+    let hour = Duration::from_secs(3_600);
+    assert!(past_ceiling(
+        created_at + chrono::Duration::hours(1),
+        &waits,
+        hour
+    ));
+    assert!(!past_ceiling(
+        created_at + chrono::Duration::minutes(59),
+        &waits,
+        hour
+    ));
+    assert!(
+        past_ceiling(created_at, &waits, Duration::ZERO),
+        "a zero ceiling expires an item at its enqueue"
+    );
+    assert!(
+        !past_ceiling(
+            created_at + chrono::Duration::days(365_000),
+            &waits,
+            Duration::MAX
+        ),
+        "a ceiling too long to add is not reached in a thousand years"
+    );
+}
+
+/// Only a failure waiting can change is retried: the upstream's unavailability, a quota refusal,
+/// a required MCP server not ready and Meka's own store or disk refusing; a rejected credential,
+/// a bad request, a configuration refusal and an overflow fail the items at once.
+#[test]
+fn only_a_failure_waiting_can_change_is_retried() {
+    assert!(inbox_retry_can_help(&MekaError::RetryableProvider {
+        message: "529".to_string(),
+        retry_after: None,
+        server_error_on_completion: false,
+    }));
+    assert!(inbox_retry_can_help(&MekaError::StreamError(
+        "cut".to_string()
+    )));
+    assert!(inbox_retry_can_help(&MekaError::ProviderExhausted {
+        message: "402".to_string(),
+        resets_after: None,
+    }));
+    assert!(inbox_retry_can_help(&MekaError::McpTurnGated {
+        servers: vec![("exa".to_string(), "down".to_string())],
+    }));
+    assert!(inbox_retry_can_help(&MekaError::Database(
+        "database is locked".to_string()
+    )));
+    assert!(inbox_retry_can_help(&MekaError::Io(std::io::Error::other(
+        "no space left on device"
+    ))));
+    assert!(!inbox_retry_can_help(&MekaError::Provider(
+        "401".to_string()
+    )));
+    assert!(!inbox_retry_can_help(&MekaError::InvalidRequest(
+        "bad".to_string()
+    )));
+    assert!(!inbox_retry_can_help(&MekaError::Config(
+        "text-only".to_string()
+    )));
+    assert!(!inbox_retry_can_help(&MekaError::ContextOverflow(
+        "too long".to_string()
+    )));
+}
+
+/// A key the same sender used before on the session answers the earlier item, says so, and
+/// publishes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_key_used_before_answers_the_earlier_item_and_publishes_nothing() {
+    let session = Setup::new(Vec::new()).serving_nothing().open().await;
+    let mut events = watch(&session.handle).await;
+    let keyed = |body: &str| NewInboxItem {
+        key: Some(("token".to_string(), "key-1".to_string())),
+        ..followup(body)
+    };
+    let first = within(session.handle.enqueue(keyed("hello")))
+        .await
+        .expect("enqueued");
+    assert!(!first.replayed);
+    assert_eq!(inbox_changes(&waiting(&mut events)), [(
+        first.item.id,
+        None,
+        InboxState::Pending
+    )]);
+    let again = within(session.handle.enqueue(keyed("hello again")))
+        .await
+        .expect("answered");
+    assert!(again.replayed, "the key was used before");
+    assert_eq!(again.item.id, first.item.id, "the earlier item");
+    assert_eq!(
+        inbox_changes(&waiting(&mut events)),
+        [],
+        "nothing published"
+    );
+}
+
+/// A session its process does not serve opens no turn: not at a wake on an item left through
+/// another door, and not on one left through its handle, which is still published.
+#[tokio::test(start_paused = true)]
+async fn a_session_its_process_does_not_serve_opens_no_turn() {
+    let session = Setup::new(vec![text_round("never")])
+        .serving_nothing()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    let elsewhere = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    session.handle.wake();
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle, "no turn at the wake");
+    let through = within(session.handle.enqueue(followup("hello")))
+        .await
+        .expect("enqueued")
+        .item
+        .id;
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle, "no turn on the handle's");
+    for id in [elsewhere, through] {
+        assert_eq!(item(&session.store, id).await.state(), InboxState::Pending);
+    }
+    let published = waiting(&mut events);
+    assert_eq!(inbox_changes(&published), [(
+        through,
+        None,
+        InboxState::Pending
+    )]);
+    assert!(
+        !published.iter().any(|event| of_a_turn(event)),
+        "{published:?}"
+    );
+    assert!(session.provider.streams().is_empty());
+}
+
+/// The ceiling bounds retrying, not queueing: an item never tried that waited past it opens its
+/// turn at a wake.
+#[tokio::test(start_paused = true)]
+async fn an_item_never_tried_is_not_expired_by_the_ceiling() {
+    let session = Setup::new(vec![text_round("read it")]).open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    tokio::time::advance(CEILING + Duration::from_secs(1)).await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert_eq!(
+        item(&session.store, id).await.state(),
+        InboxState::Delivered
+    );
+}
+
+/// Only an outcome that wakes a host earns a turn of its own: a canceled task's opens nothing at a
+/// wake, and waits for a turn to carry it.
+#[tokio::test(start_paused = true)]
+async fn a_canceled_tasks_outcome_opens_no_turn_at_a_wake() {
+    let session = Setup::new(vec![text_round("noted")])
+        .with_background()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = ended_outcome(&session.store, row, meka_base::task::TaskStatus::Canceled).await;
+    session.handle.wake();
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle);
+    assert!(session.provider.streams().is_empty());
+    assert!(!delivered(&session.store, &task).await);
+}
+
+/// A session that runs no background work opens no turn on an outcome, carries none in a person's
+/// turn, and hands none back at a release that asks for them.
+#[tokio::test(start_paused = true)]
+async fn a_session_without_background_work_never_claims_an_outcome() {
+    let given_back = Arc::new(Notify::new());
+    let session = Setup::new(vec![text_round("hello")])
+        .slots(Arc::new(GivenBack(Arc::clone(&given_back))))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    session.handle.wake();
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle);
+    assert!(
+        given_back.notified().now_or_never().is_none(),
+        "no turn was admitted on the outcome"
+    );
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("and?")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    let request = session.provider.streams().first().expect("asked").clone();
+    assert!(
+        !request
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(block, ContentBlock::BackgroundReport { .. })),
+        "no outcome rides with the prompt"
+    );
+    let released = within(session.handle.release(Undelivered::HandBack))
+        .await
+        .expect("released");
+    assert!(released.outcomes.is_empty(), "none handed back");
+    assert!(!delivered(&session.store, &task).await);
+}
+
+/// A release that asks for the outcomes is heard when one that did not came first: every release
+/// is answered with them.
+#[tokio::test(start_paused = true)]
+async fn a_later_release_that_asks_for_the_outcomes_is_heard() {
+    let gate = CancellationToken::new();
+    let closing = Trap::at(Spot::RowsClose, Act::Hold);
+    let session = Setup::new(vec![held(&gate)])
+        .with_background()
+        .trapped(Arc::clone(&closing))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let task = finished_outcome(&session.store, row).await;
+    let first = session.handle.release(Undelivered::Stay);
+    // The stopped turn is held at its end, so the session is closing and still serving.
+    within(closing.reached.notified()).await;
+    let second = session.handle.release(Undelivered::HandBack);
+    // Served after the second release, which it follows in the mailbox.
+    let tools = within(session.handle.tools()).await;
+    assert!(matches!(tools, Err(MekaError::SessionClosed)), "{tools:?}");
+    closing.open.notify_one();
+    for released in [within(first).await, within(second).await] {
+        let released = released.expect("released");
+        assert_eq!(
+            released
+                .outcomes
+                .iter()
+                .map(|outcome| outcome.id.as_str())
+                .collect::<Vec<_>>(),
+            [task.as_str()]
+        );
+    }
+}
+
+/// A turn a wake opened is not held: with nobody attached it runs past the grace.
+#[tokio::test(start_paused = true)]
+async fn a_wake_turn_with_nobody_attached_runs_past_the_grace() {
+    let (session, reached, stopped) = waiting_in_a_tool().await;
+    let row = session.row.expect("the row");
+    left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    session.handle.wake();
+    within(reached.notified()).await;
+    assert!(
+        tokio::time::timeout(GRACE * 2, stopped.notified())
+            .await
+            .is_err(),
+        "nothing stopped it"
+    );
+    let (mut events, snapshot) = attach(&session.handle, Observer::default()).await;
+    assert!(
+        matches!(snapshot.state, SessionState::Busy(_)),
+        "{:?}",
+        snapshot.state
+    );
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.reason, Some(CancelReason::Client));
+}
+
+/// A turn that failed settles only the items it was opened on: one that arrived while it ran
+/// opens the next turn.
+#[tokio::test(start_paused = true)]
+async fn a_failed_turn_settles_only_the_items_it_was_opened_on() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![
+        vec![MockEvent::Hold { gate: gate.clone() }, MockEvent::Fail {
+            message: "no".to_string(),
+        }],
+        text_round("read it"),
+    ])
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let first = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    let second = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    gate.cancel();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    let given_up = item(&session.store, first).await;
+    assert_eq!(given_up.state(), InboxState::Withdrawn);
+    assert!(
+        given_up.failure.as_deref().is_some_and(|reason| reason
+            .starts_with("the turn opened on it failed, and waiting would not change that")),
+        "{given_up:?}"
+    );
+    let (seen, ended) = until_ended(&mut events).await;
+    let Some(Event::Turn(TurnEvent::Started(opening))) = seen.first().map(|event| &**event) else {
+        panic!("a turn started: {seen:?}");
+    };
+    assert_eq!(opening.opened_on, OpenedOn::Inbox {
+        items: vec![second]
+    });
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert_eq!(
+        item(&session.store, second).await.state(),
+        InboxState::Delivered
+    );
+}
+
+/// A turn on items the upstream failed once it was admitted, where waiting can help, puts them
+/// off by the backoff and opens nothing again at once; when the upstream says it is back sooner
+/// than the backoff, the wait is its word.
+#[tokio::test(start_paused = true)]
+async fn the_items_of_an_admitted_turn_the_upstream_failed_are_put_off() {
+    let exhausted = |resets_after_secs| {
+        vec![MockEvent::FailExhausted {
+            message: "402".to_string(),
+            resets_after_secs,
+        }]
+    };
+    let session = Setup::new(vec![exhausted(None), exhausted(Some(15))])
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert!(seen.iter().any(|event| is_started(event)), "admitted");
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(
+        status.state,
+        SessionState::Idle,
+        "nothing opens again at once"
+    );
+    assert_eq!(session.provider.streams().len(), 1, "one request was sent");
+    let waits = item(&session.store, id).await;
+    assert_eq!((waits.state(), waits.attempts), (InboxState::Pending, 1));
+    let put_off = |waits: &InboxItem| {
+        waits
+            .not_before
+            .map(|at| (at - waits.created_at).num_seconds())
+    };
+    assert_eq!(put_off(&waits), Some(10), "the backoff");
+    tokio::time::advance(Duration::from_secs(10)).await;
+    session.handle.wake();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    let waits = item(&session.store, id).await;
+    assert_eq!(waits.attempts, 2);
+    assert_eq!(
+        put_off(&waits),
+        Some(25),
+        "fifteen seconds, the upstream's word, sooner than the twenty of the backoff"
+    );
+}
+
+/// The items of a turn a wake opened whose task died are given up on, with the death as why:
+/// waiting would not change it.
+#[tokio::test(start_paused = true)]
+async fn the_items_of_a_wake_turn_whose_task_died_are_given_up() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate)]).open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    session.handle.abort_turn_for_test();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    let given_up = item(&session.store, id).await;
+    assert_eq!(given_up.state(), InboxState::Withdrawn);
+    assert_eq!(
+        given_up.failure,
+        Some(format!(
+            "the turn opened on it failed, and waiting would not change that: {}",
+            task_died().sentence()
+        )),
+        "the death is why"
+    );
+    assert!(inbox_changes(&seen).contains(&(id, Some(InboxState::Pending), InboxState::Withdrawn)));
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle);
+    assert_eq!(session.provider.streams().len(), 1);
+}
+
+/// When an item and an outcome both wait, one turn opens, on the item, and carries the outcome.
+#[tokio::test(start_paused = true)]
+async fn an_item_and_an_outcome_that_both_wait_open_one_turn_on_the_item() {
+    let session = Setup::new(vec![text_round("both read")])
+        .with_background()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (seen, ended) = until_ended(&mut events).await;
+    let Some(Event::Turn(TurnEvent::Started(opening))) = seen.first().map(|event| &**event) else {
+        panic!("a turn started: {seen:?}");
+    };
+    assert_eq!(
+        (opening.source, &opening.opened_on),
+        (TurnSource::Inbox, &OpenedOn::Inbox { items: vec![id] })
+    );
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let request = session.provider.streams().first().expect("asked").clone();
+    assert!(
+        request
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(block,
+                ContentBlock::BackgroundReport { task_ids, .. } if task_ids.contains(&task))),
+        "the report rides with the item"
+    );
+    assert!(delivered(&session.store, &task).await);
+    assert_eq!(
+        item(&session.store, id).await.state(),
+        InboxState::Delivered
+    );
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle, "no second turn");
+    assert_eq!(session.provider.streams().len(), 1);
 }

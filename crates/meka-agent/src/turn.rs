@@ -42,9 +42,9 @@ impl TurnOutcome {
 /// What a stop or a failure deals with afterwards is what the opening took, not what the driver
 /// read. Empty until the turn opens, and for one that ends before it does.
 #[derive(Debug, Clone, Default)]
-pub struct OpenedOn(Arc<std::sync::Mutex<Vec<Uuid>>>);
+pub struct InboxTaken(Arc<std::sync::Mutex<Vec<Uuid>>>);
 
-impl OpenedOn {
+impl InboxTaken {
     /// The ids the opening took, in the order its message carries them.
     pub fn ids(&self) -> Vec<Uuid> {
         meka_base::sync::lock(&self.0).clone()
@@ -91,7 +91,7 @@ pub struct TurnInput {
     /// that opens a turn on items it already read hands them over here instead.
     inbox: Vec<meka_base::inbox::InboxItem>,
     /// Where the driver that handed items in is told which the opening took.
-    opened_on: OpenedOn,
+    opened_on: InboxTaken,
     /// Who opens the turn. Each door sets its own; a turn opened on fires alone is a schedule's,
     /// since its words are typed by nobody.
     origin: meka_base::turn::TurnSource,
@@ -143,7 +143,7 @@ impl TurnInput {
             retention: PromptRetention::Keep,
             riding: Vec::new(),
             inbox: Vec::new(),
-            opened_on: OpenedOn::default(),
+            opened_on: InboxTaken::default(),
             origin: meka_base::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
             ledger: crate::ledger::TurnLedger::default(),
@@ -167,7 +167,7 @@ impl TurnInput {
             retention: PromptRetention::Keep,
             riding: Vec::new(),
             inbox: Vec::new(),
-            opened_on: OpenedOn::default(),
+            opened_on: InboxTaken::default(),
             origin: meka_base::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
             ledger: crate::ledger::TurnLedger::default(),
@@ -191,7 +191,7 @@ impl TurnInput {
             retention: PromptRetention::Keep,
             riding: Vec::new(),
             inbox: items,
-            opened_on: OpenedOn::default(),
+            opened_on: InboxTaken::default(),
             origin,
             turn_id: Uuid::new_v4(),
             ledger: crate::ledger::TurnLedger::default(),
@@ -218,7 +218,7 @@ impl TurnInput {
             retention: PromptRetention::Keep,
             riding: Vec::new(),
             inbox: Vec::new(),
-            opened_on: OpenedOn::default(),
+            opened_on: InboxTaken::default(),
             origin: meka_base::turn::TurnSource::Background,
             turn_id: Uuid::new_v4(),
             ledger: crate::ledger::TurnLedger::default(),
@@ -232,8 +232,8 @@ impl TurnInput {
         self
     }
 
-    /// Tell `opened_on` which inbox items the opening takes; see [`OpenedOn`].
-    pub fn telling(mut self, opened_on: OpenedOn) -> Self {
+    /// Tell `opened_on` which inbox items the opening takes; see [`InboxTaken`].
+    pub fn telling(mut self, opened_on: InboxTaken) -> Self {
         self.opened_on = opened_on;
         self
     }
@@ -702,8 +702,8 @@ struct TurnMaterials {
     spoken: Vec<ContentBlock>,
     images: Vec<ImageSource>,
     inbox: Vec<meka_base::inbox::InboxItem>,
-    /// Told which inbox items the opening takes; see [`OpenedOn`].
-    opened_on: OpenedOn,
+    /// Told which inbox items the opening takes; see [`InboxTaken`].
+    opened_on: InboxTaken,
     /// The finished background work the turn delivers; see [`TurnInput::report`].
     report: Option<ContentBlock>,
     /// The rows behind `report`, for the announcement of the opening.

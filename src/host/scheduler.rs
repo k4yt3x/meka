@@ -836,7 +836,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
                 outcomes = riding.len()
             );
         }
-        let opened_on = meka_agent::OpenedOn::default();
+        let opened_on = meka_agent::InboxTaken::default();
         let input = input.riding(riding).telling(opened_on.clone());
         hooks.begin_turn(&entry, turn_id, origin.clone());
         let outcome = entry

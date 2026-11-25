@@ -602,7 +602,7 @@ async fn a_fire_joined_before_its_turn_opens_is_opened_on_as_it_is_by_then() {
         Some(first),
         "the occurrence joined the fire"
     );
-    let opened_on = crate::OpenedOn::default();
+    let opened_on = crate::InboxTaken::default();
     let mut messages = Conversation::new();
     agent
         .run_turn(
@@ -667,7 +667,7 @@ async fn a_fire_queued_after_the_one_handed_in_was_withdrawn_is_another_fire() {
         fresh.replaces, None,
         "precondition: a fire of its own, not a join"
     );
-    let opened_on = crate::OpenedOn::default();
+    let opened_on = crate::InboxTaken::default();
     let mut messages = Conversation::new();
     let error = agent
         .run_turn(

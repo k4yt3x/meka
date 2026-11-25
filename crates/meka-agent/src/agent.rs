@@ -1097,7 +1097,7 @@ pub mod testing {
 
     /// [`build_test_agent`] over the materials, the profile and the frontend a test chooses: the
     /// one constructor behind every harness, so a test on another registry builds the same agent.
-    pub(crate) fn build_test_agent_on(
+    pub fn build_test_agent_on(
         materials: meka_tools::session::SessionMaterials,
         resolved: ResolvedProfile,
         frontend: Arc<dyn meka_base::frontend::Frontend>,

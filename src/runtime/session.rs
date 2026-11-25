@@ -22,16 +22,18 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use meka_agent::{Agent, TurnCancellation, TurnLedger, TurnOutcome, TurnSettlement};
+use meka_agent::{Agent, InboxTaken, TurnCancellation, TurnLedger, TurnOutcome, TurnSettlement};
 use meka_base::{
     checklist::ChecklistItem,
-    conversation::{Conversation, Role},
+    conversation::{Conversation, PromptRetention, Role},
     error::{MekaError, Result},
+    inbox::{InboxItem, InboxState},
     permission::Permission,
+    task::BackgroundTask,
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus, TurnUsage},
 };
 use meka_provider::ResolvedProfile;
-use meka_store::{SessionPatch, SessionSummary, Store};
+use meka_store::{SessionPatch, SessionSummary, Store, inbox::Withdrawal};
 use tokio::{
     sync::mpsc,
     task::{JoinError, JoinHandle},
@@ -41,13 +43,14 @@ use uuid::Uuid;
 
 use super::{
     event::{
-        ClosedBecause, Event, EventId, HighWaterMark, ObserverId, OpenedOn, PartDelta, PartEvent,
-        PartRef, Preview, Publisher, Recorded, Row, RowPosition, SessionRecord, SessionSettings,
-        SessionState, Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
+        ClosedBecause, Event, EventId, HighWaterMark, InboxChange, ObserverId, OpenedOn, PartDelta,
+        PartEvent, PartRef, Preview, Publisher, Recorded, Row, RowPosition, SessionRecord,
+        SessionSettings, SessionState, Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening,
+        Work,
     },
     handle::{
-        Answer, Command, NewTurn, Released, SessionHandle, SessionStatus, SettingChange, Stopped,
-        ToolEntry, TurnAdmitted, TurnOrigin, reply,
+        Answer, Command, Enqueued, NewInboxItem, NewTurn, Released, SessionHandle, SessionStatus,
+        SettingChange, Stopped, ToolEntry, TurnAdmitted, TurnOrigin, Undelivered, reply,
     },
     observer::{Observer, Subscription},
     sink::{EngineFact, Intake, Report, Taken},
@@ -119,6 +122,11 @@ pub(crate) struct SessionParts {
     pub(crate) profiles: Arc<dyn Profiles>,
     /// How long a held turn runs on once nobody is attached.
     pub(crate) reattach_grace: Duration,
+    /// How long an inbox item is tried again for after a turn on it failed, from its enqueue.
+    pub(crate) inbox_retry_ceiling: Duration,
+    /// Whether the session opens turns on its own for the work that waits for it: the process
+    /// serves it.
+    pub(crate) opens_turns: bool,
     pub(crate) intake: Intake,
     pub(crate) reports: mpsc::Receiver<Report>,
     /// Whether an attached observer is shown reasoning as it streams: the flag the sink was built
@@ -162,10 +170,12 @@ enum State {
     },
 }
 
-/// The releases waiting for the session to close, and the turn the first one stopped.
+/// The releases waiting for the session to close, the turn the first one stopped, and what
+/// becomes of the outcomes not delivered yet.
 struct Release {
     answers: Vec<Answer<Released>>,
     stopped: Option<Uuid>,
+    undelivered: Undelivered,
 }
 
 /// A turn in flight, and the task the session waits for.
@@ -192,12 +202,56 @@ struct Settled {
     conversation: Result<Conversation>,
 }
 
+/// What a turn was opened for, which its end settles.
+enum Origin {
+    /// A person's prompt, whose fate is the engine's by its retention. The items its opening
+    /// carried and a withdrawal put back wait for a turn like any others.
+    Person,
+    /// Inbox items that waited: the ones it was offered, and where its opening says which it took.
+    Inbox {
+        offered: Vec<InboxItem>,
+        taken: InboxTaken,
+    },
+    /// Outcomes that were ready, which its task claims: the engine puts back what it did not read.
+    Outcomes,
+}
+
+/// What a turn's task opens the turn on.
+enum Prepared {
+    /// An input built already, which the outcomes ready to ride with it join on the task.
+    Input(meka_agent::TurnInput),
+    /// The outcomes ready, claimed on the task, as a turn of their own.
+    Outcomes,
+}
+
+/// What a wake may open a turn on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WakeOn {
+    /// The items that wait, or, when none does, the outcomes that are ready.
+    ItemsOrOutcomes,
+    /// The items that wait and nothing else: the wake at the end of a turn that failed or died.
+    /// Outcomes that its failed save or its settle put back are ready again at once, and a turn
+    /// on them would fail the same way with nothing to pace it; its own items are put off or
+    /// given up on, so they cannot open turn after turn.
+    Items,
+}
+
+/// A turn to admit: what it opens on, how it is announced, and what its end settles.
+struct Opening {
+    prepared: Prepared,
+    source: TurnSource,
+    opened_on: OpenedOn,
+    origin: Origin,
+    held: bool,
+}
+
 /// What the session knows of the turn in flight.
 struct Turn {
     id: Uuid,
     /// What the session opened it as; the row says what the engine recorded.
     source: TurnSource,
     opened_on: OpenedOn,
+    origin: Origin,
     /// Whether its caller holds it: the absence rules read it.
     held: bool,
     cancellation: TurnCancellation,
@@ -261,6 +315,8 @@ struct Session {
     shows_reasoning: Arc<AtomicBool>,
     observers: HashMap<ObserverId, Observer>,
     reattach_grace: Duration,
+    inbox_retry_ceiling: Duration,
+    opens_turns: bool,
     /// When the held turn in flight is stopped as abandoned, while nobody is attached.
     abandon_at: Option<Instant>,
     /// Whether a title has been told: the row the session started with had one, or the last record
@@ -289,6 +345,8 @@ impl Session {
             settings,
             profiles,
             reattach_grace,
+            inbox_retry_ceiling,
+            opens_turns,
             intake,
             reports,
             shows_reasoning,
@@ -315,6 +373,8 @@ impl Session {
             shows_reasoning,
             observers: HashMap::new(),
             reattach_grace,
+            inbox_retry_ceiling,
+            opens_turns,
             abandon_at: None,
             title_told: false,
             title_owed: false,
@@ -334,11 +394,11 @@ impl Session {
     async fn run(mut self) {
         self.read_the_title_told().await;
         while !matches!(self.state, State::Closing { flight: None, .. }) {
-            // Not read while a start waits for the engine's answer, so commands are served in the
+            // Not read while a turn waits for the engine's admission, so commands are served in the
             // order they were sent and nobody is shown a turn the engine may still refuse. What
-            // bounds the wait is the engine's admission (the catch-up after a failed save, the MCP
-            // grace, the session's row and the turn's), and for a turn whose task died meanwhile,
-            // the settle of it.
+            // bounds the wait is the claim of the outcomes that ride with the turn, then the
+            // engine's admission (the catch-up after a failed save, the MCP grace, the session's
+            // row and the turn's), and for a turn whose task died meanwhile, the settle of it.
             let serving = self.mailbox_open && !self.awaits_the_engine();
             tokio::select! {
                 command = self.mailbox.recv(), if serving => match command {
@@ -352,7 +412,7 @@ impl Session {
                 () = absence(self.abandon_at) => self.abandon(),
             }
         }
-        self.close();
+        self.close().await;
     }
 
     async fn serve(&mut self, command: Command) {
@@ -367,7 +427,21 @@ impl Session {
             Command::Attach { observer, answer } => reply(answer, self.attach(observer).await),
             Command::Set { change, answer } => reply(answer, self.change(change).await),
             Command::Tools { answer } => reply(answer, self.tools()),
-            Command::Release { reason, answer } => self.release(reason, answer),
+            Command::Enqueue { item, answer } => {
+                let enqueued = self.enqueue(item).await;
+                let opened = enqueued.is_ok();
+                reply(answer, enqueued);
+                if opened {
+                    self.wake(WakeOn::ItemsOrOutcomes).await;
+                }
+            }
+            Command::Withdraw { item, answer } => reply(answer, self.withdraw(item).await),
+            Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
+            Command::Release {
+                reason,
+                undelivered,
+                answer,
+            } => self.release(reason, undelivered, answer),
             #[cfg(test)]
             Command::AbortTurn => {
                 if let Some(Flight {
@@ -388,7 +462,7 @@ impl Session {
     /// `start` is answered once the engine has: with the turn's id when it announces the turn,
     /// with its refusal when its task ends before that.
     fn start(&mut self, turn: NewTurn, answer: Answer<TurnAdmitted>) {
-        let conversation = match &mut self.state {
+        match &self.state {
             State::Busy { .. } => {
                 return reply(
                     answer,
@@ -398,15 +472,8 @@ impl Session {
                 );
             }
             State::Closing { .. } => return reply(answer, Err(MekaError::SessionClosed)),
-            State::Idle { conversation } => conversation,
-        };
-        let slot = match self.slots.take() {
-            Ok(slot) => slot,
-            Err(refused) => return reply(answer, Err(refused)),
-        };
-        // The session's profile, resolved against the config as it is now, is refused here when it
-        // is gone (`ProfileGone`), and nowhere else.
-        let conversation = conversation.take();
+            State::Idle { .. } => {}
+        }
         let NewTurn {
             input,
             origin,
@@ -416,19 +483,54 @@ impl Session {
         let (source, opened_on) = match origin {
             TurnOrigin::Person => (TurnSource::Client, OpenedOn::Nothing),
         };
+        let opening = Opening {
+            prepared: Prepared::Input(input.into_engine().retaining(if_unanswered)),
+            source,
+            opened_on,
+            origin: Origin::Person,
+            held,
+        };
+        match self.admit(opening) {
+            Ok(()) => {
+                if let Some(flight) = self.flight() {
+                    flight.turn.admitted = Some(answer);
+                }
+            }
+            Err(refused) => reply(answer, Err(refused)),
+        }
+    }
+
+    /// Take a slot and run `opening` on a task of its own, the session idle: the engine's own
+    /// admission is the task's first act.
+    fn admit(&mut self, opening: Opening) -> Result<()> {
+        let State::Idle { conversation } = &mut self.state else {
+            return Err(MekaError::TurnInFlight {
+                doing: "start a turn",
+            });
+        };
+        let slot = self.slots.take()?;
+        // The session's profile, resolved against the config as it is now, is refused here when it
+        // is gone (`ProfileGone`), and nowhere else.
+        let conversation = conversation.take();
+        let Opening {
+            prepared,
+            source,
+            opened_on,
+            origin,
+            held,
+        } = opening;
         let id = Uuid::new_v4();
         let ledger = TurnLedger::default();
         let cancellation = TurnCancellation::new();
-        let input = input
-            .into_engine()
-            .retaining(if_unanswered)
-            .identified(id)
-            .ledger(ledger.clone());
         let task = tokio::spawn(run_turn(
             Arc::clone(&self.agent),
             self.store.clone(),
             conversation,
-            input,
+            Begun {
+                prepared,
+                id,
+                ledger: ledger.clone(),
+            },
             cancellation.clone(),
         ));
         self.state = State::Busy {
@@ -437,11 +539,12 @@ impl Session {
                     id,
                     source,
                     opened_on,
+                    origin,
                     held,
                     cancellation,
                     ledger,
                     slot,
-                    admitted: Some(answer),
+                    admitted: None,
                     row: None,
                     announced: false,
                     ended: None,
@@ -449,6 +552,7 @@ impl Session {
                 task: Task::Running(task),
             }),
         };
+        Ok(())
     }
 
     /// Stop the turn in flight for `reason`: a dead one being settled has nothing left to stop,
@@ -515,6 +619,331 @@ impl Session {
                 deferred,
             })
             .collect())
+    }
+
+    // What waits for the session.
+
+    /// Leave `item` for the session, published as the store has it. A key the same sender used
+    /// before on this session answers the earlier item and publishes nothing.
+    async fn enqueue(&mut self, item: NewInboxItem) -> Result<Enqueued> {
+        if matches!(self.state, State::Closing { .. }) {
+            return Err(MekaError::SessionClosed);
+        }
+        // An item is a row that names its session's.
+        let Some(session) = self.id.get().copied() else {
+            return Err(MekaError::SessionNotStored);
+        };
+        let NewInboxItem {
+            class,
+            source,
+            body,
+            key,
+        } = item;
+        let mut new = meka_store::inbox::NewInboxItem::from_parts(session, class, source, body)?;
+        if let Some((token, key)) = key {
+            new = new.idempotent(token, key);
+        }
+        let inbox = self.store.inbox_store();
+        let enqueued = inbox.enqueue(new).await?;
+        let item = inbox
+            .get(enqueued.id)
+            .await?
+            .ok_or(MekaError::InboxItemNotOpen { item: enqueued.id })?;
+        if !enqueued.replayed {
+            self.publish(Event::Inbox(InboxChange {
+                item: item.clone(),
+                was: None,
+                replaces: None,
+            }));
+        }
+        Ok(Enqueued {
+            item,
+            replayed: enqueued.replayed,
+        })
+    }
+
+    /// Take back `item`, one of this session's that still waits, answered as it is after; refused
+    /// as the store answers for one that is not open here and for one already in the
+    /// conversation.
+    async fn withdraw(&mut self, item: Uuid) -> Result<InboxItem> {
+        if matches!(self.state, State::Closing { .. }) {
+            return Err(MekaError::SessionClosed);
+        }
+        let not_open = MekaError::InboxItemNotOpen { item };
+        let Some(session) = self.id.get().copied() else {
+            return Err(not_open);
+        };
+        let inbox = self.store.inbox_store();
+        // Another session's item is not found here, so an id cannot reach across sessions.
+        match inbox.get(item).await? {
+            Some(found) if found.session_id == session => {}
+            _ => return Err(not_open),
+        }
+        match inbox.withdraw(item, None, None).await? {
+            Withdrawal::Withdrawn => {}
+            Withdrawal::AlreadyAppended => return Err(MekaError::InboxItemAppended { item }),
+            Withdrawal::Closed | Withdrawal::Missing => return Err(not_open),
+        }
+        let after = inbox.get(item).await?.ok_or(not_open)?;
+        self.publish(Event::Inbox(InboxChange {
+            item: after.clone(),
+            was: Some(InboxState::Pending),
+            replaces: None,
+        }));
+        Ok(after)
+    }
+
+    /// Open a turn for the work that waits for the session, when it is idle, open, and the
+    /// process opens turns for it: items tried before and waited for past the ceiling are given
+    /// up on first, then a turn opens on the items that wait, or, when none does and `on` allows
+    /// it, on the outcomes that are ready. A wake sent to the session, and the one after a turn
+    /// that ended well or opened on nothing, allows them; the one after a turn that failed or died
+    /// does not, and a stopped turn sends none. Items queued through another door are announced
+    /// by whoever sends the wake.
+    async fn wake(&mut self, on: WakeOn) {
+        if !self.opens_turns || !matches!(self.state, State::Idle { .. }) {
+            return;
+        }
+        let Some(session) = self.id.get().copied() else {
+            return;
+        };
+        let now = self.store.clock().now();
+        let pending = match self
+            .store
+            .inbox_store()
+            .take_pending(session, &[], now)
+            .await
+        {
+            Ok(pending) => pending,
+            Err(error) => {
+                tracing::warn!("failed to read the inbox of session {session}: {error}");
+                return;
+            }
+        };
+        // The ceiling bounds retrying, not queueing: an item never tried is not expired by it.
+        let ceiling = self.inbox_retry_ceiling;
+        let (expired, pending): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .partition(|item| item.attempts > 0 && past_ceiling(now, item, ceiling));
+        for item in &expired {
+            self.give_up(item, ceiling_reason(item.attempts, ceiling))
+                .await;
+        }
+        let opening = match meka_agent::TurnInput::inbox(pending.clone()) {
+            Ok(input) => {
+                let items = pending.iter().map(|item| item.id).collect();
+                let (source, opened_on) = match meka_base::inbox::fired_schedules(&pending) {
+                    Some(schedules) => (TurnSource::Schedule, OpenedOn::Schedules {
+                        items,
+                        schedules,
+                    }),
+                    None => (TurnSource::Inbox, OpenedOn::Inbox { items }),
+                };
+                let taken = InboxTaken::default();
+                Opening {
+                    prepared: Prepared::Input(
+                        input
+                            .retaining(PromptRetention::Withdraw)
+                            .telling(taken.clone()),
+                    ),
+                    source,
+                    opened_on,
+                    origin: Origin::Inbox {
+                        offered: pending,
+                        taken,
+                    },
+                    held: false,
+                }
+            }
+            // No item waits.
+            Err(_) if on == WakeOn::ItemsOrOutcomes && self.outcomes_ready(session).await => {
+                Opening {
+                    prepared: Prepared::Outcomes,
+                    source: TurnSource::Background,
+                    opened_on: OpenedOn::Nothing,
+                    origin: Origin::Outcomes,
+                    held: false,
+                }
+            }
+            Err(_) => return,
+        };
+        // At the process's cap, or while it leaves, the work waits as it is: the end of a turn
+        // that frees a slot wakes the session again (steps 3.5 and 3.6).
+        if let Err(refused) = self.admit(opening) {
+            tracing::debug!("the work waiting for session {session} waits: {refused}");
+        }
+    }
+
+    /// Whether an outcome waits that earns a turn of its own: one that wakes a host, on a session
+    /// that runs background work.
+    async fn outcomes_ready(&self, session: Uuid) -> bool {
+        if !self.agent.background_enabled() {
+            return false;
+        }
+        match self
+            .store
+            .background_store()
+            .list_undelivered_background_tasks(session)
+            .await
+        {
+            Ok(ready) => ready.iter().any(|task| task.status.wakes_a_host()),
+            Err(error) => {
+                tracing::warn!("failed to list the outcomes of session {session}: {error}");
+                false
+            }
+        }
+    }
+
+    /// What becomes of the work a turn was opened for, now that it `ended`: one policy for every
+    /// origin, by what that origin holds. A person's prompt is the engine's, by its retention, and
+    /// so are the outcomes a turn claimed, which it puts back when it did not read them. Items a
+    /// turn was opened on are delivered when it ended well, and untouched when it opened on
+    /// nothing; what of them still waits is taken back when it was stopped, left for whoever
+    /// serves the session next when the process was shutting down, put off with a growing delay
+    /// when it failed in a way waiting can help, and given up on otherwise.
+    async fn settle_work(
+        &mut self,
+        origin: Origin,
+        ended: std::result::Result<(), &MekaError>,
+        reason: Option<CancelReason>,
+    ) {
+        let Origin::Inbox { offered, taken } = origin else {
+            return;
+        };
+        let error = match ended {
+            Ok(()) | Err(MekaError::EmptyPrompt) => return,
+            Err(MekaError::Interrupted) if reason == Some(CancelReason::ServerShutdown) => return,
+            Err(error) => error,
+        };
+        let Some(session) = self.id.get().copied() else {
+            return;
+        };
+        let waiting = self.waiting_of(session, &offered, &taken).await;
+        // Taken back rather than tried again: a stop that ran the same items again would not be
+        // one.
+        if matches!(error, MekaError::Interrupted) {
+            for item in &waiting {
+                self.take_back(
+                    item.id,
+                    "the turn opened on it was canceled".to_string(),
+                    None,
+                )
+                .await;
+            }
+            return;
+        }
+        if !inbox_retry_can_help(error) {
+            let reason = format!(
+                "the turn opened on it failed, and waiting would not change that: {}",
+                error.sentence()
+            );
+            for item in &waiting {
+                self.give_up(item, reason.clone()).await;
+            }
+            return;
+        }
+        let ceiling = self.inbox_retry_ceiling;
+        let attempts = offered.iter().map(|item| item.attempts).max().unwrap_or(0);
+        let delay = inbox_retry_delay(attempts, error.resumes_after());
+        let not_before = self.store.clock().now() + chrono_duration(delay);
+        // An item whose next attempt would land past the ceiling is given up on now, so whoever
+        // waits for it hears at once.
+        let (hopeless, retried): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|item| past_ceiling(not_before, item, ceiling));
+        for item in &hopeless {
+            self.give_up(item, ceiling_reason(item.attempts + 1, ceiling))
+                .await;
+        }
+        let ids: Vec<Uuid> = retried.iter().map(|item| item.id).collect();
+        // What an item records of why it waits is chosen here: the runtime words no route, so it
+        // records none, and what HTTP's listing shows there is phase 4's.
+        match self
+            .store
+            .inbox_store()
+            .defer_pending(&ids, not_before, None)
+            .await
+        {
+            Ok(deferred) => {
+                for item in deferred {
+                    self.item_changed(item, InboxState::Pending).await;
+                }
+            }
+            Err(error) => tracing::warn!("failed to put off inbox items: {error}"),
+        }
+    }
+
+    /// What of a turn's items still waits, as the store has them now: those its opening took, or
+    /// those it was offered when it never opened, a fire under the id an occurrence that joined it
+    /// gave it since. What the turn carried into the conversation does not wait, and what arrived
+    /// since is not the turn's.
+    async fn waiting_of(
+        &self,
+        session: Uuid,
+        offered: &[InboxItem],
+        taken: &InboxTaken,
+    ) -> Vec<InboxItem> {
+        let opened = taken.ids();
+        match self
+            .store
+            .inbox_store()
+            .take_pending(session, &[], self.store.clock().now())
+            .await
+        {
+            Ok(mut waiting) => {
+                waiting.retain(|item| {
+                    if opened.is_empty() {
+                        meka_agent::stands_for_any(item, offered)
+                    } else {
+                        opened.contains(&item.id)
+                    }
+                });
+                waiting
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "failed to read the inbox of session {session} after its turn: {error}"
+                );
+                offered.to_vec()
+            }
+        }
+    }
+
+    /// Give up on `item` for `reason`. What it records of the error is chosen here: the runtime
+    /// words no route, so it keeps what an earlier attempt recorded, and what HTTP's listing
+    /// shows there is phase 4's.
+    async fn give_up(&mut self, item: &InboxItem, reason: String) {
+        self.take_back(item.id, reason, item.last_error.clone())
+            .await;
+    }
+
+    /// Withdraw the waiting item `id` for `reason`, recording `error` as why, and publish it when
+    /// it was still waiting.
+    async fn take_back(&mut self, id: Uuid, reason: String, error: Option<String>) {
+        match self
+            .store
+            .inbox_store()
+            .withdraw(id, Some(reason), error)
+            .await
+        {
+            Ok(Withdrawal::Withdrawn) => self.item_changed(id, InboxState::Pending).await,
+            Ok(_) => {}
+            Err(error) => tracing::warn!("failed to withdraw inbox item {id}: {error}"),
+        }
+    }
+
+    /// Publish the item `id` as the store has it now, which was `was` before the session changed
+    /// it.
+    async fn item_changed(&mut self, id: Uuid, was: InboxState) {
+        match self.store.inbox_store().get(id).await {
+            Ok(Some(item)) => self.publish(Event::Inbox(InboxChange {
+                item,
+                was: Some(was),
+                replaces: None,
+            })),
+            Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),
+            Err(error) => tracing::warn!("failed to read inbox item {id}: {error}"),
+        }
     }
 
     // The settings.
@@ -732,14 +1161,21 @@ impl Session {
     }
 
     /// Stop the turn in flight for `reason`, and close once it has ended; at once when nothing
-    /// runs. A release while closing is answered with the first.
-    fn release(&mut self, reason: CancelReason, answer: Answer<Released>) {
+    /// runs. A release while closing is answered with the first, and the outcomes are handed back
+    /// when any release asked for them.
+    fn release(
+        &mut self,
+        reason: CancelReason,
+        undelivered: Undelivered,
+        answer: Answer<Released>,
+    ) {
         self.state = match std::mem::replace(&mut self.state, State::Idle { conversation: None }) {
             State::Idle { .. } => State::Closing {
                 flight: None,
                 release: Release {
                     answers: vec![answer],
                     stopped: None,
+                    undelivered,
                 },
             },
             State::Busy { flight } => {
@@ -750,6 +1186,7 @@ impl Session {
                     release: Release {
                         answers: vec![answer],
                         stopped,
+                        undelivered,
                     },
                 }
             }
@@ -758,27 +1195,46 @@ impl Session {
                 mut release,
             } => {
                 release.answers.push(answer);
+                if undelivered == Undelivered::HandBack {
+                    release.undelivered = undelivered;
+                }
                 State::Closing { flight, release }
             }
         };
     }
 
-    /// Let the session go: every subscription ends with `Closed`, after what it has not read, and
-    /// every release is answered.
-    fn close(self) {
+    /// Let the session go: the outcomes not delivered yet handed back when a release asked, every
+    /// subscription ended with `Closed`, after what it has not read, and every release answered.
+    async fn close(self) {
+        let State::Closing { release, .. } = &self.state else {
+            return;
+        };
+        // Claimed whatever ended the turn, unlike the claim a turn makes: nothing starts after
+        // this, so a turn that could not start now is no reason to hold them.
+        let outcomes = match (release.undelivered, self.agent.session_id()) {
+            (Undelivered::HandBack, Some(session)) if self.agent.background_enabled() => {
+                meka_tools::background::claim_outcomes_now(&self.store, session).await
+            }
+            _ => Vec::new(),
+        };
         let Self {
             state, publisher, ..
         } = self;
         let State::Closing { release, .. } = state else {
             return;
         };
-        // The outcomes that had not been delivered are handed back here, marked delivered (step
-        // 3.3c); the background runs and the children are stopped here (step 3.8); and the
-        // session's lock is given up here, last (step 3.5).
+        // The background runs and the children are stopped here (step 3.8), and the session's
+        // lock is given up here, last (step 3.5).
         publisher.close(ClosedBecause::Released);
         let stopped = release.stopped;
         for answer in release.answers {
-            reply(answer, Ok(Released { stopped }));
+            reply(
+                answer,
+                Ok(Released {
+                    stopped,
+                    outcomes: outcomes.clone(),
+                }),
+            );
         }
     }
 
@@ -942,14 +1398,19 @@ impl Session {
         flight.task = Task::Settling(task);
     }
 
-    /// The turn in flight has ended, however its task did. One not admitted is answered to its
+    /// The turn in flight has ended, however its task did. What becomes of the work it was opened
+    /// for is settled first, by one policy for every origin. One not admitted is answered to its
     /// caller and told to nobody. One admitted gets its one `Turn(Ended)`: what the channel held is
     /// taken, the parts of what no row came for are dropped, the session goes back to idle and the
-    /// slot is given back, and then the end is published, with nothing between.
+    /// slot is given back, and then the end is published, with nothing between; then what waits
+    /// for the session opens its turn: the items, else the outcomes, after a turn that ended well
+    /// or opened on nothing; the items only after one that failed or died; nothing after a stop.
     async fn end(&mut self, conversation: Option<Conversation>, outcome: Outcome) {
         let Some(flight) = self.flight() else {
             return;
         };
+        let origin = std::mem::replace(&mut flight.turn.origin, Origin::Person);
+        let reason = flight.turn.cancellation.reason();
         // A turn whose task died after its row was begun has a row, so it has both events.
         let admitted = flight.turn.announced
             || match &outcome {
@@ -968,6 +1429,9 @@ impl Session {
                 ),
                 Outcome::Died { .. } => task_died(),
             };
+            // A refused turn opened on work that waited deals with it as a failed one does; what
+            // still waits is opened by a later wake, so a refusal cannot spin on it.
+            self.settle_work(origin, Err(&refusal), reason).await;
             if let Some(answer) = self
                 .take_flight(conversation)
                 .and_then(|flight| flight.turn.admitted)
@@ -988,8 +1452,19 @@ impl Session {
         }
         // For an opening message whose row is first read back here, at the turn's end.
         self.title_if_owed().await;
-        // What becomes of the work that opened the turn is decided here, by one policy for every
-        // origin (step 3.3c).
+        let died = task_died();
+        let ended = match &outcome {
+            Outcome::Returned(Ok(_)) => Ok(()),
+            Outcome::Returned(Err(error)) => Err(error),
+            Outcome::Died { .. } => Err(&died),
+        };
+        self.settle_work(origin, ended, reason).await;
+        // A stop on the screen may be the person leaving: no turn opens after it on its own.
+        let wakes = match &outcome {
+            Outcome::Returned(Err(MekaError::Interrupted)) => None,
+            Outcome::Returned(Ok(_) | Err(MekaError::EmptyPrompt)) => Some(WakeOn::ItemsOrOutcomes),
+            Outcome::Returned(Err(_)) | Outcome::Died { .. } => Some(WakeOn::Items),
+        };
         let ended_at = self.store.clock().now();
         let Some(flight) = self.flight() else {
             return;
@@ -999,7 +1474,9 @@ impl Session {
         // dead turn did.
         drop(self.take_flight(conversation));
         self.publish(Event::Turn(TurnEvent::Ended(closing)));
-        // Work that waits for the session opens its turn here, in the same pass (step 3.3c).
+        if let Some(on) = wakes {
+            self.wake(on).await;
+        }
     }
 
     /// The log's end, which a turn's end names.
@@ -1114,9 +1591,10 @@ impl Session {
             .filter(|turn| turn.id == turn_id)
     }
 
-    /// Whether a start waits for the engine's answer.
+    /// Whether a turn waits for the engine's admission: in flight and not announced, whoever
+    /// opened it.
     fn awaits_the_engine(&self) -> bool {
-        matches!(&self.state, State::Busy { flight } if flight.turn.admitted.is_some())
+        matches!(&self.state, State::Busy { flight } if !flight.turn.announced)
     }
 
     /// Take the flight out, the session idle again with `conversation`, or closing with nothing
@@ -1138,6 +1616,67 @@ impl Session {
             }
         }
     }
+}
+
+// The rules for items a failed turn was opened on, as every host has them.
+
+/// The first wait before items a failed turn was opened on are offered again; it doubles with each
+/// attempt.
+const INBOX_RETRY_BASE: Duration = Duration::from_secs(10);
+
+/// The longest wait between two attempts.
+const INBOX_RETRY_LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// Whether waiting can change the answer a failed turn on items got: the upstream could not serve
+/// the profile and may again, a required MCP server was not ready and may reconnect, or the store
+/// or the disk refused and may not next time. Anything else fails the same way on every attempt,
+/// so the items are given up on at once and whoever waits for them hears now.
+fn inbox_retry_can_help(error: &MekaError) -> bool {
+    error.is_profile_unavailable()
+        || matches!(
+            error,
+            MekaError::McpTurnGated { .. } | MekaError::Database(_) | MekaError::Io(_)
+        )
+}
+
+/// When the next attempt runs: the backoff for the attempts made, pulled earlier to the upstream's
+/// own word when it said it would be back sooner, never later. A stated time only shortens a wait,
+/// and the floor keeps a reset already past from opening turn after turn.
+fn inbox_retry_delay(attempts: u32, advised: Option<Duration>) -> Duration {
+    let backoff = INBOX_RETRY_BASE
+        .saturating_mul(1u32 << attempts.min(16))
+        .min(INBOX_RETRY_LONGEST_WAIT);
+    match advised {
+        Some(advised) => backoff.min(advised.max(INBOX_RETRY_BASE)),
+        None => backoff,
+    }
+}
+
+/// Why an item is given up on when its attempts ran out of the ceiling.
+fn ceiling_reason(attempts: u32, ceiling: Duration) -> String {
+    if ceiling.is_zero() {
+        return "it could not be delivered at once and `[serve] inbox_retry_ceiling` is 0s"
+            .to_string();
+    }
+    format!(
+        "no turn could deliver it in {attempts} attempt(s) within the retry ceiling of {}",
+        meka_base::text::format_duration_words(ceiling)
+    )
+}
+
+/// Whether an attempt on `item` at `at` would fall at or past its deadline: its enqueue and the
+/// ceiling.
+fn past_ceiling(at: DateTime<Utc>, item: &InboxItem, ceiling: Duration) -> bool {
+    let deadline = item
+        .created_at
+        .checked_add_signed(chrono_duration(ceiling))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    at >= deadline
+}
+
+/// A `std` duration as `chrono` measures one, saturating rather than failing on one too long.
+fn chrono_duration(duration: Duration) -> chrono::Duration {
+    chrono::Duration::from_std(duration).unwrap_or(chrono::Duration::MAX)
 }
 
 /// Until `deadline`, on tokio's clock so a test can advance it; never without one.
@@ -1245,13 +1784,20 @@ async fn landing(state: &mut State) -> Landed {
     }
 }
 
-/// A turn's task: the conversation read first when the last turn's death left it unread, then the
-/// turn, whose first act is the engine's own admission.
+/// A turn's opening as its task is handed it: what it opens on, its id and its ledger.
+struct Begun {
+    prepared: Prepared,
+    id: Uuid,
+    ledger: TurnLedger,
+}
+
+/// A turn's task: the conversation read first when the last turn's death left it unread, the
+/// outcomes ready claimed, then the turn, whose first act is the engine's own admission.
 async fn run_turn(
     agent: Arc<Agent>,
     store: Store,
     conversation: Option<Conversation>,
-    input: meka_agent::TurnInput,
+    begun: Begun,
     cancellation: TurnCancellation,
 ) -> Ran {
     let mut conversation = match conversation {
@@ -1261,8 +1807,45 @@ async fn run_turn(
             Err(error) => return (None, Err(error)),
         },
     };
+    let Begun {
+        prepared,
+        id,
+        ledger,
+    } = begun;
+    let input = match prepared {
+        Prepared::Input(input) => input.riding(claim_outcomes(&agent, &store).await),
+        Prepared::Outcomes => {
+            let outcomes = claim_outcomes(&agent, &store).await;
+            // Another claimer, a turn's pause or another process, took them first, or a turn
+            // cannot start now: they wait for one that can.
+            if outcomes.is_empty() {
+                return (Some(conversation), Err(MekaError::EmptyPrompt));
+            }
+            meka_agent::TurnInput::outcomes(outcomes)
+        }
+    };
+    // In the ledger before the first await after the claim, so a turn whose task dies from here
+    // on has the outcomes it claimed put back.
+    let input = input.identified(id).ledger(ledger);
     let result = agent.run_turn(&mut conversation, input, cancellation).await;
     (Some(conversation), result)
+}
+
+/// The session's outcomes not delivered yet, claimed for a turn to carry when one can: none when
+/// the session runs no background work, has no row, or a turn could not start now, so that a
+/// claim, which is one-way, is not made for nothing.
+async fn claim_outcomes(agent: &Agent, store: &Store) -> Vec<BackgroundTask> {
+    let Some(session) = agent.session_id() else {
+        return Vec::new();
+    };
+    if !agent.background_enabled() {
+        return Vec::new();
+    }
+    if let Err(error) = agent.ensure_ready_for_turn().await {
+        tracing::warn!("holding background task outcomes: a turn cannot start right now: {error}");
+        return Vec::new();
+    }
+    meka_tools::background::claim_outcomes_now(store, session).await
 }
 
 /// Settle a turn whose task died, then read the conversation again, which died with the task.
