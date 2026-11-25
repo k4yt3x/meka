@@ -1350,11 +1350,16 @@ fn description_problem(description: &str) -> Option<String> {
     }
     let length = description.chars().count();
     if length > MAX_DESCRIPTION_CHARS {
-        return Some(format!(
-            "description is {length} characters; the Agent Skills spec allows at most {MAX_DESCRIPTION_CHARS}"
-        ));
+        return Some(description_too_long(length));
     }
     None
+}
+
+/// The refusal of a description of `length` characters, past the spec's ceiling.
+fn description_too_long(length: usize) -> String {
+    format!(
+        "description is {length} characters; the Agent Skills spec allows at most {MAX_DESCRIPTION_CHARS}"
+    )
 }
 
 #[cfg(test)]

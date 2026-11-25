@@ -71,11 +71,20 @@ pub struct ForeignSkill {
 
 impl std::fmt::Display for ForeignSkill {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "skill '{}' is in a `[skills] additional_directories` root, which Meka does not write to; {}",
-            self.name, self.remedy
-        )
+        formatter.write_str(&crate::error::read_only_skill_sentence(
+            &self.name,
+            self.remedy,
+        ))
+    }
+}
+
+impl From<ForeignSkill> for crate::error::MekaError {
+    fn from(refusal: ForeignSkill) -> Self {
+        Self::SkillInReadOnlyRoot {
+            name: refusal.name,
+            source_dir: refusal.source_dir,
+            remedy: refusal.remedy,
+        }
     }
 }
 
@@ -83,7 +92,7 @@ impl ForeignSkill {
     /// The same refusal with the file's location, for a door whose reader is the person who wrote
     /// the configuration.
     pub fn where_it_lives(&self) -> String {
-        format!("{self}: {}", self.source_dir.display())
+        crate::error::read_only_skill_located(&self.name, self.remedy, &self.source_dir)
     }
 }
 /// The refusal for a skill whose directory or file is a symlink.
@@ -93,6 +102,45 @@ impl ForeignSkill {
 /// for the two levels, because which link it was is a fact about the store rather than the skill.
 fn symlinked(name: &str) -> String {
     format!("skill '{name}' is a symlink, which Meka refuses to follow; remove the link")
+}
+/// The refusal to rewrite a skill whose `SKILL.md` does not parse: nobody can see what would be
+/// overwritten.
+fn not_a_valid_skill(name: &str, reason: &str) -> String {
+    format!("skill '{name}' exists but is not a valid skill ({reason}); refusing to overwrite it")
+}
+/// The text of a skill's file as a frontend draws it changed, when the file is a regular one: a
+/// link is not read, since what it points at is not the skill's, and a file that cannot be read has
+/// no text to show.
+fn stored_text(file: &Path) -> Option<String> {
+    std::fs::symlink_metadata(file)
+        .ok()
+        .filter(|metadata| metadata.is_file())
+        .and_then(|_| std::fs::read_to_string(file).ok())
+}
+/// The store's cross-process lock, which every write and delete holds across its checks and its
+/// change.
+fn lock(root: &Path) -> Result<crate::fs::StoreLock, String> {
+    crate::fs::lock_store(root).map_err(|error| {
+        tracing::warn!(
+            "failed to lock the skill store at {root}: {error}",
+            root = root.display()
+        );
+        format!("failed to lock the skill store: {error}")
+    })
+}
+/// Refuse `name` when another skill's directory differs from it only by case. The directory is
+/// read rather than the discovered index: this must see what is on disk right now, including a
+/// skill written since the index was built.
+fn refuse_a_case_collision(root: &Path, name: &str) -> Result<(), String> {
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+            .collect();
+        crate::entry::check_case_collision(name, names.iter().map(String::as_str), "skill")?;
+    }
+    Ok(())
 }
 /// The directory `name` occupies when that directory is not Meka's own to write to.
 pub(super) fn foreign_location(
@@ -245,24 +293,8 @@ impl OpenedSkill {
     /// listing, so neither the caller nor the model can know what is about to be overwritten.
     fn open(root: &Path, name: &str) -> Result<Self, String> {
         validate_skill_name(name)?;
-        let store_lock = crate::fs::lock_store(root).map_err(|error| {
-            tracing::warn!(
-                "failed to lock the skill store at {root}: {error}",
-                root = root.display()
-            );
-            format!("failed to lock the skill store: {error}")
-        })?;
-
-        // Read the directory rather than the discovered index: this must see what is on disk right
-        // now, including a skill written since the index was built.
-        if let Ok(entries) = std::fs::read_dir(root) {
-            let names: Vec<String> = entries
-                .flatten()
-                .filter(|entry| entry.path().is_dir())
-                .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-                .collect();
-            crate::entry::check_case_collision(name, names.iter().map(String::as_str), "skill")?;
-        }
+        let store_lock = lock(root)?;
+        refuse_a_case_collision(root, name)?;
 
         let dir = root.join(name);
         // Whichever spelling is already there, so an edit changes the skill rather than creating a
@@ -302,10 +334,7 @@ impl OpenedSkill {
                              {reason}",
                             path = skill_file.display()
                         );
-                        return Err(format!(
-                            "skill '{name}' exists but is not a valid skill ({reason}); refusing \
-                             to overwrite it"
-                        ));
+                        return Err(not_a_valid_skill(name, &reason));
                     }
                 }
             }
@@ -398,6 +427,25 @@ pub struct DeletedSkill {
 /// leaving them behind would turn a delete into a broken half-skill that discovery keeps warning
 /// about. Matches `meka skill remove`.
 pub fn delete_skill(root: &Path, name: &str) -> Result<DeletedSkill, String> {
+    remove_skill(root, name).map_err(|failure| match failure {
+        Removal::NotFound => format!("skill '{name}' not found"),
+        Removal::Refused(refusal) => refusal,
+    })
+}
+/// Why [`remove_skill`] removed nothing: there is no skill at the name, or a refusal or a failure
+/// in its own words.
+enum Removal {
+    NotFound,
+    Refused(String),
+}
+impl From<String> for Removal {
+    fn from(refusal: String) -> Self {
+        Self::Refused(refusal)
+    }
+}
+/// [`delete_skill`], telling a name with no skill apart from every other reason nothing was
+/// removed.
+fn remove_skill(root: &Path, name: &str) -> Result<DeletedSkill, Removal> {
     // Lookup rules, not write rules. A name the spec refuses does not load, but it is still named
     // by the startup warning and by the skipped list, so the door that removes it must accept what
     // the user was just told to remove. See `validate_addressable_name`.
@@ -406,33 +454,24 @@ pub fn delete_skill(root: &Path, name: &str) -> Result<DeletedSkill, String> {
     // Held across the check and the removal, as `write_skill` holds it across its checks and the
     // write: a link planted between the two by a sibling process would be checked under one
     // filesystem and removed under another.
-    let _store_lock = crate::fs::lock_store(root).map_err(|error| {
-        tracing::warn!(
-            "failed to lock the skill store at {root}: {error}",
-            root = root.display()
-        );
-        format!("failed to lock the skill store: {error}")
-    })?;
+    let _store_lock = lock(root)?;
     // `remove_dir_all` does not follow the link, so a symlinked entry would lose the link and keep
     // whatever it pointed at, which is not the deleted skill it would be reported as.
     crate::fs::reject_symlinked_path(&dir, "skill").map_err(|_| symlinked(name))?;
     if !dir.is_dir() {
-        return Err(format!("skill '{name}' not found"));
+        return Err(Removal::NotFound);
     }
     // Read ahead of the removal, under the same lock, so what is reported removed is what was
     // removed rather than what a sibling writer put there since. A link is removed as a link, so
     // the file it points at is not what goes away and is not read.
     let file = skill_file_in(&dir);
-    let text = std::fs::symlink_metadata(&file)
-        .ok()
-        .filter(|metadata| metadata.is_file())
-        .and_then(|_| std::fs::read_to_string(&file).ok());
+    let text = stored_text(&file);
     std::fs::remove_dir_all(&dir).map_err(|error| {
         tracing::warn!(
             "failed to remove skill '{name}' at {path}: {error}",
             path = dir.display()
         );
-        format!("failed to remove skill '{name}': {error}")
+        Removal::Refused(format!("failed to remove skill '{name}': {error}"))
     })?;
     Ok(DeletedSkill { dir, file, text })
 }
@@ -556,4 +595,272 @@ pub fn render_template(
              in.\n"
         ),
     )
+}
+/// A skill as a door hands it to [`SkillCache::write`].
+#[derive(Debug, Clone)]
+pub enum SkillWrite {
+    /// Create the skill at `name`, or update it keeping what the call leaves out: an omitted
+    /// description, priority or body is the stored one, and `author` is stamped only on a skill
+    /// that claims none.
+    Fields {
+        name: String,
+        description: Option<String>,
+        priority: Option<u8>,
+        body: Option<String>,
+        author: Option<String>,
+    },
+    /// A whole `SKILL.md`, as a template rendered or a file copied, which `from` names for a
+    /// refusal about what the file says. Refused when the name is taken, unless `replace`, which
+    /// replaces the skill, bundled files included.
+    File {
+        name: String,
+        text: String,
+        from: Option<PathBuf>,
+        replace: bool,
+    },
+}
+impl SkillWrite {
+    /// The skill the write is for.
+    fn name(&self) -> &str {
+        match self {
+            Self::Fields { name, .. } | Self::File { name, .. } => name,
+        }
+    }
+}
+/// What [`SkillCache::write`] did.
+#[derive(Debug, Clone)]
+pub struct SavedSkill {
+    pub written: WrittenSkill,
+    /// The files of the directory a [`SkillWrite::File`] replaced that could not be removed, by
+    /// name; empty for every other write.
+    pub kept: Vec<String>,
+}
+impl SkillCache {
+    /// Write one skill into Meka's own root, then make this cache read the store again: the one
+    /// write every door of the store converges on.
+    ///
+    /// Asked in this order: the name, by the write rule, before anything else reads it or joins it
+    /// onto the root; the priority; a name in a read-only root, whose refusal says where the skill
+    /// lives, which a broken file there needs as much as a sound one; a file of Meka's own that
+    /// does not parse; and last the description, since an omitted one is resolved from the stored
+    /// skill, and a file that does not parse is in no index, where the answer would otherwise be
+    /// that no skill exists.
+    pub async fn write(&self, write: SkillWrite) -> crate::error::Result<SavedSkill> {
+        use crate::error::MekaError;
+        validate_skill_name(write.name()).map_err(MekaError::Usage)?;
+        let root = self.writable_root()?;
+        let installed = self.current().await;
+        let saved = match write {
+            SkillWrite::Fields {
+                name,
+                description,
+                priority,
+                body,
+                author,
+            } => {
+                if priority.is_some_and(|priority| priority > crate::entry::MAX_PRIORITY) {
+                    return Err(MekaError::Usage(format!(
+                        "priority must be between {} and {}",
+                        crate::entry::MIN_PRIORITY,
+                        crate::entry::MAX_PRIORITY
+                    )));
+                }
+                if let Some(refusal) = refuse_foreign_write(&installed, &name, &root) {
+                    return Err(refusal.into());
+                }
+                if let Some(reason) = installed.skip_reason(&name) {
+                    return Err(MekaError::Usage(not_a_valid_skill(&name, reason)));
+                }
+                let existing = installed.find(&name);
+                // Omitted keeps the stored rank, which orders the index and decides what its cap
+                // drops; the default is for a skill being created.
+                let priority = priority.unwrap_or_else(|| {
+                    existing.map_or(crate::entry::DEFAULT_PRIORITY, |skill| skill.priority)
+                });
+                let description = match description {
+                    Some(description) => crate::entry::normalize_description(&description),
+                    // Cut to what the write accepts, because it is carried rather than authored:
+                    // a skill can load with a longer one, which the spec's ceiling only warns
+                    // about on read.
+                    None => match existing {
+                        Some(skill) => skill
+                            .description
+                            .chars()
+                            .take(MAX_DESCRIPTION_CHARS)
+                            .collect(),
+                        None => {
+                            return Err(MekaError::Usage(format!(
+                                "no skill named '{name}' exists, so a description is required to \
+                                 create it"
+                            )));
+                        }
+                    },
+                };
+                let written = blocking(move || {
+                    write_skill(
+                        &root,
+                        &name,
+                        &description,
+                        priority,
+                        author.as_deref(),
+                        body.as_deref(),
+                    )
+                    .map_err(MekaError::Usage)
+                })
+                .await?;
+                SavedSkill {
+                    written,
+                    kept: Vec::new(),
+                }
+            }
+            SkillWrite::File {
+                name,
+                text,
+                from,
+                replace,
+            } => {
+                if let Some(refusal) = refuse_foreign_write(&installed, &name, &root) {
+                    return Err(refusal.into());
+                }
+                blocking(move || write_whole(&root, &name, &text, from.as_deref(), replace)).await?
+            }
+        };
+        self.invalidate().await;
+        Ok(saved)
+    }
+
+    /// Delete one skill's whole directory from Meka's own root, then make this cache read the
+    /// store again. A name in a read-only root is refused, and one with no skill is
+    /// [`crate::error::MekaError::SkillNotFound`], answered by the check the removal makes under
+    /// the store's lock.
+    ///
+    /// A skill whose `SKILL.md` does not parse is removed like any other: that is how a person gets
+    /// rid of one. The model's tool refuses such a skill itself, ahead of this call.
+    pub async fn delete(&self, name: &str) -> crate::error::Result<DeletedSkill> {
+        use crate::error::MekaError;
+        let root = self.writable_root()?;
+        validate_addressable_name(name).map_err(MekaError::Usage)?;
+        let installed = self.current().await;
+        if let Some(refusal) = refuse_foreign_delete(&installed, name, &root) {
+            return Err(refusal.into());
+        }
+        let name = name.to_string();
+        let deleted = blocking(move || {
+            remove_skill(&root, &name).map_err(|failure| match failure {
+                Removal::NotFound => MekaError::SkillNotFound { name },
+                Removal::Refused(refusal) => MekaError::Usage(refusal),
+            })
+        })
+        .await?;
+        self.invalidate().await;
+        Ok(deleted)
+    }
+
+    /// The root a write lands in: none only when no config directory resolved.
+    fn writable_root(&self) -> crate::error::Result<PathBuf> {
+        self.root()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| crate::error::MekaError::io("failed to determine the config directory"))
+    }
+}
+/// Run a change of the store on the blocking pool: it takes a cross-process `flock` with no bound
+/// and `fsync`s, either of which parks the thread it runs on, and on a runtime worker that is every
+/// other task scheduled there waiting.
+async fn blocking<T: Send + 'static>(
+    change: impl FnOnce() -> crate::error::Result<T> + Send + 'static,
+) -> crate::error::Result<T> {
+    tokio::task::spawn_blocking(change).await.map_err(|error| {
+        crate::error::MekaError::Internal(format!("failed to run a skill store change: {error}"))
+    })?
+}
+/// [`SkillWrite::File`] under the store's lock, so what it checks is what it acts on: the name is
+/// free (or `replace`), no other skill's directory differs from it only by case, neither level is a
+/// symlink, and the text parses back as a skill that declares its name and keeps its description
+/// within the spec's ceiling. A replacement then clears every other file of the directory.
+///
+/// The existing file is not parsed, only kept as the text a frontend draws the change from:
+/// replacing a skill whose `SKILL.md` does not parse is how one is repaired.
+fn write_whole(
+    root: &Path,
+    name: &str,
+    text: &str,
+    from: Option<&Path>,
+    replace: bool,
+) -> crate::error::Result<SavedSkill> {
+    use crate::error::MekaError;
+    let _store_lock = lock(root).map_err(MekaError::Usage)?;
+    let dir = root.join(name);
+    if dir.exists() && !replace {
+        return Err(MekaError::SkillExists {
+            name: name.to_string(),
+            at: dir,
+        });
+    }
+    refuse_a_case_collision(root, name).map_err(MekaError::Usage)?;
+    // Written in the spec's spelling: a replacement clears a lowercase `skill.md` with the rest.
+    let skill_file = dir.join("SKILL.md");
+    crate::fs::reject_symlinked_path(&dir, "skill")
+        .map_err(|_| MekaError::Usage(symlinked(name)))?;
+    crate::fs::reject_symlinked_path(&skill_file, "skill")
+        .map_err(|_| MekaError::Usage(symlinked(name)))?;
+    let skill = parse_skill_definition(name, root, &dir, &skill_file, text).map_err(|error| {
+        MekaError::Usage(format!(
+            "refusing to write a skill that would not parse back: {error}"
+        ))
+    })?;
+    // Measured raw, as the reference validator measures it.
+    if skill.conformance.description_chars > MAX_DESCRIPTION_CHARS {
+        return Err(MekaError::Usage(description_too_long(
+            skill.conformance.description_chars,
+        )));
+    }
+    // Every other write renders `name:` from the directory; a file copied whole may lack it.
+    if !skill.conformance.declares_name {
+        let file = from.map_or_else(
+            || "the file".to_string(),
+            |path| crate::entry::sanitize_stored_description(&path.display().to_string()),
+        );
+        return Err(MekaError::Usage(format!(
+            "{file} declares no `name`, which the Agent Skills spec requires; add `name: {name}` \
+             to its frontmatter"
+        )));
+    }
+    let previous = stored_text(&skill_file_in(&dir));
+    // The replacement lands first and the old bundled files are cleared after: a directory holding
+    // a read-only subdirectory would otherwise lose its `SKILL.md` and then fail to clear,
+    // leaving nothing.
+    crate::fs::write_file_atomic(&skill_file, text).map_err(|error| {
+        MekaError::io(format!(
+            "failed to write {}: {}",
+            skill_file.display(),
+            error
+        ))
+    })?;
+    let mut kept = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if entry.file_name() == "SKILL.md" {
+                continue;
+            }
+            let path = entry.path();
+            // `remove_file` for a link, which `remove_dir_all` would take as the directory.
+            let removed = match entry.file_type() {
+                Ok(file_type) if file_type.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            };
+            if let Err(error) = removed {
+                tracing::warn!("failed to remove {path}: {error}", path = path.display());
+                kept.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    kept.sort();
+    Ok(SavedSkill {
+        written: WrittenSkill {
+            skill,
+            previous,
+            text: text.to_string(),
+        },
+        kept,
+    })
 }

@@ -244,6 +244,42 @@ pub enum MekaError {
     #[error("{}", crate::text::unknown_name("project", name, known))]
     UnknownProject { name: String, known: Vec<String> },
 
+    /// A memory a write that would not overwrite found already holding its name: in `held_in`'s
+    /// tier (empty for the global one), and, when the write named another tier, moving it there.
+    #[error("{}", memory_exists_shell_sentence(.name, .held_in, .moving_into.as_deref()))]
+    MemoryExists {
+        name: String,
+        held_in: String,
+        moving_into: Option<String>,
+    },
+
+    /// No memory by that name within the view asked through.
+    #[error("{}", crate::text::no_entry_named("memory", name))]
+    MemoryNotFound { name: String },
+
+    /// A skill a write that would not overwrite found already at its name, in Meka's own store at
+    /// `at`.
+    #[error("skill '{name}' already exists at {}; pass `--force` to overwrite", .at.display())]
+    SkillExists {
+        name: String,
+        at: std::path::PathBuf,
+    },
+
+    /// No skill by that name in Meka's own store.
+    #[error("{}", crate::text::no_entry_named("skill", name))]
+    SkillNotFound { name: String },
+
+    /// A skill a write or delete may not touch, because its name resolves under a root `[skills]
+    /// additional_directories` names, at `source_dir`. The shell's sentence ends with that
+    /// location, the one part the person who wrote the configuration can act on;
+    /// [`Self::sentence`] leaves it out, since a path is the operator's.
+    #[error("{}", read_only_skill_located(.name, .remedy, .source_dir))]
+    SkillInReadOnlyRoot {
+        name: String,
+        source_dir: std::path::PathBuf,
+        remedy: &'static str,
+    },
+
     #[error("agent interrupted by user")]
     Interrupted,
 
@@ -407,6 +443,50 @@ pub enum MekaError {
     /// propagates to a non-zero process exit.
     #[error("mcp: {} server(s) not ready: {}", .servers.len(), .servers.iter().map(|(n, s)| format!("{n} ({s})")).collect::<Vec<_>>().join(", "))]
     McpTurnGated { servers: Vec<(String, String)> },
+}
+
+/// [`MekaError::MemoryExists`] in the shell's words: the remedy is `--force`, which overwrites the
+/// memory, or moves it when the write named another tier.
+fn memory_exists_shell_sentence(name: &str, held_in: &str, moving_into: Option<&str>) -> String {
+    let tier = |project: &str| {
+        if project.is_empty() {
+            "the global tier".to_string()
+        } else {
+            format!("project '{project}'")
+        }
+    };
+    match moving_into {
+        Some(target) => format!(
+            "memory '{name}' exists in {}; pass `--force` to move it into {}",
+            tier(held_in),
+            tier(target)
+        ),
+        None => format!("memory '{name}' already exists; pass `--force` to overwrite"),
+    }
+}
+
+/// [`MekaError::SkillInReadOnlyRoot`]'s sentence without its location, and
+/// `skills::ForeignSkill`'s, which is the same refusal before a door raises it.
+pub(crate) fn read_only_skill_sentence(name: &str, remedy: &str) -> String {
+    format!(
+        "skill '{name}' is in a `[skills] additional_directories` root, which Meka does not write \
+         to; {remedy}"
+    )
+}
+
+/// The same refusal with the skill's location, for a door whose reader is the person who wrote
+/// the configuration: [`MekaError::SkillInReadOnlyRoot`]'s `Display` and
+/// `skills::ForeignSkill::where_it_lives`.
+pub(crate) fn read_only_skill_located(
+    name: &str,
+    remedy: &str,
+    source_dir: &std::path::Path,
+) -> String {
+    format!(
+        "{}: {}",
+        read_only_skill_sentence(name, remedy),
+        source_dir.display()
+    )
 }
 
 /// [`MekaError::ProfilePinnedBySubagents`], with `remedy` as the door words removing a session.
@@ -994,6 +1074,12 @@ impl MekaError {
             Self::McpTurnGated { .. }
             | Self::McpLoginRequired { .. }
             | Self::McpSecretForAnotherUrl { .. } => ErrorKind::McpUnavailable,
+            // The memory and skill doors' refusals: a name taken is the caller's to change, one
+            // that is not there is a resource missing, and a skill in a read-only root is the
+            // store refusing the write, as `PUT /v1/skills/{name}` answers it.
+            Self::MemoryExists { .. } | Self::SkillExists { .. } => ErrorKind::InvalidBody,
+            Self::MemoryNotFound { .. } | Self::SkillNotFound { .. } => ErrorKind::NotFound,
+            Self::SkillInReadOnlyRoot { .. } => ErrorKind::StoreReadOnly,
             Self::Interrupted => ErrorKind::TurnCanceled,
             Self::SessionLocked(_) => ErrorKind::SessionLocked,
             Self::SessionNotFound(_) => ErrorKind::SessionNotFound,
@@ -1069,7 +1155,15 @@ impl MekaError {
             | Self::PromptGone { .. }
             | Self::NotAnAnswerer { .. }
             | Self::AnswerMismatch { .. }
-            | Self::FileServiceTaken => self.to_string(),
+            | Self::FileServiceTaken
+            | Self::MemoryExists { .. }
+            | Self::MemoryNotFound { .. }
+            | Self::SkillNotFound { .. } => self.to_string(),
+            // The shell's sentences name where the store is, which is the operator's to read.
+            Self::SkillExists { name, .. } => format!("skill '{name}' already exists"),
+            Self::SkillInReadOnlyRoot { name, remedy, .. } => {
+                read_only_skill_sentence(name, remedy)
+            }
             Self::AccountLoginSpent { account, .. } => format!(
                 "account '{account}' must sign in again; run `meka account login {account}`"
             ),

@@ -984,6 +984,39 @@ pub struct WriteRequest {
     pub verified: bool,
 }
 
+/// A memory as a door hands it to [`MemoryStore::put`], each field as the caller received it:
+/// checked and normalized there, once, for every door. `None` means "leave whatever is there", as
+/// in [`WriteRequest`].
+#[derive(Debug, Clone, Default)]
+pub struct MemoryWrite {
+    pub name: String,
+    /// The tiers the writer sees; see [`WriteRequest::view`].
+    pub view: MemoryView,
+    /// The tier the memory is to be in, empty for global, which must be a project the store has.
+    pub project: Option<String>,
+    pub description: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub body: Option<String>,
+    pub priority: Option<u8>,
+    pub load: Option<meka_base::memory::Load>,
+    pub references: Option<Vec<String>>,
+    pub source: Option<String>,
+    /// RFC 3339, or `YYYY-MM-DD` for the whole of that day; a blank clears the expiry.
+    pub expires: Option<String>,
+    pub verified: bool,
+    pub if_exists: IfExists,
+}
+
+/// What [`MemoryStore::put`] does with a name a memory it would update or move already holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IfExists {
+    /// Update it, or move it into the tier the write names.
+    #[default]
+    Replace,
+    /// Refuse, as [`MekaError::MemoryExists`].
+    Refuse,
+}
+
 /// What [`MemoryStore::write_body`] found when it went to save.
 ///
 /// Three answers rather than a `bool`, because "nothing was written" has two causes and the caller
@@ -1176,6 +1209,15 @@ pub struct MemoryStore {
 enum Guarded<T> {
     Committed(T),
     Refused(String),
+}
+
+/// What [`MemoryStore::write`]'s transaction decided: the memory written, a refusal by a rule every
+/// write keeps (a tier, the budget), or one by a check [`MemoryStore::put`] adds, already typed.
+/// Nothing lands on either refusal.
+enum Upserted {
+    Written(Memory),
+    Refused(String),
+    Declined(MekaError),
 }
 
 /// The bytes the in-force inline bodies total as the band of a session sees them: the UTF-8 bytes
@@ -1748,6 +1790,91 @@ impl MemoryStore {
     ///
     /// Three of this subsystem's defects were omit-to-keep bugs. None of them is expressible here.
     pub async fn write(&self, request: WriteRequest) -> Result<Memory> {
+        self.upsert(request, None).await
+    }
+
+    /// Create or update one memory as a door hands it: the one write the tools, the shell and HTTP
+    /// converge on, so each rule is asked once.
+    ///
+    /// The name is checked by the write rule; a description that is given must say something,
+    /// since one that renders as nothing leaves an index line nobody can read; a priority past
+    /// [`meka_base::entry::MAX_PRIORITY`] is refused; the description, tags, references and source
+    /// are normalized as an export writes them, and the expiry parsed. Then, inside
+    /// [`Self::write`]'s own transaction, so neither can go stale before the upsert: a project the
+    /// store does not have is refused, and so, under [`IfExists::Refuse`], is a name a memory the
+    /// write would update or move already holds. A refusal of the write itself (a tier, the
+    /// budget) is [`MekaError::Usage`].
+    pub async fn put(&self, write: MemoryWrite) -> Result<Memory> {
+        use meka_base::memory;
+        memory::validate_memory_name(&write.name).map_err(MekaError::Usage)?;
+        if write
+            .description
+            .as_deref()
+            .is_some_and(|description| !memory::description_says_something(description))
+        {
+            return Err(MekaError::Usage("description cannot be empty".to_string()));
+        }
+        if write
+            .priority
+            .is_some_and(|priority| priority > meka_base::entry::MAX_PRIORITY)
+        {
+            return Err(MekaError::Usage(format!(
+                "priority must be between {} and {}",
+                meka_base::entry::MIN_PRIORITY,
+                meka_base::entry::MAX_PRIORITY
+            )));
+        }
+        let tags = write
+            .tags
+            .as_deref()
+            .map(memory::normalize_tags)
+            .transpose()
+            .map_err(MekaError::Usage)?;
+        let references = write
+            .references
+            .as_deref()
+            .map(memory::normalize_references)
+            .transpose()
+            .map_err(MekaError::Usage)?;
+        let source = write
+            .source
+            .as_deref()
+            .map(memory::normalize_source)
+            .transpose()
+            .map_err(MekaError::Usage)?;
+        let expires_at = match write.expires.as_deref() {
+            None => None,
+            Some(raw) if meka_base::text::is_blank(raw) => Some(None),
+            Some(raw) => Some(Some(memory::parse_expiry(raw).map_err(MekaError::Usage)?)),
+        };
+        let request = WriteRequest {
+            name: write.name,
+            view: write.view,
+            project: write.project,
+            description: write
+                .description
+                .as_deref()
+                .map(meka_base::entry::normalize_description),
+            tags,
+            body: write.body,
+            priority: write.priority,
+            load: write.load,
+            references,
+            source,
+            expires_at,
+            verified: write.verified,
+        };
+        self.upsert(request, Some(write.if_exists))
+            .await
+            .map_err(|error| match error {
+                MekaError::InvalidRequest(refusal) => MekaError::Usage(refusal),
+                error => error,
+            })
+    }
+
+    /// [`Self::write`]'s transaction, with [`Self::put`]'s two checks when `admitting` says what a
+    /// taken name gets: the project ahead of the tier, the name once the tier is resolved.
+    async fn upsert(&self, request: WriteRequest, admitting: Option<IfExists>) -> Result<Memory> {
         let now = meka_base::memory::render_stamp(self.now());
         let name = request.name.clone();
         let inline_max_bytes = self.inline_max_bytes;
@@ -1772,6 +1899,11 @@ impl MemoryStore {
                         statement.query_map(rusqlite::params![request.name], |row| row.get(0))?;
                     rows.collect::<rusqlite::Result<_>>()?
                 };
+                if admitting.is_some()
+                    && let Some(refusal) = unknown_project(&transaction, &request)?
+                {
+                    return Ok(Upserted::Declined(refusal));
+                }
                 let tier = match resolve_write_tier(
                     &request.name,
                     &request.view,
@@ -1779,8 +1911,13 @@ impl MemoryStore {
                     &holders,
                 ) {
                     Ok(tier) => tier,
-                    Err(refusal) => return Ok(Guarded::Refused(refusal)),
+                    Err(refusal) => return Ok(Upserted::Refused(refusal)),
                 };
+                if admitting == Some(IfExists::Refuse)
+                    && let Some(refusal) = already_held(&request.name, &tier, &holders)
+                {
+                    return Ok(Upserted::Declined(refusal));
+                }
                 // A creating write must carry a description; an updating one may omit it and
                 // keep what is stored. A move lands on the moved row, so it is an update.
                 let creating = tier.moved_from.is_none() && !holders.contains(&tier.project);
@@ -1864,7 +2001,7 @@ impl MemoryStore {
                     &tier.project,
                     &request.view,
                 )? {
-                    return Ok(Guarded::Refused(refusal));
+                    return Ok(Upserted::Refused(refusal));
                 }
                 let written = transaction.query_row(
                     &format!(
@@ -1874,7 +2011,7 @@ impl MemoryStore {
                     row_to_memory,
                 )?;
                 transaction.commit()?;
-                Ok(Guarded::Committed(written))
+                Ok(Upserted::Written(written))
             })
             .await
             .map_err(|error| match error {
@@ -1889,8 +2026,9 @@ impl MemoryStore {
                 error => MekaError::Database(format!("failed to write memory: {error}")),
             })?;
         match written {
-            Guarded::Committed(written) => Ok(written),
-            Guarded::Refused(refusal) => Err(MekaError::InvalidRequest(refusal)),
+            Upserted::Written(written) => Ok(written),
+            Upserted::Refused(refusal) => Err(MekaError::InvalidRequest(refusal)),
+            Upserted::Declined(refusal) => Err(refusal),
         }
     }
 
@@ -2602,6 +2740,48 @@ fn resolve_write_tier(
         _ => Err(format!(
             "'{name}' is a memory of other projects; choose another name"
         )),
+    }
+}
+
+/// The project a write for [`MemoryStore::put`] names, when the store does not have it: asked
+/// inside the write's transaction and ahead of its tier, which would otherwise create the tier.
+fn unknown_project(
+    connection: &rusqlite::Connection,
+    request: &WriteRequest,
+) -> rusqlite::Result<Option<MekaError>> {
+    let Some(project) = request
+        .project
+        .as_deref()
+        .filter(|project| !project.is_empty())
+    else {
+        return Ok(None);
+    };
+    let known = super::projects::names_in(connection)?;
+    if known.iter().any(|existing| existing == project) {
+        return Ok(None);
+    }
+    Ok(Some(MekaError::UnknownProject {
+        name: project.to_string(),
+        known,
+    }))
+}
+
+/// Under [`IfExists::Refuse`], the refusal of a write that would not create its memory, asked of
+/// the tier [`resolve_write_tier`] resolved it to: one that lands on a row the tier holds, held
+/// there, or one that moves a row into the tier it named, held where the row is.
+fn already_held(name: &str, tier: &WriteTier, holders: &[String]) -> Option<MekaError> {
+    match &tier.moved_from {
+        Some(from) => Some(MekaError::MemoryExists {
+            name: name.to_string(),
+            held_in: from.clone(),
+            moving_into: Some(tier.project.clone()),
+        }),
+        None if holders.contains(&tier.project) => Some(MekaError::MemoryExists {
+            name: name.to_string(),
+            held_in: tier.project.clone(),
+            moving_into: None,
+        }),
+        None => None,
     }
 }
 

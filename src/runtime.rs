@@ -8,6 +8,11 @@ pub(crate) mod children;
     dead_code,
     reason = "no host calls the runtime; its tests are its only callers"
 )]
+pub(crate) mod doors;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
 pub(crate) mod event;
 #[allow(
     dead_code,
