@@ -113,7 +113,9 @@ fn a_failed_turn_tells_an_editor_only_what_it_may_act_on() {
             message: format!("spawn /opt/{leaky}/bin/exa failed"),
         },
         MekaError::Database(format!("unable to open /var/{leaky}/meka.db")),
-        MekaError::Io(std::io::Error::other(format!("/srv/{leaky}/skills"))),
+        MekaError::Io(std::sync::Arc::new(std::io::Error::other(format!(
+            "/srv/{leaky}/skills"
+        )))),
         MekaError::Installation(format!("[web].ca_cert_file '/etc/{leaky}/ca.pem'")),
     ] {
         let reported = acp_error_for(&error, true);

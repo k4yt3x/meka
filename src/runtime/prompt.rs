@@ -133,6 +133,9 @@ pub(crate) struct ClientAnswers {
     /// Its client comes back to answer: a prompt of work nobody holds waits out its own limit,
     /// with nobody attached or once everyone who could answer it has left.
     pub(crate) on_return: bool,
+    /// Its client is shown reasoning as it streams: what a host attaches its own stream by. Kept
+    /// with the rest so a write of them loses nothing; the session reads it nowhere.
+    pub(crate) shows_reasoning: bool,
 }
 
 /// An editor's files, served for one session by the observer that attached with it: what its

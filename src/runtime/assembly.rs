@@ -147,10 +147,14 @@ impl Assembly {
     /// the tool filter, the gate's dispatcher, the standing instructions and the agent options;
     /// and start the MCP client's connector. Answered with whether the preload of device ids
     /// wrote `config.toml`, which a host that serves the file counts as read.
+    ///
+    /// What the sandbox has to tell a person at startup is logged where it is found, as a host's
+    /// startup says it, unless `told` takes it: a caller that tells it itself, and prints nothing.
     pub(crate) async fn build(
         config: Arc<ResolvedConfig>,
         store: Store,
         mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
+        told: Option<&mut Vec<String>>,
     ) -> Result<(Self, bool)> {
         config.validate()?;
 
@@ -190,15 +194,22 @@ impl Assembly {
         // the startup warning about an unusable or improvable sandbox is given from the same
         // answer.
         let sandbox = meka_base::sandbox::resolve_backend(config.sandbox_backend, config.sandbox);
-        meka_base::sandbox::warn_if_sandbox_issues(
-            &meka_base::sandbox::SandboxState::new(
-                config.sandbox,
-                config.confine_reads,
-                config.network,
-                &sandbox,
-            ),
-            meka_base::sandbox::WarnContext::Startup,
+        let state = meka_base::sandbox::SandboxState::new(
+            config.sandbox,
+            config.confine_reads,
+            config.network,
+            &sandbox,
         );
+        match told {
+            Some(told) => told.extend(meka_base::sandbox::sandbox_warnings(
+                &state,
+                meka_base::sandbox::WarnContext::Startup,
+            )),
+            None => meka_base::sandbox::warn_if_sandbox_issues(
+                &state,
+                meka_base::sandbox::WarnContext::Startup,
+            ),
+        }
         let sandbox_capability = meka_base::sandbox::capability_from_probe(&sandbox.probe);
         // Resolved once: the base paths are canonicalized here, and an extra that does not resolve
         // is warned about once rather than per session.
@@ -358,6 +369,9 @@ pub(crate) struct SessionSpec {
     /// at creation. Beside a `session_id` the row is read instead, since the row is the carrier,
     /// so a value here is at most the row's own repeated.
     pub(crate) project: Option<String>,
+    /// The profile the session runs on, already resolved by a caller that resolves it its own way;
+    /// none to resolve the one the row names, or the default for a session with no row.
+    pub(crate) resolved: Option<meka_provider::ResolvedProfile>,
 }
 /// A session's lifetime counters, its turn position and the tools it called: the row's, when it
 /// has one, so a resumed session continues them wherever it is resumed; fresh for a session with
@@ -391,13 +405,20 @@ pub(crate) async fn build_session_agent(shared: &Assembly, spec: SessionSpec) ->
         context_overhead,
         context_window,
         project,
+        resolved,
     } = spec;
     refuse_a_spawned_session(&shared.store, session_id).await?;
-    let resolved = meka_provider::resolved_profile(
-        &shared.providers,
-        meka_provider::profile_for_config(&shared.store, &shared.config, session_id).await?,
-    )
-    .await?;
+    let resolved = match resolved {
+        Some(resolved) => resolved,
+        None => {
+            meka_provider::resolved_profile(
+                &shared.providers,
+                meka_provider::profile_for_config(&shared.store, &shared.config, session_id)
+                    .await?,
+            )
+            .await?
+        }
+    };
     // The row's project where there is a row, refused by name when the store no longer has it,
     // as the profile is: a session cannot be opened on a tier that does not exist.
     let project = match session_id {

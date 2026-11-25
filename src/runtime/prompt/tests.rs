@@ -39,6 +39,7 @@ const ANSWERS: ClientAnswers = ClientAnswers {
     approvals: true,
     elicitations: true,
     on_return: false,
+    shows_reasoning: false,
 };
 
 /// A session whose client comes back to answer.

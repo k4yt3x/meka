@@ -120,6 +120,7 @@ async fn open_resumed_session(
         context_window: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         // The build reads the row's.
         project: None,
+        resolved: None,
     };
     let opened = crate::host::open_session(
         shared,

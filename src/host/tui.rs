@@ -194,6 +194,7 @@ pub(crate) async fn run_interactive(
         context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         context_window: Arc::clone(&context_window_gauge),
         project,
+        resolved: None,
     })
     .await
     {

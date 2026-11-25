@@ -109,6 +109,23 @@ pub(crate) trait Profiles: Send + Sync {
     async fn resolve(&self, name: &str) -> Result<ResolvedProfile>;
 }
 
+// Where it is resident.
+
+/// What the process a session is resident in is told of it. That it is leaving, once a release
+/// has been asked: whoever asks the process for it from then on is handed a successor, which
+/// opens once this one is gone. And, as the value is dropped when the session has given up its
+/// lock and closed, or its opening failed, that it is gone.
+pub(crate) trait Residency: Send + Sync {
+    fn leaving(&self);
+}
+
+/// The residency of a session no process registers: its own tests'.
+pub(crate) struct Unregistered;
+
+impl Residency for Unregistered {
+    fn leaving(&self) {}
+}
+
 // Opening.
 
 /// A session that is open: what its task is given.
@@ -141,21 +158,64 @@ pub(crate) struct SessionParts {
     pub(crate) answers: ClientAnswers,
     /// What the session posts for the asker its sink was built with.
     pub(crate) desk: Arc<Desk>,
+    /// The process it is resident in, told when it leaves, and as this is dropped that it is gone.
+    pub(crate) residency: Box<dyn Residency>,
 }
 
-/// Start a session's task on what `opening` yields, and answer with its handle at once: commands
-/// sent before it has opened wait in the mailbox, and are served in the order they were sent.
-pub(crate) fn spawn(opening: impl Future<Output = SessionParts> + Send + 'static) -> SessionHandle {
+/// Start a session's task on what `opening` yields, and answer with its handle at once, and the
+/// task: commands sent before it has opened wait in the mailbox, and are served in the order they
+/// were sent. An opening that fails answers each of them with its failure, and the session is
+/// gone. `known` is the session's id when its row is written already.
+pub(crate) fn open(
+    known: Option<Uuid>,
+    opening: impl Future<Output = Result<SessionParts>> + Send + 'static,
+) -> (SessionHandle, JoinHandle<()>) {
     let (sender, mailbox) = mpsc::unbounded_channel();
     let id = Arc::new(OnceLock::new());
-    tokio::spawn({
+    if let Some(known) = known
+        && id.set(known).is_err()
+    {
+        tracing::debug!("a session's id was set before it was opened");
+    }
+    let task = tokio::spawn({
         let id = Arc::clone(&id);
         async move {
-            let parts = opening.await;
-            Session::new(parts, mailbox, id).run().await;
+            match opening.await {
+                Ok(parts) => Session::new(parts, mailbox, id).run().await,
+                Err(failure) => refuse_every_command(mailbox, &failure).await,
+            }
         }
     });
-    SessionHandle::new(sender, id)
+    (SessionHandle::new(sender, id), task)
+}
+
+/// Answer every command sent to a session whose opening failed with that `failure`, and take no
+/// more: a release has nothing to stop, and a wake nobody waits on is dropped.
+async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, failure: &MekaError) {
+    mailbox.close();
+    while let Some(command) = mailbox.recv().await {
+        match command {
+            Command::Start { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Stop { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Status { answer } => reply(answer, Err(failure.clone())),
+            Command::Attach { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Answer { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Set { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Tools { answer } => reply(answer, Err(failure.clone())),
+            Command::Enqueue { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Withdraw { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Release { answer, .. } => reply(
+                answer,
+                Ok(Released {
+                    stopped: None,
+                    outcomes: Vec::new(),
+                }),
+            ),
+            Command::Wake => {}
+            #[cfg(test)]
+            Command::AbortTurn => {}
+        }
+    }
 }
 
 // The state.
@@ -195,6 +255,17 @@ enum Task {
     Running(JoinHandle<Ran>),
     /// The settle of a turn whose task died.
     Settling(JoinHandle<Settled>),
+}
+
+/// A turn does not outlive the session it is in flight on: a task dropped before it has ended, as
+/// it is when the session's own task is aborted, is aborted with it.
+impl Drop for Task {
+    fn drop(&mut self) {
+        match self {
+            Self::Running(task) => task.abort(),
+            Self::Settling(task) => task.abort(),
+        }
+    }
 }
 
 /// What a turn's task answers: the conversation (none when it could not be read before the turn)
@@ -337,6 +408,8 @@ struct Session {
     context: Option<(u64, Option<u64>)>,
     /// The prompts open and the answers kept for the session.
     prompts: Prompts,
+    /// The process the session is resident in, dropped once it has closed.
+    residency: Box<dyn Residency>,
 }
 
 impl Session {
@@ -362,6 +435,7 @@ impl Session {
             replay_events,
             answers,
             desk,
+            residency,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let session = Self {
@@ -392,6 +466,7 @@ impl Session {
             checklist: Vec::new(),
             context: None,
             prompts: Prompts::new(answers, reattach_grace, desk),
+            residency,
         };
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
@@ -1235,6 +1310,9 @@ impl Session {
         undelivered: Undelivered,
         answer: Answer<Released>,
     ) {
+        if !matches!(self.state, State::Closing { .. }) {
+            self.residency.leaving();
+        }
         self.state = match std::mem::replace(&mut self.state, State::Idle { conversation: None }) {
             State::Idle { .. } => State::Closing {
                 flight: None,
@@ -1288,14 +1366,25 @@ impl Session {
             }
             _ => Vec::new(),
         };
+        // The background runs and the children are stopped here (step 3.8).
+        //
+        // The MCP client stops sending tool updates into a registry nobody reads now.
+        if let Some(manager) = self.agent.tool_registry().mcp_manager() {
+            meka_tools::mcp_adapter::detach_session_registry(&manager, self.agent.tool_registry())
+                .await;
+        }
+        // Given up last, and taken out of the engine's own slot, where a session created at its
+        // first turn keeps it too: whatever still holds the engine does not hold the session.
+        drop(meka_base::sync::lock(&self.agent.cells().session_lock).take());
         let Self {
-            state, publisher, ..
+            state,
+            publisher,
+            residency,
+            ..
         } = self;
         let State::Closing { release, .. } = state else {
             return;
         };
-        // The background runs and the children are stopped here (step 3.8), and the session's
-        // lock is given up here, last (step 3.5).
         publisher.close(ClosedBecause::Released);
         let stopped = release.stopped;
         for answer in release.answers {
@@ -1307,6 +1396,7 @@ impl Session {
                 }),
             );
         }
+        drop(residency);
     }
 
     // The channel.

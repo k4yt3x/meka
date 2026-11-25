@@ -542,7 +542,7 @@ pub fn warn_if_sandbox_issues(state: &SandboxState, context: WarnContext) {
 
 /// The warnings [`warn_if_sandbox_issues`] logs for `state` in `context`, as the lines a person
 /// reads, in the order it logs them.
-pub(crate) fn sandbox_warnings(state: &SandboxState, context: WarnContext) -> Vec<String> {
+pub fn sandbox_warnings(state: &SandboxState, context: WarnContext) -> Vec<String> {
     let mut warnings = Vec::new();
     if !state.enabled {
         return warnings;

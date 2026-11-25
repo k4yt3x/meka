@@ -2,12 +2,12 @@
 //! classification every surface reads it by ([`MekaError::kind`]). The hosts and `main` carry it
 //! inside `anyhow::Result` where an error crosses code that adds context of its own.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use futures::StreamExt;
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, Clone)]
 pub enum MekaError {
     #[error("configuration error: {0}")]
     Config(String),
@@ -20,8 +20,9 @@ pub enum MekaError {
     #[error("database error: {0}")]
     Database(String),
 
+    /// Shared, so a failure told to several waiters is the same error for each.
     #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[source] Arc<std::io::Error>),
 
     #[error("provider error: {0}")]
     Provider(String),
@@ -185,6 +186,11 @@ pub enum MekaError {
     /// ended.
     #[error("the session is no longer open here")]
     SessionClosed,
+
+    /// The session exists, and is not open here: what was asked reads a session's live state, and
+    /// does not open one.
+    #[error("session {0} is not open here")]
+    SessionNotLoaded(uuid::Uuid),
 
     /// What waits for a session belongs to its row, and this session's is not written yet: it is
     /// written at its first turn.
@@ -995,7 +1001,7 @@ impl MekaError {
             Self::TooManyTurns { .. } => ErrorKind::ConcurrencyLimit,
             Self::Leaving => ErrorKind::ShuttingDown,
             Self::TurnMismatch { .. } => ErrorKind::TurnMismatch,
-            Self::SessionClosed => ErrorKind::SessionNotLoaded,
+            Self::SessionClosed | Self::SessionNotLoaded(_) => ErrorKind::SessionNotLoaded,
             Self::SessionNotStored => ErrorKind::SessionNotFound,
             Self::InboxItemNotOpen { .. } => ErrorKind::NotFound,
             Self::InboxItemAppended { .. } => ErrorKind::InboxAppended,
@@ -1056,6 +1062,7 @@ impl MekaError {
             | Self::Leaving
             | Self::TurnMismatch { .. }
             | Self::SessionClosed
+            | Self::SessionNotLoaded(_)
             | Self::SessionNotStored
             | Self::InboxItemNotOpen { .. }
             | Self::InboxItemAppended { .. }
@@ -1334,11 +1341,17 @@ impl std::fmt::Display for AlreadyReported {
 
 impl std::error::Error for AlreadyReported {}
 
+impl From<std::io::Error> for MekaError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(Arc::new(error))
+    }
+}
+
 impl MekaError {
     /// A file or process failure with its context, for a door that could not read, write or run
     /// what it was asked to: neither the caller's fault nor `config.toml`'s.
     pub fn io(message: impl Into<String>) -> Self {
-        Self::Io(std::io::Error::other(message.into()))
+        Self::Io(Arc::new(std::io::Error::other(message.into())))
     }
 }
 

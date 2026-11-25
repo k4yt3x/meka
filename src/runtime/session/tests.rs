@@ -481,6 +481,7 @@ impl Setup {
             replay_events: 256,
             answers: self.answers.unwrap_or_default(),
             desk,
+            residency: Box::new(Unregistered),
         };
         (parts, store, provider, row, mcp)
     }
@@ -490,7 +491,7 @@ impl Setup {
         let shows_reasoning = Arc::clone(&parts.shows_reasoning);
         let agent = Arc::clone(&parts.agent);
         Opened {
-            handle: spawn(async move { parts }),
+            handle: open(row, async move { Ok(parts) }).0,
             store,
             provider,
             row,
@@ -1404,11 +1405,11 @@ async fn commands_called_while_the_session_opens_are_served_in_the_order_called(
     let gate = CancellationToken::new();
     let (parts, _store, _provider, _row, _mcp) = Setup::new(vec![holding(&gate)]).parts().await;
     let opening = Arc::new(Notify::new());
-    let handle = spawn({
+    let (handle, _task) = open(None, {
         let opening = Arc::clone(&opening);
         async move {
             opening.notified().await;
-            parts
+            Ok(parts)
         }
     });
     let attached = handle.attach(Observer::default());
@@ -4558,8 +4559,8 @@ fn only_a_failure_waiting_can_change_is_retried() {
     assert!(inbox_retry_can_help(&MekaError::Database(
         "database is locked".to_string()
     )));
-    assert!(inbox_retry_can_help(&MekaError::Io(std::io::Error::other(
-        "no space left on device"
+    assert!(inbox_retry_can_help(&MekaError::Io(std::sync::Arc::new(
+        std::io::Error::other("no space left on device")
     ))));
     assert!(!inbox_retry_can_help(&MekaError::Provider(
         "401".to_string()

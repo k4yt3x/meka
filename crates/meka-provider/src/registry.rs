@@ -1001,7 +1001,15 @@ pub async fn resolved_profile(
     profile: String,
 ) -> Result<ResolvedProfile> {
     let (provider, settings) = providers.resolve(&profile).await?;
-    Ok(ResolvedProfile {
+    Ok(resolved_on(profile, provider, &settings))
+}
+/// What `profile`'s `settings` make of `provider`.
+fn resolved_on(
+    profile: String,
+    provider: Arc<dyn Provider>,
+    settings: &meka_base::config::ProfileSettings,
+) -> ResolvedProfile {
+    ResolvedProfile {
         provider,
         // The documented default, not a guess at the model: Meka does not infer a window from a
         // model name, so a profile that states none gets the one value the docs name.
@@ -1011,7 +1019,23 @@ pub async fn resolved_profile(
         vision: settings.vision,
         max_output_tokens: settings.max_output_tokens,
         profile,
-    })
+    }
+}
+/// A provider for each session a test opens: asked once a session, with the session's id when its
+/// row exists, and what it answers serves that session's own profile for as long as it is open.
+#[cfg(any(test, feature = "testing"))]
+pub type ProviderFactory = Arc<dyn Fn(Option<Uuid>) -> Arc<dyn Provider> + Send + Sync>;
+/// `profile` resolved as the catalog configures it now, on `provider` rather than the one the
+/// registry would build: one session's script in a test, refused as any resolution is for a
+/// profile the catalog does not have.
+#[cfg(any(test, feature = "testing"))]
+pub fn resolved_profile_on(
+    providers: &ProviderRegistry,
+    profile: String,
+    provider: Arc<dyn Provider>,
+) -> Result<ResolvedProfile> {
+    let settings = providers.settings(&profile)?;
+    Ok(resolved_on(profile, provider, &settings))
 }
 /// A session's context window, answered without building its provider.
 ///

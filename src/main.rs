@@ -154,7 +154,12 @@ fn main() -> anyhow::Result<()> {
     // success over data that never landed is worse than the crash this replaced.
     if let Err(error) = &result
         && error.chain().any(|link| {
+            // A `MekaError` holds its `io::Error` shared, so the link is the `Arc` around it.
             link.downcast_ref::<std::io::Error>()
+                .or_else(|| {
+                    link.downcast_ref::<std::sync::Arc<std::io::Error>>()
+                        .map(|shared| &**shared)
+                })
                 .and_then(std::io::Error::get_ref)
                 .is_some_and(|inner| inner.downcast_ref::<render::ReaderHungUp>().is_some())
         })

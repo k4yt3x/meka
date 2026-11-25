@@ -113,6 +113,31 @@ impl SessionHandle {
         self.id.get().copied()
     }
 
+    /// Tell the handle the id of the session's row, the moment it is written, so the session is
+    /// reached by it from then on.
+    pub(super) fn written(&self, id: Uuid) {
+        if self.id.set(id).is_err() && self.id.get() != Some(&id) {
+            tracing::warn!("session {id} was told an id other than the one it has");
+        }
+    }
+
+    /// Until the session is gone: closed, or its opening failed, and its task done with what it
+    /// held.
+    pub(super) async fn closed(&self) {
+        self.mailbox.closed().await;
+    }
+
+    /// Whether the session is gone.
+    pub(super) fn is_gone(&self) -> bool {
+        self.mailbox.is_closed()
+    }
+
+    /// Whether `other` sends to the same session.
+    #[cfg(test)]
+    pub(crate) fn is_same_session_as(&self, other: &Self) -> bool {
+        self.mailbox.same_channel(&other.mailbox)
+    }
+
     /// Start a turn: answered with its id once the session's admission and the engine's have both
     /// passed. A refused start is told to its caller alone.
     pub(crate) fn start(&self, turn: NewTurn) -> Pending<TurnAdmitted> {
@@ -236,6 +261,15 @@ pub(crate) struct Pending<T> {
     answered: oneshot::Receiver<Result<T>>,
     /// What the command answers when the session is gone.
     gone: Option<fn() -> T>,
+}
+
+/// An answer that is not a session's: where it is sent, and the [`Pending`] it arrives at.
+pub(super) fn answer_later<T>() -> (Answer<T>, Pending<T>) {
+    let (answer, answered) = oneshot::channel();
+    (answer, Pending {
+        answered,
+        gone: None,
+    })
 }
 
 impl<T> Pending<T> {

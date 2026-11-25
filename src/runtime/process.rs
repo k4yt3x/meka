@@ -1,0 +1,1121 @@
+//! The process: opening it, and the sessions resident in it.
+//!
+//! A session is reached by its id, through the registry, which is asked before any lock is taken:
+//! a session's file lock refuses a second request from this process exactly as it refuses another
+//! process, so only the registry can tell a session resident here from one held elsewhere. The
+//! registry hands out the one handle of a session resident here, opens a session that is not in a
+//! task of its own behind a handle that exists at once, and hands out a successor for one that is
+//! leaving, which opens once the one before it is gone.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64},
+    },
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use meka_agent::Agent;
+use meka_base::{
+    clock::Clock,
+    config::ResolvedConfig,
+    error::{MekaError, Result},
+    permission::{Permission, SharedPermission},
+    turn::{TurnEnding, TurnUsage},
+    workspace::{SharedCwd, SharedRoots},
+};
+use meka_provider::ResolvedProfile;
+use meka_store::{SessionPatch, SessionSummary, Store};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::AbortHandle,
+};
+use uuid::Uuid;
+
+use super::{
+    assembly::{
+        Assembly, RetentionWindows, SessionSpec, build_session_agent, claim_session,
+        migration_context, prepare_mcp_client, refuse_a_spawned_session, resolve_profile_switch,
+        resume_working_directory, spawn_expiry_sweeper, store_path, sweep_expired,
+    },
+    event::{HighWaterMark, SessionSettings},
+    handle::{Answer, Pending, SessionHandle, answer_later, reply},
+    observer::{Observer, Subscription},
+    prompt::{Asking, Asks, ClientAnswers, Desk},
+    session::{self, Profiles, Residency, SessionParts, Unlimited},
+    sink::{Intake, Report, Sink},
+};
+
+// What the process is opened with.
+
+/// What a process opens its runtime with.
+pub(crate) struct RuntimeSetup {
+    /// Built by `main` from the file, the flags and the environment; it holds the config and data
+    /// directories.
+    pub(crate) config: ResolvedConfig,
+    /// `Clock::system()` outside tests.
+    pub(crate) clock: Clock,
+    pub(crate) serves: Serves,
+    pub(crate) settings: RuntimeSettings,
+    /// Scripted providers, one script a session.
+    #[cfg(test)]
+    pub(crate) providers: Option<meka_provider::ProviderFactory>,
+}
+
+/// Which sessions the process opens turns for on its own, for the work that waits for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Serves {
+    /// The sessions a host holds, and no other (the screen, ACP).
+    Held,
+    /// Every session no other process holds (`meka serve`).
+    Unheld,
+    /// None; a host may still start turns (the one-shot, the CLI).
+    Nothing,
+}
+
+/// How the process runs its sessions, the same for every host.
+#[derive(Debug, Clone)]
+pub(crate) struct RuntimeSettings {
+    /// How long an idle session stays resident: none, never let go for idleness.
+    pub(crate) idle_release: Option<Duration>,
+    /// A session let go for idleness is deleted, when nothing in its tree is pinned or scheduled.
+    pub(crate) delete_when_idle: bool,
+    /// How many turns run at once: none, no limit.
+    pub(crate) max_concurrent_turns: Option<usize>,
+    /// How long an inbox item is tried again for after a turn on it failed, from its enqueue.
+    pub(crate) inbox_retry_ceiling: Duration,
+    /// How long a held turn runs on, and a prompt stays open, once nobody is attached.
+    pub(crate) reattach_grace: Duration,
+    /// How long a shutdown waits for what runs.
+    pub(crate) shutdown_grace: Duration,
+    /// How many of a session's events are kept for an observer that comes back.
+    pub(crate) replay_events: usize,
+}
+
+/// A session to create.
+#[derive(Debug, Clone)]
+pub(crate) struct NewSession {
+    pub(crate) level: Permission,
+    pub(crate) approvals: bool,
+    /// The profile it runs on, by name: none, the configured default.
+    pub(crate) profile: Option<String>,
+    pub(crate) project: Option<String>,
+    /// The working directory.
+    pub(crate) directory: PathBuf,
+    /// The workspace roots beyond the directory.
+    pub(crate) roots: Vec<PathBuf>,
+    /// What the session reads beyond its workspace.
+    pub(crate) readable_roots: Vec<PathBuf>,
+    /// Who answers its prompts: stored on its row, when the row is written now.
+    pub(crate) answers: ClientAnswers,
+    pub(crate) write_row: WriteRow,
+}
+
+/// When a new session's row is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteRow {
+    /// As it is created.
+    Now,
+    /// By its first turn, from what the session holds then.
+    AtFirstTurn,
+}
+
+/// What one run asks of a session it opens. The level, the profile and the project are written to
+/// the session's row, as `-r --permission`, `-r --profile` and `-r --project` write them: the
+/// profile and the project before the engine is built, the level after. The directory and the
+/// roots are this run's alone.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OpenOptions {
+    /// None: the recorded level, as `[permissions].enabled` admits it.
+    pub(crate) level: Option<Permission>,
+    pub(crate) profile: Option<String>,
+    pub(crate) project: Option<String>,
+    /// Where the session opens when its row records no directory, or one that is gone, which is
+    /// warned about. None: the recorded one as it is, and a row with none is refused.
+    pub(crate) fallback_directory: Option<PathBuf>,
+    /// None: the roots the row records.
+    pub(crate) roots: Option<Vec<PathBuf>>,
+    /// None: nothing beyond the workspace.
+    pub(crate) readable_roots: Option<Vec<PathBuf>>,
+}
+
+/// A runtime just opened, and what it has to tell a person at startup.
+pub(crate) struct Opened {
+    pub(crate) runtime: Runtime,
+    /// The sandbox's warnings: a backend that holds less than the configuration asks.
+    pub(crate) warnings: Vec<String>,
+}
+
+// The process.
+
+/// The process: the store, what the sessions share, and the sessions resident in it. Every clone
+/// is the same process. Dropping the last clone without shutting down aborts its sessions and their
+/// turns where they stand, as a process that dies does: their locks go with them, and what they
+/// leave open, the session's next holder retires.
+#[derive(Clone)]
+pub(crate) struct Runtime {
+    process: Arc<Process>,
+}
+
+struct Process {
+    assembly: Assembly,
+    settings: RuntimeSettings,
+    serves: Serves,
+    /// The highest event id issued, which every session's publisher numbers on from.
+    mark: HighWaterMark,
+    registry: Arc<Registry>,
+    /// The hourly retention sweeper.
+    sweeper: tokio::task::JoinHandle<()>,
+    #[cfg(test)]
+    providers: Option<meka_provider::ProviderFactory>,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.sweeper.abort();
+        self.registry.abort_every_session();
+    }
+}
+
+impl Runtime {
+    /// Open the process: the store (migrating it), the provider catalog, the MCP client and the
+    /// hourly retention sweeper. Reads no environment variable, and no file but `config.toml` in
+    /// the directories its config names, for the facts a migration needs. Prints nothing: what the
+    /// sandbox has to tell a person comes back in [`Opened::warnings`].
+    pub(crate) async fn open(setup: RuntimeSetup) -> Result<Opened> {
+        let RuntimeSetup {
+            config,
+            clock,
+            serves,
+            settings,
+            #[cfg(test)]
+            providers,
+        } = setup;
+        // Before the store is opened or a credential resolved, so a misconfigured profile is
+        // reported as such rather than as a credential error.
+        config.validate()?;
+        let context = migration_context(&config.directories)?;
+        let store = Store::open(&store_path(&config.directories)?, &context, clock).await?;
+        // Always, with no server too: one is added to the running client, which has to exist for
+        // that, and an empty client is what every reader of one takes for none.
+        let mcp = prepare_mcp_client(&config, store.token_store()).await?;
+        let mut warnings = Vec::new();
+        let (assembly, _) =
+            Assembly::build(Arc::new(config), store, Some(mcp), Some(&mut warnings)).await?;
+        let sweeper = spawn_expiry_sweeper(
+            RetentionWindows::from_config(&assembly.config),
+            assembly.store.clone(),
+        );
+        Ok(Opened {
+            runtime: Self {
+                process: Arc::new(Process {
+                    assembly,
+                    settings,
+                    serves,
+                    mark: HighWaterMark::default(),
+                    registry: Arc::new(Registry::default()),
+                    sweeper,
+                    #[cfg(test)]
+                    providers,
+                }),
+            },
+            warnings,
+        })
+    }
+
+    /// The retention sweep, once. Not part of [`Self::open`]: a session is spared by its lock
+    /// alone, so a host that resumes one session at startup sweeps once it holds it.
+    pub(crate) fn sweep_expired(&self) -> Pending<()> {
+        let (answer, pending) = answer_later();
+        let windows = RetentionWindows::from_config(&self.process.assembly.config);
+        let store = self.process.assembly.store.clone();
+        tokio::spawn(async move { reply(answer, sweep_expired(windows, &store).await) });
+        pending
+    }
+
+    /// Create a session, answered with its handle once it is open, its row written when `new`
+    /// asks for it now; with the refusal otherwise, nothing then written and nothing resident.
+    pub(crate) fn create(&self, new: NewSession) -> Pending<SessionHandle> {
+        let (answer, pending) = answer_later();
+        let (hand, handed) = oneshot::channel();
+        let opening = self.process.opening().created(new, handed, answer);
+        let mut residents = self.process.registry.lock();
+        let key = residents.key();
+        let (handle, task) = session::open(None, opening);
+        residents.unwritten.push(Resident {
+            key,
+            handle: handle.clone(),
+            task: task.abort_handle(),
+            leaving: false,
+        });
+        drop(residents);
+        let residence = Residence {
+            registry: Arc::clone(&self.process.registry),
+            key,
+        };
+        // After the guard: a task dropped as it was spawned fails this, and its place is given up
+        // here.
+        if hand.send((handle, residence)).is_err() {
+            tracing::debug!("a session's opening ended before it was handed its place");
+        }
+        pending
+    }
+
+    /// The session `id`, as [`Self::session_with`] opens it with nothing asked of it.
+    pub(crate) fn session(&self, id: Uuid) -> SessionHandle {
+        self.session_with(id, OpenOptions::default())
+    }
+
+    /// The handle of session `id`, at once: the one resident here, or a session opened in a task of
+    /// its own with what `options` asks, served once it has opened, every command sent meanwhile
+    /// answered by its refusal if it cannot be. A session that is leaving is succeeded by one that
+    /// opens once it is gone. One already resident is handed out as it is, and `options` asks
+    /// nothing of it.
+    pub(crate) fn session_with(&self, id: Uuid, options: OpenOptions) -> SessionHandle {
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        let predecessor = match residents.by_id.get(&id) {
+            // Handing a session out is activity for its idle clock (step 3.5c).
+            Some(resident) if resident.serves() => return resident.handle.clone(),
+            Some(resident) if !resident.handle.is_gone() => Some(resident.handle.clone()),
+            _ => None,
+        };
+        let key = residents.key();
+        let (hand, handed) = oneshot::channel();
+        let opening = self
+            .process
+            .opening()
+            .stored(id, options, predecessor, handed);
+        let (handle, task) = session::open(Some(id), opening);
+        let resident = Resident {
+            key,
+            handle: handle.clone(),
+            task: task.abort_handle(),
+            leaving: false,
+        };
+        if let Some(superseded) = residents.by_id.insert(id, resident)
+            && !superseded.handle.is_gone()
+        {
+            residents.superseded.push(superseded);
+        }
+        drop(residents);
+        let residence = Residence {
+            registry: Arc::clone(&self.process.registry),
+            key,
+        };
+        // After the guard: a task dropped as it was spawned fails this, and its place is given up
+        // here.
+        if hand.send(residence).is_err() {
+            tracing::debug!("a session's opening ended before it was handed its place");
+        }
+        handle
+    }
+
+    /// The handle of session `id` when it is resident here and not leaving; never opens one.
+    pub(crate) fn resident(&self, id: Uuid) -> Option<SessionHandle> {
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        residents
+            .by_id
+            .get(&id)
+            .filter(|resident| resident.serves())
+            .map(|resident| resident.handle.clone())
+    }
+
+    /// Watch session `id` while it is resident here; never opens one, and refused as
+    /// [`MekaError::SessionNotLoaded`] otherwise. The attach is sent under the registry's lock, so
+    /// the session cannot be let go between being found and being asked.
+    pub(crate) fn observe(&self, id: Uuid, observer: Observer) -> Pending<Subscription> {
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        match residents
+            .by_id
+            .get(&id)
+            .filter(|resident| resident.serves())
+        {
+            Some(resident) => resident.handle.attach(observer),
+            None => {
+                let (answer, pending) = answer_later();
+                reply(answer, Err(MekaError::SessionNotLoaded(id)));
+                pending
+            }
+        }
+    }
+
+    /// How many sessions the registry holds, in every phase.
+    #[cfg(test)]
+    pub(crate) fn registered_for_test(&self) -> usize {
+        let residents = self.process.registry.lock();
+        residents.by_id.len() + residents.unwritten.len() + residents.superseded.len()
+    }
+
+    /// The store, for a test that reads what the runtime wrote.
+    #[cfg(test)]
+    pub(crate) fn store_for_test(&self) -> Store {
+        self.process.assembly.store.clone()
+    }
+
+    /// The id of the one session `prefix` begins, as every door takes a session's id.
+    pub(crate) fn resolve(&self, prefix: &str) -> Pending<Uuid> {
+        let (answer, pending) = answer_later();
+        let store = self.process.assembly.store.clone();
+        let prefix = prefix.to_string();
+        tokio::spawn(async move { reply(answer, store.resolve_session_id(&prefix).await) });
+        pending
+    }
+}
+
+impl Process {
+    /// What a session's opening is made of.
+    fn opening(&self) -> Opening {
+        Opening {
+            assembly: self.assembly.clone(),
+            settings: self.settings.clone(),
+            opens_turns: self.serves != Serves::Nothing,
+            mark: self.mark.clone(),
+            #[cfg(test)]
+            providers: self.providers.clone(),
+        }
+    }
+}
+
+// The registry.
+
+/// The sessions resident in this process. Its one lock guards which they are and in what phase:
+/// a handle is handed out, a session marked leaving and a session's entry removed under it, each
+/// in one step that never waits.
+#[derive(Default)]
+struct Registry {
+    residents: std::sync::Mutex<Residents>,
+}
+
+impl Registry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Residents> {
+        meka_base::sync::lock(&self.residents)
+    }
+
+    /// Abort every session's task, which takes its turn with it.
+    fn abort_every_session(&self) {
+        let residents = self.lock();
+        for resident in residents
+            .by_id
+            .values()
+            .chain(&residents.unwritten)
+            .chain(&residents.superseded)
+        {
+            resident.task.abort();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Residents {
+    /// The sessions with a row, by its id.
+    by_id: HashMap<Uuid, Resident>,
+    /// The sessions whose row is not written yet, indexed by its id once it is.
+    unwritten: Vec<Resident>,
+    /// Sessions leaving that a successor has replaced under their id, until they are gone.
+    superseded: Vec<Resident>,
+    /// The key the next session is registered under.
+    next: u64,
+}
+
+/// A session resident here.
+struct Resident {
+    /// Which session this is: an id can name a session leaving and its successor at once.
+    key: u64,
+    handle: SessionHandle,
+    task: AbortHandle,
+    /// A release was asked: whoever asks for the session from now on is handed a successor.
+    leaving: bool,
+}
+
+impl Resident {
+    /// Whether the session serves whoever asks for it now: it is not leaving, and not gone.
+    fn serves(&self) -> bool {
+        !self.leaving && !self.handle.is_gone()
+    }
+}
+
+impl Residents {
+    fn key(&mut self) -> u64 {
+        let key = self.next;
+        self.next = self.next.wrapping_add(1);
+        key
+    }
+
+    /// Index by id the sessions whose rows have been written since they were registered.
+    fn index_written(&mut self) {
+        let (written, unwritten) = std::mem::take(&mut self.unwritten)
+            .into_iter()
+            .partition::<Vec<_>, _>(|resident| resident.handle.id().is_some());
+        self.unwritten = unwritten;
+        for resident in written {
+            if let Some(id) = resident.handle.id()
+                && let Some(superseded) = self.by_id.insert(id, resident)
+                && !superseded.handle.is_gone()
+            {
+                self.superseded.push(superseded);
+            }
+        }
+    }
+
+    fn resident_mut(&mut self, key: u64) -> Option<&mut Resident> {
+        self.by_id
+            .values_mut()
+            .chain(&mut self.unwritten)
+            .chain(&mut self.superseded)
+            .find(|resident| resident.key == key)
+    }
+
+    /// Take the session registered under `key` out, wherever it is: its own entry, never a
+    /// successor's.
+    fn remove(&mut self, key: u64) {
+        self.by_id.retain(|_, resident| resident.key != key);
+        self.unwritten.retain(|resident| resident.key != key);
+        self.superseded.retain(|resident| resident.key != key);
+    }
+}
+
+/// A session's place in the registry: marked leaving when a release is asked, and removed when
+/// this is dropped, as the session's task drops it once the session has given up its lock and
+/// closed, or its opening failed.
+struct Residence {
+    registry: Arc<Registry>,
+    key: u64,
+}
+
+impl Residency for Residence {
+    fn leaving(&self) {
+        if let Some(resident) = self.registry.lock().resident_mut(self.key) {
+            resident.leaving = true;
+        }
+    }
+}
+
+impl Drop for Residence {
+    fn drop(&mut self) {
+        self.registry.lock().remove(self.key);
+    }
+}
+
+// Opening a session.
+
+/// What a session's opening is made of, taken from the process as the session is asked for.
+struct Opening {
+    assembly: Assembly,
+    settings: RuntimeSettings,
+    opens_turns: bool,
+    mark: HighWaterMark,
+    #[cfg(test)]
+    providers: Option<meka_provider::ProviderFactory>,
+}
+
+/// A session's engine and what was built with it.
+struct Engine {
+    agent: Arc<Agent>,
+    reports: mpsc::Receiver<Report>,
+    shows_reasoning: Arc<AtomicBool>,
+    desk: Arc<Desk>,
+}
+
+/// What a session's engine is built for.
+struct Built {
+    session_id: Option<Uuid>,
+    level: Permission,
+    approvals: bool,
+    directory: PathBuf,
+    roots: Vec<PathBuf>,
+    readable_roots: Vec<PathBuf>,
+    /// The project of a session with no row; the row's otherwise.
+    project: Option<String>,
+    resolved: ResolvedProfile,
+    answers: ClientAnswers,
+}
+
+impl Opening {
+    /// Open the stored session `id`, once it is handed its place in the registry and the session
+    /// before it is gone, in this order: what `options` asks for that the installation does not
+    /// have is refused, and a sub-agent's session; the lock is taken and the row read; the
+    /// directory is decided, a row that records none refused when there is no fallback; what the
+    /// previous holder left is retired; the conversation is read; the profile and the project
+    /// `options` name are written to the row; the engine is built, with the lock in its slot; and
+    /// the level `options` asks for is written to the row, last, once nothing can refuse the
+    /// opening. Every refusal drops what was taken with it, and nothing before the lock writes.
+    async fn stored(
+        self,
+        id: Uuid,
+        options: OpenOptions,
+        predecessor: Option<SessionHandle>,
+        handed: oneshot::Receiver<Residence>,
+    ) -> Result<SessionParts> {
+        let residence = handed.await.map_err(|_| unplaced())?;
+        if let Some(predecessor) = predecessor {
+            predecessor.closed().await;
+        }
+        let store = &self.assembly.store;
+        let config = &self.assembly.config;
+        if let Some(level) = options.level {
+            refuse_a_disabled_level(config, level)?;
+        }
+        if let Some(profile) = &options.profile {
+            self.assembly.providers.require_profile(profile)?;
+        }
+        if let Some(project) = &options.project {
+            store.require_project(project).await?;
+        }
+        // Before the lock is taken: a parent holds its sub-agent's lock while it drives it, so the
+        // refusal that is true arrives ahead of `SessionLocked`.
+        refuse_a_spawned_session(store, Some(id)).await?;
+        let (lock, row) = store.open_session_row(id).await?;
+        // Needs only the row, and refuses before anything is written.
+        let directory =
+            opening_directory(id, row.cwd.clone(), options.fallback_directory.as_deref())?;
+        retire_what_was_left(store, id).await;
+        // Read before the repins, so a conversation that cannot be read refuses the opening with
+        // the row as it was.
+        let conversation = store.load_conversation(id).await?;
+        let profiles = self.profiles_for(Some(id));
+        let resolved =
+            repin_profile(store, &profiles, id, &row, options.profile.as_deref()).await?;
+        repin_project(store, id, &row, options.project.as_deref()).await?;
+        let level = opening_level(config, row.permission, options.level, id);
+        let answers = stored_answers(row.capabilities_json.as_deref(), id);
+        let engine = self
+            .engine(Built {
+                session_id: Some(id),
+                level,
+                approvals: row.approvals,
+                directory,
+                roots: options
+                    .roots
+                    .clone()
+                    .unwrap_or_else(|| row.additional_roots.clone()),
+                readable_roots: options.readable_roots.clone().unwrap_or_default(),
+                project: None,
+                resolved,
+                answers,
+            })
+            .await?;
+        *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
+        engine.agent.hydrate_checklist(&conversation).await;
+        let title = store
+            .load_session_tree(id)
+            .await?
+            .into_iter()
+            .find(|session| session.id == id)
+            .and_then(|session| session.title);
+        let intake = Intake::open(store.clone(), Some(id)).await?;
+        // Last: an opening refused at any step before leaves the row at the level it had.
+        if let Some(level) = options.level
+            && row.permission != Some(level)
+            && let Err(error) = store
+                .update_session(id, SessionPatch {
+                    permission: Some(level),
+                    ..SessionPatch::default()
+                })
+                .await
+        {
+            tracing::warn!("failed to record level {level} for session {id}: {error}");
+        }
+        let pinned = row.pinned_at.is_some();
+        Ok(self.parts(
+            engine,
+            conversation,
+            (title, pinned),
+            intake,
+            profiles,
+            answers,
+            residence,
+        ))
+    }
+
+    /// Open a new session, once it is handed its handle and its place in the registry: `create` is
+    /// answered with the handle once the session is open, or with the refusal.
+    async fn created(
+        self,
+        new: NewSession,
+        handed: oneshot::Receiver<(SessionHandle, Residence)>,
+        answer: Answer<SessionHandle>,
+    ) -> Result<SessionParts> {
+        let Ok((handle, residence)) = handed.await else {
+            let unplaced = unplaced();
+            reply(answer, Err(unplaced.clone()));
+            return Err(unplaced);
+        };
+        match self.create(new, &handle, residence).await {
+            Ok(parts) => {
+                reply(answer, Ok(handle));
+                Ok(parts)
+            }
+            Err(refused) => {
+                reply(answer, Err(refused.clone()));
+                Err(refused)
+            }
+        }
+    }
+
+    /// What `new` asks is checked before anything is written. Its row, when it asks for one now,
+    /// is written locked, and `handle` told its id at once, so the session is found by it from that
+    /// write. Then its engine is built; a refusal after the row was written gives the lock up and
+    /// then deletes the row.
+    async fn create(
+        self,
+        new: NewSession,
+        handle: &SessionHandle,
+        residence: Residence,
+    ) -> Result<SessionParts> {
+        let store = &self.assembly.store;
+        let config = &self.assembly.config;
+        refuse_a_disabled_level(config, new.level)?;
+        let directory = meka_base::workspace::accept_cwd(&new.directory)?;
+        let profiles = self.profiles_for(None);
+        // The catalog's default as the process serves it now, which follows an edit of the
+        // installation, not the configuration it started on.
+        let name = match &new.profile {
+            Some(name) => name.clone(),
+            None => self
+                .assembly
+                .providers
+                .catalog()
+                .default_profile
+                .clone()
+                .map_err(MekaError::ProfileUnselected)?,
+        };
+        let resolved = profiles.resolve(&name).await?;
+        if let Some(project) = &new.project {
+            store.require_project(project).await?;
+        }
+        let written = match new.write_row {
+            WriteRow::Now => {
+                let (id, lock) = write_row(store, &new, &directory, &resolved.profile).await?;
+                handle.written(id);
+                Some((id, lock))
+            }
+            WriteRow::AtFirstTurn => None,
+        };
+        let session_id = written.as_ref().map(|(id, _)| *id);
+        let built = async {
+            let engine = self
+                .engine(Built {
+                    session_id,
+                    level: new.level,
+                    approvals: new.approvals,
+                    directory,
+                    roots: new.roots.clone(),
+                    readable_roots: new.readable_roots.clone(),
+                    project: new.project.clone(),
+                    resolved,
+                    answers: new.answers,
+                })
+                .await?;
+            let intake = Intake::open(store.clone(), session_id).await?;
+            Ok::<_, MekaError>((engine, intake))
+        }
+        .await;
+        let (engine, intake) = match built {
+            Ok(built) => built,
+            Err(refused) => {
+                // The lock first: the store removes a lock file only when it can take it.
+                if let Some((id, lock)) = written {
+                    drop(lock);
+                    discard(store, id).await;
+                }
+                return Err(refused);
+            }
+        };
+        if let Some((_, lock)) = written {
+            *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
+        }
+        Ok(self.parts(
+            engine,
+            Default::default(),
+            (None, false),
+            intake,
+            profiles,
+            new.answers,
+            residence,
+        ))
+    }
+
+    /// The profiles the session `session` resolves through: the installation's, on its script in a
+    /// test that scripts each session apart.
+    #[cfg_attr(
+        not(test),
+        allow(unused_variables, reason = "only a test scripts a session")
+    )]
+    fn profiles_for(&self, session: Option<Uuid>) -> SessionProfiles {
+        SessionProfiles {
+            assembly: self.assembly.clone(),
+            #[cfg(test)]
+            script: self.providers.as_ref().map(|factory| factory(session)),
+        }
+    }
+
+    /// A session's engine: the sink and the asker on one channel, and the agent built on the
+    /// sink, which it emits to and writes through.
+    async fn engine(&self, built: Built) -> Result<Engine> {
+        let Built {
+            session_id,
+            level,
+            approvals,
+            directory,
+            roots,
+            readable_roots,
+            project,
+            resolved,
+            answers,
+        } = built;
+        let store = &self.assembly.store;
+        let shows_reasoning = Arc::new(AtomicBool::new(false));
+        let (sender, reports) = Sink::channel();
+        let desk = Arc::new(Desk::default());
+        let asks: Arc<dyn Asks> = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
+        let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
+        let agent = build_session_agent(&self.assembly, SessionSpec {
+            session_id,
+            permission: SharedPermission::new(level, self.assembly.config.enabled_permissions)
+                .with_approvals(approvals),
+            frontend: sink.clone(),
+            cwd: SharedCwd::new(directory),
+            roots: SharedRoots::new(roots),
+            read_only_roots: SharedRoots::new(readable_roots),
+            context_tokens: Arc::new(AtomicU64::new(0)),
+            context_overhead: Arc::new(AtomicU64::new(0)),
+            context_window: Arc::new(AtomicU64::new(0)),
+            project,
+            resolved: Some(resolved),
+        })
+        .await?;
+        Ok(Engine {
+            agent: Arc::new(agent.with_journal(sink)),
+            reports,
+            shows_reasoning,
+            desk,
+        })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per part an opening makes, which the session takes whole"
+    )]
+    fn parts(
+        self,
+        engine: Engine,
+        conversation: meka_base::conversation::Conversation,
+        (title, pinned): (Option<String>, bool),
+        intake: Intake,
+        profiles: SessionProfiles,
+        answers: ClientAnswers,
+        residence: Residence,
+    ) -> SessionParts {
+        let Engine {
+            agent,
+            reports,
+            shows_reasoning,
+            desk,
+        } = engine;
+        let cells = agent.cells();
+        let settings = SessionSettings {
+            level: cells.permission.get(),
+            approvals: cells.permission.approvals(),
+            profile: agent.profile(),
+            project: agent.project(),
+            directory: cells.cwd.get(),
+            roots: cells.roots.get(),
+            title,
+            pinned,
+        };
+        SessionParts {
+            agent,
+            store: self.assembly.store.clone(),
+            conversation,
+            settings,
+            profiles: Arc::new(profiles),
+            reattach_grace: self.settings.reattach_grace,
+            inbox_retry_ceiling: self.settings.inbox_retry_ceiling,
+            opens_turns: self.opens_turns,
+            intake,
+            reports,
+            shows_reasoning,
+            // The process's slots, and the cap (step 3.5c).
+            slots: Arc::new(Unlimited),
+            mark: self.mark,
+            replay_events: self.settings.replay_events,
+            answers,
+            desk,
+            residency: Box::new(residence),
+        }
+    }
+}
+
+/// The profiles a session moves to by name, as the installation configures them now; in a test
+/// that scripts each session apart, on the session's script.
+struct SessionProfiles {
+    assembly: Assembly,
+    #[cfg(test)]
+    script: Option<Arc<dyn meka_provider::Provider>>,
+}
+
+#[async_trait]
+impl Profiles for SessionProfiles {
+    async fn resolve(&self, name: &str) -> Result<ResolvedProfile> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            self.assembly.providers.require_profile(name)?;
+            return meka_provider::resolved_profile_on(
+                &self.assembly.providers,
+                name.to_string(),
+                Arc::clone(script),
+            );
+        }
+        resolve_profile_switch(&self.assembly, name).await
+    }
+}
+
+/// What an opening answers whose caller never handed it its place in the registry.
+fn unplaced() -> MekaError {
+    MekaError::Internal("the session's opening was not handed its place".to_string())
+}
+
+/// What a level the configuration does not enable is refused as, by the rule the level cell holds
+/// every setter to.
+fn refuse_a_disabled_level(config: &ResolvedConfig, level: Permission) -> Result<()> {
+    let enabled = config.enabled_permissions;
+    if enabled.is_enabled(level) {
+        Ok(())
+    } else {
+        Err(enabled.disabled_level(level))
+    }
+}
+
+/// The level a session opens at: what the run asks for, else the level its row records as
+/// `[permissions].enabled` still admits it, else the configured one.
+fn opening_level(
+    config: &ResolvedConfig,
+    recorded: Option<Permission>,
+    asked: Option<Permission>,
+    id: Uuid,
+) -> Permission {
+    asked
+        .or_else(|| {
+            config
+                .enabled_permissions
+                .admit_recorded(recorded, &format!("session {id}"))
+        })
+        .unwrap_or(config.permission)
+}
+
+/// The directory a session opens in: the one its row records, or `fallback` when the row records
+/// none or one that is gone; with no fallback, the recorded one as it is, and a row that records
+/// none is refused.
+fn opening_directory(
+    id: Uuid,
+    recorded: Option<PathBuf>,
+    fallback: Option<&Path>,
+) -> Result<PathBuf> {
+    match (recorded, fallback) {
+        (recorded, Some(fallback)) => Ok(resume_working_directory(recorded, fallback, Some(id))),
+        (Some(recorded), None) => Ok(recorded),
+        (None, None) => Err(MekaError::Usage(format!(
+            "session {id} records no working directory"
+        ))),
+    }
+}
+
+/// The profile a session opens on: the one `asked` names, written to the row once it is known to
+/// serve, or the one the row names.
+async fn repin_profile(
+    store: &Store,
+    profiles: &SessionProfiles,
+    id: Uuid,
+    row: &SessionSummary,
+    asked: Option<&str>,
+) -> Result<ResolvedProfile> {
+    let resolved = profiles.resolve(asked.unwrap_or(&row.profile)).await?;
+    if asked.is_some() && row.profile != resolved.profile {
+        store
+            .update_session(id, SessionPatch {
+                profile: Some(resolved.profile.clone()),
+                ..SessionPatch::default()
+            })
+            .await?;
+        tracing::info!(
+            "moved session {id} onto profile '{profile}'",
+            profile = resolved.profile
+        );
+    }
+    Ok(resolved)
+}
+
+/// Move the session onto the project `asked` names, refused when the store has none by that name.
+async fn repin_project(
+    store: &Store,
+    id: Uuid,
+    row: &SessionSummary,
+    asked: Option<&str>,
+) -> Result<()> {
+    let Some(project) = asked else {
+        return Ok(());
+    };
+    store.require_project(project).await?;
+    if row.project != project {
+        store
+            .update_session(id, SessionPatch {
+                project: Some(project.to_string()),
+                ..SessionPatch::default()
+            })
+            .await?;
+        tracing::info!("moved session {id} onto project '{project}'");
+    }
+    Ok(())
+}
+
+/// What a turn left open by the session's previous holder ended on, as its row records it: the
+/// process that ran it is gone, which is not that its task died.
+fn holder_gone() -> MekaError {
+    MekaError::Internal("the process that ran the turn ended before the turn did".to_string())
+}
+
+/// Retire what the session's previous holder left, which holding its lock now says is gone: each
+/// turn row left open is closed as failed, and each task row left running is recorded as
+/// interrupted. Nothing else of such a turn is touched: its prompt stays, and its items stay as
+/// their rows say. Neither refuses the opening.
+async fn retire_what_was_left(store: &Store, id: Uuid) {
+    let ending = TurnEnding::failed(&holder_gone(), TurnUsage::default());
+    match store.turn_store().close_turns_left_open(id, &ending).await {
+        Ok(closed) if closed.is_empty() => {}
+        Ok(closed) => tracing::info!(
+            "{count} turn(s) of session {id} did not survive the last run; recording them as failed",
+            count = closed.len()
+        ),
+        Err(error) => tracing::warn!("failed to retire the turns left open: {error}"),
+    }
+    claim_session(store, id).await;
+}
+
+/// Write a new session's row, locked: refused, and deleted again, when the lock cannot be taken
+/// or its roots written, since a session that cannot be held alone is one this process must not
+/// open.
+async fn write_row(
+    store: &Store,
+    new: &NewSession,
+    directory: &Path,
+    profile: &str,
+) -> Result<(Uuid, meka_base::fs::FileLock)> {
+    let (created, lock) = store
+        .create_session_locked(
+            Some(directory.to_path_buf()),
+            new.level.to_string(),
+            new.approvals,
+            Some(stored_answers_json(&new.answers)),
+            None,
+            profile,
+            new.project.clone().unwrap_or_default(),
+        )
+        .await?;
+    let id = created.id;
+    let held = match lock {
+        Ok(lock) if new.roots.is_empty() => Ok(lock),
+        Ok(lock) => store
+            .update_session(id, SessionPatch {
+                roots: Some(new.roots.clone()),
+                ..SessionPatch::default()
+            })
+            .await
+            .map(|()| lock),
+        Err(error) => Err(error),
+    };
+    match held {
+        Ok(lock) => Ok((id, lock)),
+        Err(refused) => {
+            discard(store, id).await;
+            Err(refused)
+        }
+    }
+}
+
+/// Delete the row of a session that could not be opened.
+async fn discard(store: &Store, id: Uuid) {
+    if let Err(error) = store.delete_session(id).await {
+        tracing::warn!("failed to remove session {id}, which could not be opened: {error}");
+    }
+}
+
+// What a session's row says of its answers.
+
+/// What a session's row holds of its answers, `capabilities_json`, in the shape `meka serve`
+/// writes and reads it: the same names and the same defaults, so the two read one column alike.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredAnswers {
+    supports_reasoning_stream: bool,
+    supports_permission_prompts: bool,
+    answers_prompts_on_return: bool,
+    supports_elicitation: bool,
+}
+
+impl Default for StoredAnswers {
+    fn default() -> Self {
+        Self {
+            supports_reasoning_stream: false,
+            supports_permission_prompts: true,
+            answers_prompts_on_return: false,
+            supports_elicitation: false,
+        }
+    }
+}
+
+impl From<StoredAnswers> for ClientAnswers {
+    fn from(stored: StoredAnswers) -> Self {
+        Self {
+            approvals: stored.supports_permission_prompts,
+            elicitations: stored.supports_elicitation,
+            on_return: stored.answers_prompts_on_return,
+            shows_reasoning: stored.supports_reasoning_stream,
+        }
+    }
+}
+
+impl From<&ClientAnswers> for StoredAnswers {
+    fn from(answers: &ClientAnswers) -> Self {
+        Self {
+            supports_reasoning_stream: answers.shows_reasoning,
+            supports_permission_prompts: answers.approvals,
+            answers_prompts_on_return: answers.on_return,
+            supports_elicitation: answers.elicitations,
+        }
+    }
+}
+
+/// The answers a session's row records, or the defaults for one that records none or what cannot
+/// be read, which is warned about.
+fn stored_answers(stored: Option<&str>, session: Uuid) -> ClientAnswers {
+    let Some(stored) = stored else {
+        return StoredAnswers::default().into();
+    };
+    match serde_json::from_str::<StoredAnswers>(stored) {
+        Ok(stored) => stored.into(),
+        Err(error) => {
+            tracing::warn!(
+                "failed to parse the capabilities of session {session}; using the defaults: {error}"
+            );
+            StoredAnswers::default().into()
+        }
+    }
+}
+
+/// `answers` as a session's row records them.
+fn stored_answers_json(answers: &ClientAnswers) -> String {
+    serde_json::to_string(&StoredAnswers::from(answers)).unwrap_or_else(|error| {
+        tracing::warn!("failed to encode a session's capabilities; storing none: {error}");
+        "{}".to_string()
+    })
+}
+
+#[cfg(test)]
+mod tests;

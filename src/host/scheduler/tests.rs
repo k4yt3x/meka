@@ -161,8 +161,8 @@ fn only_a_failure_waiting_can_change_is_retried() {
     assert!(inbox_retry_can_help(&MekaError::Database(
         "database is locked".to_string()
     )));
-    assert!(inbox_retry_can_help(&MekaError::Io(std::io::Error::other(
-        "no space left on device"
+    assert!(inbox_retry_can_help(&MekaError::Io(std::sync::Arc::new(
+        std::io::Error::other("no space left on device")
     ))));
     assert!(!inbox_retry_can_help(&MekaError::Provider(
         "401".to_string()

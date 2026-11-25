@@ -241,6 +241,44 @@ impl TurnStore {
             .map_err(|error| MekaError::Database(format!("failed to close the turn: {error}")))
     }
 
+    /// Close every turn of `session_id` that has no ending with `ending`, and answer which, oldest
+    /// first: for a process that has just taken the session, whose previous holder is gone with
+    /// its turns. Sound only under the session's lock, which says no other process runs one.
+    pub async fn close_turns_left_open(
+        &self,
+        session_id: Uuid,
+        ending: &TurnEnding,
+    ) -> Result<Vec<Uuid>> {
+        let open = self
+            .connection
+            .call(move |connection| -> rusqlite::Result<_> {
+                let mut statement = connection.prepare(
+                    "SELECT id FROM turns WHERE session_id = ?1 AND ended_at IS NULL
+                     ORDER BY started_at ASC, id ASC",
+                )?;
+                let ids = statement
+                    .query_map(rusqlite::params![session_id.to_string()], |row| {
+                        row.get::<_, String>(0)
+                    })?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                Ok(ids)
+            })
+            .await
+            .map_err(|error| {
+                MekaError::Database(format!("failed to read the turns left open: {error}"))
+            })?;
+        let mut closed = Vec::with_capacity(open.len());
+        for id in open {
+            let Ok(turn_id) = Uuid::parse_str(&id) else {
+                tracing::warn!("turn row '{id}' of session {session_id} has no readable id");
+                continue;
+            };
+            self.close_turn(turn_id, ending).await?;
+            closed.push(turn_id);
+        }
+        Ok(closed)
+    }
+
     /// A session's turns, newest first: at most `limit` of them, from the one before `before`
     /// when a cursor is given, and the id to pass back as `before` when more remain.
     pub async fn list_turns(

@@ -1552,6 +1552,13 @@ impl McpClientManager {
             .await;
     }
 
+    /// How many observers the manager holds, a registry that is gone included until it is taken
+    /// out.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn observers_for_test(&self) -> usize {
+        self.observers.read().await.len()
+    }
+
     /// Tell `observer` about every server's tools now, and about every change from here on.
     ///
     /// Pushes the observer *before* replaying the snapshot, so any concurrent

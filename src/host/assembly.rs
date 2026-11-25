@@ -541,7 +541,7 @@ pub(crate) async fn build_shared_deps(
     store: Store,
     mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
 ) -> anyhow::Result<SharedDeps> {
-    let (assembly, wrote_device_ids) = Assembly::build(config, store, mcp_manager).await?;
+    let (assembly, wrote_device_ids) = Assembly::build(config, store, mcp_manager, None).await?;
     let config = &assembly.config;
 
     // A device id the preload wrote is Meka's own write of the file this read saw, so the read

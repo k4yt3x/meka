@@ -307,6 +307,7 @@ pub(crate) async fn run_oneshot(
         context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         context_window: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         project,
+        resolved: None,
     })
     .await?;
     // After the agent, so a start the builder refused leaves the row at the level it had.

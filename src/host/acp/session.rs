@@ -1471,6 +1471,7 @@ pub(super) async fn build_session_runtime(
             context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             context_window: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             project: None,
+            resolved: None,
         },
         opening,
         session_lock,

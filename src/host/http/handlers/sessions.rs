@@ -473,6 +473,7 @@ pub(crate) async fn create_session(
             context_overhead: Arc::clone(&context_overhead),
             context_window: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             project: None,
+            resolved: None,
         },
         crate::host::Opening::Fresh,
         session_lock,
