@@ -79,7 +79,7 @@ pub struct Agent {
     /// the host: permission, working directory, the published profile, the gauges, the
     /// frontend. The agent reads and writes through the cells rather than copies of them, so a
     /// change made anywhere reaches everywhere.
-    pub cells: SessionCells,
+    cells: SessionCells,
     /// What the shell holds for `cells.network`, which its backend may narrow; fixed with the
     /// cells, since neither the setting nor the backend changes within a session.
     shell_network: meka_base::config::Network,
@@ -90,7 +90,7 @@ pub struct Agent {
     /// The MCP manager, held weakly like the materials hold it; `None` where the process has none.
     /// A worker never consults it: see [`Self::mcp_manager`].
     mcp_manager: Option<std::sync::Weak<meka_mcp::McpClientManager>>,
-    pub tool_registry: ToolRegistry,
+    tool_registry: ToolRegistry,
     /// What keeps the registry following the MCP manager's tool changes, held for as long as this
     /// agent lives, since the manager holds it only weakly. `None` for a worker, whose registry
     /// takes the tools once at its spawn, and where the process has no manager.
@@ -1079,7 +1079,7 @@ pub mod testing {
 
     /// [`build_test_agent`] over the materials, the profile and the frontend a test chooses: the
     /// one constructor behind every harness, so a test on another registry builds the same agent.
-    pub fn build_test_agent_on(
+    pub(crate) fn build_test_agent_on(
         materials: meka_tools::session::SessionMaterials,
         resolved: ResolvedProfile,
         frontend: Arc<dyn meka_base::frontend::Frontend>,
@@ -1122,6 +1122,23 @@ pub mod testing {
             options,
             AgentRole::Root,
         )
+    }
+
+    impl Agent {
+        /// [`Self::compact_session`], for a test above.
+        pub async fn compact_session_for_test(
+            &self,
+            messages: &mut Conversation,
+            request: meka_tools::session::CompactRequest,
+            cancellation: CancellationToken,
+        ) -> Result<meka_base::conversation::CompactionRecord> {
+            self.compact_session(messages, request, cancellation).await
+        }
+
+        /// Draw this agent's turns on `frontend`, for a test above that watches them.
+        pub fn set_frontend_for_test(&mut self, frontend: Arc<dyn meka_base::frontend::Frontend>) {
+            self.cells.frontend = frontend;
+        }
     }
 
     /// A tool that enqueues an inbox item for its own session while it runs: the one way to land
@@ -1215,7 +1232,7 @@ pub mod testing {
         clippy::expect_used,
         reason = "a test fixture panics on failure by design"
     )]
-    pub async fn agent_with_session_over(
+    pub(crate) async fn agent_with_session_over(
         provider: MockProvider,
     ) -> (
         Agent,
@@ -1251,29 +1268,8 @@ pub mod testing {
         ]
     }
 
-    /// A round that thinks under a Claude signature and then answers.
-    pub fn thinking_round(thinking: &str, answer: &str) -> Vec<meka_provider::mock::MockEvent> {
-        use meka_provider::mock::{MockEvent, MockStopReason};
-        vec![
-            MockEvent::ThinkingDelta {
-                text: thinking.to_string(),
-            },
-            MockEvent::ThinkingComplete {
-                opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
-                    signature: "sig".to_string(),
-                }),
-            },
-            MockEvent::Text {
-                text: answer.to_string(),
-            },
-            MockEvent::MessageEnd {
-                stop_reason: MockStopReason::EndTurn,
-            },
-        ]
-    }
-
     /// A tool that blocks until canceled, standing in for a long build.
-    pub struct SlowFixture;
+    pub(crate) struct SlowFixture;
 
     #[async_trait::async_trait]
     impl meka_tools::Tool for SlowFixture {

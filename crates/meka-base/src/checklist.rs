@@ -389,8 +389,8 @@ where
         })
 }
 
-/// `items` by the list rule every tool argument follows (`tools/util.rs`): one bare string is a
-/// list of one, and a blank entry is no entry. Objects pass through to be read below.
+/// `items` by the list rule every tool argument follows (`crates/meka-tools/src/util.rs`): one bare
+/// string is a list of one, and a blank entry is no entry. Objects pass through to be read below.
 fn deserialize_items<'de, D>(deserializer: D) -> Result<Vec<serde_json::Value>, D::Error>
 where
     D: serde::Deserializer<'de>,

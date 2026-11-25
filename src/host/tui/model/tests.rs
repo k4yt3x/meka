@@ -3916,7 +3916,7 @@ async fn replayed(store: &Store, session_id: Uuid) -> Transcript {
 /// it is done does.
 fn watch(agent: &mut Agent) -> Arc<std::sync::Mutex<Transcript>> {
     let live = Arc::new(std::sync::Mutex::new(Transcript::new(screen_settings())));
-    agent.cells.frontend = Arc::new(LiveScreen(Arc::clone(&live)));
+    agent.set_frontend_for_test(Arc::new(LiveScreen(Arc::clone(&live))));
     live
 }
 
@@ -4163,7 +4163,7 @@ async fn a_steer_typed_on_the_screen_replays_as_drawn() {
     let mut agent = build_test_agent(provider, registry, &store);
     let live = watch(&mut agent);
     agent
-        .tool_registry
+        .tool_registry()
         .register(Arc::new(ScreenSteer {
             store: store.clone(),
             live: Arc::clone(&live),
@@ -4264,7 +4264,7 @@ async fn a_compaction_between_turns_replays_as_drawn() {
     let mut messages = Conversation::new();
     typed_turns(&agent, &live, &mut messages, &["one", "two"]).await;
     agent
-        .compact_session(
+        .compact_session_for_test(
             &mut messages,
             meka_tools::session::CompactRequest::new(
                 meka_base::conversation::CompactionTrigger::Manual,
@@ -4486,7 +4486,7 @@ async fn a_steer_typed_during_a_reply_replays_where_it_landed() {
     let (mut agent, _provider, store, session_id, _frontend) =
         agent_with_session(vec![reply, text_round("With the tests.")]).await;
     agent
-        .tool_registry
+        .tool_registry()
         .register(Arc::new(Echo))
         .expect("register");
     let live = watch(&mut agent);

@@ -139,7 +139,7 @@ pub(super) async fn run_connector(
 /// builds a throwaway manager per invocation, and it is reachable from the screen's `/mcp
 /// reconnect` in a process that keeps running; a strong reference there would leave a task
 /// respawning a failing server every five minutes for a manager nobody is using.
-pub async fn retry_until_connected(
+pub(super) async fn retry_until_connected(
     entry: Arc<ServerEntry>,
     manager: std::sync::Weak<McpClientManager>,
     connect_timeout: Duration,
@@ -262,7 +262,7 @@ pub(super) async fn record_connect_failure(
 /// entry spawn two transports and let the loser's `record_connect_failure` overwrite the winner's
 /// `Connected` state. [`retry_until_connected`] and `McpClientManager::reconnect_server` both take
 /// the lock for this reason.
-pub async fn connect_one(
+pub(super) async fn connect_one(
     entry: Arc<ServerEntry>,
     manager: Arc<McpClientManager>,
     connect_timeout: std::time::Duration,
@@ -640,7 +640,7 @@ pub(super) fn chain_holds_auth_required(error: &(dyn std::error::Error + 'static
 /// The returned future is `!Send` when the server config uses OAuth, because rmcp's auth module
 /// holds a `!Sync` closure across an await. Callers that need a `Send` future (e.g. `Tool::execute`
 /// during reconnect) drive this on a `spawn_blocking` thread via [`ServerEntry::reconnect`].
-pub async fn connect_server(entry: &ServerEntry) -> Result<McpRunningService> {
+pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningService> {
     use rmcp::{ClientServiceExt, ServiceExt, service::ClientInitializeError};
 
     use super::handler::{http_lifecycle, stdio_probe};

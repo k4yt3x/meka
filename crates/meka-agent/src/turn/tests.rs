@@ -12,7 +12,7 @@ use crate::{
         agent_for_test, agent_that_compacts_for_test, agent_with_registry_for_test,
         agent_with_session, agent_with_session_over, answer_round, background_round,
         build_test_agent, call, checklist_call_round, complete_round, enqueue_later,
-        register_checklist_tools, thinking_round, tool_round,
+        register_checklist_tools, tool_round,
     },
     tests::{REJECTION, alternating_turns, image_source, send_file_registry},
 };
@@ -7695,6 +7695,27 @@ async fn a_rejection_the_removal_does_not_answer_puts_the_thinking_back() {
     assert!(carries_claude_thinking(
         Conversation::from_events(events).as_slice()
     ));
+}
+
+/// A round that thinks under a Claude signature and then answers.
+fn thinking_round(thinking: &str, answer: &str) -> Vec<meka_provider::mock::MockEvent> {
+    use meka_provider::mock::{MockEvent, MockStopReason};
+    vec![
+        MockEvent::ThinkingDelta {
+            text: thinking.to_string(),
+        },
+        MockEvent::ThinkingComplete {
+            opaque: Some(meka_base::conversation::OpaqueReasoning::Signed {
+                signature: "sig".to_string(),
+            }),
+        },
+        MockEvent::Text {
+            text: answer.to_string(),
+        },
+        MockEvent::MessageEnd {
+            stop_reason: MockStopReason::EndTurn,
+        },
+    ]
 }
 
 /// Whether any message carries thinking Claude would check when it is sent back.

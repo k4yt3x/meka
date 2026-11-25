@@ -103,7 +103,7 @@ pub fn default_base_url(backend: Backend) -> &'static str {
 
 /// The origin of the endpoint `url` names, `scheme://host[:port]`, which the reasoning an endpoint
 /// seals records; `None` for a URL that does not parse.
-pub fn endpoint_origin(url: &str) -> Option<String> {
+pub(crate) fn endpoint_origin(url: &str) -> Option<String> {
     url::Url::parse(url)
         .ok()
         .map(|url| url.origin().ascii_serialization())
@@ -1475,7 +1475,7 @@ pub mod testing {
         clippy::expect_used,
         reason = "a test fixture panics on failure by design"
     )]
-    pub fn provider_with_base(base_url: Option<&str>) -> ClaudeSubscriptionProvider {
+    pub(crate) fn provider_with_base(base_url: Option<&str>) -> ClaudeSubscriptionProvider {
         ClaudeSubscriptionProvider::from_settings(
             crate::ProviderBuilder::new(
                 meka_base::config::Backend::ClaudeSubscription,
@@ -1495,6 +1495,20 @@ pub mod testing {
             .max_request_bytes(None),
         )
         .expect("build test provider")
+    }
+
+    impl ClaudeSubscriptionProvider {
+        /// [`Self::build_request_body`], for a test above.
+        pub fn build_request_body_for_test(
+            &self,
+            system_prompt: &str,
+            messages: &[Message],
+            tools: &[ToolDefinition],
+            stream: bool,
+            attribution: &crate::Attribution,
+        ) -> serde_json::Value {
+            self.build_request_body(system_prompt, messages, tools, stream, attribution)
+        }
     }
 
     /// Strips every `cache_control` key from every content block in a message so two messages can

@@ -48,7 +48,7 @@ fn next_backoff(backoff: Duration) -> Duration {
 
 /// One server entry's subscribed set, and the pump draining its stream while one is open.
 #[derive(Default)]
-pub struct Subscriptions {
+pub(crate) struct Subscriptions {
     uris: std::sync::Mutex<BTreeSet<String>>,
     /// Held across a re-issue, so two tools changing the set at once open their streams in turn
     /// and the pump installed last drains a stream opened for the set as it stood by then.
@@ -62,7 +62,7 @@ struct Pump {
 
 impl Subscriptions {
     /// The URIs the model asked for, in one order.
-    pub fn uris(&self) -> Vec<String> {
+    pub(crate) fn uris(&self) -> Vec<String> {
         meka_base::sync::lock(&self.uris).iter().cloned().collect()
     }
 

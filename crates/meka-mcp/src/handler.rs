@@ -519,11 +519,11 @@ pub struct McpTool {
     pub namespaced_name: String,
     /// Raw, server-advertised tool name (not the `mcp__<server>__<tool>` namespaced form). Used to
     /// look the tool up in per-server config fields like `eager_load_tools`.
-    pub remote_tool_name: String,
+    pub(crate) remote_tool_name: String,
     pub description: String,
     pub parameters: serde_json::Value,
     pub permission: Permission,
-    pub entry: Arc<ServerEntry>,
+    pub(crate) entry: Arc<ServerEntry>,
     /// `tool.annotations` and `tool.meta` captured from the remote server. Surfaced to the
     /// provider as hints (read-only / destructive) and round-tripped back in `_meta` so the
     /// MCP server can correlate client-side context.

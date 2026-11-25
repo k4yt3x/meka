@@ -48,7 +48,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
 
 /// Why a connection could not be opened.
 #[derive(Debug)]
-pub enum OpenError {
+pub(crate) enum OpenError {
     /// The thread the connection would live on did not start, or stopped before it opened one.
     Thread(String),
     /// SQLite failed to open the database.

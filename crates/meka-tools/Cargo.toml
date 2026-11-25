@@ -23,7 +23,6 @@ glob = { workspace = true }
 grep-regex = { workspace = true }
 grep-searcher = { workspace = true }
 humantime-serde = { workspace = true }
-image = { workspace = true }
 infer = { workspace = true }
 meka-base = { path = "../meka-base" }
 meka-mcp = { path = "../meka-mcp" }
@@ -48,6 +47,7 @@ libc = { workspace = true }
 windows-sys = { workspace = true }
 
 [dev-dependencies]
+image = { workspace = true }
 meka-base = { path = "../meka-base", features = ["testing"] }
 meka-mcp = { path = "../meka-mcp", features = ["testing"] }
 meka-provider = { path = "../meka-provider", features = ["testing"] }

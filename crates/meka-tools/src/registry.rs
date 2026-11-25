@@ -152,7 +152,7 @@ impl ToolScope {
     }
 
     /// This scope with the allow-lists set: `None` leaves a side unrestricted.
-    pub fn allowing(
+    pub(crate) fn allowing(
         mut self,
         servers: Option<impl IntoIterator<Item = String>>,
         tools: Option<impl IntoIterator<Item = String>>,
@@ -695,7 +695,7 @@ impl ToolRegistry {
         Self::new_with_filter(BuiltinToolFilter::default())
     }
 
-    pub fn new_with_filter(filter: BuiltinToolFilter) -> Self {
+    pub(crate) fn new_with_filter(filter: BuiltinToolFilter) -> Self {
         Self::new_with_filter_and_scope(filter, ToolScope::default())
     }
 

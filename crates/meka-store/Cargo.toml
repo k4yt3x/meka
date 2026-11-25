@@ -16,7 +16,6 @@ testing = []
 [dependencies]
 base64 = { workspace = true }
 chrono = { workspace = true }
-image = { workspace = true }
 meka-base = { path = "../meka-base" }
 rusqlite = { workspace = true }
 serde = { workspace = true }

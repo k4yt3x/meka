@@ -196,7 +196,7 @@ pub struct SubagentSpec {
     /// The clamped enabled-permission set, so a rebuilt worker cannot climb past the ceiling its
     /// spawn call set even if a future runtime switch path appears.
     #[serde(default)]
-    pub enabled_permissions: Vec<Permission>,
+    pub(crate) enabled_permissions: Vec<Permission>,
     #[serde(default)]
     pub denied_servers: Vec<String>,
     #[serde(default)]
@@ -237,7 +237,7 @@ pub struct SubagentSpec {
     /// [`Self::stated_scope`] rather than read as bare. Absent on the wire for a bare worker, as
     /// `profile` is, so the document does not say a choice was made when none was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub working_directory: Option<PathBuf>,
+    pub(crate) working_directory: Option<PathBuf>,
     /// The rest of a stated scope's workspace, canonical and merged; empty for a bare worker and
     /// for a scope that named none, which is the restrictive reading of a lost field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -245,7 +245,7 @@ pub struct SubagentSpec {
     /// What a stated scope reads beyond its workspace, canonical and merged; empty for a bare
     /// worker and for a scope that named none, the restrictive reading of a lost field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub additional_readable_directories: Vec<PathBuf>,
+    pub(crate) additional_readable_directories: Vec<PathBuf>,
     /// What the worker's shell and `web_fetch` may reach, never wider than its parent's at the
     /// spawn, and narrowed to the parent's setting now on a follow-up. A spec that lost the field
     /// holds `none`, the restrictive reading.
@@ -271,7 +271,7 @@ impl SubagentSpec {
     /// by the one rule the call itself is judged by ([`WorkerScope::from_fields`]): a spec that
     /// lost its working directory beside a list is refused rather than read as bare, since a lost
     /// field must cost authority rather than grant it.
-    pub fn stated_scope(&self) -> std::result::Result<Option<WorkerScope>, String> {
+    pub(crate) fn stated_scope(&self) -> std::result::Result<Option<WorkerScope>, String> {
         WorkerScope::from_fields(
             self.working_directory.clone(),
             self.additional_workspace_directories.clone(),
@@ -1218,8 +1218,8 @@ fn current_session_id(params: &ToolBuilderParams, tool_name: &'static str) -> Re
 }
 
 /// Lists the sub-agents this session has spawned and can still follow up on.
-pub struct AgentListTool {
-    pub tool_builder_params: ToolBuilderParams,
+pub(crate) struct AgentListTool {
+    pub(crate) tool_builder_params: ToolBuilderParams,
 }
 
 /// `agent_list`'s schema. Free-standing for the reason [`agent_spawn_definition`] is.
@@ -1369,8 +1369,8 @@ const ASKED_EXCERPT_CHARS: usize = 80;
 /// at the child's next round boundary while it runs, or at the opening of its next follow-up
 /// once it has finished. Which of the two happens is not this tool's to know, and it does not
 /// need to: nothing is stranded either way.
-pub struct AgentSteerTool {
-    pub tool_builder_params: ToolBuilderParams,
+pub(crate) struct AgentSteerTool {
+    pub(crate) tool_builder_params: ToolBuilderParams,
 }
 
 /// `agent_steer`'s schema. Free-standing for the reason [`agent_spawn_definition`] is.
@@ -1465,15 +1465,15 @@ impl Tool for AgentSteerTool {
 }
 
 /// Asks a sub-agent another question, on top of everything it already did.
-pub struct AgentFollowupTool {
+pub(crate) struct AgentFollowupTool {
     /// The level of the agent holding this tool, read live at each call. A worker never runs above
     /// it, so switching the session down to `read` reaches workers spawned while it was at
     /// `unrestricted`.
-    pub parent_permission: SharedPermission,
-    pub tool_builder_params: ToolBuilderParams,
+    pub(crate) parent_permission: SharedPermission,
+    pub(crate) tool_builder_params: ToolBuilderParams,
     /// Sub-agents currently running a follow-up, keyed by session id. Shared with every other
     /// `agent_followup` on this registry.
-    pub in_flight: InFlightFollowups,
+    pub(crate) in_flight: InFlightFollowups,
 }
 
 /// Sub-agent sessions with a follow-up in progress.
@@ -1482,17 +1482,17 @@ pub struct AgentFollowupTool {
 /// interleave: both hydrate the same event log, both append to it, and the second overwrites the
 /// first's view of what happened. A `std::sync::Mutex` over a set is enough because every critical
 /// section is a set insert or removal, never an await.
-pub type InFlightFollowups = Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>;
+pub(crate) type InFlightFollowups = Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>;
 
 /// Claims a sub-agent for the duration of one follow-up, releasing it on drop so an error or a
 /// cancellation mid-turn cannot leave the worker permanently marked busy.
-pub struct FollowupGuard {
+pub(crate) struct FollowupGuard {
     in_flight: InFlightFollowups,
     agent_id: Uuid,
 }
 
 impl FollowupGuard {
-    pub fn claim(in_flight: &InFlightFollowups, agent_id: Uuid) -> Option<Self> {
+    pub(crate) fn claim(in_flight: &InFlightFollowups, agent_id: Uuid) -> Option<Self> {
         let mut guard = meka_base::sync::lock(in_flight);
         if !guard.insert(agent_id) {
             return None;
@@ -1782,10 +1782,10 @@ impl crate::Detachable for AgentFollowupTool {
 }
 
 /// Discards a sub-agent and everything it accumulated.
-pub struct AgentDeleteTool {
-    pub tool_builder_params: ToolBuilderParams,
+pub(crate) struct AgentDeleteTool {
+    pub(crate) tool_builder_params: ToolBuilderParams,
     /// Shared with this registry's `agent_followup`, so the two cannot run on one worker at once.
-    pub in_flight: InFlightFollowups,
+    pub(crate) in_flight: InFlightFollowups,
 }
 
 /// `agent_delete`'s schema. Free-standing for the reason [`agent_spawn_definition`] is.
@@ -2225,6 +2225,128 @@ pub mod testing {
             vision: true,
             max_output_tokens: None,
         })
+    }
+
+    /// The sub-agents' set of follow-ups in flight, which `agent_followup` and `agent_delete`
+    /// share on one registry.
+    pub type InFlightFollowups = super::InFlightFollowups;
+
+    /// `agent_list` over `tool_builder_params`.
+    pub fn agent_list_for_test(tool_builder_params: ToolBuilderParams) -> impl Tool {
+        AgentListTool {
+            tool_builder_params,
+        }
+    }
+
+    /// `agent_steer` over `tool_builder_params`.
+    pub fn agent_steer_for_test(tool_builder_params: ToolBuilderParams) -> impl Tool {
+        AgentSteerTool {
+            tool_builder_params,
+        }
+    }
+
+    /// `agent_followup` for a parent at `parent_permission`, sharing `in_flight`.
+    pub fn agent_followup_for_test(
+        parent_permission: SharedPermission,
+        tool_builder_params: ToolBuilderParams,
+        in_flight: InFlightFollowups,
+    ) -> impl Tool + crate::Detachable {
+        AgentFollowupTool {
+            parent_permission,
+            tool_builder_params,
+            in_flight,
+        }
+    }
+
+    /// `agent_delete`, sharing `in_flight` with a registry's `agent_followup`.
+    pub fn agent_delete_for_test(
+        tool_builder_params: ToolBuilderParams,
+        in_flight: InFlightFollowups,
+    ) -> impl Tool {
+        AgentDeleteTool {
+            tool_builder_params,
+            in_flight,
+        }
+    }
+
+    /// Claim `agent_id` in `in_flight` as a follow-up in progress does, until the returned guard
+    /// drops; `None` when it is claimed already.
+    pub fn claim_followup_for_test(
+        in_flight: &InFlightFollowups,
+        agent_id: Uuid,
+    ) -> Option<impl Sized> {
+        FollowupGuard::claim(in_flight, agent_id)
+    }
+
+    /// The `task_*` tools of the session `site` names.
+    pub fn task_tools_for_test(
+        store: Store,
+        site: crate::session::ToolSite,
+        tasks: crate::background::BackgroundTasks,
+    ) -> Vec<Arc<dyn Tool>> {
+        crate::task_tools::build(store, site, tasks)
+    }
+
+    /// A spec of a worker that stated no scope, denies and inherits nothing and may not spawn,
+    /// at `permission` within `enabled_permissions` and with `memory`.
+    pub fn bare_spec_for_test(
+        permission: Permission,
+        enabled_permissions: Vec<Permission>,
+        memory: MemoryAccess,
+    ) -> SubagentSpec {
+        SubagentSpec {
+            permission,
+            enabled_permissions,
+            denied_servers: Vec::new(),
+            denied_tools: Vec::new(),
+            allowed_servers: None,
+            allowed_tools: None,
+            memory,
+            instructions: InstructionAccess::None,
+            inherited_scratchpad: Vec::new(),
+            remaining_depth: 0,
+            absolute_depth: 1,
+            working_directory: None,
+            additional_workspace_directories: Vec::new(),
+            additional_readable_directories: Vec::new(),
+            network: meka_base::config::Network::Host,
+            profile: None,
+        }
+    }
+
+    impl SubagentSpec {
+        /// [`Self::stated_scope`], for a test above.
+        pub fn stated_scope_for_test(&self) -> std::result::Result<Option<WorkerScope>, String> {
+            self.stated_scope()
+        }
+
+        /// The working directory the spawn stated, for a test above.
+        pub fn working_directory_for_test(&self) -> &Option<PathBuf> {
+            &self.working_directory
+        }
+
+        /// The readable directories the spawn stated, for a test above.
+        pub fn additional_readable_directories_for_test(&self) -> &[PathBuf] {
+            &self.additional_readable_directories
+        }
+    }
+
+    impl ToolScope {
+        /// [`Self::allowing`], for a test above.
+        pub fn allowing_for_test(
+            self,
+            servers: Option<impl IntoIterator<Item = String>>,
+            tools: Option<impl IntoIterator<Item = String>>,
+        ) -> Self {
+            self.allowing(servers, tools)
+        }
+    }
+
+    impl crate::ToolRegistry {
+        /// [`Self::new_with_filter`], for a test above.
+        pub fn new_with_filter_for_test(filter: meka_base::config::BuiltinToolFilter) -> Self {
+            Self::new_with_filter(filter)
+        }
     }
 
     impl ToolBuilderParams {

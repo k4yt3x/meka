@@ -9,10 +9,10 @@ use meka_provider::{Provider, mock::text_round};
 use meka_store::Store;
 use meka_tools::{
     Tool, ToolScope,
-    subagent::{
-        AgentDeleteTool, AgentFollowupTool, AgentListTool, AgentSteerTool, FollowupGuard,
-        InFlightFollowups,
-        testing::{binding_named, binding_on, spec_for_test, store_for_test},
+    subagent::testing::{
+        InFlightFollowups, agent_delete_for_test, agent_followup_for_test, agent_list_for_test,
+        agent_steer_for_test, bare_spec_for_test, binding_named, binding_on,
+        claim_followup_for_test, spec_for_test, store_for_test,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -173,16 +173,14 @@ async fn the_listings_say_which_task_runs_which_worker() {
         &binding_for_test(),
     );
 
-    let listed = AgentListTool {
-        tool_builder_params: params,
-    }
-    .execute(
-        serde_json::json!({}),
-        meka_tools::ToolContext::for_test(CancellationToken::new()),
-    )
-    .await
-    .expect("list")
-    .text_content();
+    let listed = agent_list_for_test(params)
+        .execute(
+            serde_json::json!({}),
+            meka_tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("list")
+        .text_content();
     let row = listed
         .lines()
         .find(|line| line.starts_with(&worker.to_string()))
@@ -191,7 +189,7 @@ async fn the_listings_say_which_task_runs_which_worker() {
     assert_eq!(cells[1..4], ["running", "7f3a1c22", "0"], "{listed}");
     assert!(row.ends_with("count the files"), "{listed}");
 
-    let tasks = meka_tools::task_tools::build(
+    let tasks = meka_tools::subagent::testing::task_tools_for_test(
         store.clone(),
         {
             let site = meka_tools::session::ToolSite::for_test();
@@ -295,16 +293,14 @@ async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
         "recorded before the call returns: {tree:?}"
     );
     assert!(running_subagents.is_running(worker));
-    let steered = AgentSteerTool {
-        tool_builder_params: params.clone(),
-    }
-    .execute(
-        serde_json::json!({ "id": worker.to_string(), "message": "only the top level" }),
-        meka_tools::ToolContext::for_test(CancellationToken::new()),
-    )
-    .await
-    .expect("the worker is steered by the id the start named")
-    .text_content();
+    let steered = agent_steer_for_test(params.clone())
+        .execute(
+            serde_json::json!({ "id": worker.to_string(), "message": "only the top level" }),
+            meka_tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("the worker is steered by the id the start named")
+        .text_content();
     assert!(steered.contains("Queued for sub-agent"), "{steered}");
     let report = running
         .run(detached())
@@ -500,9 +496,7 @@ async fn spawn_followup_and_delete_round_trip() {
         "the worker's row records the measurement its own turn reported"
     );
 
-    let list = AgentListTool {
-        tool_builder_params: params.clone(),
-    };
+    let list = agent_list_for_test(params.clone());
     let listed = list
         .execute(
             serde_json::json!({}),
@@ -513,11 +507,11 @@ async fn spawn_followup_and_delete_round_trip() {
         .text_content();
     assert!(listed.contains(&agent_id.to_string()), "{listed}");
 
-    let followup = AgentFollowupTool {
-        parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
-        tool_builder_params: params.clone().on_provider(Arc::clone(&provider)),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let followup = agent_followup_for_test(
+        SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
+        params.clone().on_provider(Arc::clone(&provider)),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     let second = followup
         .execute(
             serde_json::json!({ "id": agent_id.to_string(), "prompt": "and then?" }),
@@ -556,10 +550,10 @@ async fn spawn_followup_and_delete_round_trip() {
     assert!(transcript.contains("first answer"), "{transcript}");
     assert!(transcript.contains("and then?"), "{transcript}");
 
-    let delete = AgentDeleteTool {
-        tool_builder_params: params,
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let delete = agent_delete_for_test(
+        params,
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     delete
         .execute(
             serde_json::json!({ "id": agent_id.to_string() }),
@@ -614,24 +608,7 @@ async fn a_followup_is_refused_while_something_else_holds_the_worker() {
     // what a second Meka looks like from the follow-up's side, since `flock` conflicts across
     // open file descriptions rather than across processes. A real spec, or the follow-up
     // refuses at the resumability check before it ever reaches the lock.
-    let spec = SubagentSpec {
-        permission: Permission::Read,
-        enabled_permissions: vec![Permission::Read],
-        denied_servers: Vec::new(),
-        denied_tools: Vec::new(),
-        allowed_servers: None,
-        allowed_tools: None,
-        memory: MemoryAccess::None,
-        instructions: InstructionAccess::None,
-        inherited_scratchpad: Vec::new(),
-        remaining_depth: 0,
-        absolute_depth: 1,
-        working_directory: None,
-        additional_workspace_directories: Vec::new(),
-        additional_readable_directories: Vec::new(),
-        network: meka_base::config::Network::Host,
-        profile: None,
-    };
+    let spec = bare_spec_for_test(Permission::Read, vec![Permission::Read], MemoryAccess::None);
     let (worker, held) = store
         .create_child_session_for_test(
             parent_sid,
@@ -645,11 +622,11 @@ async fn a_followup_is_refused_while_something_else_holds_the_worker() {
         .expect("child");
     let _held = held.expect("the spawn's own claim");
 
-    let followup = AgentFollowupTool {
-        parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
-        tool_builder_params: params.clone().on_provider(Arc::clone(&provider)),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let followup = agent_followup_for_test(
+        SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
+        params.clone().on_provider(Arc::clone(&provider)),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     let refused = followup
         .execute(
             serde_json::json!({ "id": worker.to_string(), "prompt": "carry on" }),
@@ -680,24 +657,7 @@ async fn a_refused_followup_leaves_the_workers_profile_alone() {
         Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("unreachable"),
         ]));
-    let spec = SubagentSpec {
-        permission: Permission::Read,
-        enabled_permissions: vec![Permission::Read],
-        denied_servers: Vec::new(),
-        denied_tools: Vec::new(),
-        allowed_servers: None,
-        allowed_tools: None,
-        memory: MemoryAccess::None,
-        instructions: InstructionAccess::None,
-        inherited_scratchpad: Vec::new(),
-        remaining_depth: 0,
-        absolute_depth: 1,
-        working_directory: None,
-        additional_workspace_directories: Vec::new(),
-        additional_readable_directories: Vec::new(),
-        network: meka_base::config::Network::Host,
-        profile: None,
-    };
+    let spec = bare_spec_for_test(Permission::Read, vec![Permission::Read], MemoryAccess::None);
     // On a profile the parent is not on, so a write that should not happen is visible.
     let (worker, held) = store
         .create_child_session_for_test(
@@ -712,11 +672,11 @@ async fn a_refused_followup_leaves_the_workers_profile_alone() {
         .expect("child");
     let _held = held.expect("the spawn's own claim");
 
-    let followup = AgentFollowupTool {
-        parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
-        tool_builder_params: params.clone().on_provider(Arc::clone(&provider)),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let followup = agent_followup_for_test(
+        SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
+        params.clone().on_provider(Arc::clone(&provider)),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     let error = followup
         .execute(
             serde_json::json!({ "id": worker.to_string(), "prompt": "carry on" }),
@@ -780,24 +740,11 @@ async fn followup_drops_a_worker_when_the_session_is_restricted() {
     let params = params_for_test(store.clone(), parent_session.clone());
 
     // Spawned at `unrestricted`.
-    let spec = SubagentSpec {
-        permission: Permission::Unrestricted,
-        enabled_permissions: vec![Permission::Read, Permission::Unrestricted],
-        denied_servers: Vec::new(),
-        denied_tools: Vec::new(),
-        allowed_servers: None,
-        allowed_tools: None,
-        memory: MemoryAccess::Write,
-        instructions: InstructionAccess::None,
-        inherited_scratchpad: Vec::new(),
-        remaining_depth: 0,
-        absolute_depth: 1,
-        working_directory: None,
-        additional_workspace_directories: Vec::new(),
-        additional_readable_directories: Vec::new(),
-        network: meka_base::config::Network::Host,
-        profile: None,
-    };
+    let spec = bare_spec_for_test(
+        Permission::Unrestricted,
+        vec![Permission::Read, Permission::Unrestricted],
+        MemoryAccess::Write,
+    );
     let child = store
         .create_child_session_for_test(
             parent_sid,
@@ -816,11 +763,11 @@ async fn followup_drops_a_worker_when_the_session_is_restricted() {
         Permission::Read,
         EnabledPermissions::from_levels([Permission::Read]).expect("set"),
     );
-    let followup = AgentFollowupTool {
-        parent_permission: restricted,
-        tool_builder_params: params.on_provider(provider),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let followup = agent_followup_for_test(
+        restricted,
+        params.on_provider(provider),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     followup
         .execute(
             serde_json::json!({ "id": child.to_string(), "prompt": "write the file" }),
@@ -873,24 +820,11 @@ async fn followup_applies_denials_config_gained_since_the_spawn() {
     params.config_scope = ToolScope::new(vec!["mekabridge".to_string()], Vec::new());
     params.memory_access = MemoryAccess::None;
 
-    let spec = SubagentSpec {
-        permission: Permission::Read,
-        enabled_permissions: vec![Permission::Read],
-        denied_servers: Vec::new(),
-        denied_tools: Vec::new(),
-        allowed_servers: None,
-        allowed_tools: None,
-        memory: MemoryAccess::Write,
-        instructions: InstructionAccess::None,
-        inherited_scratchpad: Vec::new(),
-        remaining_depth: 0,
-        absolute_depth: 1,
-        working_directory: None,
-        additional_workspace_directories: Vec::new(),
-        additional_readable_directories: Vec::new(),
-        network: meka_base::config::Network::Host,
-        profile: None,
-    };
+    let spec = bare_spec_for_test(
+        Permission::Read,
+        vec![Permission::Read],
+        MemoryAccess::Write,
+    );
     let child = store
         .create_child_session_for_test(
             parent_sid,
@@ -904,11 +838,11 @@ async fn followup_applies_denials_config_gained_since_the_spawn() {
         .expect("child")
         .0;
 
-    let followup = AgentFollowupTool {
-        parent_permission: SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
-        tool_builder_params: params.on_provider(provider),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let followup = agent_followup_for_test(
+        SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
+        params.on_provider(provider),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     followup
         .execute(
             serde_json::json!({ "id": child.to_string(), "prompt": "go" }),
@@ -1138,11 +1072,11 @@ async fn a_follow_up_runs_the_worker_in_its_parent_s_current_project_and_records
 
     // The parent moves; the shared cell is what the follow-up reads.
     params.cells.project.set(Some("movie".to_string()));
-    let followup = AgentFollowupTool {
-        parent_permission: SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
-        tool_builder_params: params,
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let followup = agent_followup_for_test(
+        SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
+        params,
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     let second = followup
         .execute(
             serde_json::json!({"id": agent_id.to_string(), "prompt": "and then?"}),
@@ -1218,11 +1152,11 @@ async fn a_followed_up_worker_records_the_profile_it_is_now_running_on() {
         "second-profile",
     );
 
-    let followup = AgentFollowupTool {
-        parent_permission: SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
-        tool_builder_params: params,
-        in_flight: InFlightFollowups::default(),
-    };
+    let followup = agent_followup_for_test(
+        SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
+        params,
+        InFlightFollowups::default(),
+    );
     followup
         .execute(
             serde_json::json!({"id": agent_id.to_string(), "prompt": "again"}),
@@ -1592,7 +1526,7 @@ async fn denying_agent_spawn_takes_the_lifecycle_tools_with_it() {
         assert!(permitted.get(name).is_some(), "expected '{name}'");
     }
 
-    let filtered = ToolRegistry::new_with_filter(BuiltinToolFilter::from_config(
+    let filtered = ToolRegistry::new_with_filter_for_test(BuiltinToolFilter::from_config(
         None,
         vec!["agent_spawn".to_string()],
         std::collections::HashMap::new(),
@@ -1703,10 +1637,7 @@ async fn a_delete_is_refused_while_the_worker_is_held() {
         store.clone(),
         meka_tools::session::SharedSessionId::new(Some(parent_sid)),
     );
-    let delete = AgentDeleteTool {
-        tool_builder_params: params,
-        in_flight: InFlightFollowups::default(),
-    };
+    let delete = agent_delete_for_test(params, InFlightFollowups::default());
 
     // Stands in for the worker's own running turn, which holds this lock from inside the
     // spawn's task.
@@ -1765,13 +1696,10 @@ async fn delete_is_refused_while_a_followup_holds_the_worker() {
     let in_flight: InFlightFollowups =
         Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
 
-    let delete = AgentDeleteTool {
-        tool_builder_params: params,
-        in_flight: Arc::clone(&in_flight),
-    };
+    let delete = agent_delete_for_test(params, Arc::clone(&in_flight));
 
     // Stand in for a follow-up in progress on this worker.
-    let held = FollowupGuard::claim(&in_flight, child).expect("claim");
+    let held = claim_followup_for_test(&in_flight, child).expect("claim");
     let error = delete
         .execute(
             serde_json::json!({ "id": child.to_string() }),
@@ -1901,12 +1829,10 @@ async fn agent_list_turns_counts_turn_rows_not_messages() {
             .expect("save");
     }
 
-    let list = AgentListTool {
-        tool_builder_params: params_for_test(
-            store,
-            meka_tools::session::SharedSessionId::new(Some(parent_sid)),
-        ),
-    };
+    let list = agent_list_for_test(params_for_test(
+        store,
+        meka_tools::session::SharedSessionId::new(Some(parent_sid)),
+    ));
     let rendered = list
         .execute(
             serde_json::json!({}),
@@ -2153,9 +2079,7 @@ async fn a_steer_written_after_a_worker_finished_opens_its_next_followup() {
         .and_then(|id| Uuid::parse_str(id.trim()).ok())
         .unwrap_or_else(|| panic!("spawn must return a usable agent id, got: {text}"));
 
-    let steer = AgentSteerTool {
-        tool_builder_params: params.clone(),
-    };
+    let steer = agent_steer_for_test(params.clone());
     let queued = steer
         .execute(
             serde_json::json!({ "id": agent_id.to_string(), "message": "check the dates too" }),
@@ -2176,11 +2100,11 @@ async fn a_steer_written_after_a_worker_finished_opens_its_next_followup() {
         "the message waits in the worker's inbox"
     );
 
-    let followup = AgentFollowupTool {
-        parent_permission: permission,
-        tool_builder_params: params.clone().on_provider(Arc::clone(&provider)),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let followup = agent_followup_for_test(
+        permission,
+        params.clone().on_provider(Arc::clone(&provider)),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     followup
         .execute(
             serde_json::json!({ "id": agent_id.to_string(), "prompt": "and then?" }),
@@ -2287,9 +2211,7 @@ async fn a_steer_written_while_a_worker_runs_lands_after_its_next_round() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(mock.streams().len(), 1, "the worker's first request is out");
-    let steer = AgentSteerTool {
-        tool_builder_params: params.clone(),
-    };
+    let steer = agent_steer_for_test(params.clone());
     steer
         .execute(
             serde_json::json!({ "id": child.to_string(), "message": "narrow it to 2026" }),
@@ -2386,9 +2308,7 @@ async fn an_interrupt_from_the_parent_cuts_the_answer_a_worker_is_writing() {
     let child = child.expect("the worker's row appears while it runs");
     // Past the first text, so there is an answer under way to cut.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let steer = AgentSteerTool {
-        tool_builder_params: params.clone(),
-    };
+    let steer = agent_steer_for_test(params.clone());
     let queued = steer
         .execute(
             serde_json::json!({
@@ -2470,9 +2390,7 @@ async fn agent_steer_refuses_a_session_that_is_not_the_parent() {
         store.clone(),
         meka_tools::session::SharedSessionId::new(Some(stranger)),
     );
-    let steer = AgentSteerTool {
-        tool_builder_params: params,
-    };
+    let steer = agent_steer_for_test(params);
     let error = steer
         .execute(
             serde_json::json!({ "id": child.to_string(), "message": "hello" }),
@@ -2525,11 +2443,11 @@ async fn followup_and_delete_refuse_a_session_that_is_not_the_parent() {
         meka_tools::session::SharedSessionId::new(Some(stranger)),
     );
 
-    let followup = AgentFollowupTool {
-        parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
-        tool_builder_params: params.clone().on_provider(provider),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let followup = agent_followup_for_test(
+        SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
+        params.clone().on_provider(provider),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     let error = followup
         .execute(
             serde_json::json!({ "id": child.to_string(), "prompt": "hello" }),
@@ -2539,10 +2457,10 @@ async fn followup_and_delete_refuse_a_session_that_is_not_the_parent() {
         .expect_err("a stranger's worker must be refused");
     assert!(error.to_string().contains("belongs to this session"));
 
-    let delete = AgentDeleteTool {
-        tool_builder_params: params,
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let delete = agent_delete_for_test(
+        params,
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     assert!(
         delete
             .execute(
@@ -2593,9 +2511,7 @@ async fn a_steer_and_a_delete_by_id_prefix_act_on_the_sub_agent_named() {
         )
     };
 
-    let steer = AgentSteerTool {
-        tool_builder_params: params(),
-    };
+    let steer = agent_steer_for_test(params());
     let queued = steer
         .execute(
             serde_json::json!({ "id": short, "message": "hello" }),
@@ -2615,10 +2531,10 @@ async fn a_steer_and_a_delete_by_id_prefix_act_on_the_sub_agent_named() {
         1
     );
 
-    let delete = AgentDeleteTool {
-        tool_builder_params: params(),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+    let delete = agent_delete_for_test(
+        params(),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     delete
         .execute(
             serde_json::json!({ "id": short }),
@@ -2663,15 +2579,15 @@ async fn followup_refuses_a_worker_with_no_recorded_spec() {
         Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("should never run"),
         ]));
-    let followup = AgentFollowupTool {
-        parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
-        tool_builder_params: params_for_test(
+    let followup = agent_followup_for_test(
+        SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
+        params_for_test(
             store,
             meka_tools::session::SharedSessionId::new(Some(parent_sid)),
         )
         .on_provider(provider),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    };
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    );
     let error = followup
         .execute(
             serde_json::json!({ "id": child.to_string(), "prompt": "hello" }),
@@ -2718,12 +2634,15 @@ fn spawn_tool_for(params: ToolBuilderParams, provider: Arc<dyn Provider>) -> Age
     }
 }
 
-fn followup_tool_for(params: ToolBuilderParams, provider: Arc<dyn Provider>) -> AgentFollowupTool {
-    AgentFollowupTool {
-        parent_permission: params.cells.permission.clone(),
-        tool_builder_params: params.on_provider(provider),
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    }
+fn followup_tool_for(
+    params: ToolBuilderParams,
+    provider: Arc<dyn Provider>,
+) -> impl Tool + meka_tools::Detachable {
+    agent_followup_for_test(
+        params.cells.permission.clone(),
+        params.on_provider(provider),
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    )
 }
 
 /// Params whose installation configures `other` beside `test-profile` with the choice open,
@@ -3052,13 +2971,13 @@ fn followup_tool_on(
     mut params: ToolBuilderParams,
     provider: Arc<dyn Provider>,
     profile: &str,
-) -> AgentFollowupTool {
+) -> impl Tool {
     params.cells.profile = binding_named(provider, profile);
-    AgentFollowupTool {
-        parent_permission: params.cells.permission.clone(),
-        tool_builder_params: params,
-        in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-    }
+    agent_followup_for_test(
+        params.cells.permission.clone(),
+        params,
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+    )
 }
 
 /// One spawn with `input`, returning the worker's id.
@@ -3074,7 +2993,7 @@ async fn spawned(spawn: &AgentSpawnTool, input: serde_json::Value) -> Uuid {
 }
 
 /// One follow-up on `agent_id`, returning what the worker said.
-async fn followed_up(followup: &AgentFollowupTool, agent_id: Uuid) -> String {
+async fn followed_up(followup: &impl Tool, agent_id: Uuid) -> String {
     followup
         .execute(
             serde_json::json!({ "id": agent_id.to_string(), "prompt": "carry on" }),
@@ -3461,10 +3380,8 @@ async fn a_root_switch_during_a_workers_turn_reaches_the_child_it_spawns() {
         Arc::clone(&provider),
     )
     .on_provider(Arc::clone(&provider));
-    let spec = SubagentSpec {
-        inherited_scratchpad: Vec::new(),
-        ..spec_for_test(Permission::Read)
-    };
+    let mut spec = spec_for_test(Permission::Read);
+    spec.inherited_scratchpad = Vec::new();
     let (worker_id, lock) = store
         .create_child_session_for_test(
             parent_sid,
@@ -3783,7 +3700,10 @@ async fn a_shaped_worker_writes_under_its_workspace_and_nowhere_else() {
         Permission::Workspace,
         "a shaped worker with no `permission` given runs at the parent's level"
     );
-    assert_eq!(spec.working_directory.as_deref(), Some(dirs.sub.as_path()));
+    assert_eq!(
+        spec.working_directory_for_test().as_deref(),
+        Some(dirs.sub.as_path())
+    );
     assert_eq!(spec.additional_workspace_directories, vec![
         dirs.extra.clone()
     ]);
@@ -3961,7 +3881,7 @@ async fn an_empty_list_counts_as_absent_and_a_list_needs_a_working_directory() {
             .expect("spec"),
     )
     .expect("decode");
-    assert_eq!(spec.stated_scope().expect("readable"), None);
+    assert_eq!(spec.stated_scope_for_test().expect("readable"), None);
 }
 
 /// An `unrestricted` parent may write anywhere, so it may place a worker in a directory its
@@ -4745,8 +4665,11 @@ async fn a_worker_reads_its_additional_readable_directories_and_nothing_beyond()
         .expect("the worker's row");
     let spec: SubagentSpec =
         serde_json::from_str(row.subagent_spec_json.as_deref().expect("spec")).expect("decode");
-    assert_eq!(spec.working_directory.as_deref(), Some(dirs.sub.as_path()));
-    assert_eq!(spec.additional_readable_directories, vec![
+    assert_eq!(
+        spec.working_directory_for_test().as_deref(),
+        Some(dirs.sub.as_path())
+    );
+    assert_eq!(spec.additional_readable_directories_for_test(), vec![
         dirs.extra.clone()
     ]);
     assert!(spec.additional_workspace_directories.is_empty());
@@ -4973,7 +4896,7 @@ async fn a_nested_spawn_cannot_widen_its_parents_allow_list() {
     params.parent_options.streaming = true;
     let provider = mock(vec![text_round("done")]);
     let mut spawn = spawn_tool_for(params, Arc::clone(&provider) as Arc<dyn Provider>);
-    spawn.inherited_scope = ToolScope::default().allowing(
+    spawn.inherited_scope = ToolScope::default().allowing_for_test(
         None::<Vec<String>>,
         Some(vec!["file_read".to_string(), "file_find".to_string()]),
     );
@@ -5097,7 +5020,7 @@ async fn a_bare_spawn_has_the_parents_whole_scope() {
             .expect("spec"),
     )
     .expect("decode");
-    assert_eq!(spec.stated_scope().expect("readable"), None);
+    assert_eq!(spec.stated_scope_for_test().expect("readable"), None);
     let text = output.text_content();
     assert!(
         text.contains(&format!("Working directory: {}\n", dirs.work.display()))
@@ -5161,7 +5084,10 @@ async fn a_readable_directory_inside_the_workspace_is_merged() {
                 .expect("spec"),
         )
         .expect("decode");
-        assert!(spec.additional_readable_directories.is_empty(), "{spec:?}");
+        assert!(
+            spec.additional_readable_directories_for_test().is_empty(),
+            "{spec:?}"
+        );
         assert!(
             output
                 .text_content()

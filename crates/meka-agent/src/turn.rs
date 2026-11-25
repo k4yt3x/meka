@@ -545,7 +545,7 @@ fn warn_unless_interrupted(what: &str, error: &MekaError) {
     }
 }
 
-/// Preprocess message content blocks for the compaction summarizer: replace images with "[image]"
+/// Preprocess message content blocks for the compaction summarizer: replace images with `[image]`
 /// markers and truncate large text blocks, and the long strings of a tool call's arguments, which
 /// on a session that wrote files are most of what it holds.
 pub(super) fn strip_images_and_truncate(content: &mut [ContentBlock]) {

@@ -456,7 +456,7 @@ impl Agent {
     /// the agent summarizing itself, which is what lets it persist to memory on the way past;
     /// [`Self::summarize_via_provider`] is a standalone call that knows nothing but the transcript.
     /// Everything after the summary text is chosen is common to both.
-    pub async fn compact_session(
+    pub(crate) async fn compact_session(
         &self,
         messages: &mut Conversation,
         request: CompactRequest,

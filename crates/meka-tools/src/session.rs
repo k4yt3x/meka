@@ -47,7 +47,7 @@ impl CoreMaterials {
 
     /// Sandbox off and unavailable, default web client, no filter, no installation.
     #[cfg(any(test, feature = "testing"))]
-    pub fn for_test() -> Self {
+    pub(crate) fn for_test() -> Self {
         Self {
             web_client: meka_base::config::WebClientConfig::default(),
             sandbox_enabled: false,

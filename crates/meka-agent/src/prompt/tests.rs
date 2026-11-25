@@ -4934,7 +4934,7 @@ async fn permission_toggle_preserves_cache_prefix() {
         format!("{}\n\n{}", block, "list files under /tmp")
     };
     let messages_t1 = vec![Message::user(&u1_text)];
-    let body_t1 = provider.build_request_body(
+    let body_t1 = provider.build_request_body_for_test(
         &system,
         &messages_t1,
         &tools,
@@ -4975,7 +4975,7 @@ async fn permission_toggle_preserves_cache_prefix() {
         Message::assistant_text("There are three files in /tmp."),
         Message::user(&u2_text),
     ];
-    let body_t2 = provider.build_request_body(
+    let body_t2 = provider.build_request_body_for_test(
         &system_t2,
         &messages_t2,
         &tools_t2,
@@ -5105,7 +5105,7 @@ async fn load_tool_preserves_system_prompt_cache() {
     };
     let messages_t1 = vec![Message::user(&u1_text)];
     let tools_t1 = registry.definitions_active(&messages_t1);
-    let body_t1 = provider.build_request_body(
+    let body_t1 = provider.build_request_body_for_test(
         &system,
         &messages_t1,
         &tools_t1,
@@ -5150,7 +5150,7 @@ async fn load_tool_preserves_system_prompt_cache() {
     // catalog, not the messages, so it must not shift when tool_load is invoked.
     let system_t2 = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
     let tools_t2 = registry.definitions_active(&messages_t2);
-    let body_t2 = provider.build_request_body(
+    let body_t2 = provider.build_request_body_for_test(
         &system_t2,
         &messages_t2,
         &tools_t2,
@@ -5307,14 +5307,14 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
     );
 
     // Both request bodies still agree on the cached head.
-    let body_before = provider.build_request_body(
+    let body_before = provider.build_request_body_for_test(
         &before_system,
         &[Message::user("hi")],
         &registry.definitions_active(&[]),
         true,
         &meka_provider::Attribution::default(),
     );
-    let body_after = provider.build_request_body(
+    let body_after = provider.build_request_body_for_test(
         &after_system,
         &[Message::user("hi")],
         &registry.definitions_active(&[]),
@@ -5405,7 +5405,7 @@ async fn permission_independence_all_levels() {
             !tools.is_empty(),
             "{level} produced no tools, so the pairwise equality below would be vacuous"
         );
-        bodies.push(provider.build_request_body(
+        bodies.push(provider.build_request_body_for_test(
             &system,
             &messages,
             &tools,

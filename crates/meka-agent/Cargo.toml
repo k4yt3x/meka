@@ -22,7 +22,6 @@ testing = [
 async-trait = { workspace = true, optional = true }
 chrono = { workspace = true }
 futures = { workspace = true }
-image = { workspace = true }
 meka-base = { path = "../meka-base" }
 meka-mcp = { path = "../meka-mcp" }
 meka-provider = { path = "../meka-provider" }

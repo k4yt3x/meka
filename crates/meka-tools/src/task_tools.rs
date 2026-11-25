@@ -287,7 +287,7 @@ impl Tool for TaskCancelTool {
     }
 }
 
-pub fn build(
+pub(crate) fn build(
     store: Store,
     site: crate::session::ToolSite,
     tasks: BackgroundTasks,

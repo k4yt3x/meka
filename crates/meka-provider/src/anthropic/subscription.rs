@@ -499,7 +499,7 @@ impl ClaudeSubscriptionProvider {
 
     /// The request body in Claude Code's key order, carrying the `cch=00000` placeholder that
     /// [`attestation::patch_request_body`] fills after serialization.
-    pub fn build_request_body(
+    pub(crate) fn build_request_body(
         &self,
         system_prompt: &str,
         messages: &[Message],

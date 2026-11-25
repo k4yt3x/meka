@@ -197,10 +197,10 @@ impl GateProbe {
         }
     }
 }
-/// A string field of a gate request, read by the rule every tool argument is (see `tools/util.rs`):
-/// absent, `null` and blank are not given, and a value of another type is refused by the name
-/// `label` gives it. Here rather than through those readers because a gate request is parsed below
-/// the tools, for the HTTP route as well as for `schedule_create`.
+/// A string field of a gate request, read by the rule every tool argument is (see
+/// `crates/meka-tools/src/util.rs`): absent, `null` and blank are not given, and a value of another
+/// type is refused by the name `label` gives it. Here rather than through those readers because a
+/// gate request is parsed below the tools, for the HTTP route as well as for `schedule_create`.
 fn request_string<'a>(
     object: &'a serde_json::Map<String, serde_json::Value>,
     label: &str,

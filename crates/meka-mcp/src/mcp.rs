@@ -21,7 +21,7 @@
 )]
 
 pub mod auth;
-pub mod connector;
+pub(crate) mod connector;
 pub mod expand;
 pub mod handler;
 pub(crate) mod policy;
@@ -129,7 +129,7 @@ const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// the thread is detached and the process ends with the child it was spawning still owned by a
 /// transport nobody dropped, so the child outlives Meka. Every connect path selects on the token
 /// and counts itself here, so a shutdown can end them all and know when the last has unwound.
-pub struct Connects {
+pub(crate) struct Connects {
     stopping: CancellationToken,
     in_flight: tokio::sync::watch::Sender<usize>,
     /// The connections an entry let go of while a request still held them, so a shutdown closes
@@ -182,7 +182,7 @@ impl Connects {
     }
 
     /// The token a connect in flight ends on.
-    pub fn stopping(&self) -> &CancellationToken {
+    pub(crate) fn stopping(&self) -> &CancellationToken {
         &self.stopping
     }
 
@@ -362,7 +362,7 @@ pub struct McpClientManager {
     /// here as each server reaches `Connected`, and `on_tool_list_changed` writes here on dynamic
     /// updates. Kept in server name order, the order in which [`Self::subscribe`] replays it to a
     /// new subscriber and [`Self::connected_server_tools`] hands it to a worker's registry.
-    pub tools_snapshot: tokio::sync::RwLock<std::collections::BTreeMap<String, ServerTools>>,
+    tools_snapshot: tokio::sync::RwLock<std::collections::BTreeMap<String, ServerTools>>,
     /// Who is told when a server's tool list changes, held weakly: a session's registry subscribes
     /// when the session opens and leaves when it closes, or once nothing else holds it, so a
     /// session dropped without closing takes its registry, and everything the registry holds, with
@@ -557,9 +557,9 @@ pub struct NotConnected {
 }
 
 /// A request's hold on the connection it runs on; see [`ServerEntry::live_connection`].
-pub struct LiveConnection {
+pub(crate) struct LiveConnection {
     /// The connection's peer, which the request is sent through.
-    pub peer: Peer<RoleClient>,
+    pub(crate) peer: Peer<RoleClient>,
     /// Which of the entry's connections this is, for [`ServerEntry::renew_rejected`].
     pub(crate) generation: u64,
     _service: Arc<McpRunningService>,
@@ -667,7 +667,7 @@ pub struct ServerEntry {
     /// [`Self::configured`]. Behind a lock because a change to the policy keys alone replaces both
     /// in place ([`McpClientManager::reconfigure_server`]); the keys the connection is made from
     /// never change for the life of an entry, so a reader may hold a snapshot across a connect.
-    pub configs: std::sync::RwLock<EntryConfigs>,
+    pub(crate) configs: std::sync::RwLock<EntryConfigs>,
     /// The server's credential generation when this entry was built, from
     /// [`TokenStore::mcp_credential_generations`]: a host serving the installation restarts an
     /// entry whose server's credentials have been written since, the one change the file cannot
@@ -714,7 +714,7 @@ pub struct ServerEntry {
     /// manager can honor it. Without it [`bounded`] falls back to its own constant and a
     /// configured timeout applies to `tools/list` but silently not to `resources/read` or
     /// `prompts/get`.
-    pub request_timeout: OnceLock<std::time::Duration>,
+    pub(crate) request_timeout: OnceLock<std::time::Duration>,
     /// What [`connector::retry_until_connected`] needs to own this entry once a reconnect gives
     /// up, set when the connector starts; an entry of a manager that never started one (a
     /// throwaway for `meka mcp reconnect`) has no background to hand it to.
@@ -731,21 +731,21 @@ pub struct ServerEntry {
     pub(crate) connection: std::sync::atomic::AtomicU64,
     /// What the model subscribed to on this server, carried onto every connection the entry
     /// adopts; see `subscriptions.rs`.
-    pub subscriptions: subscriptions::Subscriptions,
+    pub(crate) subscriptions: subscriptions::Subscriptions,
     /// Whether this stdio server has completed a legacy handshake after not answering the probe,
     /// so a later connect skips the probe and its wait. Kept for the life of the process, which
     /// the spec allows a client across restarts of one server configuration. Set only by a
     /// handshake that succeeded: one that fails, or that the connect's bound cuts short, leaves
     /// no verdict, so a server replaced or merely slow in the meantime is probed again.
-    pub legacy_era: std::sync::atomic::AtomicBool,
+    pub(crate) legacy_era: std::sync::atomic::AtomicBool,
     /// The manager's [`Connects`], which every connect of this entry counts itself in and ends on.
-    pub connects: Arc<Connects>,
+    pub(crate) connects: Arc<Connects>,
 }
 
 /// One entry's two configurations, replaced together.
-pub struct EntryConfigs {
+pub(crate) struct EntryConfigs {
     /// The entry as it runs, from [`settle_entry`].
-    pub settled: Arc<McpServerConfig>,
+    pub(crate) settled: Arc<McpServerConfig>,
     /// The entry as it was handed in.
     configured: Arc<McpServerConfig>,
 }
@@ -838,7 +838,7 @@ impl ServerEntry {
     /// answers slowly holds the caller open with no deadline, and one that keeps handing back
     /// cursors grows the tool set without limit. Every caller (the connect path, a
     /// `tools/list_changed` refresh and `meka mcp tools`) wants both bounds.
-    pub async fn list_tools_bounded(
+    pub(crate) async fn list_tools_bounded(
         &self,
         timeout: std::time::Duration,
     ) -> Result<Vec<rmcp::model::Tool>> {
@@ -903,7 +903,7 @@ impl ServerEntry {
     /// so the request knows what it ran on when the answer says the connection is no good, and the
     /// service itself, held while the request runs so a replacement leaves this connection open
     /// under the requests already on it rather than ending them with a closed transport.
-    pub async fn live_connection(&self) -> Result<LiveConnection> {
+    pub(crate) async fn live_connection(&self) -> Result<LiveConnection> {
         let state = self.state.read().await;
         if let ServerState::Connected { service } = &*state {
             return Ok(LiveConnection {
@@ -1092,7 +1092,10 @@ impl ServerEntry {
     /// `service` is closed, child and all. The set is carried over beside the connection rather
     /// than ahead of it, so a server slow to acknowledge its stream delays no tool discovery and
     /// no call waiting on a reconnect.
-    pub async fn adopt_connection(self: &Arc<Self>, service: McpRunningService) -> Result<()> {
+    pub(crate) async fn adopt_connection(
+        self: &Arc<Self>,
+        service: McpRunningService,
+    ) -> Result<()> {
         let mut state = self.state.write().await;
         if self.connects.stopping().is_cancelled() || self.removed.is_cancelled() {
             drop(state);
@@ -1128,7 +1131,7 @@ impl ServerEntry {
 
     /// Transport-close check used by [`Self::reconnect`]. Returns false if the server isn't
     /// `Connected` (there's nothing to reconnect).
-    pub async fn needs_reconnect(&self) -> bool {
+    pub(crate) async fn needs_reconnect(&self) -> bool {
         match &*self.state.read().await {
             ServerState::Connected { service } => service.peer().is_transport_closed(),
             _ => false,
@@ -1145,7 +1148,7 @@ impl ServerEntry {
     ///
     /// Schedule: five attempts, 1 s, 2 s, 4 s and 8 s apart. Only remote (HTTP) transports go
     /// through backoff; a dead stdio child has to be respawned and retry-after-sleep doesn't help.
-    pub async fn reconnect(
+    pub(crate) async fn reconnect(
         self: &Arc<Self>,
         cancellation: &tokio_util::sync::CancellationToken,
     ) -> Result<()> {
@@ -1478,7 +1481,7 @@ impl McpClientManager {
     /// without requiring them to re-subscribe. Both are given the whole [`ServerTools`], so a
     /// registry that subscribes later cannot end up with a different eager-vs-deferred split from
     /// one that was already here.
-    pub async fn update_server_tools(&self, entry: &Arc<ServerEntry>, tools: ServerTools) {
+    async fn update_server_tools(&self, entry: &Arc<ServerEntry>, tools: ServerTools) {
         let server_name = entry.server_name.as_str();
         // A listing from an entry this manager no longer holds registers nothing: the server was
         // removed or replaced while the listing ran, and the tools belong to no configured server.
@@ -1705,7 +1708,7 @@ impl McpClientManager {
     /// Whether `entry` is the one this manager holds under its name. A removed server's entry
     /// stays alive in the connect or the retry that was running on it, and what that finishes
     /// must not stand in for a server the operator took out.
-    pub fn holds(&self, entry: &Arc<ServerEntry>) -> bool {
+    pub(crate) fn holds(&self, entry: &Arc<ServerEntry>) -> bool {
         self.held(entry).is_some()
     }
 
@@ -2554,7 +2557,7 @@ pub mod testing {
         pending_entry_for(config)
     }
 
-    pub fn pending_entry_for(config: McpServerConfig) -> Arc<ServerEntry> {
+    pub(crate) fn pending_entry_for(config: McpServerConfig) -> Arc<ServerEntry> {
         Arc::new(ServerEntry {
             server_name: config.name.clone(),
             configs: EntryConfigs::lock_for_test(config),
@@ -2580,52 +2583,234 @@ pub mod testing {
         })
     }
 
-    /// How many requests of `method` the stub logged.
-    #[cfg(unix)]
-    pub fn logged(log: &std::path::Path, method: &str) -> usize {
-        std::fs::read_to_string(log)
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| line.contains(&format!("\"{method}\"")))
-            .count()
+    /// [`connector::connect_one`], the connector's door, for a test above that connects an entry
+    /// the way every host does.
+    pub async fn connect_one(
+        entry: Arc<ServerEntry>,
+        manager: Arc<McpClientManager>,
+        connect_timeout: std::time::Duration,
+    ) {
+        connector::connect_one(entry, manager, connect_timeout).await;
     }
 
-    /// A frontend that accepts every elicitation with one answer, the way a user filling the form
-    /// would.
-    #[cfg(unix)]
-    pub struct AcceptingFrontend(pub serde_json::Value);
+    /// [`connector::retry_until_connected`], for a test above that waits out a failed connect.
+    pub async fn retry_until_connected(
+        entry: Arc<ServerEntry>,
+        manager: std::sync::Weak<McpClientManager>,
+        connect_timeout: std::time::Duration,
+        initial_backoff: std::time::Duration,
+    ) {
+        connector::retry_until_connected(entry, manager, connect_timeout, initial_backoff).await;
+    }
 
-    #[cfg(unix)]
-    #[async_trait::async_trait]
-    impl meka_base::frontend::Frontend for AcceptingFrontend {
-        async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
-
-        async fn request_permission(
-            &self,
-            _request: meka_base::frontend::PermissionRequest,
-        ) -> meka_base::frontend::PermissionOutcome {
-            meka_base::frontend::PermissionOutcome::Allow
+    impl ServerEntry {
+        /// [`Self::needs_reconnect`], for a test above.
+        pub async fn needs_reconnect_for_test(&self) -> bool {
+            self.needs_reconnect().await
         }
 
-        async fn handle_elicitation(
+        /// [`Self::reconnect`], for a test above.
+        pub async fn reconnect_for_test(
+            self: &Arc<Self>,
+            cancellation: &CancellationToken,
+        ) -> Result<()> {
+            self.reconnect(cancellation).await
+        }
+
+        /// Run this entry under `config` from now on, in place of [`Self::config`], for a test
+        /// above.
+        pub fn set_config_for_test(&self, config: McpServerConfig) {
+            meka_base::sync::write(&self.configs).settled = Arc::new(config);
+        }
+
+        /// The URIs this entry is subscribed to, for a test above.
+        pub fn subscribed_uris_for_test(&self) -> Vec<String> {
+            self.subscriptions.uris()
+        }
+    }
+
+    impl McpClientManager {
+        /// [`Self::update_server_tools`], for a test above that publishes a listing by hand.
+        pub async fn update_server_tools_for_test(
             &self,
-            _prompt: meka_base::frontend::ElicitationPrompt,
-        ) -> meka_base::frontend::ElicitationResponse {
-            meka_base::frontend::ElicitationResponse::Accept {
-                content: Some(self.0.clone()),
+            entry: &Arc<ServerEntry>,
+            tools: ServerTools,
+        ) {
+            self.update_server_tools(entry, tools).await;
+        }
+
+        /// The listings this manager holds, for a test above.
+        pub fn tools_snapshot_for_test(
+            &self,
+        ) -> &tokio::sync::RwLock<std::collections::BTreeMap<String, ServerTools>> {
+            &self.tools_snapshot
+        }
+    }
+
+    impl McpTool {
+        /// A tool of `entry`'s with no annotations, metadata or title, for a test above.
+        pub fn for_test(
+            namespaced_name: String,
+            remote_tool_name: String,
+            description: String,
+            parameters: serde_json::Value,
+            permission: Permission,
+            entry: Arc<ServerEntry>,
+        ) -> Self {
+            Self {
+                namespaced_name,
+                remote_tool_name,
+                description,
+                parameters,
+                permission,
+                entry,
+                annotations: None,
+                meta: None,
+                title: None,
             }
         }
     }
 
+    /// One stdio entry driving the stub under `tests/fixtures`, prepared but not connected, with
+    /// the state the stub is to serve and a log of what it is sent.
     #[cfg(unix)]
-    pub fn call_context(frontend: Arc<dyn meka_base::frontend::Frontend>) -> CallContext {
-        CallContext {
-            session_id: None,
-            tool_call_id: Some("tu-1".to_string()),
-            live_call_id: Some("tu-1".to_string()),
-            frontend,
-            cancellation: CancellationToken::new(),
+    pub struct StubServer {
+        pub(crate) state: std::path::PathBuf,
+        log: std::path::PathBuf,
+        #[cfg(test)]
+        pub(crate) context: Arc<McpClientContext>,
+        pub manager: Arc<McpClientManager>,
+        pub entry: Arc<ServerEntry>,
+        _temp: tempfile::TempDir,
+    }
+
+    #[cfg(unix)]
+    #[allow(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "a test fixture panics on failure by design"
+    )]
+    impl StubServer {
+        /// Prepare the stub to serve `state`, under the default call deadline.
+        pub async fn prepare(state: serde_json::Value) -> Self {
+            Self::prepare_timed(state, meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT).await
         }
+
+        /// [`Self::prepare`] with the call deadline `tool_call_timeout`.
+        pub(crate) async fn prepare_timed(
+            state: serde_json::Value,
+            tool_call_timeout: std::time::Duration,
+        ) -> Self {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let path = temp.path().join("stub.json");
+            let log = temp.path().join("requests.jsonl");
+            let mut config = McpServerConfig::for_test("stub");
+            config.transport = McpTransport::Stdio;
+            config.url = None;
+            config.command = Some("python3".to_string());
+            config.args = Some(vec![
+                format!(
+                    "{}/../../tests/fixtures/mcp_stub_server.py",
+                    env!("CARGO_MANIFEST_DIR")
+                ),
+                path.display().to_string(),
+            ]);
+            let context = McpClientContext::new();
+            let manager = McpClientManager::prepare(
+                &[config],
+                None,
+                None,
+                Arc::clone(&context),
+                tool_call_timeout,
+            )
+            .await
+            .expect("prepare");
+            context.set_manager(Arc::downgrade(&manager));
+            let entry = manager.entry("stub").expect("the configured entry");
+            let stub = Self {
+                state: path,
+                log,
+                #[cfg(test)]
+                context,
+                manager,
+                entry,
+                _temp: temp,
+            };
+            stub.write_state(state);
+            stub
+        }
+
+        /// Connect through the connector's door, as every host does.
+        pub async fn connect(&self) {
+            connector::connect_one(
+                Arc::clone(&self.entry),
+                Arc::clone(&self.manager),
+                std::time::Duration::from_secs(20),
+            )
+            .await;
+        }
+
+        /// Give the stub new state. Written whole and renamed into place, so the stub's watcher
+        /// never reads half a file.
+        pub fn write_state(&self, mut state: serde_json::Value) {
+            state["log"] = serde_json::Value::String(self.log.display().to_string());
+            let staged = self.state.with_extension("tmp");
+            std::fs::write(&staged, state.to_string()).expect("write the stub's state");
+            std::fs::rename(&staged, &self.state).expect("move the stub's state into place");
+        }
+
+        /// The methods the stub has been sent so far, in order.
+        pub fn logged_methods(&self) -> Vec<String> {
+            let Ok(log) = std::fs::read_to_string(&self.log) else {
+                return Vec::new();
+            };
+            log.lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter_map(|request| request["method"].as_str().map(str::to_string))
+                .collect()
+        }
+
+        /// How many requests of `method` the stub has been sent so far.
+        pub fn sent(&self, method: &str) -> usize {
+            self.logged_methods()
+                .iter()
+                .filter(|sent| *sent == method)
+                .count()
+        }
+
+        /// The protocol version the connection speaks, empty while there is none.
+        pub async fn version(&self) -> String {
+            self.entry
+                .protocol_version()
+                .await
+                .map(|version| version.to_string())
+                .unwrap_or_default()
+        }
+
+        /// The stub's tool `name`, as the manager holds it once the stub has listed it.
+        #[cfg(test)]
+        pub(crate) async fn tool(&self, name: &str) -> Arc<McpTool> {
+            self.manager
+                .tool_by_name(&format!("mcp__stub__{name}"))
+                .await
+                .expect("the stub's tool is registered")
+        }
+    }
+
+    /// Wait for `condition` to hold, up to `wait`.
+    #[cfg(unix)]
+    pub async fn eventually(
+        wait: std::time::Duration,
+        mut condition: impl AsyncFnMut() -> bool,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + wait;
+        while tokio::time::Instant::now() < deadline {
+            if condition().await {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        condition().await
     }
 }
 

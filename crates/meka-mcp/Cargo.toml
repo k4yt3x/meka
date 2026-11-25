@@ -11,7 +11,7 @@ publish = false
 path = "src/mcp.rs"
 
 [features]
-testing = ["meka-base/testing"]
+testing = ["dep:tempfile", "meka-base/testing"]
 
 [dependencies]
 async-trait = { workspace = true }
@@ -21,6 +21,7 @@ meka-store = { path = "../meka-store" }
 reqwest = { workspace = true }
 rmcp = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true, optional = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }

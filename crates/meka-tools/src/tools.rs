@@ -37,7 +37,7 @@ pub mod session;
 pub mod shell;
 mod skill;
 pub mod subagent;
-pub mod task_tools;
+pub(crate) mod task_tools;
 pub(crate) mod util;
 pub mod web;
 use std::{
@@ -1337,10 +1337,10 @@ impl Detachable for FixtureDeferredTool {
 
 /// Helpers the tools' tests share with the fixtures the tests above them borrow.
 #[cfg(any(test, feature = "testing"))]
-pub mod testing {
+pub(crate) mod testing {
     use super::*;
 
-    pub fn shared_permission_for_test() -> meka_base::permission::SharedPermission {
+    pub(crate) fn shared_permission_for_test() -> meka_base::permission::SharedPermission {
         meka_base::permission::SharedPermission::new(
             Permission::Unrestricted,
             meka_base::permission::EnabledPermissions::ALL,
