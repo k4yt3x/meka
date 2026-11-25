@@ -4201,26 +4201,99 @@ async fn a_withdrawal_takes_back_what_waits_and_is_refused_for_the_rest() {
     );
 }
 
-/// A reproduction, for a decision that is k4yt3x's and not this suite's: what happens today to a
-/// peer's message on a turn opened with its prompt to be withdrawn when unanswered, whose first
-/// request was accepted, whose reply an interrupt cut with nothing kept, and which was then
-/// stopped. The accepted request stamped the message delivered, the stop withdrew the prompt, and
-/// the store offers again only what was not delivered: the message is in no queue and not in the
-/// conversation. The assertions state that as it is; they are not a rule to keep.
+/// The words of the item `id`, when `row`'s conversation holds them.
+async fn in_the_conversation(store: &Store, row: Uuid, id: Uuid) -> bool {
+    store
+        .load_conversation(row)
+        .await
+        .expect("the conversation")
+        .as_slice()
+        .iter()
+        .flat_map(|said| &said.content)
+        .any(
+            |block| matches!(block, ContentBlock::Inbox { item_id: Some(item), .. } if *item == id),
+        )
+}
+
+/// A turn stopped while the model thought, after the provider accepted its request, takes its
+/// prompt back and its items with it: the accepted request delivered them, the withdrawal unsays
+/// that, and the stop takes them back like any item the turn did not read.
 #[tokio::test(start_paused = true)]
-async fn a_peers_message_on_a_withdrawn_prompt_whose_request_was_accepted_is_in_no_queue() {
-    let first = CancellationToken::new();
-    let second = CancellationToken::new();
+async fn the_items_of_a_turn_stopped_while_the_model_thought_are_taken_back() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![vec![
+        MockEvent::ThinkingProgress {
+            estimated_tokens: Some(2),
+        },
+        MockEvent::Hold { gate: gate.clone() },
+    ]])
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let peer = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let mut seen = seen_until(&mut events, |event| matches!(event, Event::Part(_))).await;
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (rest, ended) = until_ended(&mut events).await;
+    seen.extend(rest);
+    assert!(ended.prompt_withdrawn, "the prompt was withdrawn");
+    let message = item(&session.store, peer).await;
+    assert_eq!(
+        (
+            message.state(),
+            message.delivered_at,
+            message.failure.as_deref()
+        ),
+        (
+            InboxState::Withdrawn,
+            None,
+            Some("the turn opened on it was canceled")
+        )
+    );
+    let changes: Vec<_> = inbox_changes(&seen)
+        .into_iter()
+        .filter(|(changed, ..)| *changed == peer)
+        .map(|(_, was, state)| (was, state))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (Some(InboxState::Pending), InboxState::Appended),
+            (Some(InboxState::Appended), InboxState::Delivered),
+            (Some(InboxState::Delivered), InboxState::Pending),
+            (Some(InboxState::Pending), InboxState::Withdrawn),
+        ],
+        "each state it went through, and what it was before"
+    );
+    assert!(!in_the_conversation(&session.store, row, peer).await);
+}
+
+/// A turn whose first reply an interrupt cut with nothing kept, and whose next request the
+/// upstream failed, takes its prompt back; the item it was opened on, which the first request
+/// delivered, is put off like any item of a turn that failed for now.
+#[tokio::test(start_paused = true)]
+async fn the_items_of_a_turn_that_failed_after_its_first_reply_was_cut_are_put_off() {
+    let gate = CancellationToken::new();
     let session = Setup::new(vec![
         vec![
             MockEvent::ThinkingProgress {
                 estimated_tokens: Some(2),
             },
-            MockEvent::Hold {
-                gate: first.clone(),
-            },
+            MockEvent::Hold { gate: gate.clone() },
         ],
-        holding(&second),
+        vec![MockEvent::FailExhausted {
+            message: "down".to_string(),
+            resets_after_secs: None,
+        }],
+        text_round("read it"),
     ])
     .open()
     .await;
@@ -4235,42 +4308,25 @@ async fn a_peers_message_on_a_withdrawn_prompt_whose_request_was_accepted_is_in_
     session.handle.wake();
     requests_reach(&session.provider, 1).await;
     interrupt(&session.store, row).await;
-    requests_reach(&session.provider, 2).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
     let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
     assert!(ended.prompt_withdrawn, "the prompt was withdrawn");
     let message = item(&session.store, peer).await;
     assert_eq!(
-        (message.state(), message.withdrawn_at),
-        (InboxState::Delivered, None),
-        "stamped delivered, and not taken back"
+        (message.state(), message.delivered_at, message.attempts),
+        (InboxState::Pending, None, 1),
+        "offered again, and counted as tried"
     );
-    let pending = session
-        .store
-        .inbox_store()
-        .take_pending(row, &[], session.store.clock().now())
-        .await
-        .expect("the inbox reads");
     assert!(
-        pending.iter().all(|waiting| waiting.id != peer),
-        "not offered again"
+        message
+            .not_before
+            .is_some_and(|at| at > session.store.clock().now()),
+        "put off: {message:?}"
     );
-    let conversation = session
-        .store
-        .load_conversation(row)
-        .await
-        .expect("the conversation");
-    assert!(
-        !conversation
-            .as_slice()
-            .iter()
-            .flat_map(|said| &said.content)
-            .any(|block| matches!(block,
-                ContentBlock::Inbox { item_id: Some(id), .. } if *id == peer)),
-        "and not in the conversation"
-    );
+    assert!(!in_the_conversation(&session.store, row, peer).await);
+    // The interrupt was not what the turn was opened on: it waits, and opens the next turn.
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
 }
 
 // What waits after a turn, and the rules the wake copies.

@@ -2163,7 +2163,8 @@ impl Agent {
             // what stamps the opening's items when the eager save had failed; asked before it,
             // they would not be appended yet and would be reported read by some later request.
             // Ahead of the stamp, which a task that dies inside it leaves done: from here on the
-            // prompt's items may be delivered, and taking the prompt back would lose them.
+            // turn may append after its prompt, and the settle of a dead turn, which cannot count
+            // the log's rows, keeps a prompt it cannot tell from what followed.
             run.ledger.request_accepted();
             match self.store.inbox_store().mark_delivered(session_id).await {
                 Ok(item_ids) if !item_ids.is_empty() => {

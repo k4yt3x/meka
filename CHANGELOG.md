@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Log targets name their crate: `meka_base::sandbox`, where it was `meka::sandbox`.
 - A turn whose inbox items are all withdrawn while it starts is recorded as a canceled turn.
+- `inbox.delivered` can be followed by `inbox.withdrawn`, `inbox.deferred` or `inbox.failed`.
+
+### Fixed
+
+- An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.
 
 ## [0.96.2] - 2026-11-22
 

@@ -402,8 +402,11 @@ differently by design.
   `meka serve` relays as the same event. A withdrawal and a delivery are separate stamps: a fire
   withdrawn while its text is in the conversation is still stamped delivered when a provider
   accepts the request carrying it (`InboxStore::mark_delivered`), and loses `appended_at` when
-  its message leaves the log instead (`reset_pending_in`, `reset_appended_in`). A screen on its
-  way out gives back only the lease of a gate its stopped sweep was running
+  its message leaves the log instead (`reset_pending_in`, `reset_appended_in`). A prompt taken
+  back clears both stamps of the items it carried (`reset_pending_in`): the provider accepts a
+  request before the turn has kept anything of the reply, so an item delivered in between is
+  offered again, where a rewind (`reset_appended_in`) offers only what no request delivered. A
+  screen on its way out gives back only the lease of a gate its stopped sweep was running
   (`SchedulerMemory::take_gates_cut_short`, `ScheduleStore::give_back_gates_cut_short`).
 - **An interrupt is decided by the loop, never by a host.** Each provider call runs under a child
   of the turn's token, and `watch_for_interrupts` polls the inbox once a second

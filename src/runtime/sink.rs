@@ -13,7 +13,7 @@
 //! write back through [`history`], and answers what to publish, in the order to publish it.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::{
         Arc,
@@ -1012,6 +1012,9 @@ pub(crate) struct Intake {
     written: BTreeMap<RowPosition, WrittenRow>,
     /// What was published under each ref of the turn.
     drawn: HashMap<MessageRef, Drawn>,
+    /// The items the turn's requests delivered: a prompt taken back offers its items again
+    /// whichever stamp they had, and the change says which.
+    delivered: HashSet<Uuid>,
 }
 
 /// What was published under one ref.
@@ -1039,6 +1042,7 @@ impl Intake {
             unread: None,
             written: BTreeMap::new(),
             drawn: HashMap::new(),
+            delivered: HashSet::new(),
         };
         let Some(session) = session else {
             return Ok(intake);
@@ -1138,6 +1142,7 @@ impl Intake {
                 Taken::Fact(_) => None,
             })
             .collect();
+        self.delivered.clear();
         for (_, drawn) in std::mem::take(&mut self.drawn) {
             if drawn.rowed {
                 continue;
@@ -1172,11 +1177,16 @@ impl Intake {
         let inbox = self.store.inbox_store();
         for id in items {
             match inbox.get(*id).await {
-                Ok(Some(item)) => out.push(Taken::publish(Event::Inbox(InboxChange {
-                    item,
-                    was,
-                    replaces: None,
-                }))),
+                Ok(Some(item)) => {
+                    if item.state() == InboxState::Delivered {
+                        self.delivered.insert(*id);
+                    }
+                    out.push(Taken::publish(Event::Inbox(InboxChange {
+                        item,
+                        was,
+                        replaces: None,
+                    })));
+                }
                 Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),
                 Err(error) => tracing::warn!("failed to read inbox item {id}: {error}"),
             }
@@ -1192,7 +1202,14 @@ impl Intake {
         } = written;
         self.session = Some(session);
         self.inbox(&appended, Some(InboxState::Pending), out).await;
-        self.inbox(&reset, Some(InboxState::Appended), out).await;
+        for id in reset {
+            let was = if self.delivered.remove(&id) {
+                InboxState::Delivered
+            } else {
+                InboxState::Appended
+            };
+            self.inbox(&[id], Some(was), out).await;
+        }
         let Some(last) = rows.last().cloned() else {
             return;
         };

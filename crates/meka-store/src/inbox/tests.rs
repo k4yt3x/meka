@@ -629,7 +629,7 @@ async fn pending_items_come_oldest_first_and_honor_their_class_and_wait() {
 }
 
 /// A withdrawal written with the reset, and a rewind, both take an item's text out of the log
-/// and offer the item again in the same write; a delivered item is history and stays.
+/// and offer the item again in the same write; a rewind leaves a delivered item delivered.
 #[tokio::test]
 async fn taking_an_items_text_out_of_the_log_offers_it_again_in_the_same_write() {
     let (store, session_id) = store_with_session().await;
@@ -743,6 +743,66 @@ async fn taking_an_items_text_out_of_the_log_offers_it_again_in_the_same_write()
             .state(),
         InboxState::Delivered,
         "the model read it; a rewind does not unsay that"
+    );
+}
+
+/// A withdrawal offers an item again though a request had delivered it: the conversation no
+/// longer holds its words, so the delivery is unsaid with them.
+#[tokio::test]
+async fn a_withdrawal_offers_an_item_again_though_a_request_delivered_it() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let carried = inbox
+        .enqueue(item(session_id, InboxClass::Followup, "carried"))
+        .await
+        .expect("enqueue")
+        .id;
+    store
+        .save_event_marking_inbox(
+            session_id,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user_turn(
+                "",
+                "hello",
+                Vec::new(),
+            )),
+            &[carried],
+            None,
+        )
+        .await
+        .expect("save with stamp");
+    inbox.mark_delivered(session_id).await.expect("deliver");
+    assert_eq!(
+        inbox.get(carried).await.expect("get").expect("row").state(),
+        InboxState::Delivered
+    );
+    let not_before = Utc::now();
+    store
+        .save_event_resetting_inbox(
+            session_id,
+            &meka_base::conversation::Event::Repair {
+                replaced_count: 1,
+                messages: Vec::new(),
+            },
+            &[carried],
+            not_before,
+            None,
+        )
+        .await
+        .expect("withdraw with reset");
+    let row = inbox.get(carried).await.expect("get").expect("row");
+    assert_eq!(
+        (row.state(), row.delivered_at),
+        (InboxState::Pending, None),
+        "nothing of the delivery stands"
+    );
+    let offered = inbox
+        .take_pending(session_id, &[], not_before)
+        .await
+        .expect("pending");
+    assert_eq!(
+        offered.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![carried],
+        "offered again"
     );
 }
 

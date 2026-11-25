@@ -12627,6 +12627,83 @@ fn canceling_an_inbox_turn_withdraws_its_items_instead_of_rerunning_them() {
     );
 }
 
+/// Canceling an inbox turn while the model is still thinking withdraws its item too: the provider
+/// had accepted the request, so the feed said `inbox.delivered`, and the prompt taken back takes
+/// the delivery with it.
+#[test]
+fn canceling_an_inbox_turn_while_the_model_thinks_withdraws_the_item_it_delivered() {
+    let script = serde_json::json!([
+        [
+            { "type": "thinking_delta", "text": "pondering" },
+            { "type": "sleep", "ms": 20000 },
+            { "type": "text", "text": "never sent" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ],
+        [
+            { "type": "text", "text": "a second turn would say this" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let harness = ServeTestHarness::spawn("\n[schedule]\npoll_interval = \"1s\"\n", script);
+    let create = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({
+            "working_directory": std::env::temp_dir().to_string_lossy(),
+            "capabilities": {"supports_reasoning_stream": true},
+        }))
+        .send()
+        .expect("create");
+    let id = create.json::<serde_json::Value>().expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let feed = open_feed(&harness, &id, None, Duration::from_secs(15));
+    let accepted: serde_json::Value = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/inbox"))
+        .json(&serde_json::json!({"message": "do the thing", "class": "followup"}))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    let item_id = accepted["item_id"].as_str().expect("item id").to_string();
+    // The provider has begun to answer once its reasoning is on the feed.
+    let (before, feed) = read_feed_until_open(feed, |text| text.contains("event: thinking.delta"));
+    let cancel = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/cancel"))
+        .send()
+        .expect("send");
+    assert_eq!(cancel.status(), reqwest::StatusCode::NO_CONTENT);
+    let after = read_feed_until(feed, |text| {
+        text.contains("event: inbox.withdrawn") || text.contains("event: turn.started")
+    });
+    let body = format!("{before}{after}");
+    let names = sse_event_names(&body);
+    let place = |name: &str| names.iter().position(|said| said == name);
+    assert!(
+        place("inbox.delivered").is_some() && place("inbox.delivered") < place("inbox.withdrawn"),
+        "delivered as the request was accepted, then withdrawn with the prompt: {names:?}"
+    );
+    assert_eq!(
+        sse_event_data(&body, "inbox.withdrawn").expect("withdrawn")["item_id"],
+        item_id
+    );
+    assert_eq!(
+        sse_event_data(&body, "turn.canceled").expect("canceled")["message_withdrawn"],
+        true,
+        "{body}"
+    );
+    let open: serde_json::Value = harness
+        .request(reqwest::Method::GET, &format!("/v1/sessions/{id}/inbox"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert!(
+        open["items"].as_array().expect("items").is_empty(),
+        "{open}"
+    );
+}
+
 /// A fire is announced by `schedule.fired` as it is queued, naming the item that stands for it and
 /// saying nothing of a turn, and the turn opened on it posts its own `turn.finished`, as any turn
 /// the inbox opens does.

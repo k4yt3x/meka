@@ -10,7 +10,9 @@
 //! a request carrying it is accepted by the provider (`delivered_at`), and `withdrawn` when it was
 //! taken back or given up on. `appended_at` is stamped by the same transaction that writes the
 //! conversation row, in [`stamp_appended`], never on its own: a stamp without the row would make
-//! the store claim the model was shown words it never saw.
+//! the store claim the model was shown words it never saw. The stamps follow the log the other way
+//! too: a prompt taken back out of it leaves its items `pending` again, whichever of the two stamps
+//! they had ([`reset_pending_in`]).
 
 use chrono::{DateTime, Utc};
 use meka_base::{
@@ -626,9 +628,13 @@ pub(super) fn stamp_appended(
 }
 
 /// Offer `ids` again inside the transaction that takes their message out of the log: the
-/// counterpart of [`stamp_appended`], and `pub(super)` for the same reason. One withdrawn while its
-/// text was in the conversation leaves the conversation with the message and stays withdrawn: it is
-/// offered to nobody, and no later request is taken to have delivered it.
+/// counterpart of [`stamp_appended`], and `pub(super)` for the same reason. One a request had
+/// delivered is offered again too: the provider accepts a request before the turn has kept anything
+/// of the reply, and a prompt taken back in between leaves the conversation without the item's
+/// words, so a delivery left standing would be of a message nothing holds, which no failed turn
+/// tries again and no stop takes back. One withdrawn while its text was in the conversation leaves
+/// the conversation with the message and stays withdrawn: it is offered to nobody, and no later
+/// request is taken to have delivered it.
 pub(super) fn reset_pending_in(
     transaction: &rusqlite::Transaction<'_>,
     ids: &[String],
@@ -638,9 +644,9 @@ pub(super) fn reset_pending_in(
         return Ok(());
     }
     let mut statement = transaction.prepare(
-        "UPDATE inbox_items SET appended_at = NULL, \
+        "UPDATE inbox_items SET appended_at = NULL, delivered_at = NULL, \
          not_before = CASE WHEN withdrawn_at IS NULL THEN ?2 END \
-         WHERE id = ?1 AND delivered_at IS NULL",
+         WHERE id = ?1",
     )?;
     for id in ids {
         statement.execute(rusqlite::params![id, not_before])?;

@@ -97,9 +97,10 @@ pub struct InboxItem {
 impl InboxItem {
     /// Where the item is in its life, read off its stamps: `pending` until its text is in the
     /// conversation, `appended` until a provider accepted a request carrying it, then `delivered`,
-    /// which nothing unsays: a withdrawal that came once the text was in the conversation keeps the
-    /// item from being offered again, not from having been read. Short of that, `withdrawn` once
-    /// taken back, whatever it was before.
+    /// which only its prompt taken back out of the conversation unsays, the item pending again. A
+    /// withdrawal of the item that came once the text was in the conversation keeps it from being
+    /// offered again, not from having been read. Short of that, `withdrawn` once taken back,
+    /// whatever it was before.
     pub fn state(&self) -> InboxState {
         if self.delivered_at.is_some() {
             InboxState::Delivered

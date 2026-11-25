@@ -43,7 +43,7 @@ struct Entries {
     /// where the turn's scope ends, which puts the named profile back.
     fallback: Option<String>,
     /// A request of the turn was accepted, from the moment the engine goes to mark the inbox
-    /// delivered on it: the items the prompt carries may be stamped delivered from then on.
+    /// delivered on it: from then on the turn may have appended after its prompt.
     accepted: bool,
     /// How the turn ends, decided and counted before the first write that records it.
     closing: Option<Closing>,
@@ -490,10 +490,11 @@ impl Agent {
     /// memory); otherwise it stays, answered or not, and a kept one stays too.
     ///
     /// Stricter than a stopped turn's rule in one case, on purpose: a reply accepted, cut, and
-    /// kept none of. A stopped turn takes its prompt back then, since the log still ends on it;
-    /// a dead one keeps it, because the accepted request has stamped the prompt's items
-    /// delivered, which a withdrawal does not offer again, and the repair would take them out of
-    /// the log as well. With no request accepted, the prompt is the last message that opens a
+    /// kept none of. A stopped turn takes its prompt back then, since it counts the log's rows and
+    /// knows that nothing follows the prompt; a dead one keeps it, because that count died with
+    /// its task, and the stored log alone cannot tell the prompt from a nudge that followed an
+    /// accepted request. Kept, the prompt's items stay delivered and in the conversation, for the
+    /// next turn to answer. With no request accepted, the prompt is the last message that opens a
     /// turn in the log: what the turn appends after its prompt it appends only once a request was
     /// accepted.
     async fn settle_dead_prompt(
