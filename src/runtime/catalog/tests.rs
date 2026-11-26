@@ -567,6 +567,36 @@ async fn a_listing_pages_filters_by_the_canonical_directory_and_adds_what_is_liv
     }
 }
 
+/// The latest session is the one updated last, not the one a pin puts at the head of a listing,
+/// and none on a project no session is on.
+#[tokio::test(start_paused = true)]
+async fn the_latest_session_is_the_one_updated_last_past_a_pinned_one() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let older = stored(&install, &runtime).await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    let newer = stored(&install, &runtime).await;
+    let catalog = runtime.catalog();
+    within(catalog.set(older, SettingChange::Pinned(true)))
+        .await
+        .expect("pinned");
+    let listed = within(catalog.list(SessionFilter::default(), Page::default()))
+        .await
+        .expect("listed");
+    assert_eq!(listed.sessions[0].record.id(), Some(older), "the pin leads");
+    assert_eq!(
+        within(catalog.latest(None)).await.expect("asked"),
+        Some(newer)
+    );
+    assert_eq!(
+        within(catalog.latest(Some("elsewhere")))
+            .await
+            .expect("asked"),
+        None
+    );
+}
+
 /// The turns of a session are read from its rows, with the rows each wrote; a turn the session
 /// lacks, an image none of its messages holds and a session the store lacks are refused.
 #[tokio::test(start_paused = true)]

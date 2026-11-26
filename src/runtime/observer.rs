@@ -27,6 +27,11 @@ pub(crate) struct Observer {
     pub(crate) shows_reasoning: bool,
     /// Keeps the session resident while attached: it is not released for idleness.
     pub(crate) keeps_loaded: bool,
+    /// Is never behind: what it has not read is held for it, however much that is, where any other
+    /// observer is told of a gap past what a session holds ahead of a slow one. For a reader in
+    /// this process that can read nothing again; a client on a wire can stop reading for good, and
+    /// is bounded.
+    pub(crate) misses_nothing: bool,
 }
 
 impl Observer {
@@ -51,6 +56,7 @@ impl std::fmt::Debug for Observer {
             .field("files", &self.files.is_some())
             .field("shows_reasoning", &self.shows_reasoning)
             .field("keeps_loaded", &self.keeps_loaded)
+            .field("misses_nothing", &self.misses_nothing)
             .finish()
     }
 }

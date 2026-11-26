@@ -205,6 +205,15 @@ impl Catalog {
         })
     }
 
+    /// The session updated last, on `project` when one is named, that is no sub-agent's: what `-c`
+    /// continues. Not the head of [`Self::list`], which puts a pinned session first. None in a
+    /// store with no such session.
+    pub(crate) fn latest(&self, project: Option<&str>) -> Pending<Option<Uuid>> {
+        let catalog = self.clone();
+        let project = project.map(str::to_string);
+        answered(async move { catalog.store().last_session_id(project.as_deref()).await })
+    }
+
     /// The sessions whose words match `query`, best first, at most `limit`, among those `filter`
     /// keeps. The working directory of a listing and a search is filtered by its canonical
     /// spelling, as every session records it.

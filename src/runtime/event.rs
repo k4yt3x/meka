@@ -823,8 +823,9 @@ fn size_bytes(event: &impl std::fmt::Debug) -> usize {
 struct Queue<E> {
     events: VecDeque<Published<E>>,
     /// How many unread events it may hold before it is behind: [`OBSERVER_BUFFER_EVENTS`] beyond
-    /// what it was replayed on attaching and has not read.
-    allowance: usize,
+    /// what it was replayed on attaching and has not read. None: it is never behind, and holds
+    /// whatever it has not read ([`Reader::missing_nothing`]).
+    allowance: Option<usize>,
     /// A gap to be said at its next read, with the count when there is one.
     gap: Option<Option<u64>>,
     /// The subscription's last event, said once everything ahead of it has been.
@@ -839,13 +840,16 @@ impl<E: Vocabulary> Queue<E> {
     /// goes on from this one, the newest. Output alone is no gap: it is progress, never kept.
     fn deliver(&mut self, published: Published<E>) -> bool {
         let mut behind = false;
-        if self.events.len() >= self.allowance {
+        if self
+            .allowance
+            .is_some_and(|allowance| self.events.len() >= allowance)
+        {
             let dropped = self
                 .events
                 .drain(..)
                 .filter(|dropped| dropped.id.is_some())
                 .count();
-            self.allowance = OBSERVER_BUFFER_EVENTS;
+            self.allowance = Some(OBSERVER_BUFFER_EVENTS);
             let dropped = u64::try_from(dropped).unwrap_or(u64::MAX);
             if dropped > 0 {
                 behind = true;
@@ -865,8 +869,10 @@ impl<E: Vocabulary> Queue<E> {
             return Some(Published::to_one(E::gap(missed)));
         }
         if let Some(published) = self.events.pop_front() {
-            if self.allowance > OBSERVER_BUFFER_EVENTS {
-                self.allowance -= 1;
+            if let Some(allowance) = &mut self.allowance
+                && *allowance > OBSERVER_BUFFER_EVENTS
+            {
+                *allowance -= 1;
             }
             return Some(published);
         }
@@ -914,6 +920,13 @@ pub(crate) struct Reader<E: Vocabulary = Event> {
 impl<E: Vocabulary> Reader<E> {
     pub(crate) fn id(&self) -> ObserverId {
         self.id
+    }
+
+    /// This reader, never behind from here on: what it has not read is held for it with no bound,
+    /// and no gap is said to it for falling behind.
+    pub(crate) fn missing_nothing(self) -> Self {
+        meka_base::sync::lock(&self.outlet.queue).allowance = None;
+        self
     }
 
     /// The next event: what this reader was owed on attaching, then live events, then `Closed`,
@@ -1022,7 +1035,7 @@ impl<E: Vocabulary> Publisher<E> {
         };
         let outlet = Arc::new(Outlet {
             queue: Mutex::new(Queue {
-                allowance: OBSERVER_BUFFER_EVENTS.saturating_add(events.len()),
+                allowance: Some(OBSERVER_BUFFER_EVENTS.saturating_add(events.len())),
                 events,
                 gap,
                 closed: None,

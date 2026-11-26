@@ -6096,12 +6096,11 @@ fn a_task_stopped_at_exit_is_left_for_the_next_opening() {
     assert!(task().1.is_some(), "and it is delivered there");
 }
 
-/// An interrupted `--format json` run reports what it has, with the usage a finished turn
-/// reports and an interrupted one does not: none, though the round before the press reported
-/// some. The press waits for the call that round made.
+/// An interrupted `--format json` run reports what it has, with the usage it spent: what the
+/// round before the press reported. The press waits for the call that round made.
 #[cfg(unix)]
 #[test]
-fn an_interrupted_json_run_reports_no_usage() {
+fn an_interrupted_json_run_reports_the_usage_it_spent() {
     let install = Install::new();
     install.write_config(UNRESTRICTED_CONFIG);
     let command = format!("touch started; {}", support::wait_for_file_command("never"));
@@ -6142,7 +6141,7 @@ fn an_interrupted_json_run_reports_no_usage() {
     let report = format!(
         "{{\"session_id\":\"{id}\",\"profile\":\"mock\",\"stop_reason\":\"interrupted\",\
          \"text\":\"Waiting.\",\"tool_calls\":[{{\"name\":\"shell_execute\",\"input\":\
-         {{\"command\":{command}}},\"is_error\":true}}],\"usage\":{{\"input_tokens\":0,\
+         {{\"command\":{command}}},\"is_error\":true}}],\"usage\":{{\"input_tokens\":7,\
          \"output_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}},\
          \"notices\":[],\"compactions\":[]}}\n",
         id = only_session(&install),

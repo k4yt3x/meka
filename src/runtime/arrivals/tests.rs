@@ -86,6 +86,8 @@ impl Install {
             &self.directories,
         );
         Runtime::open(RuntimeSetup {
+            one_shot: false,
+            mcp_without_servers: true,
             serving: None,
             config,
             clock: self.clock.clone(),

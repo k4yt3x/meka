@@ -79,6 +79,12 @@ pub(crate) struct RuntimeSetup {
     /// A host's own part of serving `config.toml`, which every edit of it asks and applies: none,
     /// what every host serves alone.
     pub(crate) serving: Option<Box<dyn HostServing>>,
+    /// The process ends with one turn's answer: its sessions, and the sub-agents they spawn, tell
+    /// their model that nothing is approved and nothing delivered later.
+    pub(crate) one_shot: bool,
+    /// Hold an MCP client when no server is configured, for one added while the process runs.
+    /// Without a client, a session is offered none of MCP's tools.
+    pub(crate) mcp_without_servers: bool,
     /// Scripted providers, one script a session.
     #[cfg(test)]
     pub(crate) providers: Option<meka_provider::ProviderFactory>,
@@ -162,6 +168,9 @@ pub(crate) struct OpenOptions {
     pub(crate) roots: Option<Vec<PathBuf>>,
     /// None: nothing beyond the workspace.
     pub(crate) readable_roots: Option<Vec<PathBuf>>,
+    /// Who answers the session's prompts in this run, never written to the row. None: what the
+    /// row records.
+    pub(crate) answers: Option<ClientAnswers>,
 }
 
 /// What a shutdown did: what each session it released stopped, and the sessions that had not ended
@@ -189,6 +198,8 @@ pub(crate) struct Opened {
     pub(crate) runtime: Runtime,
     /// The sandbox's warnings: a backend that holds less than the configuration asks.
     pub(crate) warnings: Vec<String>,
+    /// What the sandbox resolved to, for a host that warns about it as its sessions start.
+    pub(crate) sandbox: meka_base::sandbox::SandboxState,
 }
 
 // The process.
@@ -275,10 +286,11 @@ impl WeakRuntime {
 }
 
 impl Runtime {
-    /// Open the process: the store (migrating it), the provider catalog, the MCP client and the
-    /// hourly retention sweeper. Reads no environment variable, and no file but `config.toml` in
-    /// the directories its config names, for the facts a migration needs. Prints nothing: what the
-    /// sandbox has to tell a person comes back in [`Opened::warnings`].
+    /// Open the process: the store (migrating it), the provider catalog, the MCP client when a
+    /// server is configured or the setup asks for one, and the hourly retention sweeper. Reads no
+    /// environment variable, and no file but `config.toml` in the directories its config names, for
+    /// the facts a migration needs. Prints nothing: what the sandbox has to tell a person comes
+    /// back in [`Opened::warnings`].
     pub(crate) async fn open(setup: RuntimeSetup) -> Result<Opened> {
         let RuntimeSetup {
             config,
@@ -286,6 +298,8 @@ impl Runtime {
             serves,
             settings,
             serving,
+            one_shot,
+            mcp_without_servers,
             #[cfg(test)]
             providers,
             #[cfg(test)]
@@ -297,15 +311,27 @@ impl Runtime {
         let context = migration_context(&config.directories)?;
         let stream = Arc::new(ProcessStream::new(&clock, settings.replay_events));
         let store = Store::open(&store_path(&config.directories)?, &context, clock).await?;
-        // Always, with no server too: one is added to the running client, which has to exist for
-        // that, and an empty client is what every reader of one takes for none.
-        let mcp = prepare_mcp_client(&config, store.token_store()).await?;
-        // Before the connector starts, so every status it gives a server is told.
-        let observer: Weak<ProcessStream> = Arc::downgrade(&stream);
-        mcp.observe_statuses(observer);
+        // With no server only when asked: a server added to a running process joins the client,
+        // which has to exist for that; without one, every reader takes it for none.
+        let mcp = if mcp_without_servers || !config.mcp_servers.is_empty() {
+            let mcp = prepare_mcp_client(&config, store.token_store()).await?;
+            // Before the connector starts, so every status it gives a server is told.
+            let observer: Weak<ProcessStream> = Arc::downgrade(&stream);
+            mcp.observe_statuses(observer);
+            Some(mcp)
+        } else {
+            None
+        };
         let mut warnings = Vec::new();
-        let (assembly, wrote_device_ids) =
-            Assembly::build(Arc::new(config), store, Some(mcp), Some(&mut warnings)).await?;
+        let (mut assembly, wrote_device_ids) =
+            Assembly::build(Arc::new(config), store, mcp, Some(&mut warnings)).await?;
+        assembly.agent_options.one_shot = one_shot;
+        let sandbox = meka_base::sandbox::SandboxState::new(
+            assembly.config.sandbox,
+            assembly.config.confine_reads,
+            assembly.config.network,
+            &assembly.sandbox,
+        );
         let sweeper = spawn_expiry_sweeper(
             RetentionWindows::from_config(&assembly.config),
             assembly.store.clone(),
@@ -342,6 +368,7 @@ impl Runtime {
                 }),
             },
             warnings,
+            sandbox,
         };
         opened.runtime.start_watching();
         opened.runtime.start_applying();
@@ -1559,7 +1586,9 @@ impl Opening {
         if let Some(roots) = &options.roots {
             settings.roots.clone_from(roots);
         }
-        let answers = stored_answers(row.capabilities_json.as_deref(), id);
+        let answers = options
+            .answers
+            .unwrap_or_else(|| stored_answers(row.capabilities_json.as_deref(), id));
         let engine = self
             .engine(Built {
                 session_id: Some(id),

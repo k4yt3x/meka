@@ -92,7 +92,7 @@ for a turn interrupted before the session existed, which is the one way a run pr
 without one, and a call in `tool_calls` carries `unparsed` only when its arguments did not parse,
 as the HTTP history's `tool_use` does; every other field is always present. `text` is the assistant's text with the rounds joined by a blank line,
 `tool_calls` lists every call in the order it was dispatched, and `usage` sums the rounds and the
-compactions the turn ran. `notices`
+compactions the turn ran, an interrupted turn's up to its stop. `notices`
 is what Meka itself said during the turn (a refused approval, a lost write, a declined MCP
 elicitation), each with
 a `level` of `info` or `warn` and its `text`; it is empty when Meka raised none. `compactions` lists

@@ -15,7 +15,7 @@ use std::{
 
 use meka_base::{
     checklist::ChecklistItem,
-    conversation::{InboxClass, PromptRetention},
+    conversation::{ContentBlock, InboxClass, PromptRetention},
     error::{MekaError, Result},
     image::ImageSource,
     inbox::InboxItem,
@@ -282,6 +282,9 @@ pub(crate) struct SessionHandle {
     /// The session's id once its row is written, which only the session's task sets.
     id: Arc<OnceLock<Uuid>>,
     live: watch::Receiver<Live>,
+    /// Why the session never opened, set before its mailbox closes: what a command sent after
+    /// that is answered with.
+    failed: Arc<OnceLock<MekaError>>,
 }
 
 impl SessionHandle {
@@ -290,7 +293,17 @@ impl SessionHandle {
         id: Arc<OnceLock<Uuid>>,
         live: watch::Receiver<Live>,
     ) -> Self {
-        Self { mailbox, id, live }
+        Self {
+            mailbox,
+            id,
+            live,
+            failed: Arc::default(),
+        }
+    }
+
+    /// Where the session's task says why it never opened, before it closes the mailbox.
+    pub(super) fn failed(&self) -> Arc<OnceLock<MekaError>> {
+        Arc::clone(&self.failed)
     }
 
     /// The session's id, or none until its row is written.
@@ -626,12 +639,15 @@ impl SessionHandle {
     /// A session that is gone drops the command, and with it the answer's sender.
     fn send<T>(&self, make: impl FnOnce(Answer<T>) -> Command) -> Pending<T> {
         let (answer, answered) = oneshot::channel();
+        let mut failed = None;
         if self.mailbox.send(make(answer)).is_err() {
             tracing::debug!("a command reached a session that is gone");
+            failed = self.failed.get().cloned();
         }
         Pending {
             answered,
             gone: None,
+            failed,
         }
     }
 }
@@ -643,6 +659,8 @@ pub(crate) struct Pending<T> {
     answered: oneshot::Receiver<Result<T>>,
     /// What the command answers when the session is gone.
     gone: Option<fn() -> T>,
+    /// Why the session never opened, for a command it could no longer be sent.
+    failed: Option<MekaError>,
 }
 
 /// An answer that is not a session's: where it is sent, and the [`Pending`] it arrives at.
@@ -651,6 +669,7 @@ pub(super) fn answer_later<T>() -> (Answer<T>, Pending<T>) {
     (answer, Pending {
         answered,
         gone: None,
+        failed: None,
     })
 }
 
@@ -668,11 +687,13 @@ impl<T> Future for Pending<T> {
     type Output = Result<T>;
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let gone = self.gone;
-        Pin::new(&mut self.answered).poll(context).map(|answered| {
-            answered
-                .unwrap_or_else(|_| gone.map_or(Err(MekaError::SessionClosed), |gone| Ok(gone())))
-        })
+        let answered = std::task::ready!(Pin::new(&mut self.answered).poll(context));
+        Poll::Ready(answered.unwrap_or_else(|_| match self.gone {
+            Some(gone) => Ok(gone()),
+            // Taken with the answer, never ahead of it: a poll the task's budget puts off is made
+            // again, and still has to say why the session never opened.
+            None => Err(self.failed.take().unwrap_or(MekaError::SessionClosed)),
+        }))
     }
 }
 
@@ -698,6 +719,12 @@ impl TurnInput {
     /// image.
     pub(crate) fn words(words: String, images: Vec<ImageSource>) -> Result<Self> {
         meka_agent::TurnInput::from_parts(words, images).map(Self)
+    }
+
+    /// What a host sends as blocks: an invocation of a skill, or words and what is attached among
+    /// them; [`MekaError::EmptyPrompt`] for blocks that say nothing.
+    pub(crate) fn sent(blocks: Vec<ContentBlock>) -> Result<Self> {
+        meka_agent::TurnInput::sent(blocks, Vec::new()).map(Self)
     }
 
     /// The engine's input, for the turn's task.
@@ -742,8 +769,13 @@ pub(crate) struct Released {
     pub(crate) stopped: Option<Uuid>,
     /// The stopped turn did not end within the shutdown's grace, and was settled as a dead one.
     pub(crate) abandoned: bool,
-    /// The outcomes not delivered yet, marked delivered, when the release asked for them.
+    /// The outcomes that were ready, marked delivered, when the release asked for them. A run the
+    /// release stopped is none of them: its outcome waits for the session's next opening.
     pub(crate) outcomes: Vec<BackgroundTask>,
+    /// How many background runs the release told to stop.
+    pub(crate) runs_stopped: usize,
+    /// How many of them did not end within their grace, and were aborted.
+    pub(crate) runs_given_up: usize,
 }
 
 impl Released {
@@ -753,6 +785,8 @@ impl Released {
             stopped: None,
             abandoned: false,
             outcomes: Vec::new(),
+            runs_stopped: 0,
+            runs_given_up: 0,
         }
     }
 }

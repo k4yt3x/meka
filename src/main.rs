@@ -412,9 +412,9 @@ fn run_on_runtime(
         config.request.serve_exit_on_stdin_close = *exit_on_stdin_close;
     }
     // Before anything renders. The renderers read this rather than taking it as a parameter because
-    // the one-shot's approval refusal sits several call sites below `run_oneshot`, which takes flat
-    // scalars; the functions that compose a line still take an explicit width, so tests never
-    // touch it.
+    // the one-shot's approval refusal sits several call sites below `host::oneshot::run`, which
+    // takes flat scalars; the functions that compose a line still take an explicit width, so tests
+    // never touch it.
     runtime.block_on(async_main(config, skill_invocation, acp_mode, serve_mode))
 }
 
@@ -500,6 +500,32 @@ async fn async_main(
     config.validate()?;
     config.warn_about_inert_profile_keys();
 
+    // What the run opens with: the invocation `--skill` named, else the words `--prompt` gave.
+    let opening = skill_invocation.or_else(|| {
+        config
+            .request
+            .prompt
+            .clone()
+            .map(|text| meka_base::conversation::ContentBlock::Text {
+                text,
+                provider_fields: None,
+            })
+    });
+    // The one-shot runs on the runtime, which opens the store and the MCP client itself; the
+    // other hosts take both from here until they move. The run's way out is the host's to its
+    // end, the runtime's shutdown included.
+    if config.request.oneshot {
+        // Startup already refused `--oneshot` without a prompt or `--skill`; this is the same
+        // refusal for a request that arrived by another route, in place of a panic.
+        let Some(opening) = opening else {
+            anyhow::bail!("`--oneshot` requires `--prompt` or `--skill`");
+        };
+        let (setup, asked) = host::oneshot::setup(config);
+        let opened = runtime::process::Runtime::open(setup).await?;
+        let interruptions = host::oneshot::interrupt::Interruptions::of_the_process();
+        return host::oneshot::run(opened, asked, opening, interruptions).await;
+    }
+
     // The file's default rather than this run's level: a row the migration stamps is read by every
     // later process, and a `--permission` given once must not become what old sessions run at.
     let context =
@@ -541,26 +567,6 @@ async fn async_main(
     }
     if acp_mode {
         return host::acp::run_acp(config, store, mcp_manager).await;
-    }
-
-    // What the run opens with: the invocation `--skill` named, else the words `--prompt` gave.
-    let opening = skill_invocation.or_else(|| {
-        config
-            .request
-            .prompt
-            .clone()
-            .map(|text| meka_base::conversation::ContentBlock::Text {
-                text,
-                provider_fields: None,
-            })
-    });
-    if config.request.oneshot {
-        // Startup already refused `--oneshot` without a prompt or `--skill`; this is the same
-        // refusal for a request that arrived by another route, in place of a panic.
-        let Some(opening) = opening else {
-            anyhow::bail!("`--oneshot` requires `--prompt` or `--skill`");
-        };
-        return host::oneshot::run_oneshot(config, store, opening, mcp_manager).await;
     }
 
     host::tui::run_interactive(config, store, token_store, opening, mcp_manager).await

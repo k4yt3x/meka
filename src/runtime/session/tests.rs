@@ -1481,6 +1481,38 @@ async fn a_start_on_another_session_called_on_seeing_a_turns_end_finds_its_slot_
 
 // Admission.
 
+/// A turn opens on the blocks a host sends, an invocation as it is, and blocks that say nothing are
+/// refused as they are built.
+#[tokio::test(start_paused = true)]
+async fn a_turn_opens_on_an_invocation_sent_as_it_is() {
+    let invocation = ContentBlock::Invocation {
+        kind: meka_base::conversation::InvocationKind::Skill,
+        name: "demo".to_string(),
+        directive: "about parsers".to_string(),
+        text: "say something brief\n\nabout parsers".to_string(),
+    };
+    let blank = ContentBlock::Text {
+        text: "  ".to_string(),
+        provider_fields: None,
+    };
+    assert!(matches!(
+        TurnInput::sent(vec![blank]),
+        Err(MekaError::EmptyPrompt)
+    ));
+    let session = Setup::new(vec![text_round("ok")]).open().await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(NewTurn {
+        input: TurnInput::sent(vec![invocation.clone()]).expect("it says something"),
+        ..says("unused")
+    }))
+    .await
+    .expect("admitted");
+    until_ended(&mut events).await;
+    let request = session.provider.streams().first().expect("asked").clone();
+    let opening = request.messages.last().expect("the opening");
+    assert_eq!(opening.content.last(), Some(&invocation), "{opening:?}");
+}
+
 /// A start while a turn runs is refused as in flight, which is asked before the slots: the cap
 /// here would refuse it too. The running turn is the only one announced.
 #[tokio::test(start_paused = true)]
@@ -4522,6 +4554,172 @@ async fn a_release_hands_the_outcomes_back_only_when_asked() {
     assert!(delivered(&session.store, &task).await, "marked delivered");
 }
 
+/// A session whose first turn sends `tool`'s call to the background, its run reached once that turn
+/// has ended.
+async fn running_in_the_background(tool: Arc<dyn meka_tools::Tool>, reached: &Notify) -> Opened {
+    let name = tool.definition().name;
+    let session = Setup::new(vec![
+        tool_round(vec![call(
+            "c1",
+            &name,
+            serde_json::json!({"background": true}),
+        )]),
+        text_round("started"),
+    ])
+    .tools(vec![Arc::new(meka_tools::DetachableForTest(tool))])
+    .with_background()
+    .open()
+    .await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("start it")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    within(reached.notified()).await;
+    session
+}
+
+/// A release that asks for the outcomes hands back what was ready when it was asked, and says it
+/// told the one run to stop; the run it stopped is recorded interrupted and is not handed back,
+/// so the session's next opening reports it.
+#[tokio::test(start_paused = true)]
+async fn a_release_hands_back_what_was_ready_and_not_the_run_it_stops() {
+    let reached = Arc::new(Notify::new());
+    let waits = WaitsToBeStopped {
+        reached: Arc::clone(&reached),
+        stopped: Arc::new(Notify::new()),
+    };
+    let session = running_in_the_background(Arc::new(waits), &reached).await;
+    let row = session.row.expect("the row");
+    let running = session
+        .store
+        .background_store()
+        .list_running_background_tasks(row)
+        .await
+        .expect("the tasks read");
+    let [running] = running.as_slice() else {
+        panic!("one run: {running:?}");
+    };
+    let ready = finished_outcome(&session.store, row).await;
+    let released = within(session.handle.release(Undelivered::HandBack))
+        .await
+        .expect("released");
+    assert_eq!(
+        released
+            .outcomes
+            .iter()
+            .map(|outcome| outcome.id.as_str())
+            .collect::<Vec<_>>(),
+        [ready.as_str()]
+    );
+    assert_eq!((released.runs_stopped, released.runs_given_up), (1, 0));
+    let stopped = session
+        .store
+        .background_store()
+        .background_task_by_id(&running.id)
+        .await
+        .expect("the task reads")
+        .expect("the task");
+    assert_eq!(
+        (stopped.status, stopped.delivered_at),
+        (TaskStatus::Interrupted, None)
+    );
+}
+
+/// A run that does not end at a release's stop is given up on at its grace, which the release
+/// says.
+#[tokio::test(start_paused = true)]
+async fn a_release_says_how_many_runs_it_gave_up_on() {
+    let reached = Arc::new(Notify::new());
+    let gate = Gate {
+        reached: Arc::clone(&reached),
+        open: Arc::new(Notify::new()),
+    };
+    let session = running_in_the_background(Arc::new(gate), &reached).await;
+    let released = within(session.handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    assert_eq!((released.runs_stopped, released.runs_given_up), (1, 1));
+}
+
+/// A session whose run went to the background in its first turn and whose second turn holds: the
+/// run's task, and an outcome that was ready before the releases a test sends.
+async fn releasing_mid_turn() -> (Opened, String, String) {
+    let reached = Arc::new(Notify::new());
+    let waits = WaitsToBeStopped {
+        reached: Arc::clone(&reached),
+        stopped: Arc::new(Notify::new()),
+    };
+    let session = Setup::new(vec![
+        tool_round(vec![call(
+            "c1",
+            "wait",
+            serde_json::json!({"background": true}),
+        )]),
+        text_round("started"),
+        held(&CancellationToken::new()),
+    ])
+    .tools(vec![Arc::new(meka_tools::DetachableForTest(Arc::new(
+        waits,
+    )))])
+    .with_background()
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("start it")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    within(reached.notified()).await;
+    let running = session
+        .store
+        .background_store()
+        .list_running_background_tasks(row)
+        .await
+        .expect("the tasks read");
+    let running = running.first().expect("one run").id.clone();
+    within(session.handle.start(says("hold")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 3).await;
+    let ready = finished_outcome(&session.store, row).await;
+    (session, running, ready)
+}
+
+/// The outcomes a release hands back, by id.
+fn handed_back(released: &Released) -> Vec<&str> {
+    released
+        .outcomes
+        .iter()
+        .map(|outcome| outcome.id.as_str())
+        .collect()
+}
+
+/// A release asked while a turn runs hands back what was ready, and not the run it stopped.
+#[tokio::test(start_paused = true)]
+async fn a_release_asked_while_a_turn_runs_hands_back_what_was_ready_and_not_the_run_it_stops() {
+    let (session, running, ready) = releasing_mid_turn().await;
+    let released = within(session.handle.release(Undelivered::HandBack))
+        .await
+        .expect("released");
+    assert_eq!(handed_back(&released), [ready.as_str()]);
+    assert!(!delivered(&session.store, &running).await);
+}
+
+/// A second release that asks for the outcomes while the session already closes is answered, as
+/// the first is, with what was ready, and not the run the first stopped.
+#[tokio::test(start_paused = true)]
+async fn a_second_release_asking_for_the_outcomes_leaves_out_the_run_the_first_stopped() {
+    let (session, running, ready) = releasing_mid_turn().await;
+    let first = session.handle.release(Undelivered::Stay);
+    let second = session.handle.release(Undelivered::HandBack);
+    for released in [within(first).await, within(second).await] {
+        assert_eq!(handed_back(&released.expect("released")), [ready.as_str()]);
+    }
+    assert!(!delivered(&session.store, &running).await);
+}
+
 // What a claimed or put-back outcome tells.
 
 /// Each record of the task `task` told among `seen`, in order.
@@ -7344,4 +7542,40 @@ async fn a_dead_turn_s_reset_without_a_row_tells_each_item_pending_again() {
         changes.contains(&(Some(InboxState::Appended), InboxState::Pending)),
         "{changes:?}"
     );
+}
+
+/// An observer that misses nothing is handed a round longer than a buffer whole, though it read
+/// none of it as it streamed, where one beside it that reads no faster is told of its gap.
+#[tokio::test(start_paused = true)]
+async fn an_observer_that_misses_nothing_is_handed_a_flood_whole() {
+    let between = CancellationToken::new();
+    let mut round = streaming(0..200, Some(&between));
+    round.pop();
+    round.extend(streaming(200..FLOOD, None));
+    let session = Setup::new(vec![round]).open().await;
+    let (mut whole, _) = attach(&session.handle, Observer {
+        misses_nothing: true,
+        ..Observer::default()
+    })
+    .await;
+    let (mut reading, _) = attach(&session.handle, Observer::default()).await;
+    within(session.handle.start(holding_on("flood")))
+        .await
+        .expect("admitted");
+    seen_until(&mut reading, |event| says_words(event, "199 ")).await;
+    between.cancel();
+    let (_, ended) = until_ended(&mut reading).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let (seen, _) = until_ended(&mut whole).await;
+    assert!(
+        seen.iter()
+            .all(|event| !matches!(**event, Event::Gap { .. })),
+        "it is told of no gap"
+    );
+    let words: Vec<String> = (0..FLOOD).map(|n| format!("{n} ")).collect();
+    let said: Vec<&String> = words
+        .iter()
+        .filter(|words| seen.iter().any(|event| says_words(event, words)))
+        .collect();
+    assert_eq!(said.len(), FLOOD, "every word reached it");
 }

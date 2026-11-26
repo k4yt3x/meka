@@ -477,3 +477,18 @@ async fn readers_dropped_are_let_go_of_by_one_call_and_their_detaches_with_them(
     assert_eq!(publisher.held_for_test(), (1, 0));
     assert!(publisher.readers.iter().any(|(id, _)| *id == kept.id()));
 }
+
+/// A reader that misses nothing is never behind: it holds whatever it has not read, twice a
+/// buffer and more, and is handed all of it in order with no gap.
+#[tokio::test(start_paused = true)]
+async fn a_reader_that_misses_nothing_holds_whatever_it_has_not_read() {
+    let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
+    let mut whole = publisher.attach(None).missing_nothing();
+    let published = 2 * OBSERVER_BUFFER_EVENTS + 5;
+    for n in 0..published {
+        let publication = publisher.publish(notice(&n.to_string()));
+        assert!(publication.behind.is_empty(), "never behind: {n}");
+    }
+    let expected: Vec<String> = (0..published).map(|n| n.to_string()).collect();
+    assert_eq!(drain(&mut whole), expected);
+}

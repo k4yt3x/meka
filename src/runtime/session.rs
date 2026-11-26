@@ -359,9 +359,10 @@ pub(crate) fn open(
     {
         tracing::debug!("a session's id was set before it was opened");
     }
+    let itself = sender.downgrade();
+    let handle = SessionHandle::new(sender, Arc::clone(&id), live);
     let task = tokio::spawn({
-        let id = Arc::clone(&id);
-        let itself = sender.downgrade();
+        let failed = handle.failed();
         async move {
             match opening.await {
                 Ok(parts) => {
@@ -372,12 +373,17 @@ pub(crate) fn open(
                 Err(failure) => {
                     // The last a gone session shows is that it is going, whether it opened or not.
                     shown.send_modify(|live| live.state = SessionState::Closing);
+                    // Ahead of the close: a command sent once the mailbox is closed is answered
+                    // with why the session never opened, not that it is gone.
+                    if failed.set(failure.clone()).is_err() {
+                        tracing::debug!("a session's opening failed twice");
+                    }
                     refuse_every_command(mailbox, &failure).await;
                 }
             }
         }
     });
-    (SessionHandle::new(sender, id, live), task)
+    (handle, task)
 }
 
 /// The session's mailbox, and the way to hand itself out to whatever wakes it.
@@ -467,6 +473,35 @@ struct Release {
     /// The stopped turn outlived the grace it was given, and was aborted.
     abandoned: bool,
     undelivered: Undelivered,
+    /// How many runs the releases told to stop, and how many of them outlived their grace.
+    runs_stopped: usize,
+    runs_given_up: usize,
+    /// The tasks whose rows the releases recorded stopped: none is handed back, so the session's
+    /// next opening reports each.
+    stopped_tasks: Vec<String>,
+}
+
+impl Release {
+    /// The first release, which stopped the turn `stopped`, when one ran.
+    fn new(
+        answers: Vec<Answer<Released>>,
+        leave: Leave,
+        stopped: Option<Uuid>,
+        undelivered: Undelivered,
+    ) -> Self {
+        Self {
+            answers,
+            leave,
+            idle: false,
+            deletes: None,
+            stopped,
+            abandoned: false,
+            undelivered,
+            runs_stopped: 0,
+            runs_given_up: 0,
+            stopped_tasks: Vec::new(),
+        }
+    }
 }
 
 /// What is in flight: a turn, a compaction between turns among them, or an edit of the session's
@@ -1061,7 +1096,7 @@ impl Session {
                 self.release(leave, undelivered, Some(answer));
                 // What runs in the background is stopped with the turn, and waited for as the turn
                 // is, so a shutdown's sessions end within its one grace.
-                self.stop_runs(TaskStatus::Interrupted).await;
+                self.stop_runs_released().await;
             }
             Command::CancelRun { task, answer } => reply(answer, self.cancel_run(task).await),
             Command::CancelSchedule { id, answer } => {
@@ -1347,6 +1382,12 @@ impl Session {
         let record = self.record().await?;
         let snapshot = self.snapshot(record, self.publisher.last_issued());
         let reader = self.publisher.attach(observer.after);
+        // In the step the reader is attached in, so nothing is published to it bounded.
+        let reader = if observer.misses_nothing {
+            reader.missing_nothing()
+        } else {
+            reader
+        };
         let subscription = Subscription::new(snapshot, reader);
         self.observers.insert(subscription.id(), observer);
         self.prompts.attached(subscription.id(), &self.observers);
@@ -1674,7 +1715,7 @@ impl Session {
         if let State::Closing { release, .. } = &mut self.state {
             release.deletes = Some(answer);
         }
-        self.stop_runs(TaskStatus::Interrupted).await;
+        self.stop_runs_released().await;
     }
 
     /// Lend the conversation to the task `work` makes of it, the session busy with an edit until
@@ -1825,8 +1866,13 @@ impl Session {
     /// Claim the session's outcomes ready: listed, stamped, written into the ledger of the turn in
     /// flight, so a turn whose task dies before it reads the answer has them put back, and each
     /// row the stamp answered told, ahead of the row that will carry it. What the stamp won, as it
-    /// left the rows. Every claim the session makes is this one, so each is told once, as made.
+    /// left the rows. Every claim the session makes is this one, so each is told once, as made;
+    /// one made while the session closes leaves out the tasks a release stopped.
     async fn claim_ready_outcomes(&mut self) -> Vec<BackgroundTask> {
+        let leaving_out = match &self.state {
+            State::Closing { release, .. } => release.stopped_tasks.clone(),
+            _ => Vec::new(),
+        };
         let Some(session) = self.id.get().copied() else {
             return Vec::new();
         };
@@ -1838,7 +1884,11 @@ impl Session {
                 return Vec::new();
             }
         };
-        let ids: Vec<String> = ready.into_iter().map(|task| task.id).collect();
+        let ids: Vec<String> = ready
+            .into_iter()
+            .map(|task| task.id)
+            .filter(|id| !leaving_out.contains(id))
+            .collect();
         let claimed = match background.mark_background_tasks_delivered(&ids).await {
             Ok(claimed) => claimed,
             Err(error) => {
@@ -2394,15 +2444,7 @@ impl Session {
         self.state = match std::mem::replace(&mut self.state, State::Idle { conversation: None }) {
             State::Idle { .. } => State::Closing {
                 flight: None,
-                release: Release {
-                    answers,
-                    leave,
-                    idle: false,
-                    deletes: None,
-                    stopped: None,
-                    abandoned: false,
-                    undelivered,
-                },
+                release: Release::new(answers, leave, None, undelivered),
             },
             State::Busy { flight } => {
                 // An edit is store work, which no stop reaches: it runs to its end and is
@@ -2417,15 +2459,7 @@ impl Session {
                 };
                 State::Closing {
                     flight: Some(flight),
-                    release: Release {
-                        answers,
-                        leave,
-                        idle: false,
-                        deletes: None,
-                        stopped,
-                        abandoned: false,
-                        undelivered,
-                    },
+                    release: Release::new(answers, leave, stopped, undelivered),
                 }
             }
             State::Closing {
@@ -2582,6 +2616,7 @@ impl Session {
             return Ok(Canceled::Finished(row));
         }
         let signaled = self.runs.stop(&task, TaskStatus::Canceled);
+        self.stopped_while_closing(usize::from(signaled), &moved);
         self.told(row.clone());
         self.show_tasks();
         Ok(if signaled {
@@ -2594,11 +2629,29 @@ impl Session {
     /// Stop every run, as a release stops them: each call recorded as `status` first, a record
     /// the store refuses said and the run stopped all the same, then every run told to stop, and
     /// each record that moved told.
-    async fn stop_runs(&mut self, status: TaskStatus) {
+    async fn stop_runs(&mut self, status: TaskStatus) -> Vec<String> {
         let recorded = record_stopped(&self.store, self.runs.ids(), status).await;
         self.runs.stop_all(status);
-        self.tell_rows(recorded).await;
+        self.tell_rows(recorded.clone()).await;
         self.show_tasks();
+        recorded
+    }
+
+    /// Stop every run as the release closing the session does, recorded interrupted, and keep on
+    /// the release what it stopped: how many runs it told to stop, and the tasks it recorded.
+    async fn stop_runs_released(&mut self) {
+        let told = self.runs.unstopped();
+        let recorded = self.stop_runs(TaskStatus::Interrupted).await;
+        self.stopped_while_closing(told, &recorded);
+    }
+
+    /// Keep on the release what the closing session stopped, however it came to: `told` runs told
+    /// to stop and the tasks `recorded` stopped, of which no claim takes one.
+    fn stopped_while_closing(&mut self, told: usize, recorded: &[String]) {
+        if let State::Closing { release, .. } = &mut self.state {
+            release.runs_stopped += told;
+            release.stopped_tasks.extend(recorded.iter().cloned());
+        }
     }
 
     /// Cancel every task of the session, as [`Self::cancel_run`] cancels one: its calls and its
@@ -2627,6 +2680,7 @@ impl Session {
                 .filter(|task| self.runs.stop(task, TaskStatus::Canceled))
                 .count(),
         };
+        self.stopped_while_closing(stopped.signaled, &recorded);
         self.tell_rows(recorded).await;
         self.show_tasks();
         Ok(stopped)
@@ -2635,9 +2689,11 @@ impl Session {
     /// [`Self::stop_runs`] for the calls `ids` alone.
     async fn stop_named(&mut self, ids: Vec<String>, status: TaskStatus) {
         let recorded = record_stopped(&self.store, ids.clone(), status).await;
+        let mut told = 0;
         for task in &ids {
-            self.runs.stop(task, status);
+            told += usize::from(self.runs.stop(task, status));
         }
+        self.stopped_while_closing(told, &recorded);
         self.tell_rows(recorded).await;
         self.show_tasks();
     }
@@ -2687,6 +2743,10 @@ impl Session {
     /// saying interrupted already.
     fn give_up_on_the_runs(&mut self) {
         self.runs_give_up_at = None;
+        let left = self.runs.held();
+        if let State::Closing { release, .. } = &mut self.state {
+            release.runs_given_up += left;
+        }
         self.runs.give_up();
     }
 
@@ -2953,9 +3013,12 @@ impl Session {
                 outcome: PromptOutcome::Canceled,
             }));
         }
-        // Claimed whatever ended the turn, unlike the claim a turn makes: nothing starts after
-        // this, so a turn that could not start now is no reason to hold them. Told ahead of the
-        // close.
+        // Claimed here, once the runs have ended, and whatever ended the turn, unlike the claim a
+        // turn makes: nothing starts after this, so a turn that could not start now is no reason
+        // to hold them. What was ready when the release was asked is claimed, and what a stopped
+        // turn put back since; a task a release stopped is not, its outcome left for the session's
+        // next opening to report. No claim is made ahead of the close, so none is lost to a release
+        // that does not reach it. Told ahead of the close.
         let outcomes = if undelivered == Undelivered::HandBack && self.agent.background_enabled() {
             self.claim_ready_outcomes().await
         } else {
@@ -3022,6 +3085,8 @@ impl Session {
                     stopped: release.stopped,
                     abandoned: release.abandoned,
                     outcomes: outcomes.clone(),
+                    runs_stopped: release.runs_stopped,
+                    runs_given_up: release.runs_given_up,
                 }),
             );
         }

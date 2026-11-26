@@ -138,7 +138,7 @@ pub(crate) fn background_cancellation_notice(signaled: usize) -> Option<String> 
 /// Wait to be told to leave with no ladder: a hangup or a termination on Unix, and on Windows what
 /// `crate::host::wait_for_console_end` waits for. Never resolves where the listeners cannot be
 /// installed, which the log says.
-async fn wait_for_hangup_or_termination() {
+pub(crate) async fn wait_for_hangup_or_termination() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

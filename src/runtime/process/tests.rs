@@ -186,6 +186,8 @@ impl Install {
     ) -> Opened {
         let config = ResolvedConfig::resolve(overrides, &Environment::default(), &self.directories);
         Runtime::open(RuntimeSetup {
+            one_shot: false,
+            mcp_without_servers: true,
             serving,
             config,
             clock: Clock::following_tokio_for_test(start_of_the_tests()),
@@ -880,6 +882,78 @@ async fn a_sub_agent_s_session_is_refused_before_its_lock_is_taken() {
     assert_eq!(runtime.registered_for_test(), 0);
 }
 
+/// A command sent once a failed opening has closed the session's mailbox is answered with why the
+/// session never opened, as one sent before is: an id no session has, and a sub-agent's.
+#[tokio::test(start_paused = true)]
+async fn a_command_sent_after_a_failed_opening_is_answered_with_its_failure() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let parent = stored(&install, &runtime).await;
+    let (child, lock) = runtime
+        .store_for_test()
+        .create_child_session_for_test(
+            parent,
+            Some(install.work()),
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    drop(lock);
+    for id in [Uuid::new_v4(), child] {
+        let handle = runtime.session(id);
+        within(handle.closed()).await;
+        let refused = within(handle.attach(Observer::default()))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(
+                refused,
+                MekaError::SessionNotFound(_) | MekaError::SessionNotDrivable(_)
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            within(handle.release(Undelivered::HandBack)).await.is_ok(),
+            "a release keeps its own answer"
+        );
+    }
+}
+
+/// Why a session never opened outlasts a poll the task's budget puts off: the answer is in, the
+/// task has used its turn, and the poll made again still says the opening's failure.
+#[tokio::test(start_paused = true)]
+async fn a_failed_opening_s_answer_outlasts_a_poll_that_is_put_off() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let handle = runtime.session(Uuid::new_v4());
+    within(handle.closed()).await;
+    let refused = tokio::spawn(async move {
+        let mut attach = std::pin::pin!(handle.attach(Observer::default()));
+        while tokio::task::coop::has_budget_remaining() {
+            tokio::task::coop::consume_budget().await;
+        }
+        let put_off = std::future::poll_fn(|context| {
+            std::task::Poll::Ready(Future::poll(attach.as_mut(), context).is_pending())
+        })
+        .await;
+        assert!(put_off, "a task out of budget has its poll put off");
+        attach.await
+    });
+    let refused = within(refused)
+        .await
+        .expect("the task")
+        .expect_err("refused");
+    assert!(
+        matches!(refused, MekaError::SessionNotFound(_)),
+        "{refused:?}"
+    );
+}
+
 /// What a run asks for that the installation does not have, and a row with no directory and no
 /// fallback, are refused before anything is written: the row as it was, a turn the last holder
 /// left open still open.
@@ -1154,6 +1228,47 @@ async fn a_session_s_roots_are_the_run_s_else_the_row_s() {
     .await
     .expect("opens");
     assert_eq!(parts.settings.roots, vec![given]);
+}
+
+/// Who answers a session's prompts is what the run says, when it says it, and is never written to
+/// the row; else what the row records.
+#[tokio::test(start_paused = true)]
+async fn a_session_s_answers_are_the_run_s_else_the_row_s() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let recorded = ClientAnswers {
+        approvals: true,
+        elicitations: false,
+        on_return: true,
+        shows_reasoning: false,
+    };
+    let handle = within(runtime.create(NewSession {
+        answers: recorded,
+        ..install.session()
+    }))
+    .await
+    .expect("created");
+    let id = handle.id().expect("its row is written");
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let written = row(&store, id).await.capabilities_json;
+
+    let parts = within(opened(&runtime, id, OpenOptions {
+        answers: Some(ClientAnswers::default()),
+        ..OpenOptions::default()
+    }))
+    .await
+    .expect("opens");
+    assert_eq!(parts.answers, ClientAnswers::default());
+    drop(parts);
+    assert_eq!(row(&store, id).await.capabilities_json, written);
+    let parts = within(opened(&runtime, id, OpenOptions::default()))
+        .await
+        .expect("opens");
+    assert_eq!(parts.answers, recorded);
 }
 
 /// A stored session opens with what its rows hold: its conversation, the title a person set, its
@@ -1492,6 +1607,108 @@ async fn what_the_sandbox_has_to_tell_at_startup_comes_back_from_open() {
         "{:?}",
         opened.warnings
     );
+}
+
+/// What the sandbox resolved to comes back from `open` too, the value a host warns by as its
+/// sessions start: the same that `open`'s own warnings were told from.
+#[cfg(target_os = "linux")]
+#[tokio::test(start_paused = true)]
+async fn what_the_sandbox_resolved_to_comes_back_from_open() {
+    let install = Install::with("\n[shell]\nsandbox_backend = \"appcontainer\"\n");
+    let opened = install.open(&Scripts::new(), Serves::Held).await;
+    let told = meka_base::sandbox::sandbox_warnings(
+        &opened.sandbox,
+        meka_base::sandbox::WarnContext::Startup,
+    );
+    assert!(!told.is_empty());
+    assert_eq!(told, opened.warnings);
+}
+
+/// A runtime as `one_shot` and `mcp_without_servers` say, over `install`, its sessions on
+/// `scripts`.
+async fn opened_as(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+    one_shot: bool,
+    mcp_without_servers: bool,
+) -> Runtime {
+    let config = ResolvedConfig::resolve(
+        CliOverrides::default(),
+        &Environment::default(),
+        &install.directories,
+    );
+    Runtime::open(RuntimeSetup {
+        one_shot,
+        mcp_without_servers,
+        serving: None,
+        config,
+        clock: Clock::following_tokio_for_test(start_of_the_tests()),
+        serves: Serves::Nothing,
+        settings: settings(),
+        providers: Some(scripts.factory()),
+        tools: Vec::new(),
+    })
+    .await
+    .expect("the runtime opens")
+    .runtime
+}
+
+/// A one-shot process says so to the model: its sessions' system prompt says the run ends with
+/// the answer and asks for no approval. Any other process's does not.
+#[tokio::test(start_paused = true)]
+async fn a_one_shot_process_tells_its_sessions_model_that_the_run_ends_with_the_answer() {
+    for one_shot in [true, false] {
+        let install = Install::new();
+        let scripts = Scripts::new();
+        let provider = scripts.give_unwritten(vec![text_round("ok")]);
+        let runtime = opened_as(&install, &scripts, one_shot, true).await;
+        let handle = within(runtime.create(install.session()))
+            .await
+            .expect("created");
+        run_a_turn(&handle, "hi").await;
+        let request = provider.streams().first().expect("asked").clone();
+        assert_eq!(
+            request
+                .system_prompt
+                .contains("This run ends after your answer and cannot ask for approval."),
+            one_shot,
+            "{}",
+            request.system_prompt
+        );
+    }
+}
+
+/// A process opened without an MCP client for no server holds none, as `main` holds none for a
+/// one-shot with no server; one asked for it holds an empty one. Either way, with no server, a
+/// session has none of MCP's tools and its model is offered neither of the two that load them.
+#[tokio::test(start_paused = true)]
+async fn a_process_without_an_mcp_client_offers_none_of_its_tools() {
+    for held in [false, true] {
+        let install = Install::new();
+        let scripts = Scripts::new();
+        let provider = scripts.give_unwritten(vec![text_round("ok")]);
+        let runtime = opened_as(&install, &scripts, false, held).await;
+        assert_eq!(runtime.assembly().mcp_manager.is_some(), held);
+        let handle = within(runtime.create(install.session()))
+            .await
+            .expect("created");
+        run_a_turn(&handle, "hi").await;
+        let registered = within(handle.tools()).await.expect("the tools");
+        let request = provider.streams().first().expect("asked").clone();
+        let of_mcp: Vec<String> = registered
+            .into_iter()
+            .map(|tool| tool.name)
+            .filter(|name| name.starts_with("mcp_"))
+            .chain(
+                request
+                    .tools
+                    .into_iter()
+                    .map(|tool| tool.name)
+                    .filter(|name| name == "tool_load" || name == "tool_search"),
+            )
+            .collect();
+        assert!(of_mcp.is_empty(), "{of_mcp:?}");
+    }
 }
 
 /// A process that serves nothing opens no turn of its own for an item left in a session's inbox;
