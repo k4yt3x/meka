@@ -5,27 +5,27 @@
 use std::sync::Arc;
 
 use meka_base::{
-    conversation::{ContentBlock, Conversation, Event, InboxClass, PromptRetention},
+    conversation::{ContentBlock, Conversation, Event, InboxClass, Message, PromptRetention},
     error::{MekaError, Result},
     frontend::{
         Frontend, FrontendEvent, PermissionOutcome, PermissionRequest, testing::RecordingFrontend,
     },
     inbox::InboxState,
     permission::Permission,
-    turn::{CancelReason, TurnSource, TurnStatus},
+    turn::{CancelReason, TurnEnding, TurnSource, TurnStatus},
 };
 use meka_provider::{
     Provider, ToolDefinition,
     mock::{MockEvent, MockProvider, text_round},
 };
-use meka_store::{Store, inbox::NewInboxItem};
+use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep, inbox::NewInboxItem};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::TurnLedger;
 use crate::{
-    Agent, TurnCancellation, TurnInput, TurnOutcome,
+    Agent, Journal, NewSessionRow, StoreJournal, TurnCancellation, TurnInput, TurnOutcome,
     testing::{agent_that_compacts_for_test, agent_with_session, call, tool_round},
 };
 
@@ -909,24 +909,162 @@ async fn a_turn_whose_task_dies_after_an_interrupt_appended_its_items_takes_noth
     assert_eq!(interrupt_state().await, InboxState::Delivered);
 }
 
-/// Poll `turn` with no waker until `reached` holds, then drop it there: a task killed inside the
-/// await the turn is parked at, which no event marks. Polled by hand because the store answers
-/// from a thread of its own, so the turn moves on as each call returns, and the point reached is
-/// one the test reads off the ledger between two polls.
-async fn kill_inside<T>(turn: impl std::future::Future<Output = T>, reached: impl Fn() -> bool) {
-    let mut turn = std::pin::pin!(turn);
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    for _ in 0..10_000_000 {
-        assert!(
-            turn.as_mut().poll(&mut context).is_pending(),
-            "the turn ended before it reached the point it is killed at"
-        );
-        if reached() {
-            return;
-        }
-        tokio::task::yield_now().await;
+/// The write a [`Dying`] journal never answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiesIn {
+    /// The write of the turn's row, which the store has taken.
+    TurnsRow,
+    /// The first row of the conversation the turn saves, which the store has taken.
+    FirstSave,
+    /// The write of the turn's ending, which the store has not seen.
+    Close,
+}
+
+/// A journal whose caller dies inside one write: it says the write was reached and never answers
+/// it, so the engine is parked in that await when the test drops it. The store answers from a
+/// thread of its own, often before its caller is polled again, so nothing read off the ledger
+/// between two polls can catch the engine there. It dies once: every write after, the settle's
+/// among them, goes to the store.
+struct Dying {
+    journal: StoreJournal,
+    dies_in: DiesIn,
+    died: std::sync::atomic::AtomicBool,
+    reached: Notify,
+}
+
+impl Dying {
+    fn on(store: &Store, dies_in: DiesIn) -> Arc<Self> {
+        Arc::new(Self {
+            journal: StoreJournal::new(store.clone()),
+            dies_in,
+            died: std::sync::atomic::AtomicBool::new(false),
+            reached: Notify::new(),
+        })
     }
-    panic!("the turn never reached the point it is killed at");
+
+    /// Whether this call is the one write that is never answered.
+    fn dies(&self, write: DiesIn) -> bool {
+        self.dies_in == write && !self.died.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Say the write was reached, and never answer.
+    async fn never<T>(&self) -> T {
+        self.reached.notify_one();
+        std::future::pending().await
+    }
+}
+
+#[async_trait::async_trait]
+impl Journal for Dying {
+    async fn ensure_session(
+        &self,
+        row: NewSessionRow,
+    ) -> Result<(
+        CreatedSession,
+        std::result::Result<meka_base::fs::FileLock, MekaError>,
+    )> {
+        self.journal.ensure_session(row).await
+    }
+
+    async fn open_turn(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+        source: TurnSource,
+        permission: Permission,
+        started_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<()> {
+        let opened = self
+            .journal
+            .open_turn(session_id, turn_id, source, permission, started_at)
+            .await;
+        if self.dies(DiesIn::TurnsRow) {
+            return self.never().await;
+        }
+        opened
+    }
+
+    async fn close_turn(&self, turn_id: Uuid, ending: &TurnEnding) -> Result<()> {
+        if self.dies(DiesIn::Close) {
+            return self.never().await;
+        }
+        self.journal.close_turn(turn_id, ending).await
+    }
+
+    async fn save_event(
+        &self,
+        session_id: Uuid,
+        event: &Event,
+        marking: &[Uuid],
+        turn: Option<Uuid>,
+    ) -> Result<i64> {
+        let saved = self
+            .journal
+            .save_event(session_id, event, marking, turn)
+            .await;
+        if self.dies(DiesIn::FirstSave) {
+            return self.never().await;
+        }
+        saved
+    }
+
+    async fn save_event_resetting_inbox(
+        &self,
+        session_id: Uuid,
+        event: &Event,
+        resetting: &[Uuid],
+        not_before: chrono::DateTime<chrono::Utc>,
+        turn: Option<Uuid>,
+    ) -> Result<i64> {
+        self.journal
+            .save_event_resetting_inbox(session_id, event, resetting, not_before, turn)
+            .await
+    }
+
+    async fn save_events(
+        &self,
+        session_id: Uuid,
+        events: Vec<RecordedEvent>,
+        marking: &[Uuid],
+        turn: Option<Uuid>,
+    ) -> Result<Vec<i64>> {
+        self.journal
+            .save_events(session_id, events, marking, turn)
+            .await
+    }
+
+    async fn save_compaction(
+        &self,
+        session_id: Uuid,
+        boundary: &Event,
+        kept: &[Message],
+        turn: Option<Uuid>,
+    ) -> Result<Vec<i64>> {
+        self.journal
+            .save_compaction(session_id, boundary, kept, turn)
+            .await
+    }
+
+    async fn save_rewind(&self, session_id: Uuid, event: &Event) -> Result<i64> {
+        self.journal.save_rewind(session_id, event).await
+    }
+
+    async fn sweep_expired_turns(
+        &self,
+        session_id: Uuid,
+        cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> Result<TurnSweep> {
+        self.journal.sweep_expired_turns(session_id, cutoff).await
+    }
+}
+
+/// Run `turn` until its journal reaches the write it dies in, then drop it there: a task killed
+/// inside that await.
+async fn kill_inside<T>(turn: impl std::future::Future<Output = T>, dying: &Dying) {
+    tokio::select! {
+        _ = turn => panic!("the turn ended before it reached the write it is killed inside"),
+        () = dying.reached.notified() => {}
+    }
 }
 
 /// How many stored rows append the message whose text holds `words`.
@@ -950,6 +1088,8 @@ async fn appended_saying(store: &Store, session_id: Uuid, words: &str) -> usize 
 async fn a_turn_whose_task_dies_inside_its_prompts_save_keeps_the_one_copy_the_store_took() {
     let (agent, provider, store, session_id, _frontend) =
         agent_with_session(vec![text_round("never asked")]).await;
+    let dying = Dying::on(&store, DiesIn::FirstSave);
+    let agent = agent.with_journal(dying.clone());
     let claimed = claimed_outcome(&store, session_id).await;
     let ledger = TurnLedger::default();
     let mut conversation = Conversation::new();
@@ -961,7 +1101,7 @@ async fn a_turn_whose_task_dies_inside_its_prompts_save_keeps_the_one_copy_the_s
                 .ledger(ledger.clone()),
             TurnCancellation::new(),
         ),
-        || ledger.prompt().is_some(),
+        &dying,
     )
     .await;
     assert!(
@@ -994,12 +1134,14 @@ async fn a_turn_whose_task_dies_inside_its_prompts_save_keeps_the_one_copy_the_s
 async fn a_turn_whose_task_dies_inside_its_prompts_save_takes_back_the_prompt_the_store_took() {
     let (agent, _provider, store, session_id, _frontend) =
         agent_with_session(vec![text_round("never asked")]).await;
+    let dying = Dying::on(&store, DiesIn::FirstSave);
+    let agent = agent.with_journal(dying.clone());
     let ledger = TurnLedger::default();
     let (input, item) = an_inbox_turn(&store, session_id, &ledger).await;
     let mut conversation = Conversation::new();
     kill_inside(
         agent.run_turn(&mut conversation, input, TurnCancellation::new()),
-        || ledger.prompt().is_some(),
+        &dying,
     )
     .await;
     assert!(
@@ -1042,7 +1184,8 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
         agent_with_session(vec![spending]).await;
     let frontend = Signaling::on(began_the_reply);
     agent.cells.frontend = frontend.clone();
-    let agent = Arc::new(agent);
+    let dying = Dying::on(&store, DiesIn::Close);
+    let agent = Arc::new(agent.with_journal(dying.clone()));
     let ledger = TurnLedger::default();
     let turn = spawn_turn(
         &agent,
@@ -1051,7 +1194,8 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
     );
     frontend.arrived.notified().await;
     kill(turn).await;
-    // The engine's own close, killed inside its first write: as a task dies that reached its end.
+    // The engine's own close, killed inside the write of the turn's ending: as a task dies that
+    // reached its end.
     kill_inside(
         agent.close_from_ledger(
             &ledger,
@@ -1059,9 +1203,13 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
             None,
             None,
         ),
-        || ledger.ending().is_some(),
+        &dying,
     )
     .await;
+    assert!(
+        ledger.ending().is_some(),
+        "precondition: the close had decided its ending"
+    );
     let counted = format!("{:?}", agent.session_stats_snapshot());
 
     let settled = agent
@@ -1143,6 +1291,8 @@ async fn a_turn_dropped_before_its_first_poll_puts_back_the_outcomes_riding_it()
 async fn a_turn_whose_task_dies_inside_its_rows_write_is_closed_as_failed() {
     let (agent, provider, store, session_id, _frontend) =
         agent_with_session(vec![text_round("never asked")]).await;
+    let dying = Dying::on(&store, DiesIn::TurnsRow);
+    let agent = agent.with_journal(dying.clone());
     let ledger = TurnLedger::default();
     let mut conversation = Conversation::new();
     kill_inside(
@@ -1151,9 +1301,14 @@ async fn a_turn_whose_task_dies_inside_its_rows_write_is_closed_as_failed() {
             prompt("hello").ledger(ledger.clone()),
             TurnCancellation::new(),
         ),
-        || ledger.entries().row == super::Row::Opening,
+        &dying,
     )
     .await;
+    assert_eq!(
+        ledger.entries().row,
+        super::Row::Opening,
+        "precondition: the ledger never saw the row's write return"
+    );
 
     let settled = agent
         .settle_dead_turn(&ledger, &died())
