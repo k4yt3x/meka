@@ -349,7 +349,7 @@ struct PlantedSchedule<'a> {
 struct ServeProcess {
     child: Child,
     logs: Option<std::thread::JoinHandle<String>>,
-    /// Where the server listens, for the one test that talks to it over HTTP.
+    /// Where the server listens, for the tests that talk to it over HTTP.
     port: u16,
 }
 
@@ -363,6 +363,21 @@ impl ServeProcess {
             Some(handle) => handle.join().unwrap_or_default(),
             None => String::new(),
         }
+    }
+
+    /// `method path` against this server under the token [`Cluster::serve`] wrote for `name`.
+    fn request(
+        &self,
+        name: &str,
+        method: reqwest::Method,
+        path: &str,
+    ) -> reqwest::blocking::RequestBuilder {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("client")
+            .request(method, format!("http://127.0.0.1:{}{path}", self.port))
+            .header("Authorization", format!("Bearer sk_test_{name}"))
     }
 }
 
@@ -1317,4 +1332,150 @@ fn an_http_delete_cannot_take_a_session_another_process_holds() {
         "and finish its turn without a foreign-key violation"
     );
     drop(server);
+}
+
+/// A session another process holds takes what lives on its row alone over HTTP, a title, and can
+/// be exported; what the holder's live session would have to follow, a level or a rewind, is
+/// refused as that process's.
+#[test]
+fn a_held_session_takes_a_title_and_an_export_and_refuses_a_level_and_a_rewind() {
+    let cluster = Cluster::new("");
+    cluster.script(one_reply("done"));
+    let made = cluster.run(&["--oneshot", "-p", "the held session"]);
+    assert!(made.status.success(), "{made:?}");
+    let session = cluster.only_session();
+
+    // The stand-in for a screen open on the session: the lock `Store::lock_session` takes.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(
+            cluster
+                .install
+                .data_dir()
+                .join("locks")
+                .join(format!("{session}.lock")),
+        )
+        .expect("open the session's lock file");
+    lock.try_lock().expect("nobody holds the session yet");
+    let server = cluster.serve("alpha");
+    let path = format!("/v1/sessions/{session}");
+
+    let titled = server
+        .request("alpha", reqwest::Method::PATCH, &path)
+        .json(&serde_json::json!({"title": "Renamed while held"}))
+        .send()
+        .expect("send");
+    assert_eq!(
+        titled.status(),
+        200,
+        "{}",
+        titled.text().unwrap_or_default()
+    );
+    let record: serde_json::Value = titled.json().expect("parse");
+    assert_eq!(record["title"], "Renamed while held", "{record}");
+
+    let leveled = server
+        .request("alpha", reqwest::Method::PATCH, &path)
+        .json(&serde_json::json!({"permission": "read"}))
+        .send()
+        .expect("send");
+    assert_eq!(leveled.status(), 409);
+    let problem: serde_json::Value = leveled.json().expect("parse");
+    assert_eq!(problem["type"], "https://meka.bot/errors/session-locked");
+
+    let turns: serde_json::Value = server
+        .request("alpha", reqwest::Method::GET, &format!("{path}/turns"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    let turn = turns["turns"][0]["id"]
+        .as_str()
+        .expect("the session's turn");
+    let before = cluster.message_roles();
+    let rewound = server
+        .request("alpha", reqwest::Method::POST, &format!("{path}/rewind"))
+        .json(&serde_json::json!({ "turn_id": turn }))
+        .send()
+        .expect("send");
+    assert_eq!(rewound.status(), 409);
+    let problem: serde_json::Value = rewound.json().expect("parse");
+    assert_eq!(problem["type"], "https://meka.bot/errors/session-locked");
+    assert_eq!(
+        cluster.message_roles(),
+        before,
+        "the conversation is as the holder left it"
+    );
+
+    let exported = server
+        .request("alpha", reqwest::Method::GET, &format!("{path}/export"))
+        .send()
+        .expect("send");
+    assert_eq!(exported.status(), 200);
+    let archive: serde_json::Value = exported.json().expect("parse");
+    assert_eq!(archive["root_session_id"], session.as_str(), "{archive}");
+    drop(lock);
+}
+
+/// A session whose recorded directory has gone is served again after a restart in the directory
+/// its row records, not in the server's own, and a turn on it runs.
+#[test]
+fn a_session_whose_directory_is_gone_is_served_there_after_a_restart() {
+    let cluster = Cluster::new("");
+    cluster.script(one_reply("still here"));
+    let project = cluster.path("project");
+    std::fs::create_dir_all(&project).expect("the session's directory");
+
+    let mut alpha = cluster.serve("alpha");
+    let created = alpha
+        .request("alpha", reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({ "working_directory": project }))
+        .send()
+        .expect("send");
+    assert_eq!(
+        created.status(),
+        201,
+        "{}",
+        created.text().unwrap_or_default()
+    );
+    let created: serde_json::Value = created.json().expect("parse");
+    let session = created["id"].as_str().expect("id").to_string();
+    let recorded = created["working_directory"].clone();
+    assert!(recorded.is_string(), "{created}");
+    alpha.stop();
+    std::fs::remove_dir_all(&project).expect("remove the session's directory");
+
+    let beta = cluster.serve("beta");
+    let path = format!("/v1/sessions/{session}");
+    let record = |server: &ServeProcess| -> serde_json::Value {
+        server
+            .request("beta", reqwest::Method::GET, &path)
+            .send()
+            .expect("send")
+            .json()
+            .expect("parse")
+    };
+    assert_eq!(
+        record(&beta)["working_directory"],
+        recorded,
+        "the row still names the directory that is gone"
+    );
+    let turn = beta
+        .request("beta", reqwest::Method::POST, &format!("{path}/turns"))
+        .json(&serde_json::json!({"message": "are you there?"}))
+        .send()
+        .expect("send");
+    assert_eq!(turn.status(), 200, "{}", turn.text().unwrap_or_default());
+    let served = record(&beta);
+    assert!(
+        served.get("requests_pending").is_some(),
+        "the session is open on this server: {served}"
+    );
+    assert_eq!(
+        served["working_directory"], recorded,
+        "it was opened in the directory its row records: {served}"
+    );
 }
