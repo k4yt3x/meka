@@ -13,7 +13,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     sync::{
-        Arc, Weak,
+        Arc, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -30,10 +30,10 @@ use meka_base::{
     workspace::{SharedCwd, SharedRoots},
 };
 use meka_provider::ResolvedProfile;
-use meka_store::{SessionMetaRow, SessionPatch, SessionSummary, Store};
+use meka_store::{SessionPatch, SessionSummary, Store};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::AbortHandle,
     time::Instant,
 };
@@ -46,9 +46,11 @@ use super::{
         resume_working_directory, shutdown_mcp_manager, spawn_expiry_sweeper, store_path,
         sweep_expired,
     },
-    event::{HighWaterMark, SessionSettings},
+    catalog::profile_fit,
+    event::{HighWaterMark, ProfileFit, SessionSettings},
     handle::{
-        Answer, Leave, Live, Pending, Released, SessionHandle, Undelivered, answer_later, reply,
+        Answer, Command, Leave, Live, Pending, Released, SessionHandle, Undelivered, answer_later,
+        reply,
     },
     observer::{Observer, Subscription},
     prompt::{Asking, Asks, ClientAnswers, Desk},
@@ -341,9 +343,10 @@ impl Runtime {
     /// the schedule sweep end; every session is released, its turn stopped and waited for up to
     /// `shutdown_grace`, then given up on and settled as a dead one, the outcomes left for its next
     /// turn; each answer and each session's end is waited for, and what had not ended is aborted
-    /// where it stands; the leases of the gates the sweep was running are handed back; the hourly
-    /// sweeper stops; the MCP client is shut down; what the sandbox granted is released; the store
-    /// is closed and waited for. No session opens here once its sessions are released.
+    /// where it stands; the catalog's edits in flight are waited for and aborted alike; the leases
+    /// of the gates the sweep was running are handed back; the hourly sweeper stops; the MCP client
+    /// is shut down; what the sandbox granted is released; the store is closed and waited for. No
+    /// session opens here once its sessions are released.
     pub(crate) async fn shutdown(self) -> ShutdownReport {
         self.begin_leaving();
         // The watcher and its schedule sweep end here, ahead of the sessions' release, so neither
@@ -393,12 +396,28 @@ impl Runtime {
                 }
             }
         }
-        // The catalog's claims are waited for here (step 3.7), and the schedule leases handed back;
-        // the logins are ended, the queue of installation edits drained and the process stream
-        // closed (step 3.9).
+        // An edit in flight holds a claim and a session's lock: waited for as the sessions were,
+        // and aborted where it stands once the wait has run out, which gives both up.
+        for (claim, task) in self.process.registry.claims() {
+            if tokio::time::timeout_at(until, claim.closed())
+                .await
+                .is_err()
+            {
+                task.abort();
+                tracing::warn!(
+                    "an edit of session {} had not ended within the shutdown's grace; it was \
+                     aborted",
+                    claim
+                        .id()
+                        .map_or_else(|| "not yet written".to_string(), |id| id.to_string())
+                );
+            }
+        }
         if let Some(watcher) = self.process.watcher.get() {
             watcher.give_back_leases().await;
         }
+        // The logins are ended, the queue of installation edits drained and the process stream
+        // closed here (step 3.9).
         self.process.sweeper.abort();
         if let Some(manager) = self.process.assembly.mcp_manager.clone() {
             shutdown_mcp_manager(manager).await;
@@ -653,6 +672,18 @@ impl Registry {
             .collect()
     }
 
+    /// The catalog's claims, each with the task of the edit that holds it.
+    fn claims(&self) -> Vec<(SessionHandle, AbortHandle)> {
+        let residents = self.lock();
+        residents
+            .by_id
+            .values()
+            .chain(&residents.superseded)
+            .filter(|resident| resident.phase == Phase::Editing)
+            .map(|resident| (resident.handle.clone(), resident.task.clone()))
+            .collect()
+    }
+
     /// Abort every session's task, which takes its turn with it.
     fn abort_every_session(&self) {
         let residents = self.lock();
@@ -668,9 +699,10 @@ impl Registry {
 }
 
 /// Whether a shutdown releases `resident` itself: every session that is not gone, but one it leaves
-/// to whoever releases it. A child is left to its parent, whose release ends it (step 3.8).
+/// to whoever releases it. A child is left to its parent, whose release ends it (step 3.8). A claim
+/// is no session: the shutdown waits for it after the sessions.
 fn shutdown_releases(resident: &Resident) -> bool {
-    !resident.handle.is_gone()
+    !resident.handle.is_gone() && resident.phase != Phase::Editing
 }
 
 #[derive(Default)]
@@ -705,6 +737,10 @@ enum Phase {
     Serving,
     /// A release was asked: whoever asks for the session from now on is handed a successor.
     Leaving,
+    /// No session: the catalog's claim on a stored one nothing here holds, for the length of an
+    /// edit of its rows. An opening waits behind it as a successor waits for the one leaving, and
+    /// another edit waits for it to end.
+    Editing,
 }
 
 impl Resident {
@@ -820,6 +856,122 @@ impl Residency for Residence {
 
 impl Drop for Residence {
     fn drop(&mut self) {
+        self.registry.lock().remove(self.key);
+    }
+}
+
+// What the catalog asks of the registry.
+
+/// Where an edit of a stored session goes, as the registry decides it in one step.
+pub(super) enum Route<T> {
+    /// The session is resident here: the edit was sent to its task under the registry's lock, so
+    /// it is served in the order it came, behind an opening too, and an idle release that would
+    /// leave it unanswered is ruled out in that step.
+    Sent(Pending<T>),
+    /// Nothing here holds the session: the edit holds this claim on it until it ends.
+    Claimed(Claim),
+    /// The session is leaving, or another edit holds a claim on it: asked again once it is gone.
+    After(SessionHandle),
+}
+
+impl Runtime {
+    /// What the sessions share.
+    pub(super) fn assembly(&self) -> &Assembly {
+        &self.process.assembly
+    }
+
+    /// The profiles session `id` moves to by name, as its opening resolves them.
+    pub(super) fn profiles_for(&self, id: Uuid) -> impl Profiles + use<> {
+        self.process.opening().profiles_for(Some(id))
+    }
+
+    /// What `send` sends session `id`, sent under the registry's lock when the session is resident
+    /// here, leaving or not; nothing otherwise. Sending is no activity: the task serving what was
+    /// sent decides that.
+    pub(super) fn send_if_resident<Sent>(
+        &self,
+        id: Uuid,
+        send: impl FnOnce(&SessionHandle) -> Sent,
+    ) -> Option<Sent> {
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        residents
+            .by_id
+            .get(&id)
+            .filter(|resident| resident.phase != Phase::Editing && !resident.handle.is_gone())
+            .map(|resident| send(&resident.handle))
+    }
+
+    /// Route an edit of session `id`, in one step under the registry's lock: sent to the session
+    /// when it is resident here and serves, after the one leaving or the claim held, and otherwise
+    /// claimed for `task`, the edit's, which the claim's entry holds as a session's holds its own.
+    /// A claim is refused as [`MekaError::Leaving`] once a shutdown has released the sessions.
+    pub(super) fn route<T>(
+        &self,
+        id: Uuid,
+        task: &AbortHandle,
+        send: impl FnOnce(&SessionHandle) -> Pending<T>,
+    ) -> Result<Route<T>> {
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        match residents.by_id.get(&id) {
+            Some(resident) if resident.serves() => return Ok(Route::Sent(send(&resident.handle))),
+            Some(resident) if !resident.handle.is_gone() => {
+                return Ok(Route::After(resident.handle.clone()));
+            }
+            _ => {}
+        }
+        if residents.closed {
+            return Err(MekaError::Leaving);
+        }
+        let key = residents.key();
+        // A mailbox nothing reads, closed as the claim ends: what an opening behind the claim
+        // waits for, as a successor waits for the session before it.
+        let (mailbox, held) = mpsc::unbounded_channel();
+        let (_shown, live) = watch::channel(Live::OPENING);
+        let claimed = Resident {
+            key,
+            handle: SessionHandle::new(mailbox, Arc::new(OnceLock::from(id)), live),
+            task: task.clone(),
+            phase: Phase::Editing,
+            handed_out: Instant::now(),
+        };
+        if let Some(superseded) = residents.by_id.insert(id, claimed)
+            && !superseded.handle.is_gone()
+        {
+            residents.superseded.push(superseded);
+        }
+        drop(residents);
+        Ok(Route::Claimed(Claim {
+            registry: Arc::clone(&self.process.registry),
+            key,
+            lock: None,
+            _held: held,
+        }))
+    }
+}
+
+/// An edit's claim on a stored session nothing here holds: its entry in the registry, and the
+/// session's lock once the edit takes it. Dropped as the edit ends, in this order: the lock given
+/// up, the entry taken out, and then what waits behind the claim goes on.
+pub(super) struct Claim {
+    registry: Arc<Registry>,
+    key: u64,
+    lock: Option<meka_base::fs::FileLock>,
+    /// The claim's mailbox, which what waits behind the claim waits on: let go last.
+    _held: mpsc::UnboundedReceiver<Command>,
+}
+
+impl Claim {
+    /// Hold the session's lock, `lock`, until the edit ends.
+    pub(super) fn hold(&mut self, lock: meka_base::fs::FileLock) {
+        self.lock = Some(lock);
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        drop(self.lock.take());
         self.registry.lock().remove(self.key);
     }
 }
@@ -1269,6 +1421,10 @@ impl Profiles for SessionProfiles {
         }
         resolve_profile_switch(&self.assembly, name).await
     }
+
+    fn fit(&self, name: &str) -> ProfileFit {
+        profile_fit(&self.assembly.providers, name)
+    }
 }
 
 /// What an opening answers whose caller never handed it its place in the registry.
@@ -1292,7 +1448,7 @@ fn refuse_a_disabled_level(config: &ResolvedConfig, level: Permission) -> Result
 /// it; and the directory it records, empty for none. What the opening of a stored session and a
 /// reader of a dormant one both read. Says nothing of a recorded level the configuration excludes:
 /// whoever runs the session at the stand-in for it does.
-pub(crate) fn settings_of(row: &SessionMetaRow, config: &ResolvedConfig) -> SessionSettings {
+pub(crate) fn settings_of(row: &SessionSummary, config: &ResolvedConfig) -> SessionSettings {
     let level = config
         .enabled_permissions
         .admitted(row.permission)
@@ -1305,18 +1461,16 @@ pub(crate) fn settings_of(row: &SessionMetaRow, config: &ResolvedConfig) -> Sess
         project: (!row.project.is_empty()).then(|| row.project.clone()),
         directory: row.cwd.clone().unwrap_or_default(),
         roots: row.additional_roots.clone(),
-        title: row.title.clone(),
+        title: row.title_set.then(|| row.title.clone()),
         pinned: row.pinned_at.is_some(),
     }
 }
 
-/// Session `id`'s row, with the title a person set told apart from the one it is labeled by.
-async fn session_row(store: &Store, id: Uuid) -> Result<SessionMetaRow> {
+/// Session `id`'s row, refused as [`MekaError::SessionNotFound`] when the store has none.
+pub(super) async fn session_row(store: &Store, id: Uuid) -> Result<SessionSummary> {
     store
-        .load_session_tree(id)
+        .session_info(id)
         .await?
-        .into_iter()
-        .find(|row| row.id == id)
         .ok_or(MekaError::SessionNotFound(id))
 }
 
@@ -1543,4 +1697,4 @@ fn stored_answers_json(answers: &ClientAnswers) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

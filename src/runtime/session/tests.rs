@@ -131,6 +131,22 @@ impl Profiles for Configured {
             ..self.configured.clone()
         })
     }
+
+    fn fit(&self, name: &str) -> ProfileFit {
+        if self.names.iter().any(|known| known == name) {
+            return ProfileFit {
+                refused: None,
+                reads_images: self.configured.vision,
+            };
+        }
+        ProfileFit {
+            refused: Some(MekaError::ProfileNotConfigured {
+                name: name.to_string(),
+                known: self.names.clone(),
+            }),
+            reads_images: false,
+        }
+    }
 }
 
 impl Setup {

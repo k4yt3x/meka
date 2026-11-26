@@ -28,7 +28,7 @@ use meka_base::{
     conversation::{Conversation, PromptRetention, Role},
     error::{MekaError, Result},
     inbox::{InboxItem, InboxState},
-    permission::Permission,
+    permission::{EnabledPermissions, Permission},
     task::BackgroundTask,
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus, TurnUsage},
 };
@@ -42,16 +42,17 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
+    assembly::refuse_a_spawned_session,
     event::{
         Answer as PromptAnswer, ClosedBecause, Event, EventId, HighWaterMark, InboxChange,
-        ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview, PromptId, Publisher,
-        Recorded, Row, RowPosition, SessionRecord, SessionSettings, SessionState, Snapshot,
-        TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
+        ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview, ProfileFit, PromptId,
+        Publisher, Recorded, Row, RowPosition, SessionRecord, SessionSettings, SessionState,
+        Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
     },
     handle::{
-        Answer, Command, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released, SessionHandle,
-        SessionStatus, SettingChange, Stopped, ToolEntry, TurnAdmitted, TurnOrigin, Undelivered,
-        reply,
+        Answer, Command, ContextGauge, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released,
+        SessionHandle, SessionStatus, SettingChange, Stopped, ToolEntry, TurnAdmitted, TurnOrigin,
+        Undelivered, reply,
     },
     observer::{Observer, Subscription},
     prompt::{self, Ask, ClientAnswers, CurrentTurn, Desk, Due, Prompts},
@@ -110,6 +111,10 @@ pub(crate) trait Profiles: Send + Sync {
     /// The profile `name`, ready to serve: [`MekaError::ProfileNotConfigured`] when the
     /// configuration has none by that name, or why it cannot serve (a credential that is missing).
     async fn resolve(&self, name: &str) -> Result<ResolvedProfile>;
+
+    /// Whether the profile `name` serves as configured now, and reads images, said without
+    /// resolving it: what a session's record says of its profile.
+    fn fit(&self, name: &str) -> ProfileFit;
 }
 
 // Where it is resident.
@@ -518,7 +523,7 @@ impl Session {
             delete_when_idle,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
-        let session = Self {
+        let mut session = Self {
             agent,
             store,
             intake,
@@ -557,7 +562,12 @@ impl Session {
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
         }
+        // As the engine's cells hold it, seeded from the row by the build: an observer of a
+        // session opened again is told what its last round measured.
+        let gauge = session.gauge();
+        session.context = gauge.used.map(|used| (used, gauge.window));
         session.show();
+        session.show_gauge();
         session
     }
 
@@ -784,6 +794,7 @@ impl Session {
             self.store.require_project(name).await?;
         }
         self.agent.set_provider(resolved);
+        self.show_gauge();
         self.agent.set_project(project.clone());
         if self.settings.profile == profile && self.settings.project == project {
             return Ok(());
@@ -1291,60 +1302,34 @@ impl Session {
             // the pin once it has ([`Self::row_written`]).
             None => None,
         };
+        let moves_the_window = matches!(checked, Checked::Profile(_));
         checked.apply(&self.agent);
+        if moves_the_window {
+            self.show_gauge();
+        }
         self.settings = settings;
         self.show();
         let record = SessionRecord {
             settings: self.settings.clone(),
             row,
+            profile: self.profiles.fit(&self.settings.profile),
         };
         self.publish(Event::Session(Box::new(record.clone())));
         Ok(record)
     }
 
-    /// `change`, checked: refused while a turn runs for a setting that waits for idle, and refused
-    /// by the level cell's own set for a level, by the installation for a profile and by the store
-    /// for a project.
+    /// `change`, checked by the rule a dormant session's is checked by, against what this session
+    /// holds: refused while a turn runs for a setting that waits for idle.
     async fn check(&self, change: SettingChange) -> Result<Checked> {
-        let idle = matches!(self.state, State::Idle { .. });
-        let when_idle = |doing: &'static str| {
-            if idle {
-                Ok(())
-            } else {
-                Err(MekaError::TurnInFlight { doing })
-            }
-        };
-        Ok(match change {
-            SettingChange::Level(level) => {
-                // The cell's own set, the one its every other setter refuses by.
-                let enabled = self.agent.cells().permission.enabled();
-                if !enabled.is_enabled(level) {
-                    return Err(enabled.disabled_level(level));
-                }
-                Checked::Level(level)
-            }
-            SettingChange::Approvals(approvals) => Checked::Approvals(approvals),
-            SettingChange::Title(title) => Checked::Title(match title {
-                Some(title) => meka_store::normalize_title(&title)?,
-                None => None,
-            }),
-            SettingChange::Pinned(pinned) => Checked::Pinned(pinned),
-            SettingChange::Profile(name) => {
-                when_idle("change the session's profile")?;
-                Checked::Profile(Box::new(self.profiles.resolve(&name).await?))
-            }
-            SettingChange::Project(project) => {
-                when_idle("change the session's project")?;
-                if let Some(name) = &project {
-                    self.store.require_project(name).await?;
-                }
-                Checked::Project(project)
-            }
-            SettingChange::Directory(directory) => {
-                when_idle("change the session's working directory")?;
-                Checked::Directory(meka_base::workspace::accept_cwd(&directory)?)
-            }
+        check_change(change, Checking {
+            idle: matches!(self.state, State::Idle { .. }),
+            // The cell's own set, the one its every other setter refuses by.
+            enabled: self.agent.cells().permission.enabled(),
+            profiles: self.profiles.as_ref(),
+            store: &self.store,
+            session: self.id.get().copied(),
         })
+        .await
     }
 
     /// Write `patch` to the row and read the row back, as one step: a record handed over after a
@@ -1374,6 +1359,7 @@ impl Session {
         Ok(SessionRecord {
             settings: self.settings.clone(),
             row,
+            profile: self.profiles.fit(&self.settings.profile),
         })
     }
 
@@ -1653,6 +1639,19 @@ impl Session {
             State::Busy { flight } if !flight.turn.announced => SessionState::Idle,
             _ => self.state(),
         };
+        // Told with the state, in the one change, so nothing reads a turn beside a state that
+        // says none runs.
+        let turn = match &self.state {
+            State::Busy { flight }
+            | State::Closing {
+                flight: Some(flight),
+                ..
+            } if flight.turn.announced => self
+                .in_flight
+                .as_ref()
+                .map(|in_flight| in_flight.opening.clone()),
+            _ => None,
+        };
         self.live.send_if_modified(|live| {
             let mut changed = false;
             if live.state != state {
@@ -1663,6 +1662,34 @@ impl Session {
                 live.settings = Some(self.settings.clone());
                 changed = true;
             }
+            if live.turn != turn {
+                live.turn = turn;
+                changed = true;
+            }
+            changed
+        });
+    }
+
+    /// How full the context is, as the engine's cells hold it now: what the last round measured,
+    /// or the row's measurement the build seeded them with; the overhead the last round stamped;
+    /// and the window of the profile the session is on. A zero is no measurement.
+    fn gauge(&self) -> ContextGauge {
+        let cells = self.agent.cells();
+        let measured = |value: u64| (value > 0).then_some(value);
+        ContextGauge {
+            used: measured(cells.context_tokens.load(Ordering::Relaxed)),
+            window: measured(cells.profile.context_window()),
+            overhead: measured(cells.context_overhead.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// Show the gauge as the engine's cells hold it, where they change: as the session opens, at
+    /// each measurement and at each change of profile.
+    fn show_gauge(&self) {
+        let gauge = self.gauge();
+        self.live.send_if_modified(|live| {
+            let changed = live.gauge != gauge;
+            live.gauge = gauge;
             changed
         });
     }
@@ -1824,9 +1851,9 @@ impl Session {
         let held = turn.held;
         let admitted = turn.admitted.take();
         // What an ask made off every work's own task reads of the turn in flight, posted once
-        // the turn is one anybody was told of.
+        // the turn is one anybody was told of. It is shown busy, with the turn, as its start is
+        // published ([`Self::note`]).
         self.prompts.held_in_flight(held);
-        self.show();
         self.publish(Event::Turn(TurnEvent::Started(opening)));
         self.abandon_if_nobody_is_attached();
         if let Some(answer) = admitted {
@@ -2014,7 +2041,8 @@ impl Session {
         }
     }
 
-    /// Keep what an observer that attaches later is told of `event`.
+    /// Keep what an observer that attaches later is told of `event`, and show what of it a reader
+    /// without a command is shown, before any observer is handed it.
     fn note(&mut self, event: &Event) {
         match event {
             Event::Session(record) => {
@@ -2023,10 +2051,31 @@ impl Session {
                 }
                 self.title_told = record.row.as_ref().is_some_and(|row| !row.title.is_empty());
             }
-            Event::Checklist(items) => self.checklist.clone_from(items),
-            Event::Context { used, window } => self.context = Some((*used, *window)),
+            Event::Checklist(items) => {
+                self.checklist.clone_from(items);
+                self.live.send_if_modified(|live| {
+                    let changed = live.checklist != *items;
+                    if changed {
+                        live.checklist.clone_from(items);
+                    }
+                    changed
+                });
+            }
+            Event::Context { used, window } => {
+                self.context = Some((*used, *window));
+                self.show_gauge();
+            }
+            Event::Prompt(_) => {
+                let open = self.prompts.count();
+                self.live.send_if_modified(|live| {
+                    let changed = live.prompts_open != open;
+                    live.prompts_open = open;
+                    changed
+                });
+            }
             Event::Turn(TurnEvent::Started(opening)) => {
                 self.in_flight = Some(InFlight::new(opening.clone()));
+                self.show();
             }
             Event::Turn(TurnEvent::Ended(closing)) => {
                 self.in_flight = None;
@@ -2315,9 +2364,73 @@ async fn absence(deadline: Option<Instant>) {
     }
 }
 
+/// What a change of a setting is checked against: whether the session is idle, the levels the
+/// installation enables, its profiles, the store and the session's id once it has a row.
+pub(super) struct Checking<'a> {
+    pub(super) idle: bool,
+    pub(super) enabled: EnabledPermissions,
+    pub(super) profiles: &'a dyn Profiles,
+    pub(super) store: &'a Store,
+    pub(super) session: Option<Uuid>,
+}
+
+/// `change`, checked: the one rule a change of a setting is held to, on a session resident here
+/// and on a dormant one alike. A sub-agent's session takes a label and nothing else, its other
+/// settings being its parent's terms; a setting that waits for idle is refused while a turn runs;
+/// a level is refused unless enabled, a profile unless the installation resolves it, a project
+/// unless the store has it, and a directory unless it is one.
+pub(super) async fn check_change(change: SettingChange, checking: Checking<'_>) -> Result<Checked> {
+    let Checking {
+        idle,
+        enabled,
+        profiles,
+        store,
+        session,
+    } = checking;
+    if !change.is_label() {
+        refuse_a_spawned_session(store, session).await?;
+    }
+    let when_idle = |doing: &'static str| {
+        if idle {
+            Ok(())
+        } else {
+            Err(MekaError::TurnInFlight { doing })
+        }
+    };
+    Ok(match change {
+        SettingChange::Level(level) => {
+            if !enabled.is_enabled(level) {
+                return Err(enabled.disabled_level(level));
+            }
+            Checked::Level(level)
+        }
+        SettingChange::Approvals(approvals) => Checked::Approvals(approvals),
+        SettingChange::Title(title) => Checked::Title(match title {
+            Some(title) => meka_store::normalize_title(&title)?,
+            None => None,
+        }),
+        SettingChange::Pinned(pinned) => Checked::Pinned(pinned),
+        SettingChange::Profile(name) => {
+            when_idle("change the session's profile")?;
+            Checked::Profile(Box::new(profiles.resolve(&name).await?))
+        }
+        SettingChange::Project(project) => {
+            when_idle("change the session's project")?;
+            if let Some(name) = &project {
+                store.require_project(name).await?;
+            }
+            Checked::Project(project)
+        }
+        SettingChange::Directory(directory) => {
+            when_idle("change the session's working directory")?;
+            Checked::Directory(meka_base::workspace::accept_cwd(&directory)?)
+        }
+    })
+}
+
 /// A change of a setting once it is checked: what it holds, what the row is written with, and
 /// what a turn reads of it.
-enum Checked {
+pub(super) enum Checked {
     Level(Permission),
     Approvals(bool),
     Title(Option<String>),
@@ -2329,7 +2442,7 @@ enum Checked {
 
 impl Checked {
     /// `settings` with this change made.
-    fn held(&self, settings: &SessionSettings) -> SessionSettings {
+    pub(super) fn held(&self, settings: &SessionSettings) -> SessionSettings {
         let mut held = settings.clone();
         match self {
             Self::Level(level) => held.level = *level,
@@ -2344,7 +2457,7 @@ impl Checked {
     }
 
     /// What the row is written with.
-    fn patch(&self) -> SessionPatch {
+    pub(super) fn patch(&self) -> SessionPatch {
         match self {
             Self::Level(level) => SessionPatch {
                 permission: Some(*level),

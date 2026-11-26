@@ -1,0 +1,622 @@
+//! The catalog: the one door for a stored session, resident here or dormant.
+//!
+//! A read never makes a session resident, never takes its lock and never waits on its mailbox:
+//! what only the session's task knows is read from [`Live`], which the registry hands out, and the
+//! rest from the session's rows. An edit goes through the session's task when the session is
+//! resident here, sent under the registry's lock; when it is dormant the edit holds a claim on it
+//! in the registry, which an opening waits behind, and its lock, for the length of the edit;
+//! another process holding it refuses every edit but a label's.
+
+use std::{future::Future, num::NonZeroU32, sync::Arc};
+
+use chrono::{DateTime, Utc};
+use meka_base::{
+    conversation::{AnnotatedView, CompactionRecord, Message, materialize_annotated},
+    error::{MekaError, Result},
+    inbox::InboxItem,
+    turn::{CancelReason, TurnRecord},
+};
+pub(crate) use meka_store::SessionFilter;
+use meka_store::{SessionReach, SessionSummary, Store};
+use tokio::{sync::oneshot, task::AbortHandle};
+use uuid::Uuid;
+
+use super::{
+    assembly::Assembly,
+    event::{ProfileFit, Recorded, RowPosition, SessionRecord, SessionSettings, SessionState},
+    handle::{
+        ContextGauge, Live, Pending, SessionHandle, SettingChange, Stopped, answer_later, reply,
+    },
+    history::{HistoryEdge, HistoryPage, history, recorded, written_at},
+    process::{Claim, Route, Runtime, session_row, settings_of},
+    session::{Checking, check_change},
+};
+
+impl Runtime {
+    /// The stored sessions, resident here or dormant.
+    pub(crate) fn catalog(&self) -> Catalog {
+        Catalog {
+            runtime: self.clone(),
+        }
+    }
+}
+
+/// The door for stored sessions. Every operation answers with a [`Pending`], sent when it is
+/// called.
+#[derive(Clone)]
+pub(crate) struct Catalog {
+    runtime: Runtime,
+}
+
+// What the catalog takes and answers.
+
+/// Which page of a listing to read.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Page {
+    /// How many sessions at most: none for every one.
+    pub(crate) limit: Option<NonZeroU32>,
+    /// Where the page before it ended.
+    pub(crate) after: Option<SessionCursor>,
+}
+
+/// Where a listing goes on, as the page before it answered: opaque, and refused when it is not one
+/// a listing issued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionCursor(pub(crate) String);
+
+/// A page of sessions, in the listing's order.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionPage {
+    pub(crate) sessions: Vec<Listed>,
+    /// Where the next page begins, when sessions remain.
+    pub(crate) next: Option<SessionCursor>,
+}
+
+/// A session as a listing shows it: its record, and what its task shows when it is resident here.
+#[derive(Debug, Clone)]
+pub(crate) struct Listed {
+    pub(crate) record: SessionRecord,
+    /// None for a session not resident here, or leaving.
+    pub(crate) live: Option<Live>,
+}
+
+/// A session a search found, with the words it was found by.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionHit {
+    pub(crate) session: Listed,
+    /// The line of the best-matching message that holds a term; none for a session found by its
+    /// title alone.
+    pub(crate) excerpt: Option<String>,
+    /// The position of the message the excerpt was taken from.
+    pub(crate) excerpt_at: Option<RowPosition>,
+}
+
+/// What the model sees of a session now, measured.
+#[derive(Debug, Clone)]
+pub(crate) struct ContextView {
+    /// The conversation's position as the context was read, which an edit's precondition names.
+    pub(crate) position: RowPosition,
+    /// Every message of the context, in the order the model reads them.
+    pub(crate) messages: Vec<ContextEntry>,
+    pub(crate) gauge: ContextGauge,
+    /// The share of the window at which the session compacts itself; none when it does not.
+    pub(crate) compact_at_percent: Option<u64>,
+    /// How many times the session has been compacted.
+    pub(crate) generation: u64,
+}
+
+/// A message of the context, stamped with the history entry it shows.
+#[derive(Debug, Clone)]
+pub(crate) struct ContextEntry {
+    /// The entry it shows: its own row, the row a copy a compaction kept stands for, or a
+    /// summary's compaction.
+    pub(crate) position: RowPosition,
+    /// When the entry it shows was said.
+    pub(crate) at: DateTime<Utc>,
+    /// The turn that said it; none on a summary, which stands for the turns before it.
+    pub(crate) turn_id: Option<Uuid>,
+    pub(crate) message: Arc<Message>,
+    /// On a summary alone: the compaction that wrote it.
+    pub(crate) summary: Option<Summary>,
+}
+
+/// The compaction a summary stands for, and which it was, counting from 1.
+#[derive(Debug, Clone)]
+pub(crate) struct Summary {
+    pub(crate) record: CompactionRecord,
+    pub(crate) generation: u64,
+}
+
+/// A page of a session's turns, newest first.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnsPage {
+    pub(crate) turns: Vec<TurnRecord>,
+    /// The turn to read before for the next page, when turns remain.
+    pub(crate) next_before: Option<Uuid>,
+}
+
+/// One turn, and the rows it wrote.
+#[derive(Debug, Clone)]
+pub(crate) struct TurnWithRows {
+    pub(crate) turn: TurnRecord,
+    pub(crate) rows: Vec<Recorded>,
+}
+
+/// The bytes behind an image block of a session's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Blob {
+    pub(crate) media_type: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Whether the profile `name` serves as `providers` configure it now, and reads images: the one
+/// answer every record gives, the session's own and the catalog's of a dormant one.
+pub(super) fn profile_fit(providers: &meka_provider::ProviderRegistry, name: &str) -> ProfileFit {
+    match providers.settings(name) {
+        Ok(settings) => ProfileFit {
+            refused: None,
+            reads_images: settings.vision,
+        },
+        Err(refused) => ProfileFit {
+            refused: Some(refused),
+            reads_images: false,
+        },
+    }
+}
+
+// The reads.
+
+impl Catalog {
+    /// A page of the sessions `filter` keeps, each with what its task shows when it is resident
+    /// here.
+    pub(crate) fn list(&self, filter: SessionFilter, page: Page) -> Pending<SessionPage> {
+        let catalog = self.clone();
+        answered(async move {
+            let filter = canonical(filter);
+            let (rows, next) = catalog
+                .store()
+                .list_sessions(
+                    page.limit.map_or(0, NonZeroU32::get),
+                    page.after.as_ref().map(|after| after.0.as_str()),
+                    &filter,
+                )
+                .await?;
+            Ok(SessionPage {
+                sessions: rows.into_iter().map(|row| catalog.listed(row)).collect(),
+                next: next.map(SessionCursor),
+            })
+        })
+    }
+
+    /// The sessions whose words match `query`, best first, at most `limit`, among those `filter`
+    /// keeps. The working directory of a listing and a search is filtered by its canonical
+    /// spelling, as every session records it.
+    pub(crate) fn search(
+        &self,
+        query: &str,
+        filter: SessionFilter,
+        limit: usize,
+    ) -> Pending<Vec<SessionHit>> {
+        let catalog = self.clone();
+        let query = query.to_string();
+        answered(async move {
+            let found = catalog
+                .store()
+                .search_sessions(&query, limit, SessionReach::Store(canonical(filter)))
+                .await?;
+            Ok(found
+                .into_iter()
+                .map(|found| SessionHit {
+                    session: catalog.listed(found.session),
+                    excerpt: found.excerpt,
+                    excerpt_at: found.excerpt_position.map(RowPosition),
+                })
+                .collect())
+        })
+    }
+
+    /// Session `id`, as a listing shows it.
+    pub(crate) fn show(&self, id: Uuid) -> Pending<Listed> {
+        let catalog = self.clone();
+        answered(async move { Ok(catalog.listed(session_row(catalog.store(), id).await?)) })
+    }
+
+    /// A page of session `id`'s history, from its rows: what the session's task holds of it is
+    /// what it published from them.
+    pub(crate) fn history(
+        &self,
+        id: Uuid,
+        edge: HistoryEdge,
+        limit: usize,
+    ) -> Pending<HistoryPage> {
+        let catalog = self.clone();
+        answered(async move {
+            catalog.require(id).await?;
+            history(catalog.store(), id, edge, limit).await
+        })
+    }
+
+    /// What the model sees of session `id` now, from its rows, by the rules and in the order of
+    /// the store's calls HTTP's `context_view` reads it in; and how full it is, from what its task
+    /// shows when it is resident here, else from its row's profile.
+    pub(crate) fn context(&self, id: Uuid) -> Pending<ContextView> {
+        let catalog = self.clone();
+        answered(async move {
+            catalog.require(id).await?;
+            let store = catalog.store();
+            let events = store.load_view_events_with_stamps(id).await?;
+            // The view's rows run to the end of the log, so the last is the conversation's
+            // position.
+            let position = events.last().map_or(0, |(stamp, _)| stamp.id);
+            let AnnotatedView {
+                messages,
+                stamps,
+                markers,
+                ..
+            } = materialize_annotated(&events);
+            // A copy a compaction kept stands in history for the row it copies, and says itself
+            // when and in which turn it was said.
+            let originals = store
+                .original_positions(
+                    id,
+                    stamps.iter().filter_map(|stamp| stamp.copy_of).collect(),
+                )
+                .await?;
+            // Counted below the summary's own boundary, as the history numbers it, so a
+            // compaction landing while this is read cannot move the number.
+            let summarized_at = stamps
+                .iter()
+                .zip(&markers)
+                .find_map(|(stamp, marker)| marker.as_ref().map(|_| stamp.id));
+            let compactions_before = match summarized_at {
+                Some(boundary) => store.compactions_before(id, boundary).await?,
+                None => 0,
+            };
+            let messages = messages
+                .into_iter()
+                .zip(stamps)
+                .zip(markers)
+                .map(|((message, stamp), marker)| {
+                    let position = stamp
+                        .copy_of
+                        .and_then(|original| originals.get(&original).copied())
+                        .unwrap_or(stamp.id);
+                    let (turn_id, said_at) = match stamp.said {
+                        Some(said) => (said.turn_id, said.created_at),
+                        None => (stamp.turn_id, stamp.created_at),
+                    };
+                    ContextEntry {
+                        position: RowPosition(position),
+                        at: written_at(&said_at, position),
+                        // A summary stands for the turns before it, not for the turn whose
+                        // compaction wrote it, which a rewind to that turn would otherwise take the
+                        // summary with.
+                        turn_id: turn_id.filter(|_| marker.is_none()),
+                        message: Arc::new(message),
+                        summary: marker.map(|marker| Summary {
+                            record: marker.record,
+                            generation: compactions_before.saturating_add(1),
+                        }),
+                    }
+                })
+                .collect();
+            let generation = store.count_compactions(id).await?;
+            let gauge = catalog.gauge(id).await?;
+            let options = &catalog.assembly().agent_options;
+            Ok(ContextView {
+                position: RowPosition(position),
+                messages,
+                gauge,
+                compact_at_percent: options
+                    .auto_compact
+                    .then_some(options.context_ceiling_percent),
+                generation,
+            })
+        })
+    }
+
+    /// A page of session `id`'s turns, newest first, at most `limit`, before the turn `before`
+    /// when one is named.
+    pub(crate) fn turns(&self, id: Uuid, before: Option<Uuid>, limit: usize) -> Pending<TurnsPage> {
+        let catalog = self.clone();
+        answered(async move {
+            catalog.require(id).await?;
+            let limit = u32::try_from(limit).unwrap_or(u32::MAX);
+            let (turns, next_before) = catalog
+                .store()
+                .turn_store()
+                .list_turns(id, limit, before)
+                .await?;
+            Ok(TurnsPage { turns, next_before })
+        })
+    }
+
+    /// Turn `turn` of session `id`, with the rows it wrote. A turn announced with no row, the
+    /// store having refused it, is the one in flight that the session's task shows.
+    pub(crate) fn turn(&self, id: Uuid, turn: Uuid) -> Pending<TurnWithRows> {
+        let catalog = self.clone();
+        answered(async move {
+            catalog.require(id).await?;
+            let store = catalog.store();
+            let record = match store.turn_store().get_turn(id, turn).await? {
+                Some(record) => record,
+                None => catalog
+                    .in_flight(id, turn)
+                    .ok_or(MekaError::TurnNotFound { turn })?,
+            };
+            let rows = store
+                .turn_entries(id, turn)
+                .await?
+                .into_iter()
+                .map(recorded)
+                .collect();
+            Ok(TurnWithRows { turn: record, rows })
+        })
+    }
+
+    /// The bytes behind image `hash`, when a message of session `id` holds it.
+    pub(crate) fn blob(&self, id: Uuid, hash: &str) -> Pending<Blob> {
+        let catalog = self.clone();
+        let hash = hash.to_string();
+        answered(async move {
+            match catalog.store().load_session_blob(id, &hash).await? {
+                Some(blob) => Ok(Blob {
+                    media_type: blob.media_type,
+                    bytes: blob.bytes,
+                }),
+                None => Err(MekaError::BlobNotFound { hash }),
+            }
+        })
+    }
+
+    /// The items open in session `id`'s inbox, oldest first, from the store: what waits for a
+    /// session is its rows, resident or not.
+    pub(crate) fn inbox(&self, id: Uuid) -> Pending<Vec<InboxItem>> {
+        let catalog = self.clone();
+        answered(async move {
+            catalog.require(id).await?;
+            catalog.store().inbox_store().list_open(id).await
+        })
+    }
+
+    // What the reads share.
+
+    fn store(&self) -> &Store {
+        &self.assembly().store
+    }
+
+    fn assembly(&self) -> &Assembly {
+        self.runtime.assembly()
+    }
+
+    /// Refused as [`MekaError::SessionNotFound`] unless the store has session `id`.
+    async fn require(&self, id: Uuid) -> Result<()> {
+        if self.store().session_exists(id).await? {
+            Ok(())
+        } else {
+            Err(MekaError::SessionNotFound(id))
+        }
+    }
+
+    /// The session `row` is, as a listing shows it: with what its task shows, its settings
+    /// included, when it is resident here, read without a command; from `row` itself otherwise,
+    /// and while its opening has not ended. Asks the store nothing more.
+    fn listed(&self, row: SessionSummary) -> Listed {
+        let live = self.runtime.lookup(row.id).map(|(_, live)| live);
+        let settings = match live.as_ref().and_then(|live| live.settings.clone()) {
+            Some(settings) => settings,
+            None => settings_of(&row, &self.assembly().config),
+        };
+        Listed {
+            record: self.record(settings, Some(row)),
+            live,
+        }
+    }
+
+    /// A session's record, its profile judged as the installation configures it now.
+    fn record(&self, settings: SessionSettings, row: Option<SessionSummary>) -> SessionRecord {
+        SessionRecord {
+            profile: profile_fit(&self.assembly().providers, &settings.profile),
+            settings,
+            row,
+        }
+    }
+
+    /// How full session `id`'s context is: as the engine's cells hold it when the session is
+    /// resident here and open; for a dormant one, or one still opening, only the window of the
+    /// profile its row names, since nothing here measured what its context holds.
+    async fn gauge(&self, id: Uuid) -> Result<ContextGauge> {
+        if let Some((_, live)) = self.runtime.lookup(id)
+            && live.settings.is_some()
+        {
+            return Ok(live.gauge);
+        }
+        let window = self
+            .store()
+            .recorded_profile(id)
+            .await?
+            .and_then(|profile| {
+                meka_provider::profile_context_window(&self.assembly().providers, &profile)
+            })
+            .filter(|window| *window > 0);
+        Ok(ContextGauge {
+            window,
+            ..ContextGauge::UNMEASURED
+        })
+    }
+
+    /// Turn `turn` as the record of the turn in flight on session `id`, when its task shows it.
+    fn in_flight(&self, id: Uuid, turn: Uuid) -> Option<TurnRecord> {
+        let (_, live) = self.runtime.lookup(id)?;
+        let opening = live.turn.filter(|opening| opening.turn_id == turn)?;
+        Some(TurnRecord {
+            id: opening.turn_id,
+            source: opening.source,
+            started_at: opening.started_at.to_rfc3339(),
+            permission: opening.permission,
+            ended_at: None,
+            status: None,
+            stop_reason: None,
+            error: None,
+            reason: None,
+            profile: None,
+            usage: Default::default(),
+        })
+    }
+}
+
+// The edits.
+
+impl Catalog {
+    /// Change a setting of session `id`, answered with its record after it. Resident here, by the
+    /// session's own command, ordered with its turns. Dormant, by the same check without the
+    /// cells, then the row under the session's lock; a label needs no lock, and is changed on a
+    /// session another process holds too. Nothing a dormant session's change moves is published on
+    /// a session's feed: there is none.
+    pub(crate) fn set(&self, id: Uuid, change: SettingChange) -> Pending<SessionRecord> {
+        let sent = change.clone();
+        self.edit(
+            id,
+            move |handle| handle.set(sent.clone()),
+            move |catalog, claim| async move { catalog.set_dormant(claim, id, change).await },
+        )
+    }
+
+    /// Stop the turn of session `id`, only if it is `turn` when one is named: by the session's own
+    /// command when it is resident here, leaving or not; nothing to stop otherwise, whatever
+    /// another process runs. A session still opening runs nothing yet, and one that closes under
+    /// the stop ran nothing more, so both are answered as a dormant one: an opening's refusal is
+    /// never a stop's answer.
+    pub(crate) fn stop(
+        &self,
+        id: Uuid,
+        turn: Option<Uuid>,
+        reason: CancelReason,
+    ) -> Pending<Stopped> {
+        let sent = self
+            .runtime
+            .send_if_resident(id, |handle| {
+                (handle.live().state != SessionState::Opening).then(|| handle.stop(turn, reason))
+            })
+            .flatten();
+        answered(async move {
+            match sent {
+                Some(sent) => match sent.await {
+                    Err(MekaError::SessionClosed) => Ok(Stopped { turn: None }),
+                    stopped => stopped,
+                },
+                None => Ok(Stopped { turn: None }),
+            }
+        })
+    }
+
+    /// The change of a dormant session's setting, under `claim`: checked before its lock is taken,
+    /// so a sub-agent's is refused as that and a refused change touches nothing; then, for all but
+    /// a label, its lock, held to the end, refused as [`MekaError::SessionLocked`] while another
+    /// process holds it; then the row, written unless it says so already.
+    async fn set_dormant(
+        &self,
+        mut claim: Claim,
+        id: Uuid,
+        change: SettingChange,
+    ) -> Result<SessionRecord> {
+        let store = self.store();
+        let config = &self.assembly().config;
+        self.require(id).await?;
+        let profiles = self.runtime.profiles_for(id);
+        let label = change.is_label();
+        let checked = check_change(change, Checking {
+            idle: true,
+            enabled: config.enabled_permissions,
+            profiles: &profiles,
+            store,
+            session: Some(id),
+        })
+        .await?;
+        if !label {
+            claim.hold(store.lock_session(id)?);
+        }
+        let settings = settings_of(&session_row(store, id).await?, config);
+        if checked.held(&settings) != settings {
+            store.update_session(id, checked.patch()).await?;
+            // The process stream announces the record here (step 3.9).
+        }
+        let row = session_row(store, id).await?;
+        Ok(self.record(settings_of(&row, config), Some(row)))
+    }
+
+    /// An edit of session `id`, routed as it is called, in one step under the registry's lock:
+    /// `send` sends it to the session's task when the session is resident here; `dormant` runs it
+    /// under a claim when nothing here holds the session; and one that finds the session leaving
+    /// or claimed, or whose session closed without serving it, is routed again once that is gone.
+    /// Never answered [`MekaError::SessionClosed`]: the caller named a stored session.
+    fn edit<T, Dormant>(
+        &self,
+        id: Uuid,
+        send: impl Fn(&SessionHandle) -> Pending<T> + Send + Sync + 'static,
+        dormant: impl FnOnce(Self, Claim) -> Dormant + Send + 'static,
+    ) -> Pending<T>
+    where
+        T: Send + 'static,
+        Dormant: Future<Output = Result<T>> + Send + 'static,
+    {
+        let (answer, pending) = answer_later();
+        let (go, routed) = oneshot::channel::<(Result<Route<T>>, AbortHandle)>();
+        let catalog = self.clone();
+        let send = Arc::new(send);
+        let task = tokio::spawn({
+            let send = Arc::clone(&send);
+            async move {
+                let Ok((mut route, task)) = routed.await else {
+                    return;
+                };
+                loop {
+                    match route {
+                        // Sent behind a release, it was never served: the session is leaving or
+                        // gone, so it is routed again, behind its end, to its rows. A change the
+                        // session made and could not answer for is made again there, and writes
+                        // nothing.
+                        Ok(Route::Sent(sent)) => match sent.await {
+                            Err(MekaError::SessionClosed) => {
+                                route = catalog.runtime.route(id, &task, &*send);
+                            }
+                            answered => return reply(answer, answered),
+                        },
+                        Ok(Route::Claimed(claim)) => {
+                            return reply(answer, dormant(catalog, claim).await);
+                        }
+                        Ok(Route::After(before)) => {
+                            before.closed().await;
+                            route = catalog.runtime.route(id, &task, &*send);
+                        }
+                        Err(refused) => return reply(answer, Err(refused)),
+                    }
+                }
+            }
+        });
+        let task = task.abort_handle();
+        let route = self.runtime.route(id, &task, &*send);
+        if go.send((route, task)).is_err() {
+            tracing::debug!("an edit's task ended before it was routed");
+        }
+        pending
+    }
+}
+
+/// `filter` with its working directory in the canonical spelling every session records it by.
+fn canonical(mut filter: SessionFilter) -> SessionFilter {
+    filter.cwd = filter.cwd.as_deref().map(meka_base::workspace::cwd_filter);
+    filter
+}
+
+/// The answer `work` gives, worked out on a task of its own.
+fn answered<T: Send + 'static>(
+    work: impl Future<Output = Result<T>> + Send + 'static,
+) -> Pending<T> {
+    let (answer, pending) = answer_later();
+    tokio::spawn(async move { reply(answer, work.await) });
+    pending
+}
+
+#[cfg(test)]
+mod tests;

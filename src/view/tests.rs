@@ -9,6 +9,7 @@ fn summary(cwd: Option<PathBuf>, parent_id: Option<Uuid>) -> SessionSummary {
         created_at: "2026-01-01T00:00:00Z".to_string(),
         updated_at: "2026-01-02T00:00:00Z".to_string(),
         title: "list the files".to_string(),
+        title_set: false,
         cwd,
         permission: Some(Permission::Read),
         approvals: true,

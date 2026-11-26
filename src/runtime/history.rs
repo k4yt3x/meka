@@ -62,20 +62,24 @@ pub(crate) async fn history(
     })
 }
 
-/// `entry` as the row it records.
-fn recorded(entry: HistoryEntry) -> Recorded {
-    let at = match DateTime::parse_from_rfc3339(&entry.created_at) {
+/// When the row at `position` was written, by the time it records: the Unix epoch, warned about,
+/// for one that does not parse, since the row is kept and its words matter more than its time.
+pub(super) fn written_at(created_at: &str, position: i64) -> DateTime<Utc> {
+    match DateTime::parse_from_rfc3339(created_at) {
         Ok(at) => at.with_timezone(&Utc),
         Err(error) => {
-            // The row is kept: its words matter more than its time.
             tracing::warn!(
-                "the row at position {} has a time that does not parse ({error}); it reads as \
-                 the Unix epoch",
-                entry.position
+                "the row at position {position} has a time that does not parse ({error}); it \
+                 reads as the Unix epoch"
             );
             DateTime::UNIX_EPOCH
         }
-    };
+    }
+}
+
+/// `entry` as the row it records.
+pub(super) fn recorded(entry: HistoryEntry) -> Recorded {
+    let at = written_at(&entry.created_at, entry.position);
     let positions = |rows: Vec<std::ops::RangeInclusive<i64>>| {
         rows.into_iter()
             .map(|rows| RowPosition(*rows.start())..=RowPosition(*rows.end()))

@@ -1,0 +1,1714 @@
+//! The catalog on the real engine, through runtimes over a store file in a temporary directory as
+//! the process's own tests open them: two over one file stand in for two processes. Every test
+//! paces itself on an event, an answer or a claim it holds; a wait a deadlock would make endless
+//! is bounded by [`within`].
+
+use std::path::PathBuf;
+
+use futures::FutureExt;
+use meka_base::{
+    conversation::{CompactionRecord, Event as LogEvent},
+    permission::Permission,
+    turn::{CancelReason, TurnSource, TurnStatus},
+};
+use meka_provider::mock::{MockEvent, MockStopReason, text_round};
+use meka_store::HistoryEdge as StoreEdge;
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::runtime::{
+    event::{
+        Answer as PromptAnswer, ApprovalAnswer, Event, PromptEvent, SessionState, TurnEvent, Work,
+    },
+    handle::{TurnAdmitted, Undelivered},
+    observer::{Observer, Subscription},
+    process::{
+        NewSession, Serves,
+        tests::{
+            CONFIG, Install, Scripts, holding, idle_after_a_minute, item, lock_is_free,
+            lose_its_profile, next_end, registered, row, run_a_turn, says, stalled, stored, wait,
+            within,
+        },
+    },
+};
+
+/// Let every task that can run, run, without the clock moving: what is still unanswered after this
+/// waits for something.
+async fn settle() {
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Let the store answer `rounds` reads of the test's, one after the other: on the store's one
+/// connection, which serves in the order asked, each comes after what any task asked of it before,
+/// so a task that could go on has gone on that far by then.
+async fn the_store_answers(store: &meka_store::Store, rounds: usize) {
+    for _ in 0..rounds {
+        store
+            .session_exists(Uuid::nil())
+            .await
+            .expect("the store answers");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Until a shutdown has closed `runtime`'s registry, as a create refused as leaving says.
+async fn registry_closed(install: &Install, runtime: &Runtime) {
+    while !runtime.is_leaving() {
+        tokio::task::yield_now().await;
+    }
+    let refused = within(runtime.create(install.session())).await;
+    assert!(
+        matches!(refused, Err(MekaError::Leaving)),
+        "the registry is closed"
+    );
+}
+
+/// A claim on session `id` made by a task of its own, with its own abort handle, holding the
+/// session's lock as an edit does, once it has been made.
+async fn an_edit_holding(runtime: &Runtime, id: Uuid) -> tokio::task::JoinHandle<()> {
+    let (hand, handed) = oneshot::channel::<AbortHandle>();
+    let (claimed, made) = oneshot::channel::<()>();
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            let me = handed.await.expect("its abort handle");
+            let mut claim = match runtime.route(id, &me, |handle: &SessionHandle| handle.status()) {
+                Ok(Route::Claimed(claim)) => claim,
+                _ => panic!("session {id} is not claimed"),
+            };
+            claim.hold(runtime.assembly().store.lock_session(id).expect("the lock"));
+            claimed.send(()).expect("the test waits");
+            std::future::pending::<()>().await;
+        }
+    });
+    hand.send(task.abort_handle()).expect("the task waits");
+    within(made).await.expect("claimed");
+    task
+}
+
+/// The turn the next start `subscription` is told of opens.
+async fn next_start(subscription: &mut Subscription) -> Uuid {
+    loop {
+        let published = within(subscription.next())
+            .await
+            .expect("the subscription goes on");
+        if let Event::Turn(TurnEvent::Started(opening)) = &*published.event {
+            return opening.turn_id;
+        }
+    }
+}
+
+/// A claim on session `id`, held by the test as an edit in flight holds it.
+fn claimed(runtime: &Runtime, id: Uuid) -> (Claim, tokio::task::JoinHandle<()>) {
+    let task = tokio::spawn(std::future::pending::<()>());
+    match runtime.route(id, &task.abort_handle(), |handle: &SessionHandle| {
+        handle.status()
+    }) {
+        Ok(Route::Claimed(claim)) => (claim, task),
+        Ok(_) => panic!("session {id} is held here"),
+        Err(refused) => panic!("refused a claim: {refused}"),
+    }
+}
+
+/// A call of `name` with `input`, then a round that holds until `gate`.
+fn calling(name: &str, input: serde_json::Value, gate: &CancellationToken) -> Vec<Vec<MockEvent>> {
+    vec![
+        vec![
+            MockEvent::Usage {
+                input_tokens: 1_200,
+            },
+            MockEvent::ToolUseStart {
+                id: "call-1".to_string(),
+                name: name.to_string(),
+            },
+            MockEvent::ToolUseEnd { input },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::ToolUse,
+            },
+        ],
+        holding(gate),
+    ]
+}
+
+// The reads.
+
+/// Every read of a dormant session leaves it dormant: nothing is registered, its lock is free, and
+/// another process opens it at once.
+#[tokio::test(start_paused = true)]
+async fn the_reads_of_a_dormant_session_leave_it_dormant_and_its_lock_free() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("hi")]);
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "hello there").await;
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let catalog = runtime.catalog();
+
+    let page = within(catalog.list(SessionFilter::default(), Page::default()))
+        .await
+        .expect("listed");
+    let listed = page
+        .sessions
+        .iter()
+        .find(|listed| listed.record.id() == Some(id))
+        .expect("listed");
+    assert!(listed.live.is_none(), "{listed:?}");
+    let shown = within(catalog.show(id)).await.expect("shown");
+    assert!(shown.live.is_none(), "{shown:?}");
+    within(catalog.search("hello", SessionFilter::default(), 10))
+        .await
+        .expect("searched");
+    within(catalog.history(id, HistoryEdge::Before(None), 10))
+        .await
+        .expect("its history");
+    within(catalog.context(id)).await.expect("its context");
+    let turns = within(catalog.turns(id, None, 10))
+        .await
+        .expect("its turns");
+    within(catalog.turn(id, turns.turns[0].id))
+        .await
+        .expect("its turn");
+    within(catalog.inbox(id)).await.expect("its inbox");
+    within(catalog.blob(id, "nothing"))
+        .await
+        .expect_err("no such image");
+
+    assert_eq!(runtime.registered_for_test(), 0, "nothing registered");
+    assert!(lock_is_free(&store, id).await, "no lock held");
+    let second = install.runtime(&scripts).await;
+    within(second.session(id).status())
+        .await
+        .expect("another process opens it");
+}
+
+/// A read of a resident session is answered while the session serves no command, as while a turn
+/// waits for its admission: what its task shows is read without its mailbox.
+#[tokio::test(start_paused = true)]
+async fn a_read_is_answered_while_the_session_serves_no_command() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("opens");
+    let catalog = runtime.catalog();
+    let go_on = handle.stall_for_test();
+
+    let shown = within(catalog.show(id)).await.expect("shown");
+    assert_eq!(shown.live.map(|live| live.state), Some(SessionState::Idle));
+    within(catalog.list(SessionFilter::default(), Page::default()))
+        .await
+        .expect("listed");
+    within(catalog.context(id)).await.expect("its context");
+    within(catalog.inbox(id)).await.expect("its inbox");
+    if go_on.send(()).is_err() {
+        tracing::debug!("the session stopped waiting");
+    }
+}
+
+/// A session whose opening has not ended is shown as opening, its settings read from its row.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_is_opening_is_shown_as_opening() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    // A reply that takes its time to stop, so the session is still leaving as its successor opens.
+    scripts.give(id, vec![stalled()]);
+    let leaving = runtime.session(id);
+    within(leaving.start(says("hello")))
+        .await
+        .expect("admitted");
+    let released = leaving.release(Undelivered::Stay);
+    within(leaving.status()).await.expect("leaving, it answers");
+    let successor = runtime.session(id);
+    let catalog = runtime.catalog();
+
+    let shown = within(catalog.show(id)).await.expect("shown");
+    assert_eq!(
+        shown.live.as_ref().map(|live| live.state.clone()),
+        Some(SessionState::Opening),
+        "{shown:?}"
+    );
+    assert_eq!(shown.record.settings.profile, "test-profile");
+    let page = within(catalog.list(SessionFilter::default(), Page::default()))
+        .await
+        .expect("listed");
+    assert!(
+        page.sessions.iter().any(|listed| {
+            listed.record.id() == Some(id)
+                && listed
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| live.state == SessionState::Opening)
+        }),
+        "{page:?}"
+    );
+
+    within(released).await.expect("released");
+    within(successor.status())
+        .await
+        .expect("the successor opens");
+}
+
+/// What the session's task shows of the turn in flight is shown from its start to its end, with
+/// the state that says it is busy with it.
+#[tokio::test(start_paused = true)]
+async fn the_turn_in_flight_is_shown_from_its_start_to_its_end() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let catalog = runtime.catalog();
+    within(handle.start(says("hold"))).await.expect("admitted");
+    let turn = next_start(&mut events).await;
+
+    let live = within(catalog.show(id))
+        .await
+        .expect("shown")
+        .live
+        .expect("resident");
+    assert_eq!(live.turn.map(|opening| opening.turn_id), Some(turn));
+    assert!(
+        matches!(live.state, SessionState::Busy(Work::Turn { turn_id, .. }) if turn_id == turn),
+        "{:?}",
+        live.state
+    );
+
+    gate.cancel();
+    next_end(&mut events).await;
+    let live = within(catalog.show(id))
+        .await
+        .expect("shown")
+        .live
+        .expect("resident");
+    assert_eq!(live.turn, None);
+    assert_eq!(live.state, SessionState::Idle);
+}
+
+/// The prompts open are shown as they open and as they close.
+#[tokio::test(start_paused = true)]
+async fn the_prompts_open_are_shown_as_they_open_and_close() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let created = within(runtime.create(NewSession {
+        approvals: true,
+        ..install.session()
+    }))
+    .await
+    .expect("created");
+    let id = created.id().expect("its row is written");
+    within(created.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let gate = CancellationToken::new();
+    // A call above the session's level, put to a person as the approvals switch says.
+    scripts.give(
+        id,
+        calling(
+            "file_write",
+            serde_json::json!({"path": "note.txt", "content": "words"}),
+            &gate,
+        ),
+    );
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer {
+        attends: Some(None),
+        ..Observer::default()
+    }))
+    .await
+    .expect("attached");
+    let catalog = runtime.catalog();
+    within(handle.start(says("write it")))
+        .await
+        .expect("admitted");
+    let prompt = loop {
+        let published = within(events.next()).await.expect("goes on");
+        if let Event::Prompt(PromptEvent::Opened(prompt)) = &*published.event {
+            break prompt.id;
+        }
+    };
+    let shown = within(catalog.show(id)).await.expect("shown");
+    assert_eq!(shown.live.map(|live| live.prompts_open), Some(1));
+
+    within(handle.answer(
+        events.id(),
+        prompt,
+        PromptAnswer::Approval(ApprovalAnswer::Deny),
+    ))
+    .await
+    .expect("answered");
+    loop {
+        let published = within(events.next()).await.expect("goes on");
+        if matches!(&*published.event, Event::Prompt(PromptEvent::Closed { .. })) {
+            break;
+        }
+    }
+    let shown = within(catalog.show(id)).await.expect("shown");
+    assert_eq!(shown.live.map(|live| live.prompts_open), Some(0));
+    within(handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+}
+
+/// The checklist and how full the context is are shown as the session tells them, and the
+/// context read measures a resident session from what its task shows.
+#[tokio::test(start_paused = true)]
+async fn the_checklist_and_the_gauge_are_shown_as_the_session_tells_them() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    scripts.give(
+        id,
+        calling(
+            "checklist_add",
+            serde_json::json!({"items": ["write the plan"]}),
+            &gate,
+        ),
+    );
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let catalog = runtime.catalog();
+    within(handle.start(says("plan it")))
+        .await
+        .expect("admitted");
+    let (mut checklist, mut measured) = (None, None);
+    while checklist.is_none() || measured.is_none() {
+        let published = within(events.next()).await.expect("goes on");
+        match &*published.event {
+            Event::Checklist(items) => checklist = Some(items.clone()),
+            Event::Context { used, .. } => measured = Some(*used),
+            _ => {}
+        }
+    }
+
+    let live = within(catalog.show(id))
+        .await
+        .expect("shown")
+        .live
+        .expect("resident");
+    assert_eq!(Some(live.checklist), checklist);
+    assert_eq!(live.gauge.used, measured);
+    let context = within(catalog.context(id)).await.expect("its context");
+    assert_eq!(context.gauge.used, measured);
+    assert!(context.gauge.window.is_some(), "{:?}", context.gauge);
+    assert!(
+        context.gauge.overhead.is_some(),
+        "the round stamped what is not conversation: {:?}",
+        context.gauge
+    );
+    within(handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+}
+
+/// The context read holds what the model sees: a message a compaction kept as the history entry
+/// it copies, under the turn that said it and when; the summary under no turn, numbered one past
+/// the compactions below it; and the conversation's position. A dormant session's window is its
+/// profile's, and nothing measured is said as unmeasured.
+#[tokio::test(start_paused = true)]
+async fn the_context_read_shows_a_kept_message_as_said_and_its_summary_under_no_turn() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let said_in = Uuid::new_v4();
+    store
+        .turn_store()
+        .open_turn(
+            id,
+            said_in,
+            TurnSource::Client,
+            Permission::Read,
+            "2030-01-01T00:00:00+00:00",
+        )
+        .await
+        .expect("a turn");
+    let kept = vec![Message::user("one?"), Message::assistant_text("One.")];
+    for message in &kept {
+        store
+            .save_event(id, &LogEvent::Append(message.clone()), Some(said_in))
+            .await
+            .expect("saved");
+    }
+    let said = store
+        .history_page(id, StoreEdge::Before(None), 10)
+        .await
+        .expect("its history");
+    wait(5).await;
+    let compacting = Uuid::new_v4();
+    store
+        .turn_store()
+        .open_turn(
+            id,
+            compacting,
+            TurnSource::Client,
+            Permission::Read,
+            "2030-01-01T00:01:00+00:00",
+        )
+        .await
+        .expect("a turn");
+    let boundary = LogEvent::CompactBoundary {
+        summary: Message::user("the summary"),
+        replaced_count: 2,
+        record: CompactionRecord::for_test(),
+        loaded_tools_snapshot: Default::default(),
+        checklist_snapshot: Default::default(),
+    };
+    store
+        .save_compaction(id, &boundary, &kept, Some(compacting))
+        .await
+        .expect("compacted");
+
+    let context = within(runtime.catalog().context(id))
+        .await
+        .expect("its context");
+    assert_eq!(context.messages.len(), 3, "{context:?}");
+    let summary = &context.messages[0];
+    assert_eq!(summary.turn_id, None, "a summary names no turn");
+    assert_eq!(
+        summary.summary.as_ref().map(|summary| summary.generation),
+        Some(1)
+    );
+    for (shown, said) in context.messages[1..].iter().zip(&said.entries) {
+        assert_eq!(shown.position, RowPosition(said.position));
+        assert_eq!(shown.turn_id, Some(said_in));
+        assert_eq!(shown.at.to_rfc3339(), said.created_at);
+    }
+    assert_eq!(
+        context.position,
+        RowPosition(
+            store
+                .last_log_row(id)
+                .await
+                .expect("its end")
+                .expect("rows")
+        )
+    );
+    assert_eq!(context.generation, 1);
+    assert_eq!(context.gauge.used, None);
+    assert_eq!(context.gauge.overhead, None);
+    assert!(context.gauge.window.is_some(), "{:?}", context.gauge);
+}
+
+/// A listing pages on, filters by the canonical spelling of a directory, and adds what the task of
+/// a session resident here shows.
+#[tokio::test(start_paused = true)]
+async fn a_listing_pages_filters_by_the_canonical_directory_and_adds_what_is_live() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let dormant = stored(&install, &runtime).await;
+    let resident = stored(&install, &runtime).await;
+    within(runtime.session(resident).status())
+        .await
+        .expect("opens");
+    let catalog = runtime.catalog();
+
+    let first = within(catalog.list(SessionFilter::default(), Page {
+        limit: NonZeroU32::new(1),
+        after: None,
+    }))
+    .await
+    .expect("listed");
+    assert_eq!(first.sessions.len(), 1);
+    let second = within(catalog.list(SessionFilter::default(), Page {
+        limit: NonZeroU32::new(1),
+        after: first.next.clone(),
+    }))
+    .await
+    .expect("listed");
+    assert_eq!(second.sessions.len(), 1);
+    assert_ne!(
+        first.sessions[0].record.id(),
+        second.sessions[0].record.id()
+    );
+    assert!(second.next.is_none());
+
+    let spelled: PathBuf = install.work().join("..").join("work");
+    let filtered = within(catalog.list(
+        SessionFilter {
+            cwd: Some(spelled),
+            ..SessionFilter::default()
+        },
+        Page::default(),
+    ))
+    .await
+    .expect("listed");
+    assert_eq!(filtered.sessions.len(), 2, "{filtered:?}");
+    for listed in &filtered.sessions {
+        let live = listed.live.as_ref().map(|live| live.state.clone());
+        if listed.record.id() == Some(resident) {
+            assert_eq!(live, Some(SessionState::Idle));
+        } else {
+            assert_eq!(listed.record.id(), Some(dormant));
+            assert_eq!(live, None);
+        }
+    }
+}
+
+/// The turns of a session are read from its rows, with the rows each wrote; a turn the session
+/// lacks, an image none of its messages holds and a session the store lacks are refused.
+#[tokio::test(start_paused = true)]
+async fn the_turn_reads_answer_its_rows_and_refuse_what_the_session_lacks() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("hi")]);
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "hello").await;
+    let catalog = runtime.catalog();
+
+    let turns = within(catalog.turns(id, None, 10))
+        .await
+        .expect("its turns");
+    assert_eq!(turns.turns.len(), 1);
+    assert_eq!(turns.next_before, None);
+    let turn = within(catalog.turn(id, turns.turns[0].id))
+        .await
+        .expect("its turn");
+    assert_eq!(turn.rows.len(), 2, "the prompt and the reply: {turn:?}");
+
+    let unknown = Uuid::new_v4();
+    let refused = within(catalog.turn(id, unknown)).await;
+    assert!(
+        matches!(refused, Err(MekaError::TurnNotFound { turn }) if turn == unknown),
+        "{refused:?}"
+    );
+    let refused = within(catalog.blob(id, "nothing")).await;
+    assert!(
+        matches!(&refused, Err(MekaError::BlobNotFound { hash }) if hash == "nothing"),
+        "{refused:?}"
+    );
+    let nobody = Uuid::new_v4();
+    let not_found = |refused: Result<()>| {
+        assert!(
+            matches!(refused, Err(MekaError::SessionNotFound(gone)) if gone == nobody),
+            "{refused:?}"
+        );
+    };
+    not_found(within(catalog.context(nobody)).await.map(drop));
+    not_found(
+        within(catalog.history(nobody, HistoryEdge::Before(None), 10))
+            .await
+            .map(drop),
+    );
+    not_found(within(catalog.turns(nobody, None, 10)).await.map(drop));
+    not_found(within(catalog.inbox(nobody)).await.map(drop));
+    not_found(within(catalog.show(nobody)).await.map(drop));
+    not_found(
+        within(catalog.turn(nobody, turns.turns[0].id))
+            .await
+            .map(drop),
+    );
+}
+
+/// A turn announced with no row, the store having refused it, is read as the one in flight.
+#[tokio::test(start_paused = true)]
+async fn a_turn_in_flight_with_no_row_is_read_as_the_session_shows_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(says("hold"))).await.expect("admitted");
+    let turn = next_start(&mut events).await;
+    store
+        .run_sql_for_test(&format!("DELETE FROM turns WHERE id = '{turn}'"))
+        .await;
+
+    let read = within(runtime.catalog().turn(id, turn))
+        .await
+        .expect("the turn in flight");
+    assert_eq!(read.turn.id, turn);
+    assert_eq!(read.turn.ended_at, None);
+    let other = Uuid::new_v4();
+    let refused = within(runtime.catalog().turn(id, other)).await;
+    assert!(
+        matches!(refused, Err(MekaError::TurnNotFound { turn }) if turn == other),
+        "{refused:?}"
+    );
+    gate.cancel();
+    next_end(&mut events).await;
+}
+
+/// What a record says of its profile, whether it serves and reads images, is one answer: a
+/// dormant session's record and a resident session's own say it alike.
+#[tokio::test(start_paused = true)]
+async fn a_record_says_whether_its_profile_serves_and_reads_images_alike_everywhere() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let dormant = stored(&install, &runtime).await;
+    let resident = stored(&install, &runtime).await;
+    let lost = stored(&install, &runtime).await;
+    lose_its_profile(&store, lost).await;
+    install.serve(
+        &runtime,
+        &CONFIG.replace(
+            "model = \"test-model\"\n",
+            "model = \"test-model\"\nvision = false\n",
+        ),
+    );
+    let catalog = runtime.catalog();
+
+    let shown = within(catalog.show(dormant)).await.expect("shown");
+    assert!(shown.record.profile.refused.is_none(), "{shown:?}");
+    assert!(!shown.record.profile.reads_images, "{shown:?}");
+    let status = within(runtime.session(resident).status())
+        .await
+        .expect("opens");
+    assert!(status.record.profile.refused.is_none(), "{status:?}");
+    assert!(!status.record.profile.reads_images, "{status:?}");
+    let shown = within(catalog.show(lost)).await.expect("shown");
+    assert!(
+        matches!(
+            shown.record.profile.refused,
+            Some(MekaError::ProfileNotConfigured { .. })
+        ),
+        "{shown:?}"
+    );
+}
+
+/// The catalog's reads are no activity for a session's idle clock, so a listing that polls does
+/// not keep it loaded; its changes are, as the session's own commands.
+#[tokio::test(start_paused = true)]
+async fn the_catalog_s_reads_are_no_activity_and_its_changes_are() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let catalog = runtime.catalog();
+    let read = within(runtime.create(install.session()))
+        .await
+        .expect("created")
+        .id()
+        .expect("its row is written");
+    let changed = within(runtime.create(install.session()))
+        .await
+        .expect("created")
+        .id()
+        .expect("its row is written");
+    wait(50).await;
+    within(catalog.show(read)).await.expect("shown");
+    within(catalog.list(SessionFilter::default(), Page::default()))
+        .await
+        .expect("listed");
+    within(catalog.context(read)).await.expect("its context");
+    within(catalog.set(changed, SettingChange::Title(Some("Named".to_string()))))
+        .await
+        .expect("set");
+    wait(11).await;
+    assert!(!registered(&runtime, read), "read, and let go on time");
+    assert!(registered(&runtime, changed), "changed, and held");
+}
+
+// The edits.
+
+/// A dormant session's setting is an edit of its row under its lock: the session is not opened
+/// for it, and another process opens it right after on what was written.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_session_s_setting_is_written_to_its_row_without_opening_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let catalog = runtime.catalog();
+
+    let record = within(catalog.set(id, SettingChange::Level(Permission::Workspace)))
+        .await
+        .expect("set");
+    assert_eq!(record.settings.level, Permission::Workspace);
+    assert_eq!(
+        record.row.as_ref().and_then(|row| row.permission),
+        Some(Permission::Workspace)
+    );
+    within(catalog.set(id, SettingChange::Approvals(true)))
+        .await
+        .expect("set");
+    let record = within(catalog.set(id, SettingChange::Directory(install.work())))
+        .await
+        .expect("set");
+    assert!(record.settings.approvals);
+    assert_eq!(runtime.registered_for_test(), 0, "nothing registered");
+    assert!(lock_is_free(&store, id).await, "no lock held");
+
+    let second = install.runtime(&scripts).await;
+    let status = within(second.session(id).status())
+        .await
+        .expect("another process opens it");
+    assert_eq!(status.record.settings.level, Permission::Workspace);
+    assert!(status.record.settings.approvals);
+}
+
+/// A session another process holds takes a label, its title and its pin, and refuses every other
+/// setting as locked, its row as it was.
+#[tokio::test(start_paused = true)]
+async fn a_session_another_process_holds_takes_a_label_and_refuses_every_other_setting() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let holder = install.runtime(&scripts).await;
+    let id = stored(&install, &holder).await;
+    within(holder.session(id).status()).await.expect("held");
+    let other = install.runtime(&scripts).await;
+    let store = other.store_for_test();
+    let catalog = other.catalog();
+
+    let refused = within(catalog.set(id, SettingChange::Level(Permission::Workspace))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == id),
+        "{refused:?}"
+    );
+    assert_eq!(row(&store, id).await.permission, Some(Permission::Read));
+    within(catalog.set(id, SettingChange::Title(Some("Named".to_string()))))
+        .await
+        .expect("titled");
+    within(catalog.set(id, SettingChange::Pinned(true)))
+        .await
+        .expect("pinned");
+    let after = row(&store, id).await;
+    assert_eq!(after.title, "Named");
+    assert!(after.pinned_at.is_some());
+}
+
+/// A resident session's setting goes through its task, ordered with its turns: shown at once, and
+/// one that waits for idle refused as a turn in flight while one runs.
+#[tokio::test(start_paused = true)]
+async fn a_resident_session_s_setting_goes_through_its_task() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let catalog = runtime.catalog();
+
+    within(catalog.set(id, SettingChange::Title(Some("Named".to_string()))))
+        .await
+        .expect("titled");
+    assert_eq!(
+        handle.live().settings.and_then(|settings| settings.title),
+        Some("Named".to_string())
+    );
+    within(handle.start(says("hold"))).await.expect("admitted");
+    next_start(&mut events).await;
+    let refused =
+        within(catalog.set(id, SettingChange::Profile("other-profile".to_string()))).await;
+    assert!(
+        matches!(refused, Err(MekaError::TurnInFlight { .. })),
+        "{refused:?}"
+    );
+    within(catalog.set(id, SettingChange::Level(Permission::Workspace)))
+        .await
+        .expect("a level changes mid-turn");
+    assert_eq!(
+        handle.live().settings.map(|settings| settings.level),
+        Some(Permission::Workspace)
+    );
+    gate.cancel();
+    next_end(&mut events).await;
+}
+
+/// A sub-agent's session takes a label and refuses its other settings, as not drivable before its
+/// lock is asked for: its parent holds the lock while it drives it.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_s_session_takes_a_label_and_refuses_its_other_settings() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let parent = stored(&install, &runtime).await;
+    let (child, lock) = store
+        .create_child_session_for_test(
+            parent,
+            Some(install.work()),
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    let held = lock.expect("its parent holds it");
+    let catalog = runtime.catalog();
+
+    let refused = within(catalog.set(child, SettingChange::Level(Permission::Workspace))).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotDrivable(_))),
+        "{refused:?}"
+    );
+    within(catalog.set(child, SettingChange::Title(Some("A child".to_string()))))
+        .await
+        .expect("titled");
+    assert_eq!(row(&store, child).await.title, "A child");
+    drop(held);
+    let refused = within(catalog.set(child, SettingChange::Approvals(true))).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotDrivable(_))),
+        "{refused:?}"
+    );
+}
+
+/// A dormant session's change is checked before anything is written: a level the installation
+/// does not enable, a profile, a project and a directory it does not have leave the row as it was
+/// and its lock free.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_session_s_change_is_checked_before_anything_is_written() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let before = row(&store, id).await;
+    let catalog = runtime.catalog();
+
+    let refused = within(catalog.set(id, SettingChange::Level(Permission::Unrestricted))).await;
+    assert!(
+        matches!(refused, Err(MekaError::DisabledLevel { .. })),
+        "{refused:?}"
+    );
+    let refused = within(catalog.set(id, SettingChange::Profile("missing".to_string()))).await;
+    assert!(
+        matches!(refused, Err(MekaError::ProfileNotConfigured { .. })),
+        "{refused:?}"
+    );
+    let refused =
+        within(catalog.set(id, SettingChange::Project(Some("nowhere".to_string())))).await;
+    assert!(
+        matches!(refused, Err(MekaError::UnknownProject { .. })),
+        "{refused:?}"
+    );
+    within(catalog.set(id, SettingChange::Directory(install.work().join("absent"))))
+        .await
+        .expect_err("no such directory");
+
+    let after = row(&store, id).await;
+    assert_eq!(after.permission, before.permission);
+    assert_eq!(after.profile, before.profile);
+    assert_eq!(after.project, before.project);
+    assert_eq!(after.cwd, before.cwd);
+    assert_eq!(after.updated_at, before.updated_at);
+    assert!(lock_is_free(&store, id).await);
+}
+
+/// A dormant session's change to what its row holds writes nothing: its row does not move.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_session_s_change_to_what_its_row_holds_writes_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    wait(5).await;
+    let before = row(&store, id).await;
+    within(
+        runtime
+            .catalog()
+            .set(id, SettingChange::Level(Permission::Read)),
+    )
+    .await
+    .expect("set");
+    assert_eq!(row(&store, id).await.updated_at, before.updated_at);
+}
+
+/// An opening asked for while an edit holds its claim waits behind it, and opens once the claim
+/// ends.
+#[tokio::test(start_paused = true)]
+async fn an_opening_asked_for_during_an_edit_waits_behind_its_claim() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let (mut claim, _task) = claimed(&runtime, id);
+    // As an edit holds it: an opening that did not wait would meet the lock and be refused.
+    claim.hold(store.lock_session(id).expect("the lock"));
+    let opening = runtime.session(id);
+    let mut status = opening.status();
+    the_store_answers(&store, 20).await;
+    assert!(
+        (&mut status).now_or_never().is_none(),
+        "the opening waits behind the claim"
+    );
+    drop(claim);
+    within(status)
+        .await
+        .expect("opens once the claim has ended");
+}
+
+/// An edit asked for while another holds its claim waits for it, and is then an edit of the
+/// session's rows in turn.
+#[tokio::test(start_paused = true)]
+async fn an_edit_asked_for_during_another_waits_for_its_claim() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let (claim, _task) = claimed(&runtime, id);
+    let mut titled = runtime
+        .catalog()
+        .set(id, SettingChange::Title(Some("Later".to_string())));
+    the_store_answers(&store, 20).await;
+    assert!(
+        (&mut titled).now_or_never().is_none(),
+        "the edit waits for the claim"
+    );
+    drop(claim);
+    within(titled)
+        .await
+        .expect("titled once the claim has ended");
+    assert_eq!(row(&store, id).await.title, "Later");
+    assert_eq!(runtime.registered_for_test(), 0);
+}
+
+/// An edit asked for while the session opens goes through the session once it is open, ahead of
+/// what was sent to it after.
+#[tokio::test(start_paused = true)]
+async fn an_edit_asked_for_during_an_opening_goes_through_the_session_once_open() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let opening = runtime.session(id);
+    let set = runtime
+        .catalog()
+        .set(id, SettingChange::Level(Permission::Workspace));
+    let status = opening.status();
+    let record = within(set).await.expect("set");
+    assert_eq!(record.settings.level, Permission::Workspace);
+    let status = within(status).await.expect("opens");
+    assert_eq!(status.record.settings.level, Permission::Workspace);
+    assert_eq!(
+        opening.live().settings.map(|settings| settings.level),
+        Some(Permission::Workspace)
+    );
+}
+
+/// An edit of a session that is leaving waits for it to close, then edits its rows: it neither
+/// opens the session again nor is refused by the lock the one leaving still holds.
+#[tokio::test(start_paused = true)]
+async fn an_edit_of_a_session_that_is_leaving_waits_for_it_then_edits_its_rows() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![stalled()]);
+    let leaving = runtime.session(id);
+    within(leaving.start(says("hello")))
+        .await
+        .expect("admitted");
+    let released = leaving.release(Undelivered::Stay);
+    within(leaving.status()).await.expect("leaving, it answers");
+
+    let set = runtime
+        .catalog()
+        .set(id, SettingChange::Level(Permission::Workspace));
+    within(released).await.expect("released");
+    let record = within(set).await.expect("set");
+    assert_eq!(record.settings.level, Permission::Workspace);
+    assert_eq!(
+        row(&store, id).await.permission,
+        Some(Permission::Workspace)
+    );
+    assert_eq!(runtime.registered_for_test(), 0);
+}
+
+/// An edit sent to a resident session as its idle time passes is served or the session goes on:
+/// it is never answered as closed. Run many times: which of a command and the idle time a session
+/// serves first, when both are ready, is the loop's to pick.
+#[tokio::test(start_paused = true)]
+async fn an_edit_sent_as_a_session_s_idle_time_passes_is_never_answered_closed() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let catalog = runtime.catalog();
+    for _ in 0..32 {
+        let handle = within(runtime.create(install.session()))
+            .await
+            .expect("created");
+        let id = handle.id().expect("its row is written");
+        // Busy past its idle time, so the time has passed when it next asks.
+        let go_on = handle.stall_for_test();
+        wait(61).await;
+        let set = catalog.set(id, SettingChange::Title(Some("Named".to_string())));
+        if go_on.send(()).is_err() {
+            tracing::debug!("the session stopped waiting");
+        }
+        let answered = within(set).await;
+        assert!(
+            !matches!(answered, Err(MekaError::SessionClosed)),
+            "{answered:?}"
+        );
+        within(handle.release(Undelivered::Stay))
+            .await
+            .expect("released");
+    }
+}
+
+/// A shutdown waits for an edit's claim, which holds a session's lock, before it closes the store;
+/// a claim asked for once it has released the sessions is refused as leaving.
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_waits_for_an_edit_s_claim_and_refuses_one_after() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let catalog = runtime.catalog();
+    let (claim, _task) = claimed(&runtime, id);
+    let shutting_down = tokio::spawn(runtime.clone().shutdown());
+    // The store answers until the shutdown closes it, which it does only once the claim is gone.
+    the_store_answers(&store, 20).await;
+    assert!(
+        !shutting_down.is_finished(),
+        "the shutdown waits for the claim"
+    );
+    drop(claim);
+    let report = within(shutting_down).await.expect("the shutdown ends");
+    assert!(
+        report.released.is_empty() && report.aborted.is_empty(),
+        "a claim is no session it released: {report:?}"
+    );
+
+    let refused = within(catalog.set(id, SettingChange::Title(Some("Late".to_string())))).await;
+    assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
+}
+
+/// An opening that waits behind a claim when a shutdown releases the sessions does not open once
+/// the claim ends: its commands are answered as leaving.
+#[tokio::test(start_paused = true)]
+async fn an_opening_behind_a_claim_as_a_shutdown_begins_does_not_open() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let (claim, _task) = claimed(&runtime, id);
+    let opening = runtime.session(id);
+    let status = opening.status();
+    let shutting_down = tokio::spawn(runtime.clone().shutdown());
+    registry_closed(&install, &runtime).await;
+    drop(claim);
+    within(shutting_down).await.expect("the shutdown ends");
+    let refused = within(status).await;
+    assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
+}
+
+/// A stop reaches the turn of a resident session, as the session's own command, and finds nothing
+/// to stop on a dormant one, which it does not open.
+#[tokio::test(start_paused = true)]
+async fn a_stop_reaches_a_resident_session_and_finds_nothing_on_a_dormant_one() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let dormant = stored(&install, &runtime).await;
+    let id = stored(&install, &runtime).await;
+    let catalog = runtime.catalog();
+
+    let stopped = within(catalog.stop(dormant, None, CancelReason::Client))
+        .await
+        .expect("nothing to stop");
+    assert_eq!(stopped, Stopped { turn: None });
+    assert!(!registered(&runtime, dormant), "not opened for it");
+    let (claim, _task) = claimed(&runtime, dormant);
+    let stopped = within(catalog.stop(dormant, None, CancelReason::Client))
+        .await
+        .expect("nothing to stop under a claim either");
+    assert_eq!(stopped, Stopped { turn: None });
+    drop(claim);
+
+    let gate = CancellationToken::new();
+    scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let TurnAdmitted { turn_id } = within(handle.start(says("hold"))).await.expect("admitted");
+    next_start(&mut events).await;
+    let other = Uuid::new_v4();
+    let refused = within(catalog.stop(id, Some(other), CancelReason::Client)).await;
+    assert!(
+        matches!(refused, Err(MekaError::TurnMismatch { named, .. }) if named == other),
+        "{refused:?}"
+    );
+    let stopped = within(catalog.stop(id, None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    assert_eq!(stopped, Stopped {
+        turn: Some(turn_id)
+    });
+    let ended = next_end(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Canceled);
+}
+
+/// The session's own place in the registry is not the claim's: a claim's end takes only its own
+/// entry, never the opening's that succeeded it.
+#[tokio::test(start_paused = true)]
+async fn a_claim_s_end_takes_only_its_own_entry() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let (claim, _task) = claimed(&runtime, id);
+    let opening = runtime.session(id);
+    drop(claim);
+    within(opening.status()).await.expect("opens");
+    assert!(
+        runtime
+            .resident(id)
+            .is_some_and(|resident| resident.is_same_session_as(&opening)),
+        "the opening keeps its place"
+    );
+}
+
+// The audit's batch.
+
+/// A listing builds each record from its own row: a title a person set is told as set, and one
+/// its first words give it as none. The store's tests have no count of the calls a read makes, so
+/// that the listing asks nothing more is held by the code alone.
+#[tokio::test(start_paused = true)]
+async fn a_listing_tells_a_set_title_as_set_and_a_derived_one_as_none() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let derived = stored(&install, &runtime).await;
+    let titled = stored(&install, &runtime).await;
+    scripts.give(derived, vec![text_round("hi")]);
+    let handle = runtime.session(derived);
+    run_a_turn(&handle, "derived words").await;
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let catalog = runtime.catalog();
+    within(catalog.set(titled, SettingChange::Title(Some("Named".to_string()))))
+        .await
+        .expect("titled");
+
+    let page = within(catalog.list(SessionFilter::default(), Page::default()))
+        .await
+        .expect("listed");
+    let title_of = |id: Uuid| {
+        let listed = page
+            .sessions
+            .iter()
+            .find(|listed| listed.record.id() == Some(id))
+            .expect("listed");
+        (
+            listed.record.settings.title.clone(),
+            listed.record.row.as_ref().map(|row| row.title.clone()),
+        )
+    };
+    assert_eq!(title_of(titled).0, Some("Named".to_string()));
+    let (set, shown) = title_of(derived);
+    assert_eq!(set, None, "a derived title is no title a person set");
+    assert_eq!(shown, Some("derived words".to_string()));
+}
+
+/// A change sent to a resident session right behind its release is answered with the record of
+/// the edit of its rows that the session, once gone, leaves to the catalog.
+#[tokio::test(start_paused = true)]
+async fn a_set_sent_behind_a_release_is_answered_by_an_edit_of_the_rows() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let go_on = handle.stall_for_test();
+    let released = handle.release(Undelivered::Stay);
+    let set = runtime
+        .catalog()
+        .set(id, SettingChange::Title(Some("After".to_string())));
+    if go_on.send(()).is_err() {
+        tracing::debug!("the session stopped waiting");
+    }
+    within(released).await.expect("released");
+    let record = within(set).await.expect("set");
+    assert_eq!(record.settings.title, Some("After".to_string()));
+    assert_eq!(row(&store, id).await.title, "After");
+    assert_eq!(runtime.registered_for_test(), 0);
+}
+
+/// A stop sent to a resident session right behind its release finds nothing to stop.
+#[tokio::test(start_paused = true)]
+async fn a_stop_sent_behind_a_release_finds_nothing_to_stop() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let go_on = handle.stall_for_test();
+    let released = handle.release(Undelivered::Stay);
+    let stop = runtime.catalog().stop(id, None, CancelReason::Client);
+    if go_on.send(()).is_err() {
+        tracing::debug!("the session stopped waiting");
+    }
+    within(released).await.expect("released");
+    assert_eq!(within(stop).await.expect("answered"), Stopped {
+        turn: None
+    });
+}
+
+/// A stop sent to a session that is still opening finds nothing to stop, and is not answered with
+/// the refusal its opening then meets.
+#[tokio::test(start_paused = true)]
+async fn a_stop_sent_to_a_session_whose_opening_then_fails_finds_nothing_to_stop() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    lose_its_profile(&store, id).await;
+    let opening = runtime.session(id);
+    let stop = runtime.catalog().stop(id, None, CancelReason::Client);
+    within(opening.status())
+        .await
+        .expect_err("the opening fails");
+    assert_eq!(within(stop).await.expect("answered"), Stopped {
+        turn: None
+    });
+}
+
+/// A change sent to a resident session right behind a shutdown's release is answered as leaving.
+#[tokio::test(start_paused = true)]
+async fn a_set_sent_behind_a_shutdown_s_release_is_answered_leaving() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let go_on = handle.stall_for_test();
+    let catalog = runtime.catalog();
+    let shutting_down = tokio::spawn(runtime.clone().shutdown());
+    while !runtime.is_leaving() {
+        tokio::task::yield_now().await;
+    }
+    let set = catalog.set(id, SettingChange::Title(Some("Late".to_string())));
+    if go_on.send(()).is_err() {
+        tracing::debug!("the session stopped waiting");
+    }
+    let refused = within(set).await;
+    assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
+    within(shutting_down).await.expect("the shutdown ends");
+}
+
+/// A search filters by the canonical spelling of a directory, as a listing does: the long way
+/// round finds what the canonical one finds, and a directory that holds no match finds nothing.
+#[tokio::test(start_paused = true)]
+async fn a_search_filters_by_the_canonical_directory() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("hi")]);
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "a zebra crossing").await;
+    let catalog = runtime.catalog();
+    let in_directory = |directory: PathBuf| SessionFilter {
+        cwd: Some(directory),
+        ..SessionFilter::default()
+    };
+
+    let found = within(catalog.search(
+        "zebra",
+        in_directory(install.work().join("..").join("work")),
+        10,
+    ))
+    .await
+    .expect("searched");
+    assert_eq!(
+        found
+            .iter()
+            .map(|hit| hit.session.record.id())
+            .collect::<Vec<_>>(),
+        [Some(id)]
+    );
+    let elsewhere = install.work().join("..");
+    let found = within(catalog.search("zebra", in_directory(elsewhere), 10))
+        .await
+        .expect("searched");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A stored session opened again shows what its last round measured before any turn of its own:
+/// what its task shows, the catalog's context, and an attaching observer's snapshot.
+#[tokio::test(start_paused = true)]
+async fn a_session_opened_again_shows_what_its_last_round_measured() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![vec![
+        MockEvent::Usage {
+            input_tokens: 1_200,
+        },
+        MockEvent::Text {
+            text: "measured".to_string(),
+        },
+        MockEvent::MessageEnd {
+            stop_reason: MockStopReason::EndTurn,
+        },
+    ]]);
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "measure it").await;
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let measured = store
+        .load_context_tokens(id)
+        .await
+        .expect("read")
+        .expect("a measurement on the row");
+
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("opens");
+    let catalog = runtime.catalog();
+    let live = within(catalog.show(id))
+        .await
+        .expect("shown")
+        .live
+        .expect("resident");
+    assert_eq!(live.gauge.used, Some(measured));
+    let context = within(catalog.context(id)).await.expect("its context");
+    assert_eq!(context.gauge.used, Some(measured));
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let attached = within(events.next()).await.expect("the snapshot");
+    let Event::Attached(snapshot) = &*attached.event else {
+        panic!("not a snapshot: {:?}", attached.event);
+    };
+    assert_eq!(
+        snapshot.context.map(|(used, _)| used),
+        Some(measured),
+        "{:?}",
+        snapshot.context
+    );
+}
+
+/// A change of profile shows the window of the profile the session is on now, at once.
+#[tokio::test(start_paused = true)]
+async fn a_change_of_profile_shows_the_new_profile_s_window_at_once() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    install.serve(
+        &runtime,
+        &CONFIG.replace(
+            "model = \"other-model\"\n",
+            "model = \"other-model\"\ncontext_window = 50000\n",
+        ),
+    );
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let before = handle.live().gauge.window;
+    assert_ne!(before, Some(50_000));
+    within(
+        runtime
+            .catalog()
+            .set(id, SettingChange::Profile("other-profile".to_string())),
+    )
+    .await
+    .expect("moved");
+    assert_eq!(handle.live().gauge.window, Some(50_000));
+}
+
+/// The context read says there is no threshold when the session does not compact itself, and the
+/// configured one when it does.
+#[tokio::test(start_paused = true)]
+async fn the_context_read_says_no_threshold_when_the_session_does_not_compact_itself() {
+    let scripts = Scripts::new();
+    for (more, threshold) in [
+        ("\n[session]\nauto_compact = false\n", None),
+        (
+            "\n[session]\nauto_compact = true\ncontext_ceiling_percent = 70\n",
+            Some(70),
+        ),
+    ] {
+        let install = Install::with(more);
+        let runtime = install.runtime(&scripts).await;
+        let id = stored(&install, &runtime).await;
+        let context = within(runtime.catalog().context(id))
+            .await
+            .expect("its context");
+        assert_eq!(context.compact_at_percent, threshold, "{more}");
+    }
+}
+
+/// The inbox read answers the items open on the session.
+#[tokio::test(start_paused = true)]
+async fn the_inbox_read_answers_the_items_open() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let left = within(handle.enqueue(item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    let open = within(runtime.catalog().inbox(id))
+        .await
+        .expect("its inbox");
+    assert_eq!(open.iter().map(|item| item.id).collect::<Vec<_>>(), [
+        left.id
+    ]);
+}
+
+/// The turns read answers where the next page begins while turns remain, and that page.
+#[tokio::test(start_paused = true)]
+async fn the_turns_read_answers_where_the_next_page_begins() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("one"), text_round("two")]);
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "first").await;
+    run_a_turn(&handle, "second").await;
+    let catalog = runtime.catalog();
+
+    let first = within(catalog.turns(id, None, 1)).await.expect("its turns");
+    assert_eq!(first.turns.len(), 1);
+    let next = first.next_before.expect("a turn remains");
+    let second = within(catalog.turns(id, Some(next), 1))
+        .await
+        .expect("its turns");
+    assert_eq!(second.turns.len(), 1);
+    assert_ne!(second.turns[0].id, first.turns[0].id);
+    assert_eq!(second.next_before, None);
+}
+
+/// The record a change answers and publishes says what its profile serves, as every record does.
+#[tokio::test(start_paused = true)]
+async fn the_record_a_change_answers_says_what_its_profile_serves() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    install.serve(
+        &runtime,
+        &CONFIG.replace(
+            "model = \"test-model\"\n",
+            "model = \"test-model\"\nvision = false\n",
+        ),
+    );
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let record = within(
+        runtime
+            .catalog()
+            .set(id, SettingChange::Title(Some("Named".to_string()))),
+    )
+    .await
+    .expect("titled");
+    assert!(record.profile.refused.is_none(), "{record:?}");
+    assert!(!record.profile.reads_images, "{record:?}");
+    loop {
+        let published = within(events.next()).await.expect("goes on");
+        if let Event::Session(record) = &*published.event {
+            assert!(!record.profile.reads_images, "{record:?}");
+            break;
+        }
+    }
+}
+
+/// A claim an opening waits behind is still among those a shutdown waits for: aborted at the
+/// deadline, it gives up the session's lock.
+#[tokio::test(start_paused = true)]
+async fn a_claim_an_opening_waits_behind_is_given_up_at_the_shutdown_s_deadline() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let _edit = an_edit_holding(&runtime, id).await;
+    let _opening = runtime.session(id);
+    within(runtime.clone().shutdown()).await;
+    assert!(lock_is_free(&store, id).await, "the claim gave up the lock");
+}
+
+/// A claim still held at the shutdown's deadline is aborted where it stands: the shutdown ends,
+/// and the session's lock is free.
+#[tokio::test(start_paused = true)]
+async fn a_claim_held_past_the_shutdown_s_deadline_is_aborted_and_gives_up_the_lock() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let _edit = an_edit_holding(&runtime, id).await;
+    within(runtime.clone().shutdown()).await;
+    assert!(lock_is_free(&store, id).await, "the claim gave up the lock");
+}
+
+/// An edit of a session just created, its row written by its first turn and not yet indexed by
+/// the registry, goes to the session: its record is told on the session's feed.
+#[tokio::test(start_paused = true)]
+async fn an_edit_of_a_session_whose_row_was_just_written_goes_to_the_session() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    scripts.give_unwritten(vec![text_round("hi")]);
+    let handle = within(runtime.create(NewSession {
+        write_row: crate::runtime::process::WriteRow::AtFirstTurn,
+        ..install.session()
+    }))
+    .await
+    .expect("created");
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    run_a_turn(&handle, "hello").await;
+    let id = handle.id().expect("the first turn wrote the row");
+    while events.next().now_or_never().flatten().is_some() {}
+
+    within(
+        runtime
+            .catalog()
+            .set(id, SettingChange::Title(Some("Named".to_string()))),
+    )
+    .await
+    .expect("titled");
+    let mut told = false;
+    while let Some(Some(published)) = events.next().now_or_never() {
+        if let Event::Session(record) = &*published.event {
+            told |= record.settings.title.as_deref() == Some("Named");
+        }
+    }
+    assert!(told, "the session told its record");
+}
+
+/// A stop reaches a session that is leaving while its turn is still in flight.
+#[tokio::test(start_paused = true)]
+async fn a_stop_reaches_a_session_that_is_leaving_with_its_turn_in_flight() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![stalled()]);
+    let handle = runtime.session(id);
+    let TurnAdmitted { turn_id } = within(handle.start(says("hello"))).await.expect("admitted");
+    let released = handle.release(Undelivered::Stay);
+    within(handle.status()).await.expect("leaving, it answers");
+    let stopped = within(runtime.catalog().stop(id, None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    assert_eq!(stopped, Stopped {
+        turn: Some(turn_id)
+    });
+    within(released).await.expect("released");
+}
+
+/// A change of a session the store lacks is refused as not found and leaves nothing behind: no
+/// lock file for a session that does not exist.
+#[tokio::test(start_paused = true)]
+async fn a_change_of_a_session_the_store_lacks_is_not_found_and_leaves_no_lock_file() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let nobody = Uuid::new_v4();
+    let refused = within(
+        runtime
+            .catalog()
+            .set(nobody, SettingChange::Level(Permission::Workspace)),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotFound(gone)) if gone == nobody),
+        "{refused:?}"
+    );
+    let locks = install.work().join("..").join("data").join("locks");
+    assert!(
+        locks.is_dir(),
+        "the store keeps its locks in {}",
+        locks.display()
+    );
+    assert!(
+        !locks.join(format!("{nobody}.lock")).exists(),
+        "a lock file was left for a session that does not exist"
+    );
+}
+
+/// A move of the session's profile that its row carries, made by another door, shows the new
+/// profile's window as the next turn starts on it, before anything is measured.
+#[tokio::test(start_paused = true)]
+async fn a_move_the_row_carries_shows_the_new_profile_s_window_as_the_next_turn_starts() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    install.serve(
+        &runtime,
+        &CONFIG.replace(
+            "model = \"other-model\"\n",
+            "model = \"other-model\"\ncontext_window = 50000\n",
+        ),
+    );
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    store
+        .update_session(id, meka_store::SessionPatch {
+            profile: Some("other-profile".to_string()),
+            ..meka_store::SessionPatch::default()
+        })
+        .await
+        .expect("moved");
+    within(handle.start(says("hold"))).await.expect("admitted");
+    next_start(&mut events).await;
+    assert_eq!(handle.live().gauge.window, Some(50_000));
+    gate.cancel();
+    next_end(&mut events).await;
+}

@@ -162,7 +162,7 @@ pub(crate) enum TurnEvent {
 }
 
 /// A turn as it starts, once its row is written.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TurnOpening {
     pub(crate) turn_id: Uuid,
     pub(crate) source: TurnSource,
@@ -387,14 +387,26 @@ pub(crate) enum ChildEvent {
     },
 }
 
-/// A session as a host draws it: its settings as the session holds them, and its row once the row
-/// is written. Always there, so a session whose row the first turn writes is drawn and changed
-/// before it has one. Whether its profile is usable and reads images are the catalog's to add.
+/// A session as a host draws it: its settings as the session holds them, its row once the row is
+/// written, and what its profile serves. Always there, so a session whose row the first turn
+/// writes is drawn and changed before it has one.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionRecord {
     pub(crate) settings: SessionSettings,
     /// The row as the store had it when the record was handed over; none until it is written.
     pub(crate) row: Option<meka_store::SessionSummary>,
+    pub(crate) profile: ProfileFit,
+}
+
+/// Whether a session's profile serves as the installation configures it now, and whether it reads
+/// images, so a host can refuse a picture as it is attached and not only when the turn starts.
+/// Told from the configuration alone: no credential is loaded to say it.
+#[derive(Debug, Clone)]
+pub(crate) struct ProfileFit {
+    /// Why the profile cannot serve; none when it can.
+    pub(crate) refused: Option<MekaError>,
+    /// Whether it reads images: false for a profile that cannot serve.
+    pub(crate) reads_images: bool,
 }
 
 impl SessionRecord {

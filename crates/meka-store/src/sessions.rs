@@ -707,6 +707,8 @@ pub struct SessionSummary {
     /// message's words. One string, because every surface labels a session with it and none of
     /// them asks which it was.
     pub title: String,
+    /// Whether `title` is one a person set, not the first words'.
+    pub title_set: bool,
     /// Working directory captured at session creation. `None` when an archive omitted one or
     /// named one that is not a directory on the installation importing it; ACP-facing code falls
     /// back to the process cwd for display.
@@ -4707,6 +4709,7 @@ impl Store {
                     let profile: String = row.get(9)?;
                     let approvals: bool = row.get(10)?;
                     let set_title: Option<String> = row.get(11)?;
+                    let title_set = set_title.is_some();
                     let pinned_at: Option<String> = row.get(12)?;
                     let project: String = row.get(13)?;
                     let title = effective_title(set_title, &id_str, row.get(14)?, title_chars);
@@ -4725,7 +4728,7 @@ impl Store {
                         profile,
                         project,
                         approvals,
-                        title,
+                        (title, title_set),
                         pinned_at,
                         last_turn,
                         spent,
@@ -4747,7 +4750,7 @@ impl Store {
                         profile,
                         project,
                         approvals,
-                        title,
+                        (title, title_set),
                         pinned_at,
                         last_turn,
                         spent,
@@ -4760,6 +4763,7 @@ impl Store {
                         created_at,
                         updated_at,
                         title,
+                        title_set,
                         cwd: cwd.map(PathBuf::from),
                         permission: meka_base::permission::parse_recorded_permission(
                             permission.as_deref(),
@@ -4830,6 +4834,7 @@ impl Store {
                     let profile: String = row.get(9)?;
                     let approvals: bool = row.get(10)?;
                     let set_title: Option<String> = row.get(11)?;
+                    let title_set = set_title.is_some();
                     let pinned_at: Option<String> = row.get(12)?;
                     let project: String = row.get(13)?;
                     let title = effective_title(set_title, &id_str, row.get(14)?, meka_base::conversation::TITLE_CHARS);
@@ -4848,7 +4853,7 @@ impl Store {
                         profile,
                         project,
                         approvals,
-                        title,
+                        (title, title_set),
                         pinned_at,
                         last_turn,
                         spent,
@@ -4869,7 +4874,7 @@ impl Store {
                             profile,
                             project,
                             approvals,
-                            title,
+                            (title, title_set),
                             pinned_at,
                             last_turn,
                             spent,
@@ -4882,6 +4887,7 @@ impl Store {
                             created_at,
                             updated_at,
                             title,
+                            title_set,
                             cwd: cwd.map(PathBuf::from),
                             permission: meka_base::permission::parse_recorded_permission(
                                 permission.as_deref(),

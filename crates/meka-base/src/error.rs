@@ -206,6 +206,15 @@ pub enum MekaError {
     #[error("inbox item {item} is already in the conversation; only a turn can answer it now")]
     InboxItemAppended { item: uuid::Uuid },
 
+    /// No turn of the session has this id: none began on it, or it is another session's.
+    #[error("no turn {turn} began on this session")]
+    TurnNotFound { turn: uuid::Uuid },
+
+    /// No message of the session holds an image by this hash, so a reader of one session cannot
+    /// reach another's images by theirs.
+    #[error("this session has no image '{hash}'")]
+    BlobNotFound { hash: String },
+
     /// A prompt that is not open: it was answered or closed, or this session never opened it.
     #[error("prompt {prompt} is not open")]
     PromptGone { prompt: uuid::Uuid },
@@ -1118,6 +1127,7 @@ impl MekaError {
             Self::SessionNotStored => ErrorKind::SessionNotFound,
             Self::InboxItemNotOpen { .. } => ErrorKind::NotFound,
             Self::InboxItemAppended { .. } => ErrorKind::InboxAppended,
+            Self::TurnNotFound { .. } | Self::BlobNotFound { .. } => ErrorKind::NotFound,
             Self::PromptGone { .. } => ErrorKind::RequestNotFound,
             Self::NotAnAnswerer { .. } | Self::AnswerMismatch { .. } => ErrorKind::InvalidBody,
             // Something else holds what was asked for, as another process holds a locked session.
@@ -1179,6 +1189,8 @@ impl MekaError {
             | Self::SessionNotStored
             | Self::InboxItemNotOpen { .. }
             | Self::InboxItemAppended { .. }
+            | Self::TurnNotFound { .. }
+            | Self::BlobNotFound { .. }
             | Self::PromptGone { .. }
             | Self::NotAnAnswerer { .. }
             | Self::AnswerMismatch { .. }

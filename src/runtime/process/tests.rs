@@ -35,7 +35,7 @@ fn start_of_the_tests() -> DateTime<Utc> {
 
 /// `future`, which must end: under a paused clock the bound is reached only when nothing else can
 /// run, which is a deadlock.
-async fn within<T>(future: impl Future<Output = T>) -> T {
+pub(in crate::runtime) async fn within<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(3600), future)
         .await
         .expect("the runtime does not wait forever")
@@ -43,25 +43,25 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
 
 /// An installation in a temporary directory: one configured profile, a store file, and a working
 /// directory for the sessions it opens.
-struct Install {
+pub(in crate::runtime) struct Install {
     root: tempfile::TempDir,
     directories: Directories,
 }
 
 /// The installation's `config.toml`: two profiles on one account, and two levels enabled.
-const CONFIG: &str = "default_profile = \"test-profile\"\n\n[accounts.test]\nbackend = \
+pub(in crate::runtime) const CONFIG: &str = "default_profile = \"test-profile\"\n\n[accounts.test]\nbackend = \
                       \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\n\
                       [profiles.test-profile]\naccount = \"test\"\nmodel = \"test-model\"\n\n\
                       [profiles.other-profile]\naccount = \"test\"\nmodel = \"other-model\"\n\n\
                       [permissions]\ndefault = \"read\"\nenabled = [\"read\", \"workspace\"]\n";
 
 impl Install {
-    fn new() -> Self {
+    pub(in crate::runtime) fn new() -> Self {
         Self::with("")
     }
 
     /// An installation whose `config.toml` adds `more` to [`CONFIG`].
-    fn with(more: &str) -> Self {
+    pub(in crate::runtime) fn with(more: &str) -> Self {
         let root = tempfile::tempdir().expect("a temporary directory");
         let config = root.path().join("config");
         let data = root.path().join("data");
@@ -76,17 +76,21 @@ impl Install {
     }
 
     /// A runtime over this installation's store, whose sessions run on `scripts`.
-    async fn runtime(&self, scripts: &Arc<Scripts>) -> Runtime {
+    pub(in crate::runtime) async fn runtime(&self, scripts: &Arc<Scripts>) -> Runtime {
         self.open(scripts, Serves::Held).await.runtime
     }
 
     /// A runtime that serves `serves`, as it opens.
-    async fn open(&self, scripts: &Arc<Scripts>, serves: Serves) -> Opened {
+    pub(in crate::runtime) async fn open(&self, scripts: &Arc<Scripts>, serves: Serves) -> Opened {
         self.open_with(scripts, serves, settings()).await
     }
 
     /// A runtime that runs its sessions as `settings` says.
-    async fn runtime_with(&self, scripts: &Arc<Scripts>, settings: RuntimeSettings) -> Runtime {
+    pub(in crate::runtime) async fn runtime_with(
+        &self,
+        scripts: &Arc<Scripts>,
+        settings: RuntimeSettings,
+    ) -> Runtime {
         self.open_with(scripts, Serves::Held, settings)
             .await
             .runtime
@@ -126,12 +130,12 @@ impl Install {
         .expect("the store opens again")
     }
 
-    fn work(&self) -> PathBuf {
+    pub(in crate::runtime) fn work(&self) -> PathBuf {
         self.root.path().join("work")
     }
 
     /// Serve `config` as the installation's file now, in `runtime`'s catalog.
-    fn serve(&self, runtime: &Runtime, config: &str) {
+    pub(in crate::runtime) fn serve(&self, runtime: &Runtime, config: &str) {
         std::fs::write(
             self.directories.config_file().expect("a config file"),
             config,
@@ -141,7 +145,7 @@ impl Install {
         runtime.process.assembly.providers.replace_catalog(&file);
     }
 
-    fn session(&self) -> NewSession {
+    pub(in crate::runtime) fn session(&self) -> NewSession {
         NewSession {
             level: Permission::Read,
             approvals: false,
@@ -157,7 +161,7 @@ impl Install {
 }
 
 /// How the tests' runtimes run their sessions: never let go for idleness, no cap.
-fn settings() -> RuntimeSettings {
+pub(in crate::runtime) fn settings() -> RuntimeSettings {
     RuntimeSettings {
         idle_release: None,
         delete_when_idle: false,
@@ -172,25 +176,32 @@ fn settings() -> RuntimeSettings {
 /// One scripted provider a session, by the session's id: the one the factory hands a session it
 /// opens, and which sessions it was asked for.
 #[derive(Default)]
-struct Scripts {
+pub(in crate::runtime) struct Scripts {
     by_session: Mutex<HashMap<Option<Uuid>, Arc<MockProvider>>>,
     asked: Mutex<Vec<Option<Uuid>>>,
 }
 
 impl Scripts {
-    fn new() -> Arc<Self> {
+    pub(in crate::runtime) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
     /// The script session `id` runs on once it is next opened.
-    fn give(&self, id: Uuid, rounds: Vec<Vec<MockEvent>>) -> Arc<MockProvider> {
+    pub(in crate::runtime) fn give(
+        &self,
+        id: Uuid,
+        rounds: Vec<Vec<MockEvent>>,
+    ) -> Arc<MockProvider> {
         let provider = Arc::new(MockProvider::from_rounds(rounds));
         meka_base::sync::lock(&self.by_session).insert(Some(id), Arc::clone(&provider));
         provider
     }
 
     /// The script a session with no row yet runs on.
-    fn give_unwritten(&self, rounds: Vec<Vec<MockEvent>>) -> Arc<MockProvider> {
+    pub(in crate::runtime) fn give_unwritten(
+        &self,
+        rounds: Vec<Vec<MockEvent>>,
+    ) -> Arc<MockProvider> {
         let provider = Arc::new(MockProvider::from_rounds(rounds));
         meka_base::sync::lock(&self.by_session).insert(None, Arc::clone(&provider));
         provider
@@ -218,7 +229,7 @@ impl Scripts {
     }
 }
 
-fn says(words: &str) -> NewTurn {
+pub(in crate::runtime) fn says(words: &str) -> NewTurn {
     NewTurn {
         input: TurnInput::words(words.to_string(), Vec::new()).expect("words"),
         origin: TurnOrigin::Person,
@@ -228,7 +239,7 @@ fn says(words: &str) -> NewTurn {
 }
 
 /// A session created in `runtime`, its row written, and let go again: stored and dormant.
-async fn stored(install: &Install, runtime: &Runtime) -> Uuid {
+pub(in crate::runtime) async fn stored(install: &Install, runtime: &Runtime) -> Uuid {
     let handle = within(runtime.create(install.session()))
         .await
         .expect("the session is created");
@@ -240,7 +251,7 @@ async fn stored(install: &Install, runtime: &Runtime) -> Uuid {
 }
 
 /// Run one turn on `handle` and wait for its end.
-async fn run_a_turn(handle: &SessionHandle, words: &str) {
+pub(in crate::runtime) async fn run_a_turn(handle: &SessionHandle, words: &str) {
     let mut subscription = within(handle.attach(Observer::default()))
         .await
         .expect("attached");
@@ -257,7 +268,7 @@ async fn run_a_turn(handle: &SessionHandle, words: &str) {
 
 /// Wait until nothing in this process holds session `id`'s lock: what the tasks of a runtime that
 /// was dropped held goes as the scheduler gets to them.
-async fn lock_is_free(store: &Store, id: Uuid) -> bool {
+pub(in crate::runtime) async fn lock_is_free(store: &Store, id: Uuid) -> bool {
     for _ in 0..1000 {
         if store.lock_session(id).is_ok() {
             return true;
@@ -305,7 +316,7 @@ async fn still_open(store: &Store, id: Uuid, turn: Uuid) -> bool {
 }
 
 /// The row of session `id` as the store has it.
-async fn row(store: &Store, id: Uuid) -> SessionSummary {
+pub(in crate::runtime) async fn row(store: &Store, id: Uuid) -> SessionSummary {
     store
         .session_info(id)
         .await
@@ -332,7 +343,7 @@ async fn opened(runtime: &Runtime, id: Uuid, options: OpenOptions) -> Result<Ses
 }
 
 /// A reply that takes its time to stop: a stop waits it out.
-fn stalled() -> Vec<MockEvent> {
+pub(in crate::runtime) fn stalled() -> Vec<MockEvent> {
     vec![
         MockEvent::Text {
             text: "partial".to_string(),
@@ -1426,7 +1437,7 @@ fn asking_for_a_session_on_a_runtime_that_has_shut_down_returns_and_registers_no
 
 /// A round that streams the start of a reply and holds the rest until `gate`, ending at once on a
 /// stop.
-fn holding(gate: &CancellationToken) -> Vec<MockEvent> {
+pub(in crate::runtime) fn holding(gate: &CancellationToken) -> Vec<MockEvent> {
     vec![
         MockEvent::Text {
             text: "partial".to_string(),
@@ -1439,7 +1450,7 @@ fn holding(gate: &CancellationToken) -> Vec<MockEvent> {
 }
 
 /// An item for a session's inbox.
-fn item(body: &str) -> crate::runtime::handle::NewInboxItem {
+pub(in crate::runtime) fn item(body: &str) -> crate::runtime::handle::NewInboxItem {
     crate::runtime::handle::NewInboxItem {
         class: meka_base::conversation::InboxClass::Followup,
         source: None,
@@ -1449,12 +1460,12 @@ fn item(body: &str) -> crate::runtime::handle::NewInboxItem {
 }
 
 /// Let `seconds` pass on the paused clock, whatever else runs in them.
-async fn wait(seconds: u64) {
+pub(in crate::runtime) async fn wait(seconds: u64) {
     tokio::time::sleep(Duration::from_secs(seconds)).await;
 }
 
 /// Whether session `id` has an entry in the registry, in any phase. Asks nothing of it.
-fn registered(runtime: &Runtime, id: Uuid) -> bool {
+pub(in crate::runtime) fn registered(runtime: &Runtime, id: Uuid) -> bool {
     let mut residents = runtime.process.registry.lock();
     residents.index_written();
     residents.by_id.contains_key(&id)
@@ -1466,7 +1477,9 @@ async fn let_go(runtime: &Runtime, store: &Store, id: Uuid) -> bool {
 }
 
 /// The end of the next turn `subscription` is told of.
-async fn next_end(subscription: &mut Subscription) -> crate::runtime::event::TurnClosing {
+pub(in crate::runtime) async fn next_end(
+    subscription: &mut Subscription,
+) -> crate::runtime::event::TurnClosing {
     loop {
         let published = within(subscription.next())
             .await
@@ -1680,7 +1693,7 @@ async fn a_start_on_a_profile_the_configuration_lost_is_refused_and_gives_the_sl
 
 /// Move resident session `id`'s row onto a profile the configuration has not, as another process
 /// may.
-async fn lose_its_profile(store: &Store, id: Uuid) {
+pub(in crate::runtime) async fn lose_its_profile(store: &Store, id: Uuid) {
     store
         .update_session(id, SessionPatch {
             profile: Some("gone".to_string()),
@@ -1874,7 +1887,7 @@ fn showing(words: &str) -> NewTurn {
 }
 
 /// Runtime settings that let a session go a minute after its last activity.
-fn idle_after_a_minute() -> RuntimeSettings {
+pub(in crate::runtime) fn idle_after_a_minute() -> RuntimeSettings {
     RuntimeSettings {
         idle_release: Some(Duration::from_secs(60)),
         ..settings()
@@ -2320,10 +2333,7 @@ async fn live_shows_a_session_opening_idle_busy_and_its_settings_after_a_set() {
     let gate = CancellationToken::new();
     scripts.give(id, vec![holding(&gate)]);
     let handle = runtime.session(id);
-    assert_eq!(handle.live(), Live {
-        state: crate::runtime::event::SessionState::Opening,
-        settings: None,
-    });
+    assert_eq!(handle.live(), Live::OPENING);
     let mut live = handle.watch_live();
     within(live.wait_for(|live| live.state == crate::runtime::event::SessionState::Idle))
         .await

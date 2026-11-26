@@ -14,6 +14,7 @@ use std::{
 };
 
 use meka_base::{
+    checklist::ChecklistItem,
     conversation::{InboxClass, PromptRetention},
     error::{MekaError, Result},
     image::ImageSource,
@@ -28,7 +29,7 @@ use uuid::Uuid;
 use super::{
     event::{
         Answer as PromptAnswer, ClosedBecause, ObserverId, PromptId, SessionRecord,
-        SessionSettings, SessionState,
+        SessionSettings, SessionState, TurnOpening,
     },
     observer::{Observer, Subscription},
 };
@@ -154,6 +155,14 @@ pub(crate) struct Live {
     pub(crate) state: SessionState,
     /// What the session runs as: none while it opens.
     pub(crate) settings: Option<SessionSettings>,
+    /// How many prompts are open, waiting on an answer.
+    pub(crate) prompts_open: usize,
+    /// The checklist, as the session last told it.
+    pub(crate) checklist: Vec<ChecklistItem>,
+    /// How full the context is, as its last measurement said.
+    pub(crate) gauge: ContextGauge,
+    /// The turn in flight, from its announcement to its end.
+    pub(crate) turn: Option<TurnOpening>,
 }
 
 impl Live {
@@ -161,6 +170,31 @@ impl Live {
     pub(super) const OPENING: Self = Self {
         state: SessionState::Opening,
         settings: None,
+        prompts_open: 0,
+        checklist: Vec::new(),
+        gauge: ContextGauge::UNMEASURED,
+        turn: None,
+    };
+}
+
+/// How full a session's context is: none for what nothing has measured, which is not zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ContextGauge {
+    /// The tokens behind the most recent provider round.
+    pub(crate) used: Option<u64>,
+    /// The window of the profile that measured them.
+    pub(crate) window: Option<u64>,
+    /// The system prompt and the tool schemas: the part of the window a compaction cannot
+    /// reclaim, as the last round estimated it.
+    pub(crate) overhead: Option<u64>,
+}
+
+impl ContextGauge {
+    /// A context nothing has measured.
+    pub(crate) const UNMEASURED: Self = Self {
+        used: None,
+        window: None,
+        overhead: None,
     };
 }
 
@@ -550,6 +584,15 @@ pub(crate) enum SettingChange {
     Project(Option<String>),
     /// The working directory. The workspace roots stay what the session was opened with.
     Directory(PathBuf),
+}
+
+impl SettingChange {
+    /// Whether the change is of a label, a title or a pin: the row's alone, read by nothing a
+    /// session runs, and so changed on a session another process holds, mid-turn there too, and
+    /// on a sub-agent's, whose other settings are its parent's terms.
+    pub(crate) fn is_label(&self) -> bool {
+        matches!(self, Self::Title(_) | Self::Pinned(_))
+    }
 }
 
 /// A tool a session's turns may call.

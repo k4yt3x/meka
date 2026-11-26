@@ -3,6 +3,11 @@
 //! [`meka_tools::subagent::ChildSessions`].
 
 pub(crate) mod assembly;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
+pub(crate) mod catalog;
 pub(crate) mod children;
 #[allow(
     dead_code,
