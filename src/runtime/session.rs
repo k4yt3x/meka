@@ -35,7 +35,7 @@ use meka_base::{
 use meka_provider::ResolvedProfile;
 use meka_store::{SessionPatch, SessionSummary, Store, inbox::Withdrawal};
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     task::{JoinError, JoinHandle},
     time::Instant,
 };
@@ -49,8 +49,9 @@ use super::{
         TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
     },
     handle::{
-        Answer, Command, Enqueued, NewInboxItem, NewTurn, Released, SessionHandle, SessionStatus,
-        SettingChange, Stopped, ToolEntry, TurnAdmitted, TurnOrigin, Undelivered, reply,
+        Answer, Command, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released, SessionHandle,
+        SessionStatus, SettingChange, Stopped, ToolEntry, TurnAdmitted, TurnOrigin, Undelivered,
+        reply,
     },
     observer::{Observer, Subscription},
     prompt::{self, Ask, ClientAnswers, CurrentTurn, Desk, Due, Prompts},
@@ -62,8 +63,10 @@ use super::{
 /// The turns the process may run at once, which a session asks for one before it starts a turn.
 pub(crate) trait TurnSlots: Send + Sync {
     /// A slot for one turn, held until the turn has ended: [`MekaError::Leaving`] while the
-    /// process is leaving, then [`MekaError::TooManyTurns`] while every slot is taken.
-    fn take(&self) -> Result<TurnSlot>;
+    /// process is leaving, then [`MekaError::TooManyTurns`] while every slot is taken, `waiter`
+    /// then woken once one is given back. A session whose own work asks names itself; a person's
+    /// turn waits for nothing.
+    fn take(&self, waiter: Option<&SessionHandle>) -> Result<TurnSlot>;
 }
 
 /// One turn's slot, given back when it is dropped.
@@ -93,7 +96,7 @@ impl Drop for TurnSlot {
 pub(crate) struct Unlimited;
 
 impl TurnSlots for Unlimited {
-    fn take(&self) -> Result<TurnSlot> {
+    fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
         Ok(TurnSlot::uncounted())
     }
 }
@@ -117,6 +120,25 @@ pub(crate) trait Profiles: Send + Sync {
 /// lock and closed, or its opening failed, that it is gone.
 pub(crate) trait Residency: Send + Sync {
     fn leaving(&self);
+
+    /// Mark the session leaving for idleness, unless it was handed out within `idle_for`, or
+    /// `unasked` says a command waits in its mailbox. One step for the process, so a handle
+    /// handed out a moment before, and a command sent to the session as it was found, are never
+    /// answered [`MekaError::SessionClosed`] for it.
+    fn leave_if_idle(
+        &self,
+        idle_for: Duration,
+        unasked: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), Stays>;
+}
+
+/// Why a session that asked to be let go for idleness stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stays {
+    /// The process handed it out at this instant, from which its idle clock runs again.
+    HandedOut(Instant),
+    /// A command waits in its mailbox: it is served first.
+    Asked,
 }
 
 /// The residency of a session no process registers: its own tests'.
@@ -124,6 +146,14 @@ pub(crate) struct Unregistered;
 
 impl Residency for Unregistered {
     fn leaving(&self) {}
+
+    fn leave_if_idle(
+        &self,
+        _idle_for: Duration,
+        unasked: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), Stays> {
+        if unasked() { Ok(()) } else { Err(Stays::Asked) }
+    }
 }
 
 // Opening.
@@ -160,6 +190,11 @@ pub(crate) struct SessionParts {
     pub(crate) desk: Arc<Desk>,
     /// The process it is resident in, told when it leaves, and as this is dropped that it is gone.
     pub(crate) residency: Box<dyn Residency>,
+    /// How long after its last activity the session is let go, while nothing holds it: none,
+    /// never for idleness.
+    pub(crate) idle_release: Option<Duration>,
+    /// A session let go for idleness is deleted, when nothing in its tree is pinned or scheduled.
+    pub(crate) delete_when_idle: bool,
 }
 
 /// Start a session's task on what `opening` yields, and answer with its handle at once, and the
@@ -171,6 +206,7 @@ pub(crate) fn open(
     opening: impl Future<Output = Result<SessionParts>> + Send + 'static,
 ) -> (SessionHandle, JoinHandle<()>) {
     let (sender, mailbox) = mpsc::unbounded_channel();
+    let (shown, live) = watch::channel(Live::OPENING);
     let id = Arc::new(OnceLock::new());
     if let Some(known) = known
         && id.set(known).is_err()
@@ -179,14 +215,39 @@ pub(crate) fn open(
     }
     let task = tokio::spawn({
         let id = Arc::clone(&id);
+        let itself = sender.downgrade();
         async move {
             match opening.await {
-                Ok(parts) => Session::new(parts, mailbox, id).run().await,
-                Err(failure) => refuse_every_command(mailbox, &failure).await,
+                Ok(parts) => {
+                    Session::new(parts, Mailbox::new(mailbox, itself), id, shown)
+                        .run()
+                        .await;
+                }
+                Err(failure) => {
+                    // The last a gone session shows is that it is going, whether it opened or not.
+                    shown.send_modify(|live| live.state = SessionState::Closing);
+                    refuse_every_command(mailbox, &failure).await;
+                }
             }
         }
     });
-    (SessionHandle::new(sender, id), task)
+    (SessionHandle::new(sender, id, live), task)
+}
+
+/// The session's mailbox, and the way to hand itself out to whatever wakes it.
+struct Mailbox {
+    receiver: mpsc::UnboundedReceiver<Command>,
+    /// The mailbox's sending side, which does not keep it open.
+    itself: mpsc::WeakUnboundedSender<Command>,
+}
+
+impl Mailbox {
+    fn new(
+        receiver: mpsc::UnboundedReceiver<Command>,
+        itself: mpsc::WeakUnboundedSender<Command>,
+    ) -> Self {
+        Self { receiver, itself }
+    }
 }
 
 /// Answer every command sent to a session whose opening failed with that `failure`, and take no
@@ -204,16 +265,14 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Tools { answer } => reply(answer, Err(failure.clone())),
             Command::Enqueue { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Withdraw { answer, .. } => reply(answer, Err(failure.clone())),
-            Command::Release { answer, .. } => reply(
-                answer,
-                Ok(Released {
-                    stopped: None,
-                    outcomes: Vec::new(),
-                }),
-            ),
+            Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
             Command::Wake => {}
             #[cfg(test)]
             Command::AbortTurn => {}
+            #[cfg(test)]
+            Command::RunsForTest { answer } => reply(answer, Err(failure.clone())),
+            #[cfg(test)]
+            Command::StallForTest { .. } => {}
         }
     }
 }
@@ -235,11 +294,16 @@ enum State {
     },
 }
 
-/// The releases waiting for the session to close, the turn the first one stopped, and what
-/// becomes of the outcomes not delivered yet.
+/// The releases waiting for the session to close, what the first one asked, the turn it stopped,
+/// and what becomes of the outcomes not delivered yet.
 struct Release {
     answers: Vec<Answer<Released>>,
+    leave: Leave,
+    /// The session let itself go for idleness, which may delete it.
+    idle: bool,
     stopped: Option<Uuid>,
+    /// The stopped turn outlived the grace it was given, and was aborted.
+    abandoned: bool,
     undelivered: Undelivered,
 }
 
@@ -342,6 +406,8 @@ struct Turn {
     announced: bool,
     /// How the engine says the turn ended, which the session keeps to itself.
     ended: Option<TurnEnding>,
+    /// A shutdown gave up on it and aborted its task.
+    given_up: bool,
 }
 
 /// A turn's row as the engine wrote it.
@@ -378,6 +444,10 @@ struct Session {
     publisher: Publisher,
     reports: mpsc::Receiver<Report>,
     mailbox: mpsc::UnboundedReceiver<Command>,
+    /// The mailbox's sending side, for handing the session out to what wakes it.
+    itself: mpsc::WeakUnboundedSender<Command>,
+    /// What anything reads of the session without its mailbox, which only this task writes.
+    live: watch::Sender<Live>,
     /// Whether a handle is left to send: once every one is dropped, nothing more arrives.
     mailbox_open: bool,
     state: State,
@@ -410,13 +480,21 @@ struct Session {
     prompts: Prompts,
     /// The process the session is resident in, dropped once it has closed.
     residency: Box<dyn Residency>,
+    idle_release: Option<Duration>,
+    /// When the session is let go for idleness, if nothing holds it then: its last activity and
+    /// the idle time.
+    idle_deadline: Instant,
+    delete_when_idle: bool,
+    /// When the turn a shutdown stopped is given up on, if it has not ended by then.
+    give_up_at: Option<Instant>,
 }
 
 impl Session {
     fn new(
         parts: SessionParts,
-        mailbox: mpsc::UnboundedReceiver<Command>,
+        mailbox: Mailbox,
         id: Arc<OnceLock<Uuid>>,
+        live: watch::Sender<Live>,
     ) -> Self {
         let SessionParts {
             agent,
@@ -436,6 +514,8 @@ impl Session {
             answers,
             desk,
             residency,
+            idle_release,
+            delete_when_idle,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let session = Self {
@@ -444,7 +524,9 @@ impl Session {
             intake,
             publisher,
             reports,
-            mailbox,
+            mailbox: mailbox.receiver,
+            itself: mailbox.itself,
+            live,
             mailbox_open: true,
             state: State::Idle {
                 conversation: Some(conversation),
@@ -467,10 +549,15 @@ impl Session {
             context: None,
             prompts: Prompts::new(answers, reattach_grace, desk),
             residency,
+            idle_deadline: Instant::now() + idle_release.unwrap_or_default(),
+            idle_release,
+            delete_when_idle,
+            give_up_at: None,
         };
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
         }
+        session.show();
         session
     }
 
@@ -485,6 +572,7 @@ impl Session {
             // engine's admission (the catch-up after a failed save, the MCP grace, the session's
             // row and the turn's), and for a turn whose task died meanwhile, the settle of it.
             let serving = self.mailbox_open && !self.awaits_the_engine();
+            let idle_at = self.idle_at();
             tokio::select! {
                 command = self.mailbox.recv(), if serving => match command {
                     Some(command) => self.serve(command).await,
@@ -496,14 +584,19 @@ impl Session {
                 observer = self.publisher.next_detached() => self.detached(observer),
                 () = absence(self.abandon_at) => self.abandon(),
                 due = self.prompts.due() => self.prompt_due(due),
+                () = absence(idle_at) => self.idle_check().await,
+                () = absence(self.give_up_at) => self.give_up_on_the_stopped_turn(),
             }
         }
         self.close().await;
     }
 
     async fn serve(&mut self, command: Command) {
+        if is_activity(&command) {
+            self.active();
+        }
         match command {
-            Command::Start { turn, answer } => self.start(turn, answer),
+            Command::Start { turn, answer } => self.start(turn, answer).await,
             Command::Stop {
                 turn,
                 reason,
@@ -516,7 +609,9 @@ impl Session {
                 answer,
             } => reply(answer, self.answer_prompt(by, prompt, given)),
             Command::Status { answer } => reply(answer, self.status().await),
-            Command::Attach { observer, answer } => reply(answer, self.attach(observer).await),
+            Command::Attach {
+                observer, answer, ..
+            } => reply(answer, self.attach(observer).await),
             Command::Set { change, answer } => reply(answer, self.change(change).await),
             Command::Tools { answer } => reply(answer, self.tools()),
             Command::Enqueue { item, answer } => {
@@ -530,10 +625,10 @@ impl Session {
             Command::Withdraw { item, answer } => reply(answer, self.withdraw(item).await),
             Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
             Command::Release {
-                reason,
+                leave,
                 undelivered,
                 answer,
-            } => self.release(reason, undelivered, answer),
+            } => self.release(leave, undelivered, Some(answer)),
             #[cfg(test)]
             Command::AbortTurn => {
                 if let Some(Flight {
@@ -544,16 +639,25 @@ impl Session {
                     task.abort();
                 }
             }
+            #[cfg(test)]
+            Command::RunsForTest { answer } => reply(answer, Ok(self.agent.background_tasks())),
+            #[cfg(test)]
+            Command::StallForTest { until } => {
+                if until.await.is_err() {
+                    tracing::debug!("a test let a stalled session go by dropping its stall");
+                }
+            }
         }
     }
 
     // The commands.
 
     /// Admit a turn, in this order: the session must be idle, the process must lend it a slot,
-    /// and the engine's own admission, which is the first thing the turn's task does, must pass.
-    /// `start` is answered once the engine has: with the turn's id when it announces the turn,
-    /// with its refusal when its task ends before that.
-    fn start(&mut self, turn: NewTurn, answer: Answer<TurnAdmitted>) {
+    /// the session's profile and project must resolve, and the engine's own admission, which is
+    /// the first thing the turn's task does, must pass. `start` is answered once the engine has:
+    /// with the turn's id when it announces the turn, with its refusal when its task ends before
+    /// that.
+    async fn start(&mut self, turn: NewTurn, answer: Answer<TurnAdmitted>) {
         match &self.state {
             State::Busy { .. } => {
                 return reply(
@@ -582,7 +686,8 @@ impl Session {
             origin: Origin::Person,
             held,
         };
-        match self.admit(opening) {
+        // A person's turn refused at the cap waits for nothing: the person is told.
+        match self.admit(opening, None).await {
             Ok(()) => {
                 if let Some(flight) = self.flight() {
                     flight.turn.admitted = Some(answer);
@@ -592,17 +697,23 @@ impl Session {
         }
     }
 
-    /// Take a slot and run `opening` on a task of its own, the session idle: the engine's own
-    /// admission is the task's first act.
-    fn admit(&mut self, opening: Opening) -> Result<()> {
+    /// Take a slot, resolve what the turn runs on, and run `opening` on a task of its own, the
+    /// session idle: the engine's own admission is the task's first act. A refusal comes before
+    /// the turn's task exists, gives the slot back, and is told to nobody but the caller.
+    /// `waiter` is the session, when a slot is all its own work lacks.
+    async fn admit(&mut self, opening: Opening, waiter: Option<&SessionHandle>) -> Result<()> {
+        if !matches!(self.state, State::Idle { .. }) {
+            return Err(MekaError::TurnInFlight {
+                doing: "start a turn",
+            });
+        }
+        let slot = self.slots.take(waiter)?;
+        self.resolve_at_admission().await?;
         let State::Idle { conversation } = &mut self.state else {
             return Err(MekaError::TurnInFlight {
                 doing: "start a turn",
             });
         };
-        let slot = self.slots.take()?;
-        // The session's profile, resolved against the config as it is now, is refused here when it
-        // is gone (`ProfileGone`), and nowhere else.
         let conversation = conversation.take();
         let Opening {
             prepared,
@@ -641,10 +752,48 @@ impl Session {
                     row: None,
                     announced: false,
                     ended: None,
+                    given_up: false,
                 },
                 task: Task::Running(task),
             }),
         };
+        // Shown busy once it is announced: the engine may still refuse it.
+        self.active();
+        Ok(())
+    }
+
+    /// The session's profile and project as its row names them now (the row is the carrier: what
+    /// a turn runs on is what its row bills, and another process may move a resident row, as a
+    /// rename does), resolved against the installation as it is configured now and applied to what
+    /// the turn reads: an edit of the profile reaches the session here. A session with no row yet
+    /// resolves what it holds. The one place a turn's profile is resolved; a turn whose profile
+    /// its caller has resolved already, a child's, goes around it (step 3.8).
+    async fn resolve_at_admission(&mut self) -> Result<()> {
+        let (profile, project) = match self.id.get().copied() {
+            Some(id) => {
+                let gone = || MekaError::SessionNotFound(id);
+                let profile = self.store.recorded_profile(id).await?.ok_or_else(gone)?;
+                let project = self.store.recorded_project(id).await?.ok_or_else(gone)?;
+                (profile, (!project.is_empty()).then_some(project))
+            }
+            None => (self.settings.profile.clone(), self.settings.project.clone()),
+        };
+        let resolved = self.profiles.resolve(&profile).await?;
+        if let Some(name) = &project {
+            self.store.require_project(name).await?;
+        }
+        self.agent.set_provider(resolved);
+        self.agent.set_project(project.clone());
+        if self.settings.profile == profile && self.settings.project == project {
+            return Ok(());
+        }
+        // Shown with the turn's start, which follows.
+        self.settings.profile = profile;
+        self.settings.project = project;
+        match self.record().await {
+            Ok(record) => self.publish(Event::Session(Box::new(record))),
+            Err(error) => tracing::warn!("failed to read the session's row after a move: {error}"),
+        }
         Ok(())
     }
 
@@ -908,11 +1057,35 @@ impl Session {
             }
             Err(_) => return,
         };
-        // At the process's cap, or while it leaves, the work waits as it is: the end of a turn
-        // that frees a slot wakes the session again (steps 3.5 and 3.6).
-        if let Err(refused) = self.admit(opening) {
-            tracing::debug!("the work waiting for session {session} waits: {refused}");
+        let offered = match &opening.origin {
+            Origin::Inbox { offered, .. } => offered.clone(),
+            Origin::Person | Origin::Outcomes => Vec::new(),
+        };
+        let itself = self.itself();
+        match self.admit(opening, itself.as_ref()).await {
+            Ok(()) => {}
+            // At the process's cap the work waits as it is, and the slot given back wakes the
+            // session; while the process leaves, it waits for whoever serves the session next.
+            Err(refused @ (MekaError::TooManyTurns { .. } | MekaError::Leaving)) => {
+                tracing::debug!("the work waiting for session {session} waits: {refused}");
+            }
+            // Refused for what it runs on: its items wait the longest, so whoever waits for them
+            // hears once the ceiling gives up on them.
+            Err(refused) => {
+                tracing::debug!("the work waiting for session {session} is put off: {refused}");
+                let ceiling = self.inbox_retry_ceiling;
+                for change in put_off_for_the_longest_wait(&self.store, &offered, ceiling).await {
+                    self.publish(Event::Inbox(change));
+                }
+            }
         }
+    }
+
+    /// The session's own handle, which whatever wakes it holds while it waits.
+    fn itself(&self) -> Option<SessionHandle> {
+        self.itself
+            .upgrade()
+            .map(|mailbox| SessionHandle::new(mailbox, Arc::clone(&self.id), self.live.subscribe()))
     }
 
     /// Whether an outcome waits that earns a turn of its own: one that wakes a host, on a session
@@ -940,20 +1113,26 @@ impl Session {
     /// so are the outcomes a turn claimed, which it puts back when it did not read them. Items a
     /// turn was opened on are delivered when it ended well, and untouched when it opened on
     /// nothing; what of them still waits is taken back when it was stopped, left for whoever
-    /// serves the session next when the process was shutting down, put off with a growing delay
-    /// when it failed in a way waiting can help, and given up on otherwise.
+    /// serves the session next when the stop was the process leaving (`abandoned`: the turn was
+    /// given up on then), put off with a growing delay when it failed in a way waiting can help,
+    /// and given up on otherwise.
     async fn settle_work(
         &mut self,
         origin: Origin,
         ended: std::result::Result<(), &MekaError>,
         reason: Option<CancelReason>,
+        abandoned: bool,
     ) {
         let Origin::Inbox { offered, taken } = origin else {
             return;
         };
+        let leaving = reason == Some(CancelReason::ServerShutdown);
         let error = match ended {
             Ok(()) | Err(MekaError::EmptyPrompt) => return,
-            Err(MekaError::Interrupted) if reason == Some(CancelReason::ServerShutdown) => return,
+            // The process is leaving: what still waits is left for whoever serves the session
+            // next, whether the turn ended on the stop or was given up on.
+            Err(MekaError::Interrupted) if leaving => return,
+            Err(_) if leaving && abandoned => return,
             Err(error) => error,
         };
         let Some(session) = self.id.get().copied() else {
@@ -987,30 +1166,8 @@ impl Session {
         let attempts = offered.iter().map(|item| item.attempts).max().unwrap_or(0);
         let delay = inbox_retry_delay(attempts, error.resumes_after());
         let not_before = self.store.clock().now() + chrono_duration(delay);
-        // An item whose next attempt would land past the ceiling is given up on now, so whoever
-        // waits for it hears at once.
-        let (hopeless, retried): (Vec<_>, Vec<_>) = waiting
-            .into_iter()
-            .partition(|item| past_ceiling(not_before, item, ceiling));
-        for item in &hopeless {
-            self.give_up(item, ceiling_reason(item.attempts + 1, ceiling))
-                .await;
-        }
-        let ids: Vec<Uuid> = retried.iter().map(|item| item.id).collect();
-        // What an item records of why it waits is chosen here: the runtime words no route, so it
-        // records none, and what HTTP's listing shows there is phase 4's.
-        match self
-            .store
-            .inbox_store()
-            .defer_pending(&ids, not_before, None)
-            .await
-        {
-            Ok(deferred) => {
-                for item in deferred {
-                    self.item_changed(item, InboxState::Pending).await;
-                }
-            }
-            Err(error) => tracing::warn!("failed to put off inbox items: {error}"),
+        for change in put_off(&self.store, waiting, not_before, ceiling).await {
+            self.publish(Event::Inbox(change));
         }
     }
 
@@ -1112,6 +1269,7 @@ impl Session {
         };
         checked.apply(&self.agent);
         self.settings = settings;
+        self.show();
         let record = SessionRecord {
             settings: self.settings.clone(),
             row,
@@ -1214,6 +1372,7 @@ impl Session {
             );
             self.settings.title = None;
             self.settings.pinned = false;
+            self.show();
         }
         match self.record().await {
             Ok(record) => self.publish(Event::Session(Box::new(record))),
@@ -1301,35 +1460,46 @@ impl Session {
         self.shows_reasoning.store(shown, Ordering::SeqCst);
     }
 
-    /// Stop the turn in flight for `reason`, and close once it has ended; at once when nothing
-    /// runs. A release while closing is answered with the first, and the outcomes are handed back
-    /// when any release asked for them.
+    /// Stop the turn in flight as `leave` says, and close once it has ended; at once when nothing
+    /// runs. A turn a shutdown stopped is given up on once its grace has passed. A release while
+    /// closing is answered with the first, which says what the session closes as, and the outcomes
+    /// are handed back when any release asked for them. `answer` is none for the release the
+    /// session makes itself, for idleness.
     fn release(
         &mut self,
-        reason: CancelReason,
+        leave: Leave,
         undelivered: Undelivered,
-        answer: Answer<Released>,
+        answer: Option<Answer<Released>>,
     ) {
         if !matches!(self.state, State::Closing { .. }) {
             self.residency.leaving();
         }
+        let answers: Vec<_> = answer.into_iter().collect();
+        let give_up = leave.give_up_after.map(|grace| Instant::now() + grace);
         self.state = match std::mem::replace(&mut self.state, State::Idle { conversation: None }) {
             State::Idle { .. } => State::Closing {
                 flight: None,
                 release: Release {
-                    answers: vec![answer],
+                    answers,
+                    leave,
+                    idle: false,
                     stopped: None,
+                    abandoned: false,
                     undelivered,
                 },
             },
             State::Busy { flight } => {
-                flight.turn.cancellation.cancel(reason);
+                flight.turn.cancellation.cancel(leave.reason);
                 let stopped = Some(flight.turn.id);
+                self.give_up_at = give_up;
                 State::Closing {
                     flight: Some(flight),
                     release: Release {
-                        answers: vec![answer],
+                        answers,
+                        leave,
+                        idle: false,
                         stopped,
+                        abandoned: false,
                         undelivered,
                     },
                 }
@@ -1338,22 +1508,152 @@ impl Session {
                 flight,
                 mut release,
             } => {
-                release.answers.push(answer);
+                release.answers.extend(answers);
                 if undelivered == Undelivered::HandBack {
                     release.undelivered = undelivered;
+                }
+                if flight.is_some() && self.give_up_at.is_none() {
+                    self.give_up_at = give_up;
                 }
                 State::Closing { flight, release }
             }
         };
+        self.show();
     }
 
-    /// Let the session go: the outcomes not delivered yet handed back when a release asked, every
-    /// subscription ended with `Closed`, after what it has not read, and every release answered.
+    /// The turn a shutdown stopped has not ended within its grace: its task is aborted, and the
+    /// turn, once it lands so, settled as a dead one, which the release says was abandoned.
+    fn give_up_on_the_stopped_turn(&mut self) {
+        self.give_up_at = None;
+        let State::Closing {
+            flight: Some(flight),
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        if let Task::Running(task) = &flight.task {
+            task.abort();
+            flight.turn.given_up = true;
+        }
+    }
+
+    /// Whether what ended the turn's task, `died`, was the shutdown giving up on it: abandoned,
+    /// when it answers canceled after the give-up. A turn whose task ended on its own, in the
+    /// same pass as the give-up too, was not.
+    fn landed_given_up(&mut self, died: &JoinError) {
+        let State::Closing {
+            flight: Some(flight),
+            release,
+        } = &mut self.state
+        else {
+            return;
+        };
+        if flight.turn.given_up && died.is_cancelled() {
+            release.abandoned = true;
+        }
+    }
+
+    /// Whether the release the session closes for says its turn was given up on.
+    fn abandoned(&self) -> bool {
+        matches!(&self.state, State::Closing { release, .. } if release.abandoned)
+    }
+
+    // Idleness.
+
+    /// Something happened that a session let go for idleness waits out: its clock starts again.
+    fn active(&mut self) {
+        if let Some(idle_for) = self.idle_release {
+            self.idle_deadline = Instant::now() + idle_for;
+        }
+    }
+
+    /// When the session is let go for idleness, while it is idle and no observer keeps it loaded;
+    /// what it runs in the background is asked once that time comes.
+    fn idle_at(&self) -> Option<Instant> {
+        self.idle_release?;
+        let keeps_loaded = self
+            .observers
+            .values()
+            .any(|observer| observer.keeps_loaded);
+        (matches!(self.state, State::Idle { .. }) && !keeps_loaded).then_some(self.idle_deadline)
+    }
+
+    /// The idle time has passed with nothing to hold the session: it lets itself go unless it runs
+    /// something in the background, which it asks again an idle time later, the process handed it
+    /// out since, from which its clock starts again, or a command waits for it.
+    async fn idle_check(&mut self) {
+        let Some(idle_for) = self.idle_release else {
+            return;
+        };
+        // The children at work hold it too (step 3.8).
+        if self.runs_in_background().await > 0 {
+            self.idle_deadline = Instant::now() + idle_for;
+            return;
+        }
+        let mailbox = &self.mailbox;
+        match self
+            .residency
+            .leave_if_idle(idle_for, &|| mailbox.is_empty())
+        {
+            Ok(()) => {
+                self.release(Leave::ASKED, Undelivered::Stay, None);
+                if let State::Closing { release, .. } = &mut self.state {
+                    release.idle = true;
+                }
+            }
+            Err(Stays::HandedOut(handed_out)) => self.idle_deadline = handed_out + idle_for,
+            // Served now; one that is no activity leaves the idle time passed, asked again next.
+            Err(Stays::Asked) => {
+                if let Ok(command) = self.mailbox.try_recv() {
+                    self.serve(command).await;
+                }
+            }
+        }
+    }
+
+    /// How many runs the session has in the background: the engine's count, until the session
+    /// holds its runs itself (step 3.8b).
+    async fn runs_in_background(&self) -> usize {
+        match self.agent.session_id() {
+            Some(session) => self.agent.background_tasks().running_count(session).await,
+            None => 0,
+        }
+    }
+
+    /// Show what the session is and runs as, where it changed, to whatever reads it without a
+    /// command. A turn the engine may still refuse is shown to nobody: until it is announced, the
+    /// session shows what it showed before it.
+    fn show(&self) {
+        let state = match &self.state {
+            State::Busy { flight } if !flight.turn.announced => SessionState::Idle,
+            _ => self.state(),
+        };
+        self.live.send_if_modified(|live| {
+            let mut changed = false;
+            if live.state != state {
+                live.state = state;
+                changed = true;
+            }
+            if live.settings.as_ref() != Some(&self.settings) {
+                live.settings = Some(self.settings.clone());
+                changed = true;
+            }
+            changed
+        });
+    }
+
+    /// Let the session go: the outcomes not delivered yet handed back when a release asked, the
+    /// session deleted when it let itself go for idleness and the process deletes such a session,
+    /// its lock given up, every subscription ended with `Closed`, after what it has not read, and
+    /// every release answered, in that order.
     async fn close(mut self) {
         let State::Closing { release, .. } = &self.state else {
             return;
         };
         let undelivered = release.undelivered;
+        let mut closed = release.leave.closed;
+        let deletes = release.idle && self.delete_when_idle;
         // What the session still asks is asked of nobody now: every prompt closes before `Closed`.
         for event in self.prompts.close_all() {
             self.publish(event);
@@ -1373,6 +1673,12 @@ impl Session {
             meka_tools::mcp_adapter::detach_session_registry(&manager, self.agent.tool_registry())
                 .await;
         }
+        if deletes
+            && let Some(id) = self.id.get().copied()
+            && delete_if_expirable(&self.store, id).await
+        {
+            closed = ClosedBecause::Deleted;
+        }
         // Given up last, and taken out of the engine's own slot, where a session created at its
         // first turn keeps it too: whatever still holds the engine does not hold the session.
         drop(meka_base::sync::lock(&self.agent.cells().session_lock).take());
@@ -1385,13 +1691,13 @@ impl Session {
         let State::Closing { release, .. } = state else {
             return;
         };
-        publisher.close(ClosedBecause::Released);
-        let stopped = release.stopped;
+        publisher.close(closed);
         for answer in release.answers {
             reply(
                 answer,
                 Ok(Released {
-                    stopped,
+                    stopped: release.stopped,
+                    abandoned: release.abandoned,
                     outcomes: outcomes.clone(),
                 }),
             );
@@ -1496,6 +1802,7 @@ impl Session {
         // What an ask made off every work's own task reads of the turn in flight, posted once
         // the turn is one anybody was told of.
         self.prompts.held_in_flight(held);
+        self.show();
         self.publish(Event::Turn(TurnEvent::Started(opening)));
         self.abandon_if_nobody_is_attached();
         if let Some(answer) = admitted {
@@ -1512,7 +1819,10 @@ impl Session {
             Landed::Ran(Ok((conversation, result))) => {
                 self.end(conversation, Outcome::Returned(result)).await;
             }
-            Landed::Ran(Err(died)) => self.settle(&died),
+            Landed::Ran(Err(died)) => {
+                self.landed_given_up(&died);
+                self.settle(&died);
+            }
             Landed::Settled(settled) => {
                 let (settlement, conversation, settled) = match settled {
                     Ok(Settled {
@@ -1572,11 +1882,16 @@ impl Session {
     /// for the session opens its turn: the items, else the outcomes, after a turn that ended well
     /// or opened on nothing; the items only after one that failed or died; nothing after a stop.
     async fn end(&mut self, conversation: Option<Conversation>, outcome: Outcome) {
+        self.active();
         let Some(flight) = self.flight() else {
             return;
         };
         let origin = std::mem::replace(&mut flight.turn.origin, Origin::Person);
         let reason = flight.turn.cancellation.reason();
+        let abandoned = self.abandoned();
+        let Some(flight) = self.flight() else {
+            return;
+        };
         // A turn whose task died after its row was begun has a row, so it has both events.
         let admitted = flight.turn.announced
             || match &outcome {
@@ -1597,7 +1912,8 @@ impl Session {
             };
             // A refused turn opened on work that waited deals with it as a failed one does; what
             // still waits is opened by a later wake, so a refusal cannot spin on it.
-            self.settle_work(origin, Err(&refusal), reason).await;
+            self.settle_work(origin, Err(&refusal), reason, abandoned)
+                .await;
             if let Some(answer) = self
                 .take_flight(conversation)
                 .and_then(|flight| flight.turn.admitted)
@@ -1630,7 +1946,7 @@ impl Session {
             Outcome::Returned(Err(error)) => Err(error),
             Outcome::Died { .. } => Err(&died),
         };
-        self.settle_work(origin, ended, reason).await;
+        self.settle_work(origin, ended, reason, abandoned).await;
         // A stop on the screen may be the person leaving: no turn opens after it on its own.
         let wakes = match &outcome {
             Outcome::Returned(Err(MekaError::Interrupted)) => None,
@@ -1774,8 +2090,9 @@ impl Session {
     /// left in flight.
     fn take_flight(&mut self, conversation: Option<Conversation>) -> Option<Box<Flight>> {
         self.abandon_at = None;
+        self.give_up_at = None;
         self.prompts.held_in_flight(false);
-        match std::mem::replace(&mut self.state, State::Idle { conversation }) {
+        let flight = match std::mem::replace(&mut self.state, State::Idle { conversation }) {
             State::Busy { flight } => Some(flight),
             State::Closing { flight, release } => {
                 self.state = State::Closing {
@@ -1788,7 +2105,9 @@ impl Session {
                 self.state = idle;
                 None
             }
-        }
+        };
+        self.show();
+        flight
     }
 }
 
@@ -1846,6 +2165,115 @@ fn past_ceiling(at: DateTime<Utc>, item: &InboxItem, ceiling: Duration) -> bool 
         .checked_add_signed(chrono_duration(ceiling))
         .unwrap_or(DateTime::<Utc>::MAX_UTC);
     at >= deadline
+}
+
+/// Put `items` off by the longest wait, counting the attempt, or give up on each whose next attempt
+/// would land past `ceiling`: what becomes of the items of a turn refused for what it runs on, for
+/// a session that is resident and one that cannot be opened alike. Answers each change.
+pub(crate) async fn put_off_for_the_longest_wait(
+    store: &Store,
+    items: &[InboxItem],
+    ceiling: Duration,
+) -> Vec<InboxChange> {
+    let not_before = store.clock().now() + chrono_duration(INBOX_RETRY_LONGEST_WAIT);
+    put_off(store, items.to_vec(), not_before, ceiling).await
+}
+
+/// Put `items` off until `not_before`, counting the attempt, giving up first on each whose next
+/// attempt would land past `ceiling`, so whoever waits for it hears at once. Answers each change,
+/// the items given up on first.
+async fn put_off(
+    store: &Store,
+    items: Vec<InboxItem>,
+    not_before: DateTime<Utc>,
+    ceiling: Duration,
+) -> Vec<InboxChange> {
+    let inbox = store.inbox_store();
+    let (hopeless, retried): (Vec<_>, Vec<_>) = items
+        .into_iter()
+        .partition(|item| past_ceiling(not_before, item, ceiling));
+    let mut changed = Vec::new();
+    // What an item records of the error is chosen here: the runtime words no route, so it keeps
+    // what an earlier attempt recorded, and what HTTP's listing shows there is phase 4's.
+    for item in &hopeless {
+        let reason = ceiling_reason(item.attempts + 1, ceiling);
+        match inbox
+            .withdraw(item.id, Some(reason), item.last_error.clone())
+            .await
+        {
+            Ok(Withdrawal::Withdrawn) => changed.push(item.id),
+            Ok(_) => {}
+            Err(error) => tracing::warn!("failed to withdraw inbox item {}: {error}", item.id),
+        }
+    }
+    let ids: Vec<Uuid> = retried.iter().map(|item| item.id).collect();
+    match inbox.defer_pending(&ids, not_before, None).await {
+        Ok(deferred) => changed.extend(deferred),
+        Err(error) => tracing::warn!("failed to put off inbox items: {error}"),
+    }
+    let mut changes = Vec::new();
+    for id in changed {
+        match inbox.get(id).await {
+            Ok(Some(item)) => changes.push(InboxChange {
+                item,
+                was: Some(InboxState::Pending),
+                replaces: None,
+            }),
+            Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),
+            Err(error) => tracing::warn!("failed to read inbox item {id}: {error}"),
+        }
+    }
+    changes
+}
+
+/// Delete the session `id` let go for idleness, when nothing in its tree is pinned or scheduled:
+/// whether it was.
+async fn delete_if_expirable(store: &Store, id: Uuid) -> bool {
+    // Read ahead of the delete, since afterwards nothing can say which rows it took.
+    let removed: Vec<Uuid> = match store.load_session_tree(id).await {
+        Ok(tree) => tree.into_iter().map(|row| row.id).collect(),
+        Err(error) => {
+            tracing::warn!("failed to read the sub-agents of {id} ahead of its deletion: {error}");
+            vec![id]
+        }
+    };
+    match store.delete_session_if_expirable(id).await {
+        Ok(deleted) => {
+            if deleted {
+                // The process stream announces each of `removed` as deleted here (step 3.9).
+                tracing::info!(
+                    "deleted session {id}, let go for idleness, with {count} row(s) of its tree",
+                    count = removed.len()
+                );
+            }
+            deleted
+        }
+        Err(error) => {
+            tracing::warn!("failed to delete session {id}, let go for idleness: {error}");
+            false
+        }
+    }
+}
+
+/// Whether serving `command` is activity, which a session let go for idleness waits out: a read
+/// is not, nor what the process sends it of its own accord.
+fn is_activity(command: &Command) -> bool {
+    match command {
+        Command::Status { .. }
+        | Command::Tools { .. }
+        | Command::Wake
+        | Command::Attach { quietly: true, .. }
+        | Command::Release { .. } => false,
+        #[cfg(test)]
+        Command::AbortTurn | Command::RunsForTest { .. } | Command::StallForTest { .. } => false,
+        Command::Start { .. }
+        | Command::Stop { .. }
+        | Command::Answer { .. }
+        | Command::Attach { quietly: false, .. }
+        | Command::Set { .. }
+        | Command::Enqueue { .. }
+        | Command::Withdraw { .. } => true,
+    }
 }
 
 /// A `std` duration as `chrono` measures one, saturating rather than failing on one too long.

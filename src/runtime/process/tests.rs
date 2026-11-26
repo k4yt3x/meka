@@ -15,6 +15,7 @@ use meka_base::{
     config::{CliOverrides, Environment},
     conversation::{PromptRetention, Role},
     error::{ErrorKind, RecordedFailure},
+    inbox::InboxState,
     paths::Directories,
     task::TaskStatus,
     turn::TurnStatus,
@@ -24,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::runtime::{
-    event::{Event, TurnEvent},
+    event::{ClosedBecause, Event, TurnEvent},
     handle::{NewTurn, SettingChange, TurnInput, TurnOrigin, Undelivered},
 };
 
@@ -81,6 +82,22 @@ impl Install {
 
     /// A runtime that serves `serves`, as it opens.
     async fn open(&self, scripts: &Arc<Scripts>, serves: Serves) -> Opened {
+        self.open_with(scripts, serves, settings()).await
+    }
+
+    /// A runtime that runs its sessions as `settings` says.
+    async fn runtime_with(&self, scripts: &Arc<Scripts>, settings: RuntimeSettings) -> Runtime {
+        self.open_with(scripts, Serves::Held, settings)
+            .await
+            .runtime
+    }
+
+    async fn open_with(
+        &self,
+        scripts: &Arc<Scripts>,
+        serves: Serves,
+        settings: RuntimeSettings,
+    ) -> Opened {
         let config = ResolvedConfig::resolve(
             CliOverrides::default(),
             &Environment::default(),
@@ -90,19 +107,23 @@ impl Install {
             config,
             clock: Clock::following_tokio_for_test(start_of_the_tests()),
             serves,
-            settings: RuntimeSettings {
-                idle_release: None,
-                delete_when_idle: false,
-                max_concurrent_turns: None,
-                inbox_retry_ceiling: Duration::from_secs(60),
-                reattach_grace: Duration::from_secs(30),
-                shutdown_grace: Duration::from_secs(5),
-                replay_events: 256,
-            },
+            settings,
             providers: Some(scripts.factory()),
         })
         .await
         .expect("the runtime opens")
+    }
+
+    /// The store file, opened again as a process that starts after this one would.
+    async fn store_again(&self) -> Store {
+        let path = store_path(&self.directories).expect("the store's path");
+        Store::open(
+            &path,
+            &meka_store::migrations::Context::default(),
+            Clock::following_tokio_for_test(start_of_the_tests()),
+        )
+        .await
+        .expect("the store opens again")
     }
 
     fn work(&self) -> PathBuf {
@@ -132,6 +153,19 @@ impl Install {
             answers: ClientAnswers::default(),
             write_row: WriteRow::Now,
         }
+    }
+}
+
+/// How the tests' runtimes run their sessions: never let go for idleness, no cap.
+fn settings() -> RuntimeSettings {
+    RuntimeSettings {
+        idle_release: None,
+        delete_when_idle: false,
+        max_concurrent_turns: None,
+        inbox_retry_ceiling: Duration::from_secs(60),
+        reattach_grace: Duration::from_secs(30),
+        shutdown_grace: Duration::from_secs(5),
+        replay_events: 256,
     }
 }
 
@@ -1386,4 +1420,1631 @@ fn asking_for_a_session_on_a_runtime_that_has_shut_down_returns_and_registers_no
         .recv_timeout(Duration::from_secs(30))
         .expect("the calls return");
     assert_eq!(left, 0);
+}
+
+// The turns, idleness, leaving and shutdown.
+
+/// A round that streams the start of a reply and holds the rest until `gate`, ending at once on a
+/// stop.
+fn holding(gate: &CancellationToken) -> Vec<MockEvent> {
+    vec![
+        MockEvent::Text {
+            text: "partial".to_string(),
+        },
+        MockEvent::Hold { gate: gate.clone() },
+        MockEvent::MessageEnd {
+            stop_reason: MockStopReason::EndTurn,
+        },
+    ]
+}
+
+/// An item for a session's inbox.
+fn item(body: &str) -> crate::runtime::handle::NewInboxItem {
+    crate::runtime::handle::NewInboxItem {
+        class: meka_base::conversation::InboxClass::Followup,
+        source: None,
+        body: body.to_string(),
+        key: None,
+    }
+}
+
+/// Let `seconds` pass on the paused clock, whatever else runs in them.
+async fn wait(seconds: u64) {
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+}
+
+/// Whether session `id` has an entry in the registry, in any phase. Asks nothing of it.
+fn registered(runtime: &Runtime, id: Uuid) -> bool {
+    let mut residents = runtime.process.registry.lock();
+    residents.index_written();
+    residents.by_id.contains_key(&id)
+}
+
+/// Whether session `id` is gone from `runtime`: no entry, and its lock free.
+async fn let_go(runtime: &Runtime, store: &Store, id: Uuid) -> bool {
+    !registered(runtime, id) && lock_is_free(store, id).await
+}
+
+/// The end of the next turn `subscription` is told of.
+async fn next_end(subscription: &mut Subscription) -> crate::runtime::event::TurnClosing {
+    loop {
+        let published = within(subscription.next())
+            .await
+            .expect("the subscription goes on");
+        if let Event::Turn(TurnEvent::Ended(closing)) = &*published.event {
+            return closing.clone();
+        }
+    }
+}
+
+/// What `subscription` was told last, once it has ended.
+async fn last_event(mut subscription: Subscription) -> Arc<Event> {
+    let mut last = None;
+    while let Some(published) = within(subscription.next()).await {
+        last = Some(published.event);
+    }
+    last.expect("something was told")
+}
+
+/// What `subscription` has been told and not yet read, without waiting.
+fn told(subscription: &mut Subscription) -> Vec<Arc<Event>> {
+    let mut told = Vec::new();
+    while let Some(Some(published)) = futures::FutureExt::now_or_never(subscription.next()) {
+        told.push(published.event);
+    }
+    told
+}
+
+/// With one slot, the first session's own second start is refused as a turn in flight, checked
+/// first, and a second session's as too many turns; work waiting for the second opens once the
+/// first's turn gives the slot back.
+#[tokio::test(start_paused = true)]
+async fn with_one_slot_a_second_start_is_too_many_turns_and_waiting_work_opens_when_it_frees() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            max_concurrent_turns: Some(1),
+            ..settings()
+        })
+        .await;
+    let first = stored(&install, &runtime).await;
+    let second = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    let holder = scripts.give(first, vec![holding(&gate)]);
+    let waiter = scripts.give(second, vec![text_round("read")]);
+    let running = runtime.session(first);
+    let mut events = within(running.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(running.start(says("hold"))).await.expect("admitted");
+    within(holder.streams_reach(1)).await;
+
+    let busy = within(running.start(says("again"))).await;
+    assert!(
+        matches!(busy, Err(MekaError::TurnInFlight { .. })),
+        "{busy:?}"
+    );
+    let waiting = runtime.session(second);
+    let refused = within(waiting.start(says("now"))).await;
+    assert!(
+        matches!(refused, Err(MekaError::TooManyTurns { retry_after })
+            if retry_after == Duration::from_secs(1)),
+        "{refused:?}"
+    );
+    within(waiting.enqueue(item("waiting work")))
+        .await
+        .expect("left");
+    let status = within(waiting.status()).await.expect("serves");
+    assert_eq!(status.state, crate::runtime::event::SessionState::Idle);
+    assert!(waiter.streams().is_empty(), "the work waits at the cap");
+
+    gate.cancel();
+    next_end(&mut events).await;
+    within(waiter.streams_reach(1)).await;
+}
+
+/// A person's start refused at the cap waits for nothing: the slot given back does not wake the
+/// session it was refused on.
+#[tokio::test(start_paused = true)]
+async fn a_person_s_start_refused_at_the_cap_waits_for_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            max_concurrent_turns: Some(1),
+            ..settings()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let first = stored(&install, &runtime).await;
+    let second = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    let holder = scripts.give(first, vec![holding(&gate)]);
+    let waiter = scripts.give(second, vec![text_round("read")]);
+    let running = runtime.session(first);
+    let mut events = within(running.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(running.start(says("hold"))).await.expect("admitted");
+    within(holder.streams_reach(1)).await;
+    let refused = runtime.session(second);
+    within(refused.start(says("now")))
+        .await
+        .expect_err("at the cap");
+    // Left by another door, which wakes nobody.
+    store
+        .inbox_store()
+        .enqueue(
+            meka_store::inbox::NewInboxItem::from_parts(
+                second,
+                meka_base::conversation::InboxClass::Followup,
+                None,
+                "left behind".to_string(),
+            )
+            .expect("an item"),
+        )
+        .await
+        .expect("left");
+
+    gate.cancel();
+    next_end(&mut events).await;
+    // A wake the slot sent would be served ahead of this.
+    let status = within(refused.status()).await.expect("serves");
+    assert_eq!(status.state, crate::runtime::event::SessionState::Idle);
+    assert!(waiter.streams().is_empty(), "nothing woke the session");
+}
+
+/// After `begin_leaving` the process says it is leaving, a start is refused as leaving ahead of the
+/// cap, and the turn that runs goes on to its end.
+#[tokio::test(start_paused = true)]
+async fn after_begin_leaving_a_start_is_refused_as_leaving_and_a_running_turn_goes_on() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            max_concurrent_turns: Some(1),
+            ..settings()
+        })
+        .await;
+    let first = stored(&install, &runtime).await;
+    let second = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    let holder = scripts.give(first, vec![holding(&gate)]);
+    let running = runtime.session(first);
+    let mut events = within(running.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(running.start(says("hold"))).await.expect("admitted");
+    within(holder.streams_reach(1)).await;
+
+    assert!(!runtime.is_leaving());
+    runtime.begin_leaving();
+    assert!(runtime.is_leaving());
+    let refused = within(runtime.session(second).start(says("now"))).await;
+    assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
+    gate.cancel();
+    let closing = next_end(&mut events).await;
+    assert_eq!(closing.ending.status, TurnStatus::Succeeded);
+}
+
+/// A session whose row names a profile the configuration lost: a start at the cap is refused for
+/// the cap, the slot asked for first; once a slot is free, for its profile, before any turn is
+/// announced, and the slot is given back.
+#[tokio::test(start_paused = true)]
+async fn a_start_on_a_profile_the_configuration_lost_is_refused_and_gives_the_slot_back() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            max_concurrent_turns: Some(1),
+            ..settings()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let first = stored(&install, &runtime).await;
+    let lost = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    let holder = scripts.give(first, vec![holding(&gate), text_round("again")]);
+    let running = runtime.session(first);
+    let mut events = within(running.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(running.start(says("hold"))).await.expect("admitted");
+    within(holder.streams_reach(1)).await;
+    let refusing = runtime.session(lost);
+    let mut watching = within(refusing.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(watching.next()).await.expect("the snapshot");
+    lose_its_profile(&store, lost).await;
+
+    let at_cap = within(refusing.start(says("one"))).await;
+    assert!(
+        matches!(at_cap, Err(MekaError::TooManyTurns { .. })),
+        "{at_cap:?}"
+    );
+    gate.cancel();
+    next_end(&mut events).await;
+    let refused = within(refusing.start(says("two"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "gone"),
+        "{refused:?}"
+    );
+    within(refusing.status()).await.expect("serves");
+    assert!(told(&mut watching).is_empty(), "nothing was announced");
+    within(running.start(says("again")))
+        .await
+        .expect("the slot was given back");
+}
+
+/// Move resident session `id`'s row onto a profile the configuration has not, as another process
+/// may.
+async fn lose_its_profile(store: &Store, id: Uuid) {
+    store
+        .update_session(id, SessionPatch {
+            profile: Some("gone".to_string()),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("moved");
+}
+
+/// A session whose row names a project the store no longer has refuses a start for it.
+#[tokio::test(start_paused = true)]
+async fn a_start_on_a_project_the_store_lost_is_refused() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("opens");
+    store
+        .run_sql_for_test(&format!(
+            "UPDATE sessions SET project = 'gone' WHERE id = '{id}'"
+        ))
+        .await;
+    let refused = within(handle.start(says("one"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::UnknownProject { .. })),
+        "{refused:?}"
+    );
+}
+
+/// A session's own turn refused for its profile puts the items it was offered off by the longest
+/// wait, counting the attempt, each change told.
+#[tokio::test(start_paused = true)]
+async fn a_wake_s_turn_refused_for_its_profile_puts_its_items_off_by_the_longest_wait() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            inbox_retry_ceiling: Duration::from_secs(3600),
+            ..settings()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let handle = runtime.session(id);
+    let mut watching = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(watching.next()).await.expect("the snapshot");
+    lose_its_profile(&store, id).await;
+
+    let left = within(handle.enqueue(item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    within(handle.status()).await.expect("serves");
+    let after = store
+        .inbox_store()
+        .get(left.id)
+        .await
+        .expect("read")
+        .expect("the item");
+    assert_eq!(after.attempts, 1);
+    assert_eq!(
+        after.not_before,
+        Some(store.clock().now() + chrono::Duration::minutes(5))
+    );
+    assert!(
+        told(&mut watching).iter().any(|event| matches!(&**event,
+            Event::Inbox(change) if change.item.id == left.id
+                && change.was == Some(InboxState::Pending)
+                && change.item.attempts == 1)),
+        "the change is told"
+    );
+}
+
+/// ... and gives them up when the next attempt would land past the retry ceiling.
+#[tokio::test(start_paused = true)]
+async fn a_wake_s_turn_refused_for_its_profile_gives_up_on_items_past_the_ceiling() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("opens");
+    lose_its_profile(&store, id).await;
+    let left = within(handle.enqueue(item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    within(handle.status()).await.expect("serves");
+    let after = store
+        .inbox_store()
+        .get(left.id)
+        .await
+        .expect("read")
+        .expect("the item");
+    assert_eq!(after.state(), InboxState::Withdrawn, "{after:?}");
+}
+
+/// The configuration as it is now reaches a resident session at its next turn: a profile edited
+/// to read no images refuses the next prompt with one.
+#[tokio::test(start_paused = true)]
+async fn an_edited_profile_reaches_a_resident_session_at_its_next_turn() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("seen")]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(showing("look")))
+        .await
+        .expect("the profile reads images");
+    next_end(&mut events).await;
+
+    install.serve(
+        &runtime,
+        &CONFIG.replace(
+            "model = \"test-model\"\n",
+            "model = \"test-model\"\nvision = false\n",
+        ),
+    );
+    let refused = within(handle.start(showing("again"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::Config(message)) if message.contains("does not read images")),
+        "{refused:?}"
+    );
+}
+
+/// The row is the carrier: a resident session whose row is moved onto another profile runs on it
+/// at its next turn, and tells and shows it.
+#[tokio::test(start_paused = true)]
+async fn a_resident_session_follows_its_row_onto_another_profile_at_its_next_turn() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("moved")]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    store
+        .update_session(id, SessionPatch {
+            profile: Some("other-profile".to_string()),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("moved");
+    within(handle.start(says("go"))).await.expect("admitted");
+    // Told as it is made, ahead of the turn: a record told later, the title's, would say it too.
+    let mut moved = false;
+    loop {
+        let published = within(events.next())
+            .await
+            .expect("the subscription goes on");
+        match &*published.event {
+            Event::Session(record) if record.settings.profile == "other-profile" => moved = true,
+            Event::Turn(TurnEvent::Started(_)) => break,
+            _ => {}
+        }
+    }
+    assert!(moved, "the move is told");
+    next_end(&mut events).await;
+    let status = within(handle.status()).await.expect("serves");
+    assert_eq!(status.record.settings.profile, "other-profile");
+    assert_eq!(
+        handle.live().settings.map(|settings| settings.profile),
+        Some("other-profile".to_string())
+    );
+}
+
+/// A prompt with an image.
+fn showing(words: &str) -> NewTurn {
+    NewTurn {
+        input: TurnInput::words(words.to_string(), vec![
+            meka_base::image::ImageSource::Base64 {
+                media_type: "image/png".to_string(),
+                data: "QUJD".to_string(),
+            },
+        ])
+        .expect("words and an image"),
+        ..says(words)
+    }
+}
+
+/// Runtime settings that let a session go a minute after its last activity.
+fn idle_after_a_minute() -> RuntimeSettings {
+    RuntimeSettings {
+        idle_release: Some(Duration::from_secs(60)),
+        ..settings()
+    }
+}
+
+/// A session is let go `idle_release` after its last activity, and not before; a read is no
+/// activity, and a handle kept across it is answered as closed.
+#[tokio::test(start_paused = true)]
+async fn a_session_is_let_go_idle_release_after_its_last_activity_and_not_before() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    wait(50).await;
+    within(handle.status()).await.expect("a read");
+    wait(9).await;
+    assert!(registered(&runtime, id), "not before its time");
+    wait(2).await;
+    assert!(let_go(&runtime, &store, id).await, "let go on time");
+    let closed = within(handle.status()).await;
+    assert!(
+        matches!(closed, Err(MekaError::SessionClosed)),
+        "{closed:?}"
+    );
+}
+
+/// A change served is activity: the idle time runs from it.
+#[tokio::test(start_paused = true)]
+async fn a_change_served_is_activity_for_the_idle_clock() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    wait(30).await;
+    within(handle.set(SettingChange::Title(Some("named".to_string()))))
+        .await
+        .expect("set");
+    wait(31).await;
+    assert!(registered(&runtime, id), "the change was activity");
+    wait(30).await;
+    assert!(let_go(&runtime, &store, id).await);
+}
+
+/// A session is not let go while a turn runs, and the idle time runs from the turn's end.
+#[tokio::test(start_paused = true)]
+async fn a_session_is_not_let_go_while_a_turn_runs_and_its_idle_time_runs_from_the_turn_s_end() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    let provider = scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(says("hold"))).await.expect("admitted");
+    within(provider.streams_reach(1)).await;
+    wait(90).await;
+    assert!(registered(&runtime, id), "a turn runs");
+    gate.cancel();
+    next_end(&mut events).await;
+    wait(59).await;
+    assert!(registered(&runtime, id), "the turn's end was activity");
+    wait(2).await;
+    assert!(let_go(&runtime, &store, id).await);
+}
+
+/// A session is not let go while it runs something in the background: it asks again an idle time
+/// later.
+#[tokio::test(start_paused = true)]
+async fn a_session_is_not_let_go_while_a_background_run_runs() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let runs = within(handle.runs_for_test()).await.expect("its runs");
+    assert!(
+        runs.try_reserve("a run".to_string(), id, CancellationToken::new(), 4)
+            .await
+    );
+    wait(90).await;
+    assert!(registered(&runtime, id), "a run runs");
+    runs.forget("a run").await;
+    wait(31).await;
+    assert!(let_go(&runtime, &store, id).await, "asked again");
+}
+
+/// A session is not let go while an observer that keeps it loaded is attached; once it detaches,
+/// the session goes.
+#[tokio::test(start_paused = true)]
+async fn a_session_is_not_let_go_while_an_observer_keeps_it_loaded() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let keeping = within(handle.attach(Observer {
+        keeps_loaded: true,
+        ..Observer::default()
+    }))
+    .await
+    .expect("attached");
+    wait(90).await;
+    assert!(registered(&runtime, id), "kept loaded");
+    drop(keeping);
+    wait(1).await;
+    assert!(let_go(&runtime, &store, id).await);
+}
+
+/// A session the process hands out is not let go within `idle_release` of it: by `session` and by
+/// `resident` alike, and the handle handed out serves.
+#[tokio::test(start_paused = true)]
+async fn a_session_handed_out_is_not_let_go_within_idle_release_of_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    for by_resident in [false, true] {
+        let handle = within(runtime.create(install.session()))
+            .await
+            .expect("created");
+        let id = handle.id().expect("its row is written");
+        wait(50).await;
+        let handed = if by_resident {
+            runtime.resident(id).expect("resident")
+        } else {
+            runtime.session(id)
+        };
+        assert!(handed.is_same_session_as(&handle));
+        wait(11).await;
+        assert!(
+            registered(&runtime, id),
+            "handed out: by resident {by_resident}"
+        );
+        within(handed.status())
+            .await
+            .expect("the handle handed out serves");
+        wait(50).await;
+        assert!(
+            let_go(&runtime, &store, id).await,
+            "by resident {by_resident}"
+        );
+    }
+}
+
+/// What the process reads of a session for itself, and the wake it sends it, are no activity: a
+/// session it watches, looks up and wakes is let go on time all the same.
+#[tokio::test(start_paused = true)]
+async fn what_the_runtime_reads_of_a_session_for_itself_is_not_activity() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    wait(50).await;
+    let _watching = within(runtime.observe(id, Observer::default()))
+        .await
+        .expect("watched");
+    let (looked, _) = runtime.lookup(id).expect("resident");
+    assert!(looked.is_same_session_as(&handle));
+    // What a slot given back, and the watcher, send.
+    handle.wake();
+    wait(11).await;
+    assert!(let_go(&runtime, &store, id).await);
+}
+
+/// A session let go for idleness is deleted when the process says so and nothing in its tree is
+/// pinned or scheduled, and closed as deleted.
+#[tokio::test(start_paused = true)]
+async fn a_session_let_go_for_idleness_is_deleted_when_the_process_says_so() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            delete_when_idle: true,
+            ..idle_after_a_minute()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let watching = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    wait(61).await;
+    assert!(
+        matches!(
+            *last_event(watching).await,
+            Event::Closed(ClosedBecause::Deleted)
+        ),
+        "closed as deleted"
+    );
+    assert!(!store.session_exists(id).await.expect("reads"), "deleted");
+}
+
+/// A pinned session let go for idleness stays, and is closed as released.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_session_let_go_for_idleness_stays_and_is_closed_as_released() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            delete_when_idle: true,
+            ..idle_after_a_minute()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    within(handle.set(SettingChange::Pinned(true)))
+        .await
+        .expect("pinned");
+    let watching = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    wait(61).await;
+    assert!(
+        matches!(
+            *last_event(watching).await,
+            Event::Closed(ClosedBecause::Released)
+        ),
+        "closed as released"
+    );
+    assert!(store.session_exists(id).await.expect("reads"), "kept");
+}
+
+/// A session its holder lets go is not deleted, whatever the process does with idle ones.
+#[tokio::test(start_paused = true)]
+async fn a_session_its_holder_lets_go_is_not_deleted() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            delete_when_idle: true,
+            ..idle_after_a_minute()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    assert!(store.session_exists(id).await.expect("reads"), "kept");
+}
+
+/// A shutdown stops a turn, waits for it up to the grace, gives up on it then and reports it
+/// abandoned, closes the session as shut down, stops the hourly sweeper, and leaves the store
+/// closed with every write before it landed.
+#[tokio::test(start_paused = true)]
+async fn shutdown_stops_a_turn_waits_up_to_the_grace_and_reports_what_it_abandoned() {
+    let install = Install::with("\n[session]\nretention = \"1d\"\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let provider = scripts.give(id, vec![stalled()]);
+    let handle = runtime.session(id);
+    let watching = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let turn = within(handle.start(says("stall")))
+        .await
+        .expect("admitted")
+        .turn_id;
+    within(provider.streams_reach(1)).await;
+
+    let kept = runtime.clone();
+    let report = within(runtime.shutdown()).await;
+    assert!(report.aborted.is_empty(), "{report:?}");
+    let [released] = report.released.as_slice() else {
+        panic!("one session released: {report:?}");
+    };
+    assert_eq!(released.id, Some(id));
+    assert_eq!(released.stopped, Some(turn));
+    assert!(released.abandoned, "the turn outlived the grace");
+    assert!(
+        matches!(
+            *last_event(watching).await,
+            Event::Closed(ClosedBecause::ShutDown)
+        ),
+        "closed as shut down"
+    );
+    assert!(kept.is_leaving());
+    within(async {
+        while !kept.process.sweeper.is_finished() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    let refused = store.session_info(id).await;
+    assert!(refused.is_err(), "the store is closed: {refused:?}");
+    let again = install.store_again().await;
+    let record = again
+        .turn_store()
+        .get_turn(id, turn)
+        .await
+        .expect("the turns read")
+        .expect("the turn's row");
+    assert!(record.ended_at.is_some(), "the turn's ending landed");
+}
+
+/// A turn a shutdown stops in time is not abandoned; the items it was opened on wait for whoever
+/// serves the session next, and so do the outcomes not delivered.
+#[tokio::test(start_paused = true)]
+async fn a_turn_a_shutdown_stops_in_time_is_not_abandoned_and_what_it_had_waits() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    // Nothing of the reply is produced, so the stopped turn takes its prompt back.
+    let provider = scripts.give(id, vec![vec![MockEvent::Hold { gate: gate.clone() }]]);
+    let handle = runtime.session(id);
+    let left = within(handle.enqueue(item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    within(provider.streams_reach(1)).await;
+    let outcome = finished_outcome(&store, id).await;
+
+    let report = within(runtime.shutdown()).await;
+    let [released] = report.released.as_slice() else {
+        panic!("one session released: {report:?}");
+    };
+    assert!(released.stopped.is_some(), "{report:?}");
+    assert!(!released.abandoned, "{report:?}");
+    let again = install.store_again().await;
+    let after = again
+        .inbox_store()
+        .get(left.id)
+        .await
+        .expect("read")
+        .expect("the item");
+    assert_eq!(after.state(), InboxState::Pending, "{after:?}");
+    let task = again
+        .background_store()
+        .background_task_by_id(&outcome)
+        .await
+        .expect("read")
+        .expect("the task");
+    assert!(task.delivered_at.is_none(), "{task:?}");
+    gate.cancel();
+}
+
+/// A finished background task of session `id` whose outcome no turn has read.
+async fn finished_outcome(store: &Store, id: Uuid) -> String {
+    let task = meka_store::background::testing::task_fixture(store, id, "a long build").await;
+    store
+        .background_store()
+        .finish_background_task(
+            &task.id,
+            TaskStatus::Completed,
+            Some("it built".to_string()),
+            None,
+        )
+        .await
+        .expect("finished");
+    task.id
+}
+
+/// A shutdown releases every session, one whose row is not written yet included, and none opens
+/// once it has: asked for or created, each is refused as leaving.
+#[tokio::test(start_paused = true)]
+async fn shutdown_releases_every_session_and_none_opens_after_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    within(runtime.session(id).status()).await.expect("serves");
+    let unwritten = within(runtime.create(NewSession {
+        write_row: WriteRow::AtFirstTurn,
+        ..install.session()
+    }))
+    .await
+    .expect("created");
+    assert!(unwritten.id().is_none());
+
+    let kept = runtime.clone();
+    let report = within(runtime.shutdown()).await;
+    assert_eq!(report.released.len(), 2, "{report:?}");
+    assert!(report.released.iter().any(|released| released.id.is_none()));
+    let refused = within(kept.session(id).status()).await;
+    assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
+    let refused = refusal_of(within(kept.create(install.session())).await);
+    assert!(matches!(refused, MekaError::Leaving), "{refused:?}");
+}
+
+/// A session that has not ended when the shutdown's wait runs out is aborted where it stands and
+/// reported, its lock given up with it.
+#[tokio::test(start_paused = true)]
+async fn shutdown_aborts_a_session_that_has_not_ended_and_reports_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let _stalled = handle.stall_for_test();
+
+    // Kept, so what the shutdown does not abort, dropping the last runtime would not either.
+    let kept = runtime.clone();
+    let report = within(runtime.shutdown()).await;
+    assert!(report.released.is_empty(), "{report:?}");
+    assert_eq!(report.aborted, vec![Some(id)]);
+    within(handle.closed()).await;
+    assert!(store.lock_session(id).is_ok(), "its lock went with it");
+    drop(kept);
+}
+
+/// `Live` shows a session opening, idle, busy, idle again, its settings after a change, and
+/// leaving, read with no command sent.
+#[tokio::test(start_paused = true)]
+async fn live_shows_a_session_opening_idle_busy_and_its_settings_after_a_set() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    assert_eq!(handle.live(), Live {
+        state: crate::runtime::event::SessionState::Opening,
+        settings: None,
+    });
+    let mut live = handle.watch_live();
+    within(live.wait_for(|live| live.state == crate::runtime::event::SessionState::Idle))
+        .await
+        .expect("shown");
+    let settings = handle.live().settings.expect("its settings");
+    assert_eq!(settings.profile, "test-profile");
+    within(handle.start(says("hold"))).await.expect("admitted");
+    within(
+        live.wait_for(|live| matches!(live.state, crate::runtime::event::SessionState::Busy(_))),
+    )
+    .await
+    .expect("shown");
+    within(handle.set(SettingChange::Title(Some("A title".to_string()))))
+        .await
+        .expect("set");
+    assert_eq!(
+        handle.live().settings.and_then(|settings| settings.title),
+        Some("A title".to_string())
+    );
+    gate.cancel();
+    within(live.wait_for(|live| live.state == crate::runtime::event::SessionState::Idle))
+        .await
+        .expect("shown");
+    let _released = handle.release(Undelivered::Stay);
+    within(live.wait_for(|live| live.state == crate::runtime::event::SessionState::Closing))
+        .await
+        .expect("shown");
+}
+
+/// The lookup answers a resident session's handle and what it shows, and nothing for a session that
+/// is leaving or not resident here.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_answers_a_resident_session_and_nothing_for_one_leaving() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![stalled()]);
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("serves");
+    let (looked, live) = runtime.lookup(id).expect("resident");
+    assert!(looked.is_same_session_as(&handle));
+    assert_eq!(live.state, crate::runtime::event::SessionState::Idle);
+    assert!(runtime.lookup(Uuid::new_v4()).is_none());
+
+    within(handle.start(says("stall"))).await.expect("admitted");
+    let _released = handle.release(Undelivered::Stay);
+    within(handle.status()).await.expect("leaving, it answers");
+    assert!(
+        runtime.lookup(id).is_none(),
+        "a session leaving is not looked up"
+    );
+}
+
+/// A task of the runtime holds it without keeping it alive, and is aborted when the last runtime
+/// is dropped.
+#[tokio::test(start_paused = true)]
+async fn a_task_of_the_runtime_holds_it_weakly_and_is_aborted_with_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (held, dropped) = oneshot::channel::<()>();
+    let (hand, handed) = oneshot::channel();
+    runtime.spawn_task(move |weak| async move {
+        let _held = held;
+        if hand.send(weak).is_err() {
+            tracing::debug!("the test stopped waiting");
+        }
+        std::future::pending::<()>().await;
+    });
+    let weak = within(handed).await.expect("handed");
+    assert!(weak.upgrade().is_some());
+    drop(runtime);
+    assert!(within(dropped).await.is_err(), "the task was aborted");
+    assert!(weak.upgrade().is_none(), "the process is gone");
+}
+
+/// A stored session's settings hold the title a person set, not the one its first words give its
+/// row.
+#[tokio::test(start_paused = true)]
+async fn a_stored_session_s_settings_hold_the_title_a_person_set_not_its_derived_one() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("hi")]);
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "hello there").await;
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+
+    let status = within(runtime.session(id).status()).await.expect("opens");
+    assert!(
+        status
+            .record
+            .row
+            .as_ref()
+            .is_some_and(|row| !row.title.is_empty()),
+        "the row is labeled by its first words"
+    );
+    assert_eq!(status.record.settings.title, None);
+}
+
+/// A session's idle time runs from its opening, however long that took: a successor that waited
+/// for the session before it to go stays an idle time once it has opened.
+#[tokio::test(start_paused = true)]
+async fn a_session_s_idle_time_runs_from_its_opening_however_long_that_took() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    // A reply that takes two minutes to stop, so the session is two minutes leaving.
+    let provider = scripts.give(id, vec![vec![MockEvent::Stall { ms: 120_000 }]]);
+    let leaving = runtime.session(id);
+    within(leaving.start(says("stall")))
+        .await
+        .expect("admitted");
+    within(provider.streams_reach(1)).await;
+    let _released = leaving.release(Undelivered::Stay);
+    within(leaving.status()).await.expect("leaving, it answers");
+    let successor = runtime.session(id);
+    assert!(!successor.is_same_session_as(&leaving));
+    within(successor.status())
+        .await
+        .expect("the successor opens");
+    wait(50).await;
+    assert!(registered(&runtime, id), "an idle time from its opening");
+    wait(11).await;
+    assert!(let_go(&runtime, &store, id).await);
+}
+
+/// A session whose row is not written yet resolves the profile it holds at admission: one the
+/// configuration lost since it was created refuses its first turn.
+#[tokio::test(start_paused = true)]
+async fn a_session_with_no_row_yet_resolves_the_profile_it_holds_at_admission() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let handle = within(runtime.create(NewSession {
+        write_row: WriteRow::AtFirstTurn,
+        ..install.session()
+    }))
+    .await
+    .expect("created");
+    install.serve(
+        &runtime,
+        &CONFIG
+            .replace(
+                "default_profile = \"test-profile\"",
+                "default_profile = \"other-profile\"",
+            )
+            .replace(
+                "[profiles.test-profile]\naccount = \"test\"\nmodel = \"test-model\"\n\n",
+                "",
+            ),
+    );
+    let refused = within(handle.start(says("first words"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "test-profile"),
+        "{refused:?}"
+    );
+    assert!(handle.id().is_none(), "no row was written");
+}
+
+/// A shutdown releases a session that is leaving and the successor waiting for it, each once; the
+/// successor, its predecessor gone only at the end of the grace, does not open: its row stays as it
+/// was, and what was sent to it is refused as leaving.
+#[tokio::test(start_paused = true)]
+async fn shutdown_releases_a_session_leaving_and_its_successor() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let provider = scripts.give(id, vec![stalled()]);
+    let leaving = runtime.session(id);
+    within(leaving.start(says("stall")))
+        .await
+        .expect("admitted");
+    within(provider.streams_reach(1)).await;
+    let _released = leaving.release(Undelivered::Stay);
+    within(leaving.status()).await.expect("leaving, it answers");
+    // Asked for with what would write to the row, were it to open.
+    let successor = runtime.session_with(id, OpenOptions {
+        level: Some(Permission::Workspace),
+        ..OpenOptions::default()
+    });
+    assert!(!successor.is_same_session_as(&leaving));
+    let asked = successor.status();
+
+    let report = within(runtime.shutdown()).await;
+    let refused = within(asked).await;
+    assert!(
+        matches!(refused, Err(MekaError::Leaving)),
+        "the successor did not open: {refused:?}"
+    );
+    let again = install.store_again().await;
+    assert_eq!(
+        row(&again, id).await.permission,
+        Some(Permission::Read),
+        "the row is as it was"
+    );
+    assert!(report.aborted.is_empty(), "{report:?}");
+    assert_eq!(report.released.len(), 2, "{report:?}");
+    assert!(
+        report
+            .released
+            .iter()
+            .all(|released| released.id == Some(id)),
+        "{report:?}"
+    );
+    assert!(
+        report.released.iter().any(|released| released.abandoned),
+        "the one leaving gave up on its turn: {report:?}"
+    );
+}
+
+/// A shutdown checkpoints the store's write-ahead log before it closes the store, so the process
+/// that opens it next replays none: here with another connection held open on the file, which
+/// keeps SQLite from checkpointing on its own as the last connection closes.
+#[tokio::test(start_paused = true)]
+async fn shutdown_checkpoints_the_write_ahead_log_before_it_closes_the_store() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let held_open = install.store_again().await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("written")]);
+    run_a_turn(&runtime.session(id), "write something").await;
+    let log = PathBuf::from(format!(
+        "{}-wal",
+        store_path(&install.directories)
+            .expect("the store's path")
+            .display()
+    ));
+    assert!(
+        std::fs::metadata(&log).expect("the log").len() > 0,
+        "the turn is in the log"
+    );
+
+    within(runtime.shutdown()).await;
+    assert_eq!(
+        std::fs::metadata(&log).expect("the log").len(),
+        0,
+        "the log is checkpointed and truncated"
+    );
+    drop(held_open);
+}
+
+/// A recorded level the configuration no longer enables is read silently as the configured one,
+/// and warned about once, by the opening that runs the session at that stand-in: not by one that
+/// runs it at a level it asks for.
+#[tokio::test(start_paused = true)]
+async fn a_recorded_level_no_longer_enabled_is_warned_about_by_the_opening_that_runs_at_its_stand_in()
+ {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    store
+        .update_session(id, SessionPatch {
+            permission: Some(Permission::Unrestricted),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("recorded");
+    let warning = "records permission level 'unrestricted'";
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::WARN);
+
+    let read = settings_of(
+        &session_row(&store, id).await.expect("the row"),
+        &runtime.process.assembly.config,
+    );
+    assert_eq!(read.level, Permission::Read);
+    assert!(!logs.logged().contains(warning), "{}", logs.logged());
+
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("opens");
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    assert_eq!(
+        logs.logged().matches(warning).count(),
+        1,
+        "{}",
+        logs.logged()
+    );
+
+    let handle = runtime.session_with(id, OpenOptions {
+        level: Some(Permission::Read),
+        ..OpenOptions::default()
+    });
+    within(handle.status()).await.expect("opens");
+    assert_eq!(
+        logs.logged().matches(warning).count(),
+        1,
+        "an opening at the level it asks for says nothing: {}",
+        logs.logged()
+    );
+}
+
+/// The items of a turn a shutdown gave up on wait for whoever serves the session next: left
+/// pending, with no failure recorded on them, and nothing told of them as given up on.
+#[tokio::test(start_paused = true)]
+async fn the_items_of_a_turn_a_shutdown_gave_up_on_stay_waiting() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let provider = scripts.give(id, vec![vec![MockEvent::Stall { ms: 60_000 }]]);
+    let handle = runtime.session(id);
+    let watching = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let left = within(handle.enqueue(item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    within(provider.streams_reach(1)).await;
+
+    let report = within(runtime.shutdown()).await;
+    assert!(
+        report.released.iter().any(|released| released.abandoned),
+        "the turn was given up on: {report:?}"
+    );
+    let again = install.store_again().await;
+    let after = again
+        .inbox_store()
+        .get(left.id)
+        .await
+        .expect("read")
+        .expect("the item");
+    assert_eq!(after.state(), InboxState::Pending, "{after:?}");
+    assert_eq!(after.failure, None, "{after:?}");
+    let mut watching = watching;
+    let mut given_up = Vec::new();
+    while let Some(published) = within(watching.next()).await {
+        if let Event::Inbox(change) = &*published.event
+            && change.item.state() == InboxState::Withdrawn
+        {
+            given_up.push(change.item.id);
+        }
+    }
+    assert!(given_up.is_empty(), "told as given up on: {given_up:?}");
+}
+
+/// Every state a watcher of `Live` is shown, recorded as it is shown.
+fn shown_states(handle: &SessionHandle) -> Arc<Mutex<Vec<crate::runtime::event::SessionState>>> {
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let mut live = handle.watch_live();
+    tokio::spawn({
+        let shown = Arc::clone(&shown);
+        async move {
+            while live.changed().await.is_ok() {
+                let state = live.borrow_and_update().state.clone();
+                meka_base::sync::lock(&shown).push(state);
+            }
+        }
+    });
+    shown
+}
+
+/// `Live` never shows a turn the engine refuses, and shows one it admits no later than its start
+/// is told.
+#[tokio::test(start_paused = true)]
+async fn live_never_shows_a_turn_the_engine_refuses_and_shows_one_it_admits_by_its_start() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("seen")]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    install.serve(
+        &runtime,
+        &CONFIG.replace(
+            "model = \"test-model\"\n",
+            "model = \"test-model\"\nvision = false\n",
+        ),
+    );
+    let shown = shown_states(&handle);
+    within(handle.start(showing("look")))
+        .await
+        .expect_err("the engine refuses an image");
+    within(handle.status()).await.expect("serves");
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !meka_base::sync::lock(&shown)
+            .iter()
+            .any(|state| matches!(state, crate::runtime::event::SessionState::Busy(_))),
+        "a refused turn was shown: {:?}",
+        meka_base::sync::lock(&shown)
+    );
+
+    within(handle.start(says("words alone")))
+        .await
+        .expect("admitted");
+    loop {
+        let published = within(events.next())
+            .await
+            .expect("the subscription goes on");
+        if matches!(&*published.event, Event::Turn(TurnEvent::Started(_))) {
+            assert!(
+                matches!(
+                    handle.live().state,
+                    crate::runtime::event::SessionState::Busy(_)
+                ),
+                "shown by its start: {:?}",
+                handle.live()
+            );
+            break;
+        }
+    }
+}
+
+/// A session whose opening failed shows that it is going.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_opening_failed_shows_it_is_closing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    lose_its_profile(&store, id).await;
+    let handle = runtime.session(id);
+    within(handle.status())
+        .await
+        .expect_err("the opening fails");
+    assert_eq!(
+        handle.live().state,
+        crate::runtime::event::SessionState::Closing
+    );
+}
+
+/// A session with a command waiting in its mailbox is not let go for idleness, asked in the step
+/// that marks it leaving; with none, it is.
+#[tokio::test(start_paused = true)]
+async fn a_session_with_a_command_waiting_is_not_let_go_for_idleness() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let key = {
+        let mut residents = runtime.process.registry.lock();
+        residents.index_written();
+        residents.by_id[&id].key
+    };
+    // The session's own place, asked as the session asks; not dropped, which would take it out.
+    let residence = std::mem::ManuallyDrop::new(Residence {
+        registry: Arc::clone(&runtime.process.registry),
+        key,
+    });
+    assert_eq!(
+        residence.leave_if_idle(Duration::ZERO, &|| false),
+        Err(Stays::Asked)
+    );
+    assert!(runtime.lookup(id).is_some(), "not marked leaving");
+    assert_eq!(residence.leave_if_idle(Duration::ZERO, &|| true), Ok(()));
+    assert!(runtime.lookup(id).is_none(), "marked leaving");
+}
+
+/// Watched as its idle time passes, a session answers the watcher a subscription, or says it is
+/// not loaded once it has been let go; never that it closed. Run many times: which of a command
+/// and the idle time a session serves first, when both are ready, is the loop's to pick.
+#[tokio::test(start_paused = true)]
+async fn a_session_watched_as_its_idle_time_passes_is_never_answered_closed() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    for _ in 0..32 {
+        let handle = within(runtime.create(install.session()))
+            .await
+            .expect("created");
+        let id = handle.id().expect("its row is written");
+        // Busy past its idle time, so the time has passed when it next asks.
+        let go_on = handle.stall_for_test();
+        wait(61).await;
+        let watched = runtime.observe(id, Observer::default());
+        if go_on.send(()).is_err() {
+            tracing::debug!("the session stopped waiting");
+        }
+        let answered = within(watched).await;
+        assert!(
+            !matches!(answered, Err(MekaError::SessionClosed)),
+            "{answered:?}"
+        );
+        within(handle.release(Undelivered::Stay))
+            .await
+            .expect("released");
+    }
+}
+
+/// A turn that ends on its own as the grace runs out is not reported abandoned, whichever of its
+/// end and the give-up the session serves first. Run many times, for the same reason.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_ends_as_the_grace_runs_out_is_not_reported_abandoned() {
+    for _ in 0..24 {
+        let install = Install::new();
+        let scripts = Scripts::new();
+        let runtime = install.runtime(&scripts).await;
+        let id = stored(&install, &runtime).await;
+        // A reply that ignores the stop and ends after the grace.
+        let provider = scripts.give(id, vec![vec![
+            MockEvent::Stall { ms: 6_000 },
+            MockEvent::Text {
+                text: "late".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ]]);
+        let handle = runtime.session(id);
+        within(handle.start(says("slow"))).await.expect("admitted");
+        within(provider.streams_reach(1)).await;
+        let shutting_down = tokio::spawn(runtime.shutdown());
+        wait(1).await;
+        // Busy while the grace runs out and the turn ends, so both are ready when it next asks.
+        let go_on = handle.stall_for_test();
+        wait(7).await;
+        if go_on.send(()).is_err() {
+            tracing::debug!("the session stopped waiting");
+        }
+        let report = within(shutting_down).await.expect("the shutdown ends");
+        assert!(
+            report.released.iter().all(|released| !released.abandoned),
+            "{report:?}"
+        );
+    }
+}
+
+/// A session created as a shutdown begins does not open: its row is never written.
+#[tokio::test(start_paused = true)]
+async fn a_session_created_as_a_shutdown_begins_does_not_open() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let created = runtime.create(install.session());
+    let report = within(runtime.shutdown()).await;
+    let refused = refusal_of(within(created).await);
+    assert!(matches!(refused, MekaError::Leaving), "{refused:?}");
+    assert_eq!(report.released.len(), 1, "{report:?}");
+    let again = install.store_again().await;
+    assert_eq!(again.last_session_id(None).await.expect("reads"), None);
+}
+
+/// Whether a session given an idle time is still resident just past it, when `command` was sent
+/// to it shortly before.
+async fn holds_it_loaded(command: impl AsyncFnOnce(&Runtime, &SessionHandle, Uuid)) -> bool {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .open_with(&scripts, Serves::Nothing, idle_after_a_minute())
+        .await
+        .runtime;
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    wait(50).await;
+    command(&runtime, &handle, id).await;
+    wait(11).await;
+    registered(&runtime, id)
+}
+
+/// A command served is activity for a session's idle clock, but for a read: a stop, an answer, an
+/// attach that does not keep it loaded, an enqueue and a withdrawal hold it, and a status, the
+/// tools and the attach the process makes for itself do not.
+#[tokio::test(start_paused = true)]
+async fn a_command_served_is_activity_but_for_a_read() {
+    assert!(
+        holds_it_loaded(async |_, handle, _| {
+            within(handle.stop(None, meka_base::turn::CancelReason::Client))
+                .await
+                .expect("nothing to stop");
+        })
+        .await,
+        "a stop"
+    );
+    assert!(
+        holds_it_loaded(async |_, handle, _| {
+            within(handle.answer(
+                crate::runtime::event::ObserverId::for_test(1),
+                crate::runtime::event::PromptId(Uuid::new_v4()),
+                crate::runtime::event::Answer::Approval(
+                    crate::runtime::event::ApprovalAnswer::Allow,
+                ),
+            ))
+            .await
+            .expect_err("no such prompt");
+        })
+        .await,
+        "an answer"
+    );
+    assert!(
+        holds_it_loaded(async |_, handle, _| {
+            let attached = within(handle.attach(Observer::default()))
+                .await
+                .expect("attached");
+            drop(attached);
+        })
+        .await,
+        "an attach"
+    );
+    assert!(
+        holds_it_loaded(async |_, handle, _| {
+            within(handle.enqueue(item("left"))).await.expect("left");
+        })
+        .await,
+        "an enqueue"
+    );
+    assert!(
+        holds_it_loaded(async |_, handle, _| {
+            within(handle.withdraw(Uuid::new_v4()))
+                .await
+                .expect_err("no such item");
+        })
+        .await,
+        "a withdrawal"
+    );
+    assert!(
+        !holds_it_loaded(async |_, handle, _| {
+            within(handle.status()).await.expect("a read");
+        })
+        .await,
+        "a status"
+    );
+    assert!(
+        !holds_it_loaded(async |_, handle, _| {
+            within(handle.tools()).await.expect("a read");
+        })
+        .await,
+        "the tools"
+    );
+    assert!(
+        !holds_it_loaded(async |runtime, _, id| {
+            let watching = within(runtime.observe(id, Observer::default()))
+                .await
+                .expect("watched");
+            drop(watching);
+        })
+        .await,
+        "the process's own attach"
+    );
+}
+
+/// A start on a session whose row is gone is refused as not found, not run on what it held.
+#[tokio::test(start_paused = true)]
+async fn a_start_on_a_session_whose_row_is_gone_is_refused_as_not_found() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("opens");
+    store
+        .run_sql_for_test(&format!("DELETE FROM sessions WHERE id = '{id}'"))
+        .await;
+    let refused = within(handle.start(says("one"))).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotFound(gone)) if gone == id),
+        "{refused:?}"
+    );
+}
+
+/// A wake refused as the process leaving puts nothing off: the item stays due, its attempts as they
+/// were.
+#[tokio::test(start_paused = true)]
+async fn a_wake_refused_as_leaving_puts_nothing_off() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("opens");
+    runtime.begin_leaving();
+    let left = within(handle.enqueue(item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    within(handle.status()).await.expect("serves");
+    let after = store
+        .inbox_store()
+        .get(left.id)
+        .await
+        .expect("read")
+        .expect("the item");
+    assert_eq!(after.state(), InboxState::Pending, "{after:?}");
+    assert_eq!(after.attempts, 0, "{after:?}");
+    assert_eq!(after.not_before, None, "{after:?}");
+}
+
+/// A session let go for idleness leaves the outcomes not delivered yet for its next turn.
+#[tokio::test(start_paused = true)]
+async fn an_idle_release_leaves_the_outcomes_undelivered() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let outcome = finished_outcome(&store, id).await;
+    wait(61).await;
+    assert!(let_go(&runtime, &store, id).await);
+    let task = store
+        .background_store()
+        .background_task_by_id(&outcome)
+        .await
+        .expect("read")
+        .expect("the task");
+    assert!(task.delivered_at.is_none(), "{task:?}");
 }

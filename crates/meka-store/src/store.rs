@@ -504,6 +504,13 @@ impl Store {
         Ok(())
     }
 
+    /// Close the store once every call handed over before this has run, and answer once its
+    /// connection is closed: what a process that ends waits for, so no write it made is lost with
+    /// it. Every call after, on any clone, is refused as the connection being closed.
+    pub async fn close(&self) {
+        self.connection.close().await;
+    }
+
     /// Run `PRAGMA wal_checkpoint(TRUNCATE)` to flush the SQLite write-ahead log into the main
     /// database file. Called from `meka serve`'s graceful-shutdown path so a `SIGTERM` followed
     /// by a fresh `meka` process invocation doesn't see a long WAL replay on open. A failure is

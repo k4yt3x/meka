@@ -320,6 +320,12 @@ impl EnabledPermissions {
         }
     }
 
+    /// The level a session's row records, if this set still admits it, said to nobody: the rule
+    /// [`Self::admit_recorded`] reads by, for a reader that shows a row rather than runs it.
+    pub fn admitted(self, recorded: Option<Permission>) -> Option<Permission> {
+        recorded.filter(|level| self.is_enabled(*level))
+    }
+
     /// The level a session's row records, if this set still admits it.
     ///
     /// A row records what a session was *set* to, not what this installation still permits, and
@@ -330,10 +336,11 @@ impl EnabledPermissions {
     /// `None` both for a row that records nothing and for one whose level this set excludes. The
     /// caller supplies what stands in, because it differs by reader (the configured default for a
     /// host, `none` for the scheduler, which runs nothing on a level nobody set). The excluded case
-    /// is warned about, naming `subject`, because it silently changes what a session runs at.
+    /// is warned about, naming `subject`, because it silently changes what a session runs at; a
+    /// reader that does not run the session at the stand-in asks [`Self::admitted`] instead.
     pub fn admit_recorded(self, recorded: Option<Permission>, subject: &str) -> Option<Permission> {
         let level = recorded?;
-        if self.is_enabled(level) {
+        if let Some(level) = self.admitted(Some(level)) {
             return Some(level);
         }
         tracing::warn!(

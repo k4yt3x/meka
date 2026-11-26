@@ -7,11 +7,19 @@ use std::{path::Path, sync::mpsc};
 /// One closure the connection's thread runs against the connection.
 type Job = Box<dyn FnOnce(&mut rusqlite::Connection) + Send + 'static>;
 
+/// What the connection's thread is handed, in order.
+enum Message {
+    Run(Job),
+    /// Close the connection, everything handed over before this having run, and say so here.
+    Close(tokio::sync::oneshot::Sender<()>),
+}
+
 /// A handle to the connection's thread. Clones share the one connection; the thread, and the
-/// connection with it, ends once the last handle is dropped and every job handed over has run.
+/// connection with it, ends once the last handle is dropped and every job handed over has run, or
+/// once it is closed.
 #[derive(Clone, Debug)]
 pub struct Connection {
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::Sender<Message>,
     /// Whether a caller waits for the connection's thread on a blocking task, which a paused tokio
     /// clock counts as work. A wait on the thread itself is invisible to tokio, so a paused clock
     /// would jump to its next timer during every call.
@@ -110,7 +118,7 @@ impl Connection {
         open: impl FnOnce() -> rusqlite::Result<rusqlite::Connection> + Send + 'static,
         #[cfg(any(test, feature = "testing"))] waits_as_work: bool,
     ) -> Result<Self, OpenError> {
-        let (jobs, received) = mpsc::channel::<Job>();
+        let (jobs, received) = mpsc::channel::<Message>();
         let (opened, opening) = tokio::sync::oneshot::channel::<rusqlite::Result<()>>();
         std::thread::Builder::new()
             .name("meka-store".to_string())
@@ -128,8 +136,20 @@ impl Connection {
                     tracing::debug!("the store's opener stopped waiting for its connection");
                     return;
                 }
-                while let Ok(job) = received.recv() {
-                    job(&mut connection);
+                while let Ok(message) = received.recv() {
+                    match message {
+                        Message::Run(job) => job(&mut connection),
+                        Message::Close(closed) => {
+                            drop(connection);
+                            // What was handed over after the close is dropped with the channel,
+                            // so each of its callers is told the connection is closed.
+                            drop(received);
+                            if closed.send(()).is_err() {
+                                tracing::debug!("the store's closer stopped waiting for it");
+                            }
+                            return;
+                        }
+                    }
                 }
             })
             .map_err(|error| OpenError::Thread(format!("did not start: {error}")))?;
@@ -164,13 +184,13 @@ impl Connection {
     {
         let (answer, answered) = tokio::sync::oneshot::channel();
         self.jobs
-            .send(Box::new(move |connection| {
+            .send(Message::Run(Box::new(move |connection| {
                 // A caller that stopped waiting has its closure run all the same, since a write
                 // half done is worse than one done unread.
                 if answer.send(function(connection)).is_err() {
                     tracing::trace!("a store call's caller stopped waiting for its answer");
                 }
-            }))
+            })))
             .map_err(|_| Error::ConnectionClosed)?;
         #[cfg(any(test, feature = "testing"))]
         if self.waits_as_work {
@@ -184,6 +204,29 @@ impl Connection {
             .await
             .map_err(|_| Error::ConnectionClosed)?
             .map_err(Error::Error)
+    }
+
+    /// Close the connection once every closure handed over before this has run, and answer once
+    /// its thread has closed it. A call made after answers [`Error::ConnectionClosed`], on every
+    /// clone; a connection closed already answers at once.
+    pub async fn close(&self) {
+        let (closed, closing) = tokio::sync::oneshot::channel();
+        if self.jobs.send(Message::Close(closed)).is_err() {
+            return;
+        }
+        #[cfg(any(test, feature = "testing"))]
+        if self.waits_as_work {
+            if tokio::task::spawn_blocking(move || closing.blocking_recv())
+                .await
+                .is_err()
+            {
+                tracing::debug!("the wait for the store's thread to close ended early");
+            }
+            return;
+        }
+        if closing.await.is_err() {
+            tracing::debug!("the store's thread ended before it said it had closed");
+        }
     }
 }
 

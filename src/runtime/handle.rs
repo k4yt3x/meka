@@ -10,6 +10,7 @@ use std::{
     pin::Pin,
     sync::{Arc, OnceLock},
     task::{Context, Poll},
+    time::Duration,
 };
 
 use meka_base::{
@@ -21,11 +22,14 @@ use meka_base::{
     task::BackgroundTask,
     turn::CancelReason,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use super::{
-    event::{Answer as PromptAnswer, ObserverId, PromptId, SessionRecord, SessionState},
+    event::{
+        Answer as PromptAnswer, ClosedBecause, ObserverId, PromptId, SessionRecord,
+        SessionSettings, SessionState,
+    },
     observer::{Observer, Subscription},
 };
 
@@ -63,6 +67,9 @@ pub(super) enum Command {
     },
     Attach {
         observer: Observer,
+        /// Sent by the process for a watcher of its own: not activity for the session's idle
+        /// clock.
+        quietly: bool,
         answer: Answer<Subscription>,
     },
     Set {
@@ -82,16 +89,73 @@ pub(super) enum Command {
     },
     /// Work may wait for the session: open a turn for it if it may.
     Wake,
-    /// Let the session go, stopping its turn for `reason`, and with `undelivered` what becomes of
-    /// the outcomes not delivered yet.
+    /// Let the session go as `leave` says, and with `undelivered` what becomes of the outcomes not
+    /// delivered yet.
     Release {
-        reason: CancelReason,
+        leave: Leave,
         undelivered: Undelivered,
         answer: Answer<Released>,
     },
     /// Abort the running turn's task, as a task that is dropped or panics ends.
     #[cfg(test)]
     AbortTurn,
+    /// The engine's registry of the session's background runs, for a test that holds one.
+    #[cfg(test)]
+    RunsForTest {
+        answer: Answer<meka_tools::background::BackgroundTasks>,
+    },
+    /// Serve nothing until `until` answers or is dropped, as a session stuck in a call does.
+    #[cfg(test)]
+    StallForTest {
+        until: oneshot::Receiver<()>,
+    },
+}
+
+/// Why a session is let go, and how: what its turn is stopped for, what its stream closes as, and
+/// how long a turn stopped for it is waited for before it is given up on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Leave {
+    pub(crate) reason: CancelReason,
+    pub(crate) closed: ClosedBecause,
+    /// None: the turn is waited for to its end. Some: a turn still running this long after the
+    /// release is aborted, settled as a dead one, and said to be abandoned.
+    pub(crate) give_up_after: Option<Duration>,
+}
+
+impl Leave {
+    /// A release its holder asks for: the turn stopped as the client's, the session let go to be
+    /// opened again.
+    pub(crate) const ASKED: Self = Self {
+        reason: CancelReason::Client,
+        closed: ClosedBecause::Released,
+        give_up_after: None,
+    };
+
+    /// The release of a shutdown: the turn stopped as the server's, waited for up to `grace`.
+    pub(crate) fn shutdown(grace: Duration) -> Self {
+        Self {
+            reason: CancelReason::ServerShutdown,
+            closed: ClosedBecause::ShutDown,
+            give_up_after: Some(grace),
+        }
+    }
+}
+
+/// What anything reads of a session without sending it a command: the session's task is its only
+/// writer, and changes it in place as a fact it shows changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Live {
+    pub(crate) state: SessionState,
+    /// What the session runs as: none while it opens.
+    pub(crate) settings: Option<SessionSettings>,
+}
+
+impl Live {
+    /// A session that has not opened yet.
+    pub(super) const OPENING: Self = Self {
+        state: SessionState::Opening,
+        settings: None,
+    };
 }
 
 /// A session's mailbox, which exists before the session is open. Clones send to the same session;
@@ -101,16 +165,31 @@ pub(crate) struct SessionHandle {
     mailbox: mpsc::UnboundedSender<Command>,
     /// The session's id once its row is written, which only the session's task sets.
     id: Arc<OnceLock<Uuid>>,
+    live: watch::Receiver<Live>,
 }
 
 impl SessionHandle {
-    pub(super) fn new(mailbox: mpsc::UnboundedSender<Command>, id: Arc<OnceLock<Uuid>>) -> Self {
-        Self { mailbox, id }
+    pub(super) fn new(
+        mailbox: mpsc::UnboundedSender<Command>,
+        id: Arc<OnceLock<Uuid>>,
+        live: watch::Receiver<Live>,
+    ) -> Self {
+        Self { mailbox, id, live }
     }
 
     /// The session's id, or none until its row is written.
     pub(crate) fn id(&self) -> Option<Uuid> {
         self.id.get().copied()
+    }
+
+    /// The session as its task shows it now, read without a command.
+    pub(crate) fn live(&self) -> Live {
+        self.live.borrow().clone()
+    }
+
+    /// The session as its task shows it, to watch for its changes.
+    pub(crate) fn watch_live(&self) -> watch::Receiver<Live> {
+        self.live.clone()
     }
 
     /// Tell the handle the id of the session's row, the moment it is written, so the session is
@@ -133,7 +212,6 @@ impl SessionHandle {
     }
 
     /// Whether `other` sends to the same session.
-    #[cfg(test)]
     pub(crate) fn is_same_session_as(&self, other: &Self) -> bool {
         self.mailbox.same_channel(&other.mailbox)
     }
@@ -177,7 +255,21 @@ impl SessionHandle {
 
     /// Watch the session: the subscription's first event is the session as it is now.
     pub(crate) fn attach(&self, observer: Observer) -> Pending<Subscription> {
-        self.send(|answer| Command::Attach { observer, answer })
+        self.send(|answer| Command::Attach {
+            observer,
+            quietly: false,
+            answer,
+        })
+    }
+
+    /// [`Self::attach`], for a watcher the process attaches: a session it watches is let go for
+    /// idleness all the same.
+    pub(super) fn attach_quietly(&self, observer: Observer) -> Pending<Subscription> {
+        self.send(|answer| Command::Attach {
+            observer,
+            quietly: true,
+            answer,
+        })
     }
 
     /// Change a setting, answered with the session's record after it. The level, the approvals
@@ -221,15 +313,17 @@ impl SessionHandle {
     /// stopped, and once the session has closed every other command is answered
     /// [`MekaError::SessionClosed`].
     pub(crate) fn release(&self, undelivered: Undelivered) -> Pending<Released> {
+        self.release_for(Leave::ASKED, undelivered)
+    }
+
+    /// [`Self::release`], as `leave` says: what the process sends a session it lets go.
+    pub(crate) fn release_for(&self, leave: Leave, undelivered: Undelivered) -> Pending<Released> {
         self.send(|answer| Command::Release {
-            reason: CancelReason::Client,
+            leave,
             undelivered,
             answer,
         })
-        .when_gone(|| Released {
-            stopped: None,
-            outcomes: Vec::new(),
-        })
+        .when_gone(Released::nothing)
     }
 
     /// Abort the running turn's task from outside, as a task that is dropped or panics ends.
@@ -238,6 +332,23 @@ impl SessionHandle {
         if self.mailbox.send(Command::AbortTurn).is_err() {
             tracing::debug!("an abort reached a session that is gone");
         }
+    }
+
+    /// The engine's registry of the session's background runs.
+    #[cfg(test)]
+    pub(crate) fn runs_for_test(&self) -> Pending<meka_tools::background::BackgroundTasks> {
+        self.send(|answer| Command::RunsForTest { answer })
+    }
+
+    /// Make the session serve nothing, as one stuck in a call, until the answer is sent or
+    /// dropped.
+    #[cfg(test)]
+    pub(crate) fn stall_for_test(&self) -> oneshot::Sender<()> {
+        let (go_on, until) = oneshot::channel();
+        if self.mailbox.send(Command::StallForTest { until }).is_err() {
+            tracing::debug!("a stall reached a session that is gone");
+        }
+        go_on
     }
 
     /// Put the command `make` builds in the mailbox now, and answer with where its answer comes.
@@ -358,8 +469,21 @@ pub(crate) enum Undelivered {
 pub(crate) struct Released {
     /// The turn that was running, which was stopped and seen to its end first.
     pub(crate) stopped: Option<Uuid>,
+    /// The stopped turn did not end within the shutdown's grace, and was settled as a dead one.
+    pub(crate) abandoned: bool,
     /// The outcomes not delivered yet, marked delivered, when the release asked for them.
     pub(crate) outcomes: Vec<BackgroundTask>,
+}
+
+impl Released {
+    /// What a release of a session with nothing running answers.
+    pub(super) fn nothing() -> Self {
+        Self {
+            stopped: None,
+            abandoned: false,
+            outcomes: Vec::new(),
+        }
+    }
 }
 
 /// An item to leave for a session, as a host sends it: the store refuses a blank one.

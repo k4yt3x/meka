@@ -82,3 +82,43 @@ async fn a_database_that_cannot_be_opened_fails_with_sqlite_s_error() {
     let failed = Connection::open(&path).await;
     assert!(matches!(failed, Err(OpenError::Sqlite(_))), "{failed:?}");
 }
+
+/// A close answers once every call handed over before it has run, and every call after it, on any
+/// clone, is told the connection is closed.
+#[tokio::test]
+async fn a_close_waits_for_every_call_before_it_and_refuses_every_call_after() {
+    use std::future::Future;
+
+    let connection = Connection::open_in_memory().await.expect("open");
+    let clone = connection.clone();
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    // Handed over on its first poll, and held on the thread until the test lets it go.
+    let (release, gate) = mpsc::channel::<()>();
+    let mut held = Box::pin(connection.call({
+        let ran = std::sync::Arc::clone(&ran);
+        move |_| {
+            let released = gate.recv();
+            ran.store(true, std::sync::atomic::Ordering::SeqCst);
+            released.map_err(|_| rusqlite::Error::InvalidQuery)
+        }
+    }));
+    assert!(held.as_mut().poll(&mut context).is_pending());
+    let mut closing = Box::pin(connection.close());
+    assert!(
+        closing.as_mut().poll(&mut context).is_pending(),
+        "the close waits for the call handed over first"
+    );
+    release.send(()).expect("release");
+    closing.await;
+    assert!(
+        ran.load(std::sync::atomic::Ordering::SeqCst),
+        "the call handed over first had run"
+    );
+    held.await.expect("answered");
+    let after = clone
+        .call(|connection| connection.execute_batch("SELECT 1"))
+        .await;
+    assert!(matches!(after, Err(Error::ConnectionClosed)), "{after:?}");
+    connection.close().await;
+}

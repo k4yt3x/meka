@@ -1,4 +1,5 @@
-//! The process: opening it, and the sessions resident in it.
+//! The process: opening it, the sessions resident in it, the turns they may run at once, and
+//! shutting it down.
 //!
 //! A session is reached by its id, through the registry, which is asked before any lock is taken:
 //! a session's file lock refuses a second request from this process exactly as it refuses another
@@ -9,10 +10,11 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
     path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64},
+        Arc, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -28,11 +30,12 @@ use meka_base::{
     workspace::{SharedCwd, SharedRoots},
 };
 use meka_provider::ResolvedProfile;
-use meka_store::{SessionPatch, SessionSummary, Store};
+use meka_store::{SessionMetaRow, SessionPatch, SessionSummary, Store};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{mpsc, oneshot},
     task::AbortHandle,
+    time::Instant,
 };
 use uuid::Uuid;
 
@@ -40,13 +43,16 @@ use super::{
     assembly::{
         Assembly, RetentionWindows, SessionSpec, build_session_agent, claim_session,
         migration_context, prepare_mcp_client, refuse_a_spawned_session, resolve_profile_switch,
-        resume_working_directory, spawn_expiry_sweeper, store_path, sweep_expired,
+        resume_working_directory, shutdown_mcp_manager, spawn_expiry_sweeper, store_path,
+        sweep_expired,
     },
     event::{HighWaterMark, SessionSettings},
-    handle::{Answer, Pending, SessionHandle, answer_later, reply},
+    handle::{
+        Answer, Leave, Live, Pending, Released, SessionHandle, Undelivered, answer_later, reply,
+    },
     observer::{Observer, Subscription},
     prompt::{Asking, Asks, ClientAnswers, Desk},
-    session::{self, Profiles, Residency, SessionParts, Unlimited},
+    session::{self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots},
     sink::{Intake, Report, Sink},
 };
 
@@ -143,6 +149,26 @@ pub(crate) struct OpenOptions {
     pub(crate) readable_roots: Option<Vec<PathBuf>>,
 }
 
+/// What a shutdown did: what each session it released stopped, and the sessions that had not ended
+/// when its wait ran out.
+#[derive(Debug, Default)]
+pub(crate) struct ShutdownReport {
+    pub(crate) released: Vec<ShutDownSession>,
+    /// Aborted where they stood: what they left open, their next holder retires.
+    pub(crate) aborted: Vec<Option<Uuid>>,
+}
+
+/// A session a shutdown released, as its release answered.
+#[derive(Debug)]
+pub(crate) struct ShutDownSession {
+    /// None for a session whose row was never written.
+    pub(crate) id: Option<Uuid>,
+    /// The turn that was running, which was stopped.
+    pub(crate) stopped: Option<Uuid>,
+    /// The stopped turn did not end within the grace, and was settled as a dead one.
+    pub(crate) abandoned: bool,
+}
+
 /// A runtime just opened, and what it has to tell a person at startup.
 pub(crate) struct Opened {
     pub(crate) runtime: Runtime,
@@ -168,8 +194,11 @@ struct Process {
     /// The highest event id issued, which every session's publisher numbers on from.
     mark: HighWaterMark,
     registry: Arc<Registry>,
+    slots: Arc<Slots>,
     /// The hourly retention sweeper.
     sweeper: tokio::task::JoinHandle<()>,
+    /// The runtime's own tasks, which hold it weakly.
+    tasks: std::sync::Mutex<Vec<AbortHandle>>,
     #[cfg(test)]
     providers: Option<meka_provider::ProviderFactory>,
 }
@@ -177,7 +206,24 @@ struct Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.sweeper.abort();
+        for task in meka_base::sync::lock(&self.tasks).drain(..) {
+            task.abort();
+        }
         self.registry.abort_every_session();
+    }
+}
+
+/// The process held without keeping it alive: what a task of the runtime holds (the watcher, a
+/// child's port).
+#[derive(Clone)]
+pub(crate) struct WeakRuntime {
+    process: Weak<Process>,
+}
+
+impl WeakRuntime {
+    /// The process, while a [`Runtime`] still holds it.
+    pub(crate) fn upgrade(&self) -> Option<Runtime> {
+        self.process.upgrade().map(|process| Runtime { process })
     }
 }
 
@@ -210,6 +256,7 @@ impl Runtime {
             RetentionWindows::from_config(&assembly.config),
             assembly.store.clone(),
         );
+        let slots = Arc::new(Slots::capped(settings.max_concurrent_turns));
         Ok(Opened {
             runtime: Self {
                 process: Arc::new(Process {
@@ -218,13 +265,115 @@ impl Runtime {
                     serves,
                     mark: HighWaterMark::default(),
                     registry: Arc::new(Registry::default()),
+                    slots,
                     sweeper,
+                    tasks: std::sync::Mutex::default(),
                     #[cfg(test)]
                     providers,
                 }),
             },
             warnings,
         })
+    }
+
+    /// The process held weakly.
+    pub(crate) fn downgrade(&self) -> WeakRuntime {
+        WeakRuntime {
+            process: Arc::downgrade(&self.process),
+        }
+    }
+
+    /// Run `task` on the process held weakly: it does not keep the process alive, and it is
+    /// aborted when the last [`Runtime`] is dropped, as the sessions are.
+    pub(crate) fn spawn_task<Task>(&self, task: impl FnOnce(WeakRuntime) -> Task)
+    where
+        Task: Future<Output = ()> + Send + 'static,
+    {
+        let spawned = tokio::spawn(task(self.downgrade()));
+        let mut tasks = meka_base::sync::lock(&self.process.tasks);
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(spawned.abort_handle());
+    }
+
+    /// Refuse every turn from now on as [`MekaError::Leaving`]; what runs goes on.
+    pub(crate) fn begin_leaving(&self) {
+        self.process.slots.leaving.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the process is leaving: [`Self::begin_leaving`] or a shutdown was called.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.process.slots.leaving.load(Ordering::SeqCst)
+    }
+
+    /// Stop every session and shut the process down, in this order: leaving begins; every session
+    /// is released, its turn stopped and waited for up to `shutdown_grace`, then given up on and
+    /// settled as a dead one, the outcomes left for its next turn; each answer and each session's
+    /// end is waited for, and what had not ended is aborted where it stands; the hourly sweeper
+    /// stops; the MCP client is shut down; what the sandbox granted is released; the store is
+    /// closed and waited for. No session opens here once its sessions are released.
+    pub(crate) async fn shutdown(self) -> ShutdownReport {
+        self.begin_leaving();
+        // The watcher and its schedule sweep end here, ahead of the sessions' release, so neither
+        // opens one meanwhile (step 3.6).
+        let grace = self.process.settings.shutdown_grace;
+        let leaving: Vec<_> = self
+            .process
+            .registry
+            .released_at_shutdown()
+            .into_iter()
+            .map(|(handle, task)| {
+                let released = handle.release_for(Leave::shutdown(grace), Undelivered::Stay);
+                (handle, task, released)
+            })
+            .collect();
+        let mut report = ShutdownReport::default();
+        let until = Instant::now() + grace + SETTLING;
+        for (handle, task, released) in leaving {
+            let ended = async {
+                let released = released.await;
+                handle.closed().await;
+                released
+            };
+            match tokio::time::timeout_at(until, ended).await {
+                Ok(released) => {
+                    let Released {
+                        stopped, abandoned, ..
+                    } = released.unwrap_or_else(|_| Released::nothing());
+                    report.released.push(ShutDownSession {
+                        id: handle.id(),
+                        stopped,
+                        abandoned,
+                    });
+                }
+                Err(_) => {
+                    task.abort();
+                    tracing::warn!(
+                        "session {} had not ended within the shutdown's grace; it was aborted",
+                        handle
+                            .id()
+                            .map_or_else(|| "not yet written".to_string(), |id| id.to_string())
+                    );
+                    report.aborted.push(handle.id());
+                }
+            }
+        }
+        // The catalog's claims are waited for here (step 3.7), and the schedule leases handed back
+        // (step 3.6); the logins are ended, the queue of installation edits drained and the process
+        // stream closed (step 3.9).
+        self.process.sweeper.abort();
+        if let Some(manager) = self.process.assembly.mcp_manager.clone() {
+            shutdown_mcp_manager(manager).await;
+        }
+        // What the sandbox granted is the process's, not this runtime's: a second runtime in this
+        // process would lose its grants here too.
+        meka_base::sandbox::release_process_grants();
+        // So the process that starts next does not replay a long log.
+        let store = &self.process.assembly.store;
+        if let Err(error) = store.checkpoint().await {
+            tracing::warn!("failed to checkpoint the store's write-ahead log: {error}");
+        }
+        store.close().await;
+        report
     }
 
     /// The retention sweep, once. Not part of [`Self::open`]: a session is spared by its lock
@@ -241,17 +390,16 @@ impl Runtime {
     /// asks for it now; with the refusal otherwise, nothing then written and nothing resident.
     pub(crate) fn create(&self, new: NewSession) -> Pending<SessionHandle> {
         let (answer, pending) = answer_later();
+        let mut residents = self.process.registry.lock();
+        if residents.closed {
+            reply(answer, Err(MekaError::Leaving));
+            return pending;
+        }
         let (hand, handed) = oneshot::channel();
         let opening = self.process.opening().created(new, handed, answer);
-        let mut residents = self.process.registry.lock();
         let key = residents.key();
         let (handle, task) = session::open(None, opening);
-        residents.unwritten.push(Resident {
-            key,
-            handle: handle.clone(),
-            task: task.abort_handle(),
-            leaving: false,
-        });
+        residents.unwritten.push(Resident::new(key, &handle, &task));
         drop(residents);
         let residence = Residence {
             registry: Arc::clone(&self.process.registry),
@@ -278,12 +426,16 @@ impl Runtime {
     pub(crate) fn session_with(&self, id: Uuid, options: OpenOptions) -> SessionHandle {
         let mut residents = self.process.registry.lock();
         residents.index_written();
-        let predecessor = match residents.by_id.get(&id) {
-            // Handing a session out is activity for its idle clock (step 3.5c).
-            Some(resident) if resident.serves() => return resident.handle.clone(),
+        let predecessor = match residents.by_id.get_mut(&id) {
+            Some(resident) if resident.serves() => return resident.handed_out(),
             Some(resident) if !resident.handle.is_gone() => Some(resident.handle.clone()),
             _ => None,
         };
+        // Once a shutdown has released its sessions, none opens: whatever it would hold, the
+        // store goes from under it.
+        if residents.closed {
+            return session::open(Some(id), async { Err(MekaError::Leaving) }).0;
+        }
         let key = residents.key();
         let (hand, handed) = oneshot::channel();
         let opening = self
@@ -291,12 +443,7 @@ impl Runtime {
             .opening()
             .stored(id, options, predecessor, handed);
         let (handle, task) = session::open(Some(id), opening);
-        let resident = Resident {
-            key,
-            handle: handle.clone(),
-            task: task.abort_handle(),
-            leaving: false,
-        };
+        let resident = Resident::new(key, &handle, &task);
         if let Some(superseded) = residents.by_id.insert(id, resident)
             && !superseded.handle.is_gone()
         {
@@ -321,9 +468,23 @@ impl Runtime {
         residents.index_written();
         residents
             .by_id
+            .get_mut(&id)
+            .filter(|resident| resident.serves())
+            .map(Resident::handed_out)
+    }
+
+    /// The handle of session `id` and what its task shows, read in one step under the registry's
+    /// lock, when it is resident here and not leaving: what the runtime reads of a session for
+    /// itself, which is not activity, so a reader that polls does not keep it loaded. Never opens
+    /// one.
+    pub(crate) fn lookup(&self, id: Uuid) -> Option<(SessionHandle, Live)> {
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        residents
+            .by_id
             .get(&id)
             .filter(|resident| resident.serves())
-            .map(|resident| resident.handle.clone())
+            .map(|resident| (resident.handle.clone(), resident.handle.live()))
     }
 
     /// Watch session `id` while it is resident here; never opens one, and refused as
@@ -337,7 +498,7 @@ impl Runtime {
             .get(&id)
             .filter(|resident| resident.serves())
         {
-            Some(resident) => resident.handle.attach(observer),
+            Some(resident) => resident.handle.attach_quietly(observer),
             None => {
                 let (answer, pending) = answer_later();
                 reply(answer, Err(MekaError::SessionNotLoaded(id)));
@@ -377,6 +538,7 @@ impl Process {
             settings: self.settings.clone(),
             opens_turns: self.serves != Serves::Nothing,
             mark: self.mark.clone(),
+            slots: Arc::clone(&self.slots),
             #[cfg(test)]
             providers: self.providers.clone(),
         }
@@ -398,6 +560,22 @@ impl Registry {
         meka_base::sync::lock(&self.residents)
     }
 
+    /// Close the registry to new sessions, and answer the sessions a shutdown releases, with
+    /// their tasks: every one resident, leaving or opening, but those left to whoever releases
+    /// them.
+    fn released_at_shutdown(&self) -> Vec<(SessionHandle, AbortHandle)> {
+        let mut residents = self.lock();
+        residents.closed = true;
+        residents
+            .by_id
+            .values()
+            .chain(&residents.unwritten)
+            .chain(&residents.superseded)
+            .filter(|resident| shutdown_releases(resident))
+            .map(|resident| (resident.handle.clone(), resident.task.clone()))
+            .collect()
+    }
+
     /// Abort every session's task, which takes its turn with it.
     fn abort_every_session(&self) {
         let residents = self.lock();
@@ -412,6 +590,12 @@ impl Registry {
     }
 }
 
+/// Whether a shutdown releases `resident` itself: every session that is not gone, but one it leaves
+/// to whoever releases it. A child is left to its parent, whose release ends it (step 3.8).
+fn shutdown_releases(resident: &Resident) -> bool {
+    !resident.handle.is_gone()
+}
+
 #[derive(Default)]
 struct Residents {
     /// The sessions with a row, by its id.
@@ -422,6 +606,8 @@ struct Residents {
     superseded: Vec<Resident>,
     /// The key the next session is registered under.
     next: u64,
+    /// A shutdown has released the sessions: none opens from now on.
+    closed: bool,
 }
 
 /// A session resident here.
@@ -430,14 +616,41 @@ struct Resident {
     key: u64,
     handle: SessionHandle,
     task: AbortHandle,
+    phase: Phase,
+    /// When the registry last handed the session out, which its idle clock counts as activity.
+    handed_out: Instant,
+}
+
+/// Where a resident session is in its life, as whoever asks for it is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// It serves whoever asks for it.
+    Serving,
     /// A release was asked: whoever asks for the session from now on is handed a successor.
-    leaving: bool,
+    Leaving,
 }
 
 impl Resident {
+    /// A session registered as it is asked for: handed out as it is.
+    fn new(key: u64, handle: &SessionHandle, task: &tokio::task::JoinHandle<()>) -> Self {
+        Self {
+            key,
+            handle: handle.clone(),
+            task: task.abort_handle(),
+            phase: Phase::Serving,
+            handed_out: Instant::now(),
+        }
+    }
+
     /// Whether the session serves whoever asks for it now: it is not leaving, and not gone.
     fn serves(&self) -> bool {
-        !self.leaving && !self.handle.is_gone()
+        self.phase == Phase::Serving && !self.handle.is_gone()
+    }
+
+    /// The session's handle, handed out now: activity for its idle clock.
+    fn handed_out(&mut self) -> SessionHandle {
+        self.handed_out = Instant::now();
+        self.handle.clone()
     }
 }
 
@@ -489,10 +702,41 @@ struct Residence {
     key: u64,
 }
 
+impl Residence {
+    /// Refused as [`MekaError::Leaving`] once a shutdown has released the sessions: an opening
+    /// that has not taken its lock by then, a successor that waited out the grace for the session
+    /// before it say, does not open, and its commands are answered with the refusal.
+    fn unless_shut_down(&self) -> Result<()> {
+        if self.registry.lock().closed {
+            return Err(MekaError::Leaving);
+        }
+        Ok(())
+    }
+}
+
 impl Residency for Residence {
     fn leaving(&self) {
         if let Some(resident) = self.registry.lock().resident_mut(self.key) {
-            resident.leaving = true;
+            resident.phase = Phase::Leaving;
+        }
+    }
+
+    fn leave_if_idle(
+        &self,
+        idle_for: Duration,
+        unasked: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), Stays> {
+        match self.registry.lock().resident_mut(self.key) {
+            Some(resident) if resident.handed_out + idle_for > Instant::now() => {
+                Err(Stays::HandedOut(resident.handed_out))
+            }
+            // Asked in the step `observe` sends its attach under, so the two exclude each other.
+            Some(_) if !unasked() => Err(Stays::Asked),
+            Some(resident) => {
+                resident.phase = Phase::Leaving;
+                Ok(())
+            }
+            None => Ok(()),
         }
     }
 }
@@ -500,6 +744,79 @@ impl Residency for Residence {
 impl Drop for Residence {
     fn drop(&mut self) {
         self.registry.lock().remove(self.key);
+    }
+}
+
+// The turns.
+
+/// How long a turn refused at the cap is told to wait before it is asked for again: the value
+/// every host has answered with.
+const TURN_RETRY_AFTER: Duration = Duration::from_secs(1);
+
+/// How long a shutdown waits, beyond the grace, for a session that gave up on its turn at the grace
+/// to settle it and close, before it is aborted where it stands.
+const SETTLING: Duration = Duration::from_secs(5);
+
+/// The turns the process runs at once: one count against the cap for every session, the flag that
+/// the process is leaving, and the sessions whose own work met the cap, which a slot given back
+/// wakes.
+struct Slots {
+    /// None: no limit.
+    cap: Option<usize>,
+    leaving: AtomicBool,
+    taken: Arc<std::sync::Mutex<Taken>>,
+}
+
+#[derive(Default)]
+struct Taken {
+    count: usize,
+    waiting: Vec<SessionHandle>,
+}
+
+impl Slots {
+    fn capped(cap: Option<usize>) -> Self {
+        Self {
+            cap,
+            leaving: AtomicBool::new(false),
+            taken: Arc::default(),
+        }
+    }
+}
+
+impl TurnSlots for Slots {
+    fn take(&self, waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
+        if self.leaving.load(Ordering::SeqCst) {
+            return Err(MekaError::Leaving);
+        }
+        let mut taken = meka_base::sync::lock(&self.taken);
+        if self.cap.is_some_and(|cap| taken.count >= cap) {
+            // Recorded in the step that refused it, so a slot given back meanwhile cannot miss it.
+            if let Some(waiter) = waiter
+                && !taken
+                    .waiting
+                    .iter()
+                    .any(|waiting| waiting.is_same_session_as(waiter))
+            {
+                taken.waiting.push(waiter.clone());
+            }
+            return Err(MekaError::TooManyTurns {
+                retry_after: TURN_RETRY_AFTER,
+            });
+        }
+        taken.count += 1;
+        drop(taken);
+        let taken = Arc::clone(&self.taken);
+        Ok(TurnSlot::new(move || {
+            let waiting = {
+                let mut taken = meka_base::sync::lock(&taken);
+                taken.count = taken.count.saturating_sub(1);
+                std::mem::take(&mut taken.waiting)
+            };
+            // Every one: each reads its inbox, one takes the slot, and the rest wait again.
+            for waiter in waiting {
+                waiter.wake();
+            }
+        }))
     }
 }
 
@@ -511,6 +828,7 @@ struct Opening {
     settings: RuntimeSettings,
     opens_turns: bool,
     mark: HighWaterMark,
+    slots: Arc<Slots>,
     #[cfg(test)]
     providers: Option<meka_provider::ProviderFactory>,
 }
@@ -543,7 +861,8 @@ impl Opening {
     /// have is refused, and a sub-agent's session; the lock is taken and the row read; the
     /// directory is decided, a row that records none refused when there is no fallback; what the
     /// previous holder left is retired; the conversation is read; the profile and the project
-    /// `options` name are written to the row; the engine is built, with the lock in its slot; and
+    /// `options` name are written to the row; the session's settings are read from the row as they
+    /// left it, and from what this run decided; the engine is built, with the lock in its slot; and
     /// the level `options` asks for is written to the row, last, once nothing can refuse the
     /// opening. Every refusal drops what was taken with it, and nothing before the lock writes.
     async fn stored(
@@ -571,6 +890,7 @@ impl Opening {
         // Before the lock is taken: a parent holds its sub-agent's lock while it drives it, so the
         // refusal that is true arrives ahead of `SessionLocked`.
         refuse_a_spawned_session(store, Some(id)).await?;
+        residence.unless_shut_down()?;
         let (lock, row) = store.open_session_row(id).await?;
         // Needs only the row, and refuses before anything is written.
         let directory =
@@ -583,18 +903,29 @@ impl Opening {
         let resolved =
             repin_profile(store, &profiles, id, &row, options.profile.as_deref()).await?;
         repin_project(store, id, &row, options.project.as_deref()).await?;
-        let level = opening_level(config, row.permission, options.level, id);
+        let mut settings = settings_of(&session_row(store, id).await?, config);
+        match options.level {
+            Some(level) => settings.level = level,
+            // Said once, and only here, where the session runs at the stand-in for a recorded level
+            // the configuration excludes: the level is the one `settings_of` read.
+            None => {
+                let _said = config
+                    .enabled_permissions
+                    .admit_recorded(row.permission, &format!("session {id}"));
+            }
+        }
+        settings.directory = directory;
+        if let Some(roots) = &options.roots {
+            settings.roots.clone_from(roots);
+        }
         let answers = stored_answers(row.capabilities_json.as_deref(), id);
         let engine = self
             .engine(Built {
                 session_id: Some(id),
-                level,
-                approvals: row.approvals,
-                directory,
-                roots: options
-                    .roots
-                    .clone()
-                    .unwrap_or_else(|| row.additional_roots.clone()),
+                level: settings.level,
+                approvals: settings.approvals,
+                directory: settings.directory.clone(),
+                roots: settings.roots.clone(),
                 readable_roots: options.readable_roots.clone().unwrap_or_default(),
                 project: None,
                 resolved,
@@ -603,12 +934,6 @@ impl Opening {
             .await?;
         *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
         engine.agent.hydrate_checklist(&conversation).await;
-        let title = store
-            .load_session_tree(id)
-            .await?
-            .into_iter()
-            .find(|session| session.id == id)
-            .and_then(|session| session.title);
         let intake = Intake::open(store.clone(), Some(id)).await?;
         // Last: an opening refused at any step before leaves the row at the level it had.
         if let Some(level) = options.level
@@ -622,11 +947,10 @@ impl Opening {
         {
             tracing::warn!("failed to record level {level} for session {id}: {error}");
         }
-        let pinned = row.pinned_at.is_some();
         Ok(self.parts(
             engine,
             conversation,
-            (title, pinned),
+            settings,
             intake,
             profiles,
             answers,
@@ -690,6 +1014,7 @@ impl Opening {
         if let Some(project) = &new.project {
             store.require_project(project).await?;
         }
+        residence.unless_shut_down()?;
         let written = match new.write_row {
             WriteRow::Now => {
                 let (id, lock) = write_row(store, &new, &directory, &resolved.profile).await?;
@@ -731,10 +1056,11 @@ impl Opening {
         if let Some((_, lock)) = written {
             *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
         }
+        let settings = settings_held(&engine.agent);
         Ok(self.parts(
             engine,
             Default::default(),
-            (None, false),
+            settings,
             intake,
             profiles,
             new.answers,
@@ -807,7 +1133,7 @@ impl Opening {
         self,
         engine: Engine,
         conversation: meka_base::conversation::Conversation,
-        (title, pinned): (Option<String>, bool),
+        settings: SessionSettings,
         intake: Intake,
         profiles: SessionProfiles,
         answers: ClientAnswers,
@@ -819,17 +1145,7 @@ impl Opening {
             shows_reasoning,
             desk,
         } = engine;
-        let cells = agent.cells();
-        let settings = SessionSettings {
-            level: cells.permission.get(),
-            approvals: cells.permission.approvals(),
-            profile: agent.profile(),
-            project: agent.project(),
-            directory: cells.cwd.get(),
-            roots: cells.roots.get(),
-            title,
-            pinned,
-        };
+        let slots: Arc<dyn TurnSlots> = self.slots;
         SessionParts {
             agent,
             store: self.assembly.store.clone(),
@@ -842,13 +1158,14 @@ impl Opening {
             intake,
             reports,
             shows_reasoning,
-            // The process's slots, and the cap (step 3.5c).
-            slots: Arc::new(Unlimited),
+            slots,
             mark: self.mark,
             replay_events: self.settings.replay_events,
             answers,
             desk,
             residency: Box::new(residence),
+            idle_release: self.settings.idle_release,
+            delete_when_idle: self.settings.delete_when_idle,
         }
     }
 }
@@ -893,21 +1210,52 @@ fn refuse_a_disabled_level(config: &ResolvedConfig, level: Permission) -> Result
     }
 }
 
-/// The level a session opens at: what the run asks for, else the level its row records as
-/// `[permissions].enabled` still admits it, else the configured one.
-fn opening_level(
-    config: &ResolvedConfig,
-    recorded: Option<Permission>,
-    asked: Option<Permission>,
-    id: Uuid,
-) -> Permission {
-    asked
-        .or_else(|| {
-            config
-                .enabled_permissions
-                .admit_recorded(recorded, &format!("session {id}"))
-        })
-        .unwrap_or(config.permission)
+/// What a session runs as, by its row: the level the row records as `[permissions].enabled` still
+/// admits it, else the configured one; the title a person set, not the one its first words give
+/// it; and the directory it records, empty for none. What the opening of a stored session and a
+/// reader of a dormant one both read. Says nothing of a recorded level the configuration excludes:
+/// whoever runs the session at the stand-in for it does.
+pub(crate) fn settings_of(row: &SessionMetaRow, config: &ResolvedConfig) -> SessionSettings {
+    let level = config
+        .enabled_permissions
+        .admitted(row.permission)
+        .unwrap_or(config.permission);
+    SessionSettings {
+        level,
+        approvals: row.approvals,
+        profile: row.profile.clone(),
+        // The row's spelling of no project is the empty name.
+        project: (!row.project.is_empty()).then(|| row.project.clone()),
+        directory: row.cwd.clone().unwrap_or_default(),
+        roots: row.additional_roots.clone(),
+        title: row.title.clone(),
+        pinned: row.pinned_at.is_some(),
+    }
+}
+
+/// Session `id`'s row, with the title a person set told apart from the one it is labeled by.
+async fn session_row(store: &Store, id: Uuid) -> Result<SessionMetaRow> {
+    store
+        .load_session_tree(id)
+        .await?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or(MekaError::SessionNotFound(id))
+}
+
+/// What a new session's engine holds, as its settings: it has no title and no pin yet.
+fn settings_held(agent: &Agent) -> SessionSettings {
+    let cells = agent.cells();
+    SessionSettings {
+        level: cells.permission.get(),
+        approvals: cells.permission.approvals(),
+        profile: agent.profile(),
+        project: agent.project(),
+        directory: cells.cwd.get(),
+        roots: cells.roots.get(),
+        title: None,
+        pinned: false,
+    }
 }
 
 /// The directory a session opens in: the one its row records, or `fallback` when the row records

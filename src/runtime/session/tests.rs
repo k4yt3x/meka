@@ -112,7 +112,8 @@ const CEILING: Duration = Duration::from_secs(60);
 
 /// The profiles a test's installation configures: these names, each on the scripted provider.
 struct Configured {
-    provider: Arc<MockProvider>,
+    /// Every profile is this one under its own name: what the session was built on.
+    configured: ResolvedProfile,
     names: Vec<String>,
 }
 
@@ -126,11 +127,8 @@ impl Profiles for Configured {
             });
         }
         Ok(ResolvedProfile {
-            provider: self.provider.clone(),
             profile: name.to_string(),
-            context_window: 0,
-            vision: true,
-            max_output_tokens: None,
+            ..self.configured.clone()
         })
     }
 }
@@ -461,13 +459,14 @@ impl Setup {
         let intake = Intake::open(store.clone(), row)
             .await
             .expect("the intake opens");
+        let configured = agent.cells().profile.current();
         let parts = SessionParts {
             agent,
             store: store.clone(),
             conversation,
             settings,
             profiles: Arc::new(Configured {
-                provider: provider.clone(),
+                configured,
                 names: vec!["test-profile".to_string(), "other-profile".to_string()],
             }),
             reattach_grace: GRACE,
@@ -482,6 +481,8 @@ impl Setup {
             answers: self.answers.unwrap_or_default(),
             desk,
             residency: Box::new(Unregistered),
+            idle_release: None,
+            delete_when_idle: false,
         };
         (parts, store, provider, row, mcp)
     }
@@ -530,7 +531,7 @@ impl meka_base::frontend::Frontend for DiesAtSessionStarted {
 pub(in crate::runtime) struct GivenBack(pub(in crate::runtime) Arc<Notify>);
 
 impl TurnSlots for GivenBack {
-    fn take(&self) -> Result<TurnSlot> {
+    fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
         let given_back = Arc::clone(&self.0);
         Ok(TurnSlot::new(move || given_back.notify_one()))
     }
@@ -546,7 +547,7 @@ impl Capped {
 }
 
 impl TurnSlots for Capped {
-    fn take(&self) -> Result<TurnSlot> {
+    fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
         let mut free = meka_base::sync::lock(&self.0);
         let Some(left) = free.checked_sub(1) else {
             return Err(MekaError::TooManyTurns {
@@ -563,7 +564,7 @@ impl TurnSlots for Capped {
 struct Leaving;
 
 impl TurnSlots for Leaving {
-    fn take(&self) -> Result<TurnSlot> {
+    fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
         Err(MekaError::Leaving)
     }
 }
@@ -3368,8 +3369,14 @@ async fn a_set_and_the_tools_asked_while_the_session_closes_are_answered_that_it
 async fn a_row_read_ahead_of_the_first_prompts_row_does_not_swallow_its_title() {
     let (parts, store, _provider, row, _mcp) = Setup::new(Vec::new()).parts().await;
     let row = row.expect("the row");
-    let (_mailbox, received) = mpsc::unbounded_channel::<Command>();
-    let mut session = Session::new(parts, received, Arc::new(OnceLock::new()));
+    let (mailbox, received) = mpsc::unbounded_channel::<Command>();
+    let (shown, _live) = watch::channel(Live::OPENING);
+    let mut session = Session::new(
+        parts,
+        Mailbox::new(received, mailbox.downgrade()),
+        Arc::new(OnceLock::new()),
+        shown,
+    );
     session.read_the_title_told().await;
     let mut reader = session.publisher.attach(None);
     // The store takes the turn's opening message.
@@ -4984,4 +4991,30 @@ async fn an_item_and_an_outcome_that_both_wait_open_one_turn_on_the_item() {
     let status = within(session.handle.status()).await.expect("status");
     assert_eq!(status.state, SessionState::Idle, "no second turn");
     assert_eq!(session.provider.streams().len(), 1);
+}
+
+/// The project a session's row is moved onto is what its next turn runs under: admission applies
+/// it to the engine.
+#[tokio::test(start_paused = true)]
+async fn the_project_a_row_is_moved_onto_is_applied_at_the_next_admission() {
+    let session = Setup::new(vec![text_round("filed")]).open().await;
+    let row = session.row.expect("the row");
+    session
+        .store
+        .add_project("rendering")
+        .await
+        .expect("a project");
+    session
+        .store
+        .update_session(row, SessionPatch {
+            project: Some("rendering".to_string()),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("moved");
+    assert_eq!(session.agent.project(), None);
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    assert_eq!(session.agent.project().as_deref(), Some("rendering"));
 }
