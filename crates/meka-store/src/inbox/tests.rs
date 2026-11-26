@@ -990,3 +990,50 @@ async fn an_item_is_put_off_as_read_only_while_it_is_still_as_it_was_read() {
         Some(due_again.timestamp())
     );
 }
+
+/// The interrupts waiting for the sessions named, in one read: not a steer, not one put off, not
+/// one taken back, and nothing of a session not named.
+#[tokio::test]
+async fn the_interrupts_waiting_for_the_sessions_named_are_read_at_once() {
+    let (store, named) = store_with_session().await;
+    let other = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let unnamed = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let inbox = store.inbox_store();
+    let enqueue = |session, class, body| {
+        let inbox = store.inbox_store();
+        async move {
+            inbox
+                .enqueue(item(session, class, body))
+                .await
+                .expect("enqueue")
+                .id
+        }
+    };
+    let waiting = enqueue(named, InboxClass::Interrupt, "stop").await;
+    enqueue(named, InboxClass::Steer, "a steer").await;
+    let put_off = enqueue(named, InboxClass::Interrupt, "later").await;
+    inbox
+        .defer_pending(&[put_off], Utc::now() + chrono::Duration::minutes(5), None)
+        .await
+        .expect("put off");
+    let taken_back = enqueue(other, InboxClass::Interrupt, "never mind").await;
+    inbox
+        .withdraw(taken_back, None, None)
+        .await
+        .expect("taken back");
+    let elsewhere = enqueue(other, InboxClass::Interrupt, "stop there").await;
+    enqueue(unnamed, InboxClass::Interrupt, "not asked").await;
+
+    let found = inbox
+        .pending_interrupts(&[named, other], Utc::now())
+        .await
+        .expect("read");
+    assert_eq!(found, vec![(named, waiting), (other, elsewhere)]);
+    assert_eq!(inbox.interrupt_reads_for_test(), (0, 1));
+}

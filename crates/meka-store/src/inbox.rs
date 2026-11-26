@@ -253,6 +253,11 @@ impl InboxStore {
         now: DateTime<Utc>,
         except: &[Uuid],
     ) -> Result<bool> {
+        #[cfg(any(test, feature = "testing"))]
+        self.connection
+            .interrupt_reads
+            .one_session
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let session_id = session_id.to_string();
         let now = now.to_rfc3339();
         let class_clause = class_clause(&[class]);
@@ -273,6 +278,70 @@ impl InboxStore {
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to read the inbox: {error}")))
+    }
+
+    /// The interrupts waiting now for any of `sessions`, as (session, item) pairs, oldest first:
+    /// one read for every session whose turn is in flight, so the process asks once however many
+    /// there are.
+    pub async fn pending_interrupts(
+        &self,
+        sessions: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(Uuid, Uuid)>> {
+        #[cfg(any(test, feature = "testing"))]
+        self.connection
+            .interrupt_reads
+            .busy_sessions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if sessions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sessions: Vec<String> = sessions.iter().map(Uuid::to_string).collect();
+        let now = now.to_rfc3339();
+        let class_clause = class_clause(&[InboxClass::Interrupt]);
+        let rows: Vec<(String, String)> = self
+            .connection
+            .call(
+                move |connection| -> rusqlite::Result<Vec<(String, String)>> {
+                    // `?1` is unused by `PENDING`, which binds `?2`; the sessions follow it.
+                    let listed = (0..sessions.len())
+                        .map(|index| format!("?{}", index + 3))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut statement = connection.prepare(&format!(
+                        "SELECT session_id, id FROM inbox_items WHERE {PENDING}{class_clause} \
+                     AND session_id IN ({listed}) ORDER BY created_at, rowid"
+                    ))?;
+                    let mut parameters = vec![String::new(), now];
+                    parameters.extend(sessions);
+                    let rows = statement
+                        .query_map(rusqlite::params_from_iter(parameters), |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })?;
+                    rows.collect()
+                },
+            )
+            .await
+            .map_err(|error| MekaError::Database(format!("failed to read the inbox: {error}")))?;
+        Ok(rows
+            .iter()
+            .filter_map(|(session, item)| {
+                Some((Uuid::parse_str(session).ok()?, Uuid::parse_str(item).ok()?))
+            })
+            .collect())
+    }
+
+    /// How often the two reads for an interrupt were asked of this store: one session's
+    /// ([`Self::has_pending`]) and every busy session's at once ([`Self::pending_interrupts`]).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn interrupt_reads_for_test(&self) -> (usize, usize) {
+        let reads = &self.connection.interrupt_reads;
+        (
+            reads.one_session.load(std::sync::atomic::Ordering::Relaxed),
+            reads
+                .busy_sessions
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     /// How many items are waiting to be appended, for the session view.

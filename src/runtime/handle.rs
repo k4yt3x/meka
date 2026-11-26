@@ -99,6 +99,11 @@ pub(super) enum Command {
     /// The registry's stage holds a server's listing, staged where the client told it: an idle
     /// session takes it, a busy one leaves it for the engine or the flight's end. No answer.
     ToolsChanged,
+    /// The interrupts `items` wait for the session, as the process read them while its turn was
+    /// in flight. No answer.
+    InterruptsWaiting {
+        items: Vec<Uuid>,
+    },
     /// Let the session go as `leave` says, and with `undelivered` what becomes of the outcomes not
     /// delivered yet.
     Release {
@@ -109,6 +114,10 @@ pub(super) enum Command {
     /// Abort the running turn's task, as a task that is dropped or panics ends.
     #[cfg(test)]
     AbortTurn,
+    /// Abort the running turn's task once the session has answered its next boundary's take,
+    /// before the turn has read the answer.
+    #[cfg(test)]
+    AbortAfterTheTake,
     /// The engine's registry of the session's background runs, for a test that holds one.
     #[cfg(test)]
     RunsForTest {
@@ -362,6 +371,18 @@ impl SessionHandle {
         }
     }
 
+    /// Tell the session that the interrupts `items` wait for it, as the process read them: what
+    /// another process left while its turn is in flight.
+    pub(super) fn interrupts_waiting(&self, items: Vec<Uuid>) {
+        if self
+            .mailbox
+            .send(Command::InterruptsWaiting { items })
+            .is_err()
+        {
+            tracing::debug!("interrupts reached a session that is gone");
+        }
+    }
+
     /// Stop the turn, see it settled, and let the session go: every subscription ends with
     /// `Closed`. The outcomes not delivered yet are handed back, marked delivered, only when
     /// `undelivered` asks; otherwise they stay for the session's next turn, wherever it runs.
@@ -386,6 +407,14 @@ impl SessionHandle {
     #[cfg(test)]
     pub(crate) fn abort_turn_for_test(&self) {
         if self.mailbox.send(Command::AbortTurn).is_err() {
+            tracing::debug!("an abort reached a session that is gone");
+        }
+    }
+
+    /// Abort the running turn's task once the session has answered its next boundary's take.
+    #[cfg(test)]
+    pub(crate) fn abort_after_the_take_for_test(&self) {
+        if self.mailbox.send(Command::AbortAfterTheTake).is_err() {
             tracing::debug!("an abort reached a session that is gone");
         }
     }

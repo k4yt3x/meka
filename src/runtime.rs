@@ -2,6 +2,11 @@
 //! session: what `agent_spawn` and `agent_followup` ask for through
 //! [`meka_tools::subagent::ChildSessions`].
 
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
+pub(crate) mod arrivals;
 pub(crate) mod assembly;
 #[allow(
     dead_code,

@@ -25,6 +25,18 @@ pub struct Connection {
     /// would jump to its next timer during every call.
     #[cfg(any(test, feature = "testing"))]
     waits_as_work: bool,
+    /// How often the inbox's two reads for an interrupt were asked, for a test that holds a
+    /// process to asking neither while it has no reason to.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) interrupt_reads: std::sync::Arc<InterruptReads>,
+}
+
+/// The inbox's reads for an interrupt, counted: one session's, and every busy session's at once.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Debug, Default)]
+pub(crate) struct InterruptReads {
+    pub(crate) one_session: std::sync::atomic::AtomicUsize,
+    pub(crate) busy_sessions: std::sync::atomic::AtomicUsize,
 }
 
 /// Why a call came back without the closure's answer.
@@ -168,6 +180,8 @@ impl Connection {
                 jobs,
                 #[cfg(any(test, feature = "testing"))]
                 waits_as_work,
+                #[cfg(any(test, feature = "testing"))]
+                interrupt_reads: std::sync::Arc::default(),
             }),
             Ok(Err(error)) => Err(OpenError::Sqlite(error)),
             Err(_) => Err(OpenError::Thread("stopped before it opened".to_string())),

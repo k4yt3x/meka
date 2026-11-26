@@ -22,10 +22,12 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use meka_agent::{Agent, InboxTaken, TurnCancellation, TurnLedger, TurnOutcome, TurnSettlement};
+use meka_agent::{
+    Agent, Arrived, InboxTaken, TurnCancellation, TurnLedger, TurnOutcome, TurnSettlement,
+};
 use meka_base::{
     checklist::ChecklistItem,
-    conversation::{Conversation, PromptRetention, Role},
+    conversation::{Conversation, InboxClass, PromptRetention, Role},
     error::{MekaError, Result},
     inbox::{InboxItem, InboxState},
     permission::{EnabledPermissions, Permission},
@@ -42,6 +44,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
+    arrivals::Take,
     assembly::refuse_a_spawned_session,
     event::{
         Answer as PromptAnswer, ClosedBecause, Event, EventId, HighWaterMark, InboxChange,
@@ -203,6 +206,9 @@ pub(crate) struct SessionParts {
     /// Whether the session follows the MCP client's listings itself, its registry attached to the
     /// client as it was built: a sub-agent's registry is its parent's listing and follows nothing.
     pub(crate) follows_the_client: bool,
+    /// The interrupts the session knows wait, which its turn's request in flight is cut for: the
+    /// cell its engine's arrivals read, which only the session's task writes.
+    pub(crate) interrupts: watch::Sender<Vec<Uuid>>,
 }
 
 /// Start a session's task on what `opening` yields, and answer with its handle at once, and the
@@ -274,9 +280,12 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Enqueue { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Withdraw { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
-            Command::Wake | Command::Arrived { .. } | Command::ToolsChanged => {}
+            Command::Wake
+            | Command::Arrived { .. }
+            | Command::ToolsChanged
+            | Command::InterruptsWaiting { .. } => {}
             #[cfg(test)]
-            Command::AbortTurn => {}
+            Command::AbortTurn | Command::AbortAfterTheTake => {}
             #[cfg(test)]
             Command::RunsForTest { answer } => reply(answer, Err(failure.clone())),
             #[cfg(test)]
@@ -499,6 +508,14 @@ struct Session {
     /// What follows the MCP client's listings for the registry, onto its stage, once the session
     /// serves; the client stops telling it when the session closes.
     following: Option<meka_tools::mcp_adapter::McpSubscription>,
+    interrupts: watch::Sender<Vec<Uuid>>,
+    /// The interrupts let go of in this flight, which a report read before that does not put
+    /// back: every one the cell held at a boundary's take, whatever the read then answered, every
+    /// one a take answered, which the cell may never have held, and every one withdrawn.
+    dropped_interrupts: Vec<Uuid>,
+    /// Abort the running turn's task once the next take is answered.
+    #[cfg(test)]
+    abort_after_the_take: bool,
 }
 
 impl Session {
@@ -529,6 +546,7 @@ impl Session {
             idle_release,
             delete_when_idle,
             follows_the_client,
+            interrupts,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let mut session = Self {
@@ -568,6 +586,10 @@ impl Session {
             give_up_at: None,
             follows_the_client,
             following: None,
+            interrupts,
+            dropped_interrupts: Vec::new(),
+            #[cfg(test)]
+            abort_after_the_take: false,
         };
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
@@ -647,6 +669,7 @@ impl Session {
             Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
             Command::Arrived { item, replaces } => self.arrived(item, replaces).await,
             Command::ToolsChanged => self.tools_changed(),
+            Command::InterruptsWaiting { items } => self.interrupts_wait(&items),
             Command::Release {
                 leave,
                 undelivered,
@@ -662,6 +685,8 @@ impl Session {
                     task.abort();
                 }
             }
+            #[cfg(test)]
+            Command::AbortAfterTheTake => self.abort_after_the_take = true,
             #[cfg(test)]
             Command::RunsForTest { answer } => reply(answer, Ok(self.agent.background_tasks())),
             #[cfg(test)]
@@ -1008,6 +1033,10 @@ impl Session {
                 replaces: None,
             }));
         }
+        // Left through the handle: the turn in flight is cut for it at once.
+        if item.class == InboxClass::Interrupt && item.state() == InboxState::Pending {
+            self.interrupts_wait(&[item.id]);
+        }
         Ok(Enqueued {
             item,
             replayed: enqueued.replayed,
@@ -1021,6 +1050,10 @@ impl Session {
         if matches!(self.state, State::Closing { .. }) {
             return Err(MekaError::SessionClosed);
         }
+        // Ahead of every read, so the turn in flight is not cut for it meanwhile: one that is
+        // not this session's, or no longer waits, is in no cut either, and a withdrawal that fails
+        // leaves a waiting one to the next boundary's take.
+        self.interrupts_dropped(&[item]);
         let not_open = MekaError::InboxItemNotOpen { item };
         let Some(session) = self.id.get().copied() else {
             return Err(not_open);
@@ -1043,6 +1076,113 @@ impl Session {
             replaces: None,
         }));
         Ok(after)
+    }
+
+    // What arrives while a turn runs.
+
+    /// The interrupts `items` wait for the session: its turn's request in flight is cut for them.
+    /// None while no turn is in flight, since a turn's opening takes what waits, and none the cell
+    /// let go of in this flight, which a report read before that would put back.
+    fn interrupts_wait(&mut self, items: &[Uuid]) {
+        if self.flight().is_none() {
+            return;
+        }
+        let dropped = &self.dropped_interrupts;
+        self.interrupts.send_if_modified(|waiting| {
+            let before = waiting.len();
+            for item in items {
+                if !waiting.contains(item) && !dropped.contains(item) {
+                    waiting.push(*item);
+                }
+            }
+            waiting.len() != before
+        });
+    }
+
+    /// The interrupts `items` wait no longer, as far as the turn in flight goes: taken, withdrawn,
+    /// or found gone. None of them is put back in this flight.
+    fn interrupts_dropped(&mut self, items: &[Uuid]) {
+        for item in items {
+            if !self.dropped_interrupts.contains(item) {
+                self.dropped_interrupts.push(*item);
+            }
+        }
+        self.interrupts.send_if_modified(|waiting| {
+            let before = waiting.len();
+            waiting.retain(|id| !items.contains(id));
+            waiting.len() != before
+        });
+    }
+
+    /// A round's boundary asks what has arrived: the steers and interrupts waiting now, but what
+    /// the turn carries, and, when it asks, the outcomes ready, claimed into the turn's ledger
+    /// ahead of the answer, so a turn whose task dies before it reads the answer has them put
+    /// back. Read on this task, behind everything the engine said before asking; it changes no
+    /// row. The interrupts the cell held are let go as the take begins, whatever the read then
+    /// answers, so a cut that found nothing, or a read that failed, is not made again for the same
+    /// one: what still waits is a later boundary's, which reads the store and not the cell. Every
+    /// interrupt the take answers is let go too, so a report read before its stamp does not put
+    /// it in the cell.
+    async fn answer_take(&mut self, take: Take) {
+        let Take {
+            carried,
+            outcomes,
+            answer,
+        } = take;
+        let held: Vec<Uuid> = self
+            .interrupts
+            .borrow()
+            .iter()
+            .filter(|id| !carried.contains(id))
+            .copied()
+            .collect();
+        self.interrupts_dropped(&held);
+        let mut arrived = Arrived::default();
+        if let Some(session) = self.id.get().copied() {
+            let read = self
+                .store
+                .inbox_store()
+                .take_pending(
+                    session,
+                    &[InboxClass::Steer, InboxClass::Interrupt],
+                    self.store.clock().now(),
+                )
+                .await;
+            match read {
+                Ok(mut items) => {
+                    items.retain(|item| !carried.contains(&item.id));
+                    let taken: Vec<Uuid> = items
+                        .iter()
+                        .filter(|item| item.class == InboxClass::Interrupt)
+                        .map(|item| item.id)
+                        .collect();
+                    self.interrupts_dropped(&taken);
+                    arrived.items = items;
+                }
+                Err(error) => {
+                    tracing::warn!("failed to read the inbox at a round boundary: {error}");
+                }
+            }
+            if outcomes {
+                arrived.outcomes =
+                    meka_tools::background::claim_outcomes_now(&self.store, session).await;
+                if let Some(flight) = self.flight() {
+                    flight.turn.ledger.claim(&arrived.outcomes);
+                }
+            }
+        }
+        if answer.send(arrived).is_err() {
+            tracing::debug!("a turn stopped waiting for what its boundary takes");
+        }
+        #[cfg(test)]
+        if std::mem::take(&mut self.abort_after_the_take)
+            && let Some(Flight {
+                task: Task::Running(task),
+                ..
+            }) = self.flight()
+        {
+            task.abort();
+        }
     }
 
     /// Open a turn for the work that waits for the session, when it is idle, open, and the
@@ -1817,6 +1957,7 @@ impl Session {
                 Taken::Publish(event) => self.publish(*event),
                 Taken::Fact(fact) => self.fold(fact).await,
                 Taken::Ask(ask) => self.asked(*ask),
+                Taken::Take(take) => self.answer_take(*take).await,
             }
         }
         self.title_if_owed().await;
@@ -2235,6 +2376,14 @@ impl Session {
         // What the servers listed after the flight's last round is the registry's from now on: no
         // task reads it but this one until the next flight.
         self.agent.tool_registry().take_staged();
+        // What the cell holds stood for the flight's requests; the next flight's opening takes
+        // what waits.
+        self.dropped_interrupts.clear();
+        self.interrupts.send_if_modified(|waiting| {
+            let held = !waiting.is_empty();
+            waiting.clear();
+            held
+        });
         self.show();
         flight
     }
@@ -2394,10 +2543,14 @@ fn is_activity(command: &Command) -> bool {
         | Command::Wake
         | Command::Arrived { .. }
         | Command::ToolsChanged
+        | Command::InterruptsWaiting { .. }
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,
         #[cfg(test)]
-        Command::AbortTurn | Command::RunsForTest { .. } | Command::StallForTest { .. } => false,
+        Command::AbortTurn
+        | Command::AbortAfterTheTake
+        | Command::RunsForTest { .. }
+        | Command::StallForTest { .. } => false,
         Command::Start { .. }
         | Command::Stop { .. }
         | Command::Answer { .. }

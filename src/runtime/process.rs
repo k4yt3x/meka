@@ -40,6 +40,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
+    arrivals::{SessionArrivals, read_for_turns_in_flight},
     assembly::{
         Assembly, RetentionWindows, SessionSpec, build_session_agent, claim_session,
         migration_context, prepare_mcp_client, refuse_a_spawned_session, resolve_profile_switch,
@@ -300,6 +301,11 @@ impl Runtime {
         {
             tracing::debug!("the process's watcher was started twice");
         }
+        // Under every `Serves`: a turn the process runs is cut for an interrupt another process
+        // left, whoever started it.
+        let store = process.assembly.store.clone();
+        let in_flight = process.slots.in_flight.subscribe();
+        self.spawn_task(move |runtime| read_for_turns_in_flight(runtime, store, in_flight));
     }
 
     /// Something waits for session `id` that this process queued: the one call every producer
@@ -339,20 +345,26 @@ impl Runtime {
         self.process.slots.leaving.load(Ordering::SeqCst)
     }
 
-    /// Stop every session and shut the process down, in this order: leaving begins; the watcher and
-    /// the schedule sweep end; every session is released, its turn stopped and waited for up to
-    /// `shutdown_grace`, then given up on and settled as a dead one, the outcomes left for its next
-    /// turn; each answer and each session's end is waited for, and what had not ended is aborted
-    /// where it stands; the catalog's edits in flight are waited for and aborted alike; the leases
-    /// of the gates the sweep was running are handed back; the hourly sweeper stops; the MCP client
-    /// is shut down; what the sandbox granted is released; the store is closed and waited for. No
-    /// session opens here once its sessions are released.
+    /// Stop every session and shut the process down, in this order: leaving begins; the watcher,
+    /// its schedule sweep and the runtime's own tasks ([`Self::spawn_task`]) end; every session is
+    /// released, its turn stopped and waited for up to `shutdown_grace`, then given up on and
+    /// settled as a dead one, the outcomes left for its next turn; each answer and each session's
+    /// end is waited for, and what had not ended is aborted where it stands; the catalog's edits in
+    /// flight are waited for and aborted alike; the leases of the gates the sweep was running are
+    /// handed back; the hourly sweeper stops; the MCP client is shut down; what the sandbox granted
+    /// is released; the store is closed and waited for. No session opens here once its sessions are
+    /// released.
     pub(crate) async fn shutdown(self) -> ShutdownReport {
         self.begin_leaving();
         // The watcher and its schedule sweep end here, ahead of the sessions' release, so neither
         // opens one meanwhile.
         if let Some(watcher) = self.process.watcher.get() {
             watcher.stop();
+        }
+        // So does every task the runtime holds from `spawn_task`, ahead of the release for the same
+        // reason; today that is one, the reads for the turns in flight.
+        for task in meka_base::sync::lock(&self.process.tasks).drain(..) {
+            task.abort();
         }
         let grace = self.process.settings.shutdown_grace;
         let leaving: Vec<_> = self
@@ -994,6 +1006,9 @@ struct Slots {
     cap: Option<usize>,
     leaving: AtomicBool,
     taken: Arc<std::sync::Mutex<Taken>>,
+    /// How many turns are in flight, told as it changes: what the process's reads for them wait
+    /// on.
+    in_flight: watch::Sender<usize>,
 }
 
 #[derive(Default)]
@@ -1008,6 +1023,7 @@ impl Slots {
             cap,
             leaving: AtomicBool::new(false),
             taken: Arc::default(),
+            in_flight: watch::channel(0).0,
         }
     }
 }
@@ -1033,12 +1049,15 @@ impl TurnSlots for Slots {
             });
         }
         taken.count += 1;
+        self.in_flight.send_replace(taken.count);
         drop(taken);
         let taken = Arc::clone(&self.taken);
+        let in_flight = self.in_flight.clone();
         Ok(TurnSlot::new(move || {
             let waiting = {
                 let mut taken = meka_base::sync::lock(&taken);
                 taken.count = taken.count.saturating_sub(1);
+                in_flight.send_replace(taken.count);
                 std::mem::take(&mut taken.waiting)
             };
             // Every one: each reads its inbox, one takes the slot, and the rest wait again.
@@ -1068,6 +1087,8 @@ struct Engine {
     reports: mpsc::Receiver<Report>,
     shows_reasoning: Arc<AtomicBool>,
     desk: Arc<Desk>,
+    /// The cell of the interrupts the session knows wait, which its engine's arrivals read.
+    interrupts: watch::Sender<Vec<Uuid>>,
 }
 
 /// What a session's engine is built for.
@@ -1328,6 +1349,8 @@ impl Opening {
         let store = &self.assembly.store;
         let shows_reasoning = Arc::new(AtomicBool::new(false));
         let (sender, reports) = Sink::channel();
+        let (interrupts, waiting) = watch::channel(Vec::new());
+        let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone()));
         let desk = Arc::new(Desk::default());
         let asks: Arc<dyn Asks> = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
@@ -1347,10 +1370,11 @@ impl Opening {
         })
         .await?;
         Ok(Engine {
-            agent: Arc::new(agent.with_journal(sink)),
+            agent: Arc::new(agent.with_journal(sink).with_arrivals(arrivals)),
             reports,
             shows_reasoning,
             desk,
+            interrupts,
         })
     }
 
@@ -1373,6 +1397,7 @@ impl Opening {
             reports,
             shows_reasoning,
             desk,
+            interrupts,
         } = engine;
         let slots: Arc<dyn TurnSlots> = self.slots;
         SessionParts {
@@ -1397,6 +1422,7 @@ impl Opening {
             delete_when_idle: self.settings.delete_when_idle,
             // Every session opened here is a root's, whose registry its build attached.
             follows_the_client: true,
+            interrupts,
         }
     }
 }

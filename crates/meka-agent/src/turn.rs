@@ -401,7 +401,7 @@ fn late_fires(
 pub(super) const MAX_OVERFLOW_RETRIES: u32 = 1;
 /// How often a provider call in flight asks the inbox whether an interrupt is waiting. A second is
 /// below what a person notices of a chat reply and costs one indexed count per streaming session.
-pub(super) const INTERRUPT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+pub const INTERRUPT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A spawned task that is aborted when the handle is dropped, so it cannot outlive the scope
 /// that needed it.
@@ -413,48 +413,22 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Watch the inbox while a provider call is in flight, and cancel `round` the moment an
-/// `interrupt` item is waiting, so the call returns the way a stop makes it return and the loop
-/// can put the message in. Ends with the round: dropped once the call has returned.
+/// Watch for an interrupt while a provider call is in flight, and cancel `round` the moment one is
+/// waiting, so the call returns the way a stop makes it return and the loop can put the message
+/// in. Ends with the round: dropped once the call has returned.
 ///
 /// `carried` is what the turn already holds, an item whose stamp waits on a prompt save that
 /// failed: still pending in the store, and not news.
-///
-/// Polled rather than signaled, because the store is the one place every producer writes, a
-/// parent's `agent_steer` on a running worker included: no registry of live turns is needed to
-/// reach one, and an item is durable before anyone could be told of it. A read that fails ends the
-/// watch for this round rather than warning once a second; the next round starts a fresh one.
 pub(super) fn watch_for_interrupts(
-    inbox: meka_store::inbox::InboxStore,
+    arrivals: Arc<dyn Arrivals>,
     session_id: uuid::Uuid,
     carried: Vec<uuid::Uuid>,
     round: CancellationToken,
 ) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(async move {
-        loop {
-            match inbox
-                .has_pending(
-                    session_id,
-                    meka_base::conversation::InboxClass::Interrupt,
-                    inbox.clock().now(),
-                    &carried,
-                )
-                .await
-            {
-                Ok(true) => {
-                    round.cancel();
-                    return;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!("failed to read the inbox for an interrupt: {error}");
-                    return;
-                }
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(INTERRUPT_POLL_INTERVAL) => {}
-                _ = round.cancelled() => return,
-            }
+        tokio::select! {
+            () = arrivals.interrupt(session_id, &carried) => round.cancel(),
+            () = round.cancelled() => {}
         }
     }))
 }
@@ -865,7 +839,7 @@ impl Agent {
         &self,
         session_id: Uuid,
         events: Vec<impl Into<meka_store::RecordedEvent>>,
-        arrivals: &Arrivals,
+        arrivals: &BoundaryArrivals,
     ) -> Result<()> {
         let saved = self.note_save(
             self.journal
@@ -910,13 +884,13 @@ impl Agent {
 /// last. The outcomes are claimed already, by the compare-and-swap every claimer makes, and
 /// rendered once, so the text the conversation holds is the text the frontend is shown; the items
 /// are stamped with the round's save ([`Agent::save_carrying`]).
-pub(super) struct Arrivals {
+pub(super) struct BoundaryArrivals {
     items: Vec<meka_base::inbox::InboxItem>,
     outcomes: Vec<meka_base::task::BackgroundTask>,
     report: Option<String>,
 }
 
-impl Arrivals {
+impl BoundaryArrivals {
     fn new(
         items: Vec<meka_base::inbox::InboxItem>,
         outcomes: Vec<meka_base::task::BackgroundTask>,
@@ -2460,40 +2434,21 @@ impl Agent {
     /// a nudge and for an interrupt, so the three cannot disagree about what a boundary takes. A
     /// read that fails takes nothing; the item waits for the next boundary, as every other inbox
     /// read degrades, and an outcome for the next boundary or the turn's end.
-    pub(super) async fn take_arrivals(&self, session_id: Uuid, carried: &[Uuid]) -> Arrivals {
-        let items = match self
-            .store
-            .inbox_store()
-            .take_pending(
-                session_id,
-                &[
-                    meka_base::conversation::InboxClass::Steer,
-                    meka_base::conversation::InboxClass::Interrupt,
-                ],
-                self.store.clock().now(),
-            )
-            .await
-        {
-            Ok(mut items) => {
-                items.retain(|item| !carried.contains(&item.id));
-                items
-            }
-            Err(error) => {
-                tracing::warn!("failed to read the inbox at a round boundary: {error}");
-                Vec::new()
-            }
-        };
+    pub(super) async fn take_arrivals(
+        &self,
+        session_id: Uuid,
+        carried: &[Uuid],
+    ) -> BoundaryArrivals {
         // Only where the switch is on: a worker, and a session on a host that turned it off, has
         // no task to report and pays no query per round. The turn is running, so the readiness
         // question the hosts' claim asks first is answered.
-        let outcomes = if self.background_enabled() {
-            meka_tools::background::claim_outcomes_now(&self.store, session_id).await
-        } else {
-            Vec::new()
-        };
+        let Arrived { items, outcomes } = self
+            .arrivals
+            .take(session_id, carried, self.background_enabled())
+            .await;
         // Held by the turn until the message that carries them is saved, or they are put back.
         self.in_ledger(|ledger| ledger.claim(&outcomes));
-        Arrivals::new(items, outcomes)
+        BoundaryArrivals::new(items, outcomes)
     }
 
     /// The tools the model has loaded in `events`, and the set a request carries for them, both
@@ -2555,7 +2510,7 @@ impl Agent {
         );
 
         let watcher = watch_for_interrupts(
-            self.store.inbox_store(),
+            Arc::clone(&self.arrivals),
             run.session_id,
             run.recovery.inbox_ids.clone(),
             round.clone(),
@@ -3196,7 +3151,7 @@ impl Agent {
         session_id: Uuid,
         messages: &mut Conversation,
         mut round_events: Vec<meka_store::RecordedEvent>,
-        arrivals: Arrivals,
+        arrivals: BoundaryArrivals,
     ) -> Result<()> {
         let arrived = Message {
             role: Role::User,
@@ -3217,14 +3172,14 @@ impl Agent {
 
     /// Announce the message an interrupt appended whole, as the opening is announced. Items that
     /// joined the cut opening instead are blocks added to a message announced already, which
-    /// [`Arrivals::announce`] announces as such.
-    async fn announce_arrived(&self, arrived: Message, arrivals: &Arrivals) {
+    /// [`BoundaryArrivals::announce`] announces as such.
+    async fn announce_arrived(&self, arrived: Message, arrivals: &BoundaryArrivals) {
         self.cells
             .frontend
             .emit(FrontendEvent::MessageAppended {
                 message: arrived,
                 outcomes: arrivals.outcomes().to_vec(),
-                // Behind the report, as `Arrivals::blocks` puts them.
+                // Behind the report, as `BoundaryArrivals::blocks` puts them.
                 late: late_fires(arrivals.items(), usize::from(arrivals.report.is_some())),
             })
             .await;

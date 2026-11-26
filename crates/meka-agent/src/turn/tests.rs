@@ -9717,7 +9717,7 @@ fn a_fire_is_read_as_its_schedule_s_block() {
 async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
     let (agent, _provider, _store, session_id, frontend) = agent_with_session(Vec::new()).await;
     let now = chrono::Utc::now();
-    let arrivals = Arrivals::new(
+    let arrivals = BoundaryArrivals::new(
         vec![
             pending_item(
                 meka_base::inbox::InboxOrigin::Fire(late_fire(now)),
@@ -9772,7 +9772,7 @@ async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
 async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
     let session_id = Uuid::new_v4();
     let now = chrono::Utc::now();
-    let arrivals = Arrivals::new(
+    let arrivals = BoundaryArrivals::new(
         vec![meka_base::inbox::InboxItem {
             id: Uuid::new_v4(),
             session_id,

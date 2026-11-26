@@ -165,8 +165,14 @@ impl TurnLedger {
         self.entries().compactions.clone()
     }
 
-    pub(crate) fn claim(&self, outcomes: &[BackgroundTask]) {
-        self.entries().claimed.extend_from_slice(outcomes);
+    /// The turn claimed `outcomes`, once each: whoever claimed them for the turn may say so too.
+    pub fn claim(&self, outcomes: &[BackgroundTask]) {
+        let mut entries = self.entries();
+        for outcome in outcomes {
+            if !entries.claimed.iter().any(|held| held.id == outcome.id) {
+                entries.claimed.push(outcome.clone());
+            }
+        }
     }
 
     /// `outcomes` are no longer the turn's to put back: a saved message carries them, or they were

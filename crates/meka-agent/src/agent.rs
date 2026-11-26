@@ -37,6 +37,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod arrivals;
 mod compaction;
 mod dispatch;
 mod fallback;
@@ -50,6 +51,7 @@ mod turn;
 use meka_tools::session::{AgentOptions, SessionCells};
 
 pub use self::{
+    arrivals::{Arrivals, Arrived},
     compaction::compaction_refusal,
     journal::{Journal, NewSessionRow, StoreJournal},
     ledger::{TurnLedger, TurnSettlement},
@@ -108,6 +110,9 @@ pub struct Agent {
     /// Where every write to the session's rows goes: the store itself unless the agent was built
     /// [`Self::with_journal`].
     journal: Arc<dyn Journal>,
+    /// What tells a running turn what has arrived for its session: the store itself unless the
+    /// agent was built [`Self::with_arrivals`].
+    arrivals: Arc<dyn Arrivals>,
     /// Who holds the slots of this session's detached calls and owns each run once it starts: the
     /// cells' registry of background tasks unless the agent was built [`Self::with_runs`].
     runs: Arc<dyn Runs>,
@@ -306,6 +311,7 @@ impl Agent {
             mcp_subscription: None,
             store: materials.store.clone(),
             journal: Arc::new(StoreJournal::new(materials.store.clone())),
+            arrivals: Arc::new(arrivals::StoreArrivals::new(materials.store.clone())),
             runs,
             last_rendered_checklist: tokio::sync::RwLock::new(None),
             last_rendered_world: tokio::sync::RwLock::new(None),
@@ -345,6 +351,13 @@ impl Agent {
     /// store: how the session that owns it learns which row each write wrote.
     pub fn with_journal(mut self, journal: Arc<dyn Journal>) -> Self {
         self.journal = journal;
+        self
+    }
+
+    /// This agent, asking `arrivals` what has arrived while its turns run instead of reading the
+    /// store: how the session that owns it comes to tell its turns.
+    pub fn with_arrivals(mut self, arrivals: Arc<dyn Arrivals>) -> Self {
+        self.arrivals = arrivals;
         self
     }
 

@@ -42,6 +42,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{
+    arrivals::Take,
     event::{
         CheckpointCall, CompactionEvent, Event, InboxChange, LiveExtras, MessageRef, Notice,
         NoticeKind, PartDelta, PartEvent, PartKind, PartRef, Preview, Recorded, Row, RowPosition,
@@ -85,6 +86,9 @@ pub(crate) enum Report {
     /// A question the session's work asks the people attached to it, sent by its asker behind
     /// what the engine said before asking.
     Asked(Box<Ask>),
+    /// What a round's boundary takes, asked of the session behind what the engine said before
+    /// asking.
+    Take(Box<Take>),
 }
 
 impl Report {
@@ -928,6 +932,7 @@ pub(crate) enum Taken {
     Publish(Box<Event>),
     Fact(EngineFact),
     Ask(Box<Ask>),
+    Take(Box<Take>),
 }
 
 impl Taken {
@@ -1054,6 +1059,7 @@ impl Intake {
             },
             Report::Wrote(written) => self.wrote(written, &mut out).await,
             Report::Asked(ask) => out.push(Taken::Ask(ask)),
+            Report::Take(take) => out.push(Taken::Take(take)),
         }
         out
     }
@@ -1087,7 +1093,7 @@ impl Intake {
             .into_iter()
             .filter_map(|taken| match taken {
                 Taken::Publish(event) => Some(*event),
-                Taken::Fact(_) | Taken::Ask(_) => None,
+                Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) => None,
             })
             .collect();
         self.delivered.clear();

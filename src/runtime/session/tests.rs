@@ -554,6 +554,8 @@ impl Setup {
             idle_release: self.idle_release,
             delete_when_idle: false,
             follows_the_client: true,
+            // The engine here reads the store for what arrives: nothing reads the cell.
+            interrupts: tokio::sync::watch::channel(Vec::new()).0,
         };
         (parts, store, provider, row, mcp)
     }
