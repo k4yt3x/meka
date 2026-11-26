@@ -119,6 +119,7 @@ impl Install {
             serves,
             settings,
             providers: Some(scripts.factory()),
+            tools: Vec::new(),
         })
         .await
         .expect("the runtime opens")

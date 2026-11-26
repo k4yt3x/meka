@@ -562,10 +562,13 @@ impl Agent {
                 true,
             ));
         }
-        if self.runs.count(session_id).await >= self.background_max_tasks {
-            return Err(background_limit_refusal(self.background_max_tasks));
+        match self.runs.count(session_id).await {
+            Ok(held) if held >= self.background_max_tasks => {
+                Err(background_limit_refusal(self.background_max_tasks))
+            }
+            Ok(_) => Ok(session_id),
+            Err(refused) => Err(meka_tools::ToolOutput::from_error(&refused)),
         }
-        Ok(session_id)
     }
 
     /// Detach one call: record it, start it, hand its run to the session's [`crate::Runs`], and
@@ -617,7 +620,7 @@ impl Agent {
         // count-then-register would let four calls all read "zero running" and every one of
         // them start.
         let cancellation = CancellationToken::new();
-        if !self
+        match self
             .runs
             .reserve(
                 &task.id,
@@ -627,7 +630,9 @@ impl Agent {
             )
             .await
         {
-            return background_limit_refusal(self.background_max_tasks);
+            Ok(true) => {}
+            Ok(false) => return background_limit_refusal(self.background_max_tasks),
+            Err(refused) => return meka_tools::ToolOutput::from_error(&refused),
         }
         if let Err(error) = self
             .store

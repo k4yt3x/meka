@@ -210,6 +210,10 @@ pub enum MekaError {
     #[error("no turn {turn} began on this session")]
     TurnNotFound { turn: uuid::Uuid },
 
+    /// No background task has this id, or none of the session's begins with this prefix.
+    #[error("no background task '{task}'")]
+    TaskNotFound { task: String },
+
     /// No message of the session holds an image by this hash, so a reader of one session cannot
     /// reach another's images by theirs.
     #[error("this session has no image '{hash}'")]
@@ -1127,7 +1131,9 @@ impl MekaError {
             Self::SessionNotStored => ErrorKind::SessionNotFound,
             Self::InboxItemNotOpen { .. } => ErrorKind::NotFound,
             Self::InboxItemAppended { .. } => ErrorKind::InboxAppended,
-            Self::TurnNotFound { .. } | Self::BlobNotFound { .. } => ErrorKind::NotFound,
+            Self::TurnNotFound { .. } | Self::TaskNotFound { .. } | Self::BlobNotFound { .. } => {
+                ErrorKind::NotFound
+            }
             Self::PromptGone { .. } => ErrorKind::RequestNotFound,
             Self::NotAnAnswerer { .. } | Self::AnswerMismatch { .. } => ErrorKind::InvalidBody,
             // Something else holds what was asked for, as another process holds a locked session.
@@ -1190,6 +1196,7 @@ impl MekaError {
             | Self::InboxItemNotOpen { .. }
             | Self::InboxItemAppended { .. }
             | Self::TurnNotFound { .. }
+            | Self::TaskNotFound { .. }
             | Self::BlobNotFound { .. }
             | Self::PromptGone { .. }
             | Self::NotAnAnswerer { .. }

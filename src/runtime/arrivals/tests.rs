@@ -99,6 +99,7 @@ impl Install {
                 replay_events: 256,
             },
             providers: Some(scripts.factory()),
+            tools: Vec::new(),
         })
         .await
         .expect("the runtime opens")

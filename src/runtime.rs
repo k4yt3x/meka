@@ -63,4 +63,9 @@ pub(crate) mod sink;
     dead_code,
     reason = "no host calls the runtime; its tests are its only callers"
 )]
+pub(crate) mod tree;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
 pub(crate) mod watcher;

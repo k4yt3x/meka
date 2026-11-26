@@ -1534,6 +1534,7 @@ async fn a_runtime_hands_out_the_doors_it_made_as_it_opened() {
             replay_events: 64,
         },
         providers: None,
+        tools: Vec::new(),
     })
     .await
     .expect("a runtime");

@@ -102,6 +102,18 @@ impl Install {
         serves: Serves,
         settings: RuntimeSettings,
     ) -> Opened {
+        self.open_with_tools(scripts, serves, settings, Vec::new())
+            .await
+    }
+
+    /// [`Self::open_with`], each session's registry given `tools` beside its own.
+    pub(in crate::runtime) async fn open_with_tools(
+        &self,
+        scripts: &Arc<Scripts>,
+        serves: Serves,
+        settings: RuntimeSettings,
+        tools: Vec<Arc<dyn meka_tools::Tool>>,
+    ) -> Opened {
         let config = ResolvedConfig::resolve(
             CliOverrides::default(),
             &Environment::default(),
@@ -113,13 +125,14 @@ impl Install {
             serves,
             settings,
             providers: Some(scripts.factory()),
+            tools,
         })
         .await
         .expect("the runtime opens")
     }
 
     /// The store file, opened again as a process that starts after this one would.
-    async fn store_again(&self) -> Store {
+    pub(in crate::runtime) async fn store_again(&self) -> Store {
         let path = store_path(&self.directories).expect("the store's path");
         Store::open(
             &path,
@@ -1997,30 +2010,6 @@ async fn a_session_is_not_let_go_while_a_turn_runs_and_its_idle_time_runs_from_t
     assert!(registered(&runtime, id), "the turn's end was activity");
     wait(2).await;
     assert!(let_go(&runtime, &store, id).await);
-}
-
-/// A session is not let go while it runs something in the background: it asks again an idle time
-/// later.
-#[tokio::test(start_paused = true)]
-async fn a_session_is_not_let_go_while_a_background_run_runs() {
-    let install = Install::new();
-    let scripts = Scripts::new();
-    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
-    let store = runtime.store_for_test();
-    let handle = within(runtime.create(install.session()))
-        .await
-        .expect("created");
-    let id = handle.id().expect("its row is written");
-    let runs = within(handle.runs_for_test()).await.expect("its runs");
-    assert!(
-        runs.try_reserve("a run".to_string(), id, CancellationToken::new(), 4)
-            .await
-    );
-    wait(90).await;
-    assert!(registered(&runtime, id), "a run runs");
-    runs.forget("a run").await;
-    wait(31).await;
-    assert!(let_go(&runtime, &store, id).await, "asked again");
 }
 
 /// A session is not let go while an observer that keeps it loaded is attached; once it detaches,

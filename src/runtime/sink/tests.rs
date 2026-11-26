@@ -155,6 +155,7 @@ impl Stand {
                 Taken::Fact(fact) => self.facts.push(fact),
                 Taken::Ask(ask) => panic!("the stand-in asks nothing: {ask:?}"),
                 Taken::Take(_) => panic!("the stand-in takes nothing"),
+                Taken::Run(request) => panic!("the stand-in runs nothing: {request:?}"),
             }
         }
         if let Some((session, positions)) = written {
@@ -492,7 +493,7 @@ fn event_of(report: &Report) -> Option<&Event> {
 fn published_of(taken: &Taken) -> Option<&Event> {
     match taken {
         Taken::Publish(event) => Some(event),
-        Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) => None,
+        Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) | Taken::Run(_) => None,
     }
 }
 
@@ -1895,7 +1896,7 @@ fn said(taken: &[Taken]) -> Vec<String> {
         .iter()
         .filter_map(|taken| match taken {
             Taken::Publish(event) => Some(event_said(event)),
-            Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) => None,
+            Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) | Taken::Run(_) => None,
         })
         .collect()
 }
@@ -2256,6 +2257,7 @@ fn reported(reports: &[Report]) -> Vec<String> {
             Report::Swept { .. } => "swept".to_string(),
             Report::Asked(_) => "asked".to_string(),
             Report::Take(_) => "take".to_string(),
+            Report::Run(_) => "run".to_string(),
         })
         .collect()
 }

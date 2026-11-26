@@ -31,7 +31,7 @@ use meka_base::{
     error::{MekaError, Result},
     inbox::{InboxItem, InboxState},
     permission::{EnabledPermissions, Permission},
-    task::BackgroundTask,
+    task::{BackgroundTask, TaskStatus},
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus, TurnUsage},
 };
 use meka_provider::ResolvedProfile;
@@ -60,6 +60,7 @@ use super::{
     observer::{Observer, Subscription},
     prompt::{self, Ask, ClientAnswers, CurrentTurn, Desk, Due, Prompts},
     sink::{EngineFact, Intake, Report, Taken},
+    tree::{Canceled, RunRequest, RunTable, RunsStopped, record_stopped, says_the_same},
 };
 
 // What the process lends a turn.
@@ -203,6 +204,9 @@ pub(crate) struct SessionParts {
     pub(crate) idle_release: Option<Duration>,
     /// A session let go for idleness is deleted, when nothing in its tree is pinned or scheduled.
     pub(crate) delete_when_idle: bool,
+    /// How long a closing session waits for its background runs to end once it has told them to
+    /// stop, when its release names no grace of its own.
+    pub(crate) run_grace: Duration,
     /// Whether the session follows the MCP client's listings itself, its registry attached to the
     /// client as it was built: a sub-agent's registry is its parent's listing and follows nothing.
     pub(crate) follows_the_client: bool,
@@ -280,14 +284,14 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Enqueue { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Withdraw { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
+            Command::CancelRun { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::StopRuns { answer } => reply(answer, Err(failure.clone())),
             Command::Wake
             | Command::Arrived { .. }
             | Command::ToolsChanged
             | Command::InterruptsWaiting { .. } => {}
             #[cfg(test)]
             Command::AbortTurn | Command::AbortAfterTheTake => {}
-            #[cfg(test)]
-            Command::RunsForTest { answer } => reply(answer, Err(failure.clone())),
             #[cfg(test)]
             Command::StallForTest { .. } => {}
         }
@@ -504,6 +508,11 @@ struct Session {
     delete_when_idle: bool,
     /// When the turn a shutdown stopped is given up on, if it has not ended by then.
     give_up_at: Option<Instant>,
+    /// The session's detached calls, from each one's slot to its run's end.
+    runs: RunTable,
+    run_grace: Duration,
+    /// When a closing session aborts the runs it told to stop that have not ended by then.
+    runs_give_up_at: Option<Instant>,
     follows_the_client: bool,
     /// What follows the MCP client's listings for the registry, onto its stage, once the session
     /// serves; the client stops telling it when the session closes.
@@ -545,6 +554,7 @@ impl Session {
             residency,
             idle_release,
             delete_when_idle,
+            run_grace,
             follows_the_client,
             interrupts,
         } = parts;
@@ -584,6 +594,9 @@ impl Session {
             idle_release,
             delete_when_idle,
             give_up_at: None,
+            runs: RunTable::default(),
+            run_grace,
+            runs_give_up_at: None,
             follows_the_client,
             following: None,
             interrupts,
@@ -608,7 +621,7 @@ impl Session {
     async fn run(mut self) {
         self.follow_the_client().await;
         self.read_the_title_told().await;
-        while !matches!(self.state, State::Closing { flight: None, .. }) {
+        while !matches!(self.state, State::Closing { flight: None, .. }) || self.runs.is_running() {
             // Not read while a turn waits for the engine's admission, so commands are served in the
             // order they were sent and nobody is shown a turn the engine may still refuse. What
             // bounds the wait is the claim of the outcomes that ride with the turn, then the
@@ -616,6 +629,7 @@ impl Session {
             // row and the turn's), and for a turn whose task died meanwhile, the settle of it.
             let serving = self.mailbox_open && !self.awaits_the_engine();
             let idle_at = self.idle_at();
+            let runs_give_up_at = self.runs_give_up_at.filter(|_| self.runs.is_running());
             tokio::select! {
                 command = self.mailbox.recv(), if serving => match command {
                     Some(command) => self.serve(command).await,
@@ -629,6 +643,8 @@ impl Session {
                 due = self.prompts.due() => self.prompt_due(due),
                 () = absence(idle_at) => self.idle_check().await,
                 () = absence(self.give_up_at) => self.give_up_on_the_stopped_turn(),
+                task = self.runs.next_end(), if self.runs.is_running() => self.run_ended(task).await,
+                () = absence(runs_give_up_at) => self.give_up_on_the_runs(),
             }
         }
         self.close().await;
@@ -674,7 +690,16 @@ impl Session {
                 leave,
                 undelivered,
                 answer,
-            } => self.release(leave, undelivered, Some(answer)),
+            } => {
+                self.release(leave, undelivered, Some(answer));
+                // What runs in the background is stopped with the turn, and waited for as the turn
+                // is, so a shutdown's sessions end within its one grace.
+                self.stop_runs(TaskStatus::Interrupted, false).await;
+            }
+            Command::CancelRun { task, answer } => reply(answer, self.cancel_run(task).await),
+            Command::StopRuns { answer } => {
+                reply(answer, Ok(self.stop_runs(TaskStatus::Canceled, true).await));
+            }
             #[cfg(test)]
             Command::AbortTurn => {
                 if let Some(Flight {
@@ -687,8 +712,6 @@ impl Session {
             }
             #[cfg(test)]
             Command::AbortAfterTheTake => self.abort_after_the_take = true,
-            #[cfg(test)]
-            Command::RunsForTest { answer } => reply(answer, Ok(self.agent.background_tasks())),
             #[cfg(test)]
             Command::StallForTest { until } => {
                 if until.await.is_err() {
@@ -871,6 +894,7 @@ impl Session {
             record,
             state: self.state(),
             prompts_open: self.prompts.count(),
+            tasks_running: self.runs.unstopped(),
         })
     }
 
@@ -1673,6 +1697,8 @@ impl Session {
     ) {
         if !matches!(self.state, State::Closing { .. }) {
             self.residency.leaving();
+            self.runs_give_up_at =
+                Some(Instant::now() + leave.give_up_after.unwrap_or(self.run_grace));
         }
         let answers: Vec<_> = answer.into_iter().collect();
         let give_up = leave.give_up_after.map(|grace| Instant::now() + grace);
@@ -1759,6 +1785,198 @@ impl Session {
         matches!(&self.state, State::Closing { release, .. } if release.abandoned)
     }
 
+    // The background runs.
+
+    /// Serve what the engine asks of the session's runs. A slot or a run that reaches a session
+    /// closing is taken and stopped at once, as every run the close found was: the turn that asks
+    /// is stopped too, and what it started reports the stop.
+    async fn run_request(&mut self, request: RunRequest) {
+        let closing = matches!(self.state, State::Closing { .. });
+        match request {
+            RunRequest::Count { answer } => send_back(answer, self.runs.held()),
+            RunRequest::Reserve {
+                task,
+                stop,
+                max,
+                answer,
+            } => {
+                let reserved = self.runs.reserve(task.clone(), stop, max);
+                if reserved && closing {
+                    self.runs.stop(&task, TaskStatus::Interrupted);
+                }
+                send_back(answer, reserved);
+            }
+            RunRequest::Withdraw { task } => self.runs.withdraw(&task),
+            RunRequest::Detach(run) => {
+                let task = run.id().to_string();
+                let started = self.runs.detach(run);
+                if closing {
+                    self.runs_give_up_at
+                        .get_or_insert_with(|| Instant::now() + self.run_grace);
+                }
+                if self.runs.stopped(&task) {
+                    // A stop reached it while it started, and told nothing then.
+                    self.tell_as_recorded(&task).await;
+                } else {
+                    self.told(started);
+                    if closing {
+                        self.stop_named(vec![task], TaskStatus::Interrupted).await;
+                    }
+                }
+            }
+        }
+        self.show_tasks();
+    }
+
+    /// A run has ended: its call is taken out and its stop fired, its row told when it says what
+    /// was not told yet, and its end is activity. Unless the session is closing, the session then
+    /// opens what waits for it as a turn's end does: its outcome is what waits now.
+    async fn run_ended(&mut self, task: String) {
+        let told = self.runs.ended(&task);
+        match self
+            .store
+            .background_store()
+            .background_task_by_id(&task)
+            .await
+        {
+            Ok(Some(row)) if !says_the_same(told.as_ref(), &row) => self.publish(Event::Task(row)),
+            Ok(_) => {}
+            Err(error) => tracing::warn!("failed to read background task {task}: {error}"),
+        }
+        self.active();
+        self.show_tasks();
+        if !matches!(self.state, State::Closing { .. }) {
+            self.wake(WakeOn::ItemsOrOutcomes).await;
+        }
+    }
+
+    /// Cancel the task `task`, one of this session's: recorded canceled first, so its work
+    /// reacting to the stop does not record a failure, then its run told to stop, and the record
+    /// told. One whose row had finished is answered so, and nothing is told to stop.
+    async fn cancel_run(&mut self, task: String) -> Result<Canceled> {
+        let background = self.store.background_store();
+        let moved = background
+            .stop_background_tasks(vec![task.clone()], TaskStatus::Canceled)
+            .await?;
+        let row = background
+            .background_task_by_id(&task)
+            .await?
+            .ok_or_else(|| MekaError::TaskNotFound { task: task.clone() })?;
+        if moved.is_empty() {
+            return Ok(Canceled::Finished(row));
+        }
+        let signaled = self.runs.stop(&task, TaskStatus::Canceled);
+        self.told(row.clone());
+        self.show_tasks();
+        Ok(if signaled {
+            Canceled::Stopping(row)
+        } else {
+            Canceled::Recorded(row)
+        })
+    }
+
+    /// Stop every run: each call recorded as `status` first, and with `rows` every row of the
+    /// session's still running too, then every run told to stop, and each record that moved told.
+    async fn stop_runs(&mut self, status: TaskStatus, rows: bool) -> RunsStopped {
+        let mut ids = self.runs.ids();
+        if rows && let Some(session) = self.id.get().copied() {
+            match self
+                .store
+                .background_store()
+                .list_running_background_tasks(session)
+                .await
+            {
+                Ok(running) => {
+                    for task in running {
+                        if !ids.contains(&task.id) {
+                            ids.push(task.id);
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("failed to list the running tasks of {session}: {error}")
+                }
+            }
+        }
+        let recorded = record_stopped(&self.store, ids, status).await;
+        let signaled = self.runs.stop_all(status);
+        let stopped = RunsStopped {
+            recorded: recorded.len(),
+            signaled,
+        };
+        self.tell_rows(recorded).await;
+        self.show_tasks();
+        stopped
+    }
+
+    /// [`Self::stop_runs`] for the calls `ids` alone.
+    async fn stop_named(&mut self, ids: Vec<String>, status: TaskStatus) {
+        let recorded = record_stopped(&self.store, ids.clone(), status).await;
+        for task in &ids {
+            self.runs.stop(task, status);
+        }
+        self.tell_rows(recorded).await;
+        self.show_tasks();
+    }
+
+    /// Tell the rows of `tasks` as the store has them now.
+    async fn tell_rows(&mut self, tasks: Vec<String>) {
+        for task in tasks {
+            match self
+                .store
+                .background_store()
+                .background_task_by_id(&task)
+                .await
+            {
+                Ok(Some(row)) => self.told(row),
+                Ok(None) => tracing::debug!("background task {task} is gone as it is told"),
+                Err(error) => tracing::warn!("failed to read background task {task}: {error}"),
+            }
+        }
+    }
+
+    /// Tell the run of `task`, which a stop reached before its detach, as its row says by now: as
+    /// stopped, and not at all while the row still says running, since a stop that came before
+    /// the row landed had none to record on and the run's end records it.
+    async fn tell_as_recorded(&mut self, task: &str) {
+        match self
+            .store
+            .background_store()
+            .background_task_by_id(task)
+            .await
+        {
+            Ok(Some(row)) if row.status.is_terminal() => self.told(row),
+            Ok(Some(_)) => tracing::debug!("background task {task} was stopped ahead of its row"),
+            Ok(None) => tracing::debug!("background task {task} is gone as it is told"),
+            Err(error) => tracing::warn!("failed to read background task {task}: {error}"),
+        }
+    }
+
+    /// Tell `row`, a task's record, and keep it as what its call was last told as: a call still
+    /// starting is told nothing.
+    fn told(&mut self, row: BackgroundTask) {
+        if self.runs.told(&row) {
+            self.publish(Event::Task(row));
+        }
+    }
+
+    /// The runs a close told to stop have not ended within their grace: each is aborted, its row
+    /// saying interrupted already.
+    fn give_up_on_the_runs(&mut self) {
+        self.runs_give_up_at = None;
+        self.runs.give_up();
+    }
+
+    /// Show how many runs run here that no stop has reached, where that changed.
+    fn show_tasks(&self) {
+        let running = self.runs.unstopped();
+        self.live.send_if_modified(|live| {
+            let changed = live.tasks_running != running;
+            live.tasks_running = running;
+            changed
+        });
+    }
+
     // Idleness.
 
     /// Something happened that a session let go for idleness waits out: its clock starts again.
@@ -1768,29 +1986,25 @@ impl Session {
         }
     }
 
-    /// When the session is let go for idleness, while it is idle and no observer keeps it loaded;
-    /// what it runs in the background is asked once that time comes.
+    /// When the session is let go for idleness, while it is idle, runs nothing in the background
+    /// and no observer keeps it loaded. A run's end starts the clock again, as a turn's does.
     fn idle_at(&self) -> Option<Instant> {
         self.idle_release?;
         let keeps_loaded = self
             .observers
             .values()
             .any(|observer| observer.keeps_loaded);
-        (matches!(self.state, State::Idle { .. }) && !keeps_loaded).then_some(self.idle_deadline)
+        // The children at work hold it too (step 3.8c).
+        (matches!(self.state, State::Idle { .. }) && !keeps_loaded && !self.runs_in_background())
+            .then_some(self.idle_deadline)
     }
 
-    /// The idle time has passed with nothing to hold the session: it lets itself go unless it runs
-    /// something in the background, which it asks again an idle time later, the process handed it
-    /// out since, from which its clock starts again, or a command waits for it.
+    /// The idle time has passed with nothing to hold the session: it lets itself go unless the
+    /// process handed it out since, from which its clock starts again, or a command waits for it.
     async fn idle_check(&mut self) {
         let Some(idle_for) = self.idle_release else {
             return;
         };
-        // The children at work hold it too (step 3.8).
-        if self.runs_in_background().await > 0 {
-            self.idle_deadline = Instant::now() + idle_for;
-            return;
-        }
         let mailbox = &self.mailbox;
         match self
             .residency
@@ -1812,13 +2026,10 @@ impl Session {
         }
     }
 
-    /// How many runs the session has in the background: the engine's count, until the session
-    /// holds its runs itself (step 3.8b).
-    async fn runs_in_background(&self) -> usize {
-        match self.agent.session_id() {
-            Some(session) => self.agent.background_tasks().running_count(session).await,
-            None => 0,
-        }
+    /// Whether the session runs something in the background: a call that holds a slot, one still
+    /// starting included.
+    fn runs_in_background(&self) -> bool {
+        self.runs.held() > 0
     }
 
     /// Show what the session is and runs as, where it changed, to whatever reads it without a
@@ -1907,7 +2118,8 @@ impl Session {
             }
             _ => Vec::new(),
         };
-        // The background runs and the children are stopped here (step 3.8).
+        // The children are stopped here (step 3.8c). The background runs ended, or were given up
+        // on, before the loop let the session go.
         //
         // The MCP client stops sending tool updates into a registry nobody reads now.
         if let Some(manager) = self.agent.tool_registry().mcp_manager() {
@@ -1958,6 +2170,7 @@ impl Session {
                 Taken::Fact(fact) => self.fold(fact).await,
                 Taken::Ask(ask) => self.asked(*ask),
                 Taken::Take(take) => self.answer_take(*take).await,
+                Taken::Run(request) => self.run_request(*request).await,
             }
         }
         self.title_if_owed().await;
@@ -2384,6 +2597,7 @@ impl Session {
             waiting.clear();
             held
         });
+        self.runs.forget_reservations();
         self.show();
         flight
     }
@@ -2534,6 +2748,14 @@ async fn delete_if_expirable(store: &Store, id: Uuid) -> bool {
     }
 }
 
+/// Send the engine `answered` for what it asked of the session's runs. An engine that stopped
+/// waiting has stopped its call.
+fn send_back<T>(answer: tokio::sync::oneshot::Sender<T>, answered: T) {
+    if answer.send(answered).is_err() {
+        tracing::debug!("a call stopped waiting for the session's answer about its run");
+    }
+}
+
 /// Whether serving `command` is activity, which a session let go for idleness waits out: a read
 /// is not, nor what the process sends it of its own accord.
 fn is_activity(command: &Command) -> bool {
@@ -2547,17 +2769,16 @@ fn is_activity(command: &Command) -> bool {
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,
         #[cfg(test)]
-        Command::AbortTurn
-        | Command::AbortAfterTheTake
-        | Command::RunsForTest { .. }
-        | Command::StallForTest { .. } => false,
+        Command::AbortTurn | Command::AbortAfterTheTake | Command::StallForTest { .. } => false,
         Command::Start { .. }
         | Command::Stop { .. }
         | Command::Answer { .. }
         | Command::Attach { quietly: false, .. }
         | Command::Set { .. }
         | Command::Enqueue { .. }
-        | Command::Withdraw { .. } => true,
+        | Command::Withdraw { .. }
+        | Command::CancelRun { .. }
+        | Command::StopRuns { .. } => true,
     }
 }
 

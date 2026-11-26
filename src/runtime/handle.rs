@@ -32,6 +32,7 @@ use super::{
         SessionSettings, SessionState, TurnOpening,
     },
     observer::{Observer, Subscription},
+    tree::{Canceled, RunsStopped},
 };
 
 /// Where the session's task sends a command's answer.
@@ -111,6 +112,16 @@ pub(super) enum Command {
         undelivered: Undelivered,
         answer: Answer<Released>,
     },
+    /// Cancel the session's background task `task`: recorded canceled, then its run told to stop.
+    CancelRun {
+        task: String,
+        answer: Answer<Canceled>,
+    },
+    /// Cancel every background task of the session: recorded canceled, then every run told to
+    /// stop.
+    StopRuns {
+        answer: Answer<RunsStopped>,
+    },
     /// Abort the running turn's task, as a task that is dropped or panics ends.
     #[cfg(test)]
     AbortTurn,
@@ -118,11 +129,6 @@ pub(super) enum Command {
     /// before the turn has read the answer.
     #[cfg(test)]
     AbortAfterTheTake,
-    /// The engine's registry of the session's background runs, for a test that holds one.
-    #[cfg(test)]
-    RunsForTest {
-        answer: Answer<meka_tools::background::BackgroundTasks>,
-    },
     /// Serve nothing until `until` answers or is dropped, as a session stuck in a call does.
     #[cfg(test)]
     StallForTest {
@@ -175,6 +181,8 @@ pub(crate) struct Live {
     pub(crate) gauge: ContextGauge,
     /// The turn in flight, from its announcement to its end.
     pub(crate) turn: Option<TurnOpening>,
+    /// How many of its background runs run here that no stop has reached.
+    pub(crate) tasks_running: usize,
 }
 
 impl Live {
@@ -186,6 +194,7 @@ impl Live {
         checklist: Vec::new(),
         gauge: ContextGauge::UNMEASURED,
         turn: None,
+        tasks_running: 0,
     };
 }
 
@@ -403,6 +412,17 @@ impl SessionHandle {
         .when_gone(Released::nothing)
     }
 
+    /// Cancel the background task `task`, a run of this session's: what [`super::tree::Tasks`]
+    /// sends a session resident here.
+    pub(super) fn cancel_run(&self, task: String) -> Pending<Canceled> {
+        self.send(|answer| Command::CancelRun { task, answer })
+    }
+
+    /// Cancel every background task of the session.
+    pub(super) fn stop_runs(&self) -> Pending<RunsStopped> {
+        self.send(|answer| Command::StopRuns { answer })
+    }
+
     /// Abort the running turn's task from outside, as a task that is dropped or panics ends.
     #[cfg(test)]
     pub(crate) fn abort_turn_for_test(&self) {
@@ -417,12 +437,6 @@ impl SessionHandle {
         if self.mailbox.send(Command::AbortAfterTheTake).is_err() {
             tracing::debug!("an abort reached a session that is gone");
         }
-    }
-
-    /// The engine's registry of the session's background runs.
-    #[cfg(test)]
-    pub(crate) fn runs_for_test(&self) -> Pending<meka_tools::background::BackgroundTasks> {
-        self.send(|answer| Command::RunsForTest { answer })
     }
 
     /// Make the session serve nothing, as one stuck in a call, until the answer is sent or
@@ -600,6 +614,8 @@ pub(crate) struct SessionStatus {
     pub(crate) state: SessionState,
     /// How many prompts are open, waiting on an answer.
     pub(crate) prompts_open: usize,
+    /// How many of its background runs run here that no stop has reached.
+    pub(crate) tasks_running: usize,
 }
 
 /// A change of one of a session's settings.

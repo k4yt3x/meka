@@ -42,6 +42,7 @@ use crate::runtime::{
     handle::TurnInput,
     prompt::{AllowingAsks, Asking, Asks},
     sink::Sink,
+    tree::SessionRuns,
 };
 
 fn start_of_the_tests() -> DateTime<Utc> {
@@ -82,7 +83,8 @@ pub(in crate::runtime) struct Setup {
     dies_at_session_started: bool,
     opens_turns: bool,
     mcp_down: bool,
-    background: bool,
+    /// The background ceiling, when background work is on.
+    background: Option<usize>,
     answers: Option<ClientAnswers>,
     approving: Option<Permission>,
     file_tools: bool,
@@ -110,6 +112,8 @@ pub(in crate::runtime) struct Opened {
     /// The MCP client the engine's turns are gated by, or its registry follows, kept for as long
     /// as the session.
     pub(in crate::runtime) mcp: Option<Arc<meka_mcp::McpClientManager>>,
+    /// The sink's channel, on which a test asks what the engine asks of the session's runs.
+    pub(in crate::runtime) reports: tokio::sync::mpsc::Sender<Report>,
 }
 
 /// How long a held turn runs on with nobody attached, in every test.
@@ -117,6 +121,9 @@ pub(in crate::runtime) const GRACE: Duration = Duration::from_secs(30);
 
 /// How long an inbox item is tried again for, from its enqueue, in every test.
 const CEILING: Duration = Duration::from_secs(60);
+
+/// How long a closing session waits for its runs, in every test.
+pub(in crate::runtime) const RUN_GRACE: Duration = Duration::from_secs(5);
 
 /// The profiles a test's installation configures: these names, each on the scripted provider.
 struct Configured {
@@ -175,7 +182,7 @@ impl Setup {
             dies_at_session_started: false,
             opens_turns: true,
             mcp_down: false,
-            background: false,
+            background: None,
             answers: None,
             approving: None,
             file_tools: false,
@@ -201,7 +208,7 @@ impl Setup {
     }
 
     /// Let go `after` its last activity, while nothing holds it.
-    fn idle_after(mut self, after: Duration) -> Self {
+    pub(in crate::runtime) fn idle_after(mut self, after: Duration) -> Self {
         self.idle_release = Some(after);
         self
     }
@@ -232,13 +239,18 @@ impl Setup {
     }
 
     /// With background work, whose outcomes ride with a turn and earn one of their own.
-    fn with_background(mut self) -> Self {
-        self.background = true;
+    pub(in crate::runtime) fn with_background(self) -> Self {
+        self.with_background_up_to(2)
+    }
+
+    /// [`Self::with_background`], `max` calls at once.
+    pub(in crate::runtime) fn with_background_up_to(mut self, max: usize) -> Self {
+        self.background = Some(max);
         self
     }
 
     /// In a process that opens no turn on its own for what waits for the session.
-    fn serving_nothing(mut self) -> Self {
+    pub(in crate::runtime) fn serving_nothing(mut self) -> Self {
         self.opens_turns = false;
         self
     }
@@ -331,6 +343,7 @@ impl Setup {
         Arc<MockProvider>,
         Option<Uuid>,
         Option<Arc<meka_mcp::McpClientManager>>,
+        tokio::sync::mpsc::Sender<Report>,
     ) {
         let store = store().await;
         let row = if self.written {
@@ -469,8 +482,8 @@ impl Setup {
         if self.checklist {
             meka_agent::testing::register_checklist_tools(&agent, &store);
         }
-        if self.background {
-            agent.enable_background_for_test(2);
+        if let Some(max) = self.background {
+            agent.enable_background_for_test(max);
         }
         if self.blocking {
             agent = agent.blocking_for_test();
@@ -511,6 +524,8 @@ impl Setup {
             Some(answers) => Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk))),
             None => Arc::new(AllowingAsks),
         };
+        let runs = Arc::new(SessionRuns::new(sender.clone(), store.clone()));
+        let reports_sender = sender.clone();
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
         if self.dies_at_session_started {
             agent.set_frontend_for_test(Arc::new(DiesAtSessionStarted(sink.clone())));
@@ -525,7 +540,7 @@ impl Setup {
             }),
             None => sink,
         };
-        let agent = Arc::new(agent.with_journal(journal));
+        let agent = Arc::new(agent.with_journal(journal).with_runs(runs));
         let intake = Intake::open(store.clone(), row)
             .await
             .expect("the intake opens");
@@ -553,15 +568,16 @@ impl Setup {
             residency: Box::new(Unregistered),
             idle_release: self.idle_release,
             delete_when_idle: false,
+            run_grace: RUN_GRACE,
             follows_the_client: true,
             // The engine here reads the store for what arrives: nothing reads the cell.
             interrupts: tokio::sync::watch::channel(Vec::new()).0,
         };
-        (parts, store, provider, row, mcp)
+        (parts, store, provider, row, mcp, reports_sender)
     }
 
     pub(in crate::runtime) async fn open(self) -> Opened {
-        let (parts, store, provider, row, mcp) = self.parts().await;
+        let (parts, store, provider, row, mcp, reports) = self.parts().await;
         let shows_reasoning = Arc::clone(&parts.shows_reasoning);
         let agent = Arc::clone(&parts.agent);
         Opened {
@@ -572,6 +588,7 @@ impl Setup {
             shows_reasoning,
             agent,
             mcp,
+            reports,
         }
     }
 }
@@ -1484,7 +1501,8 @@ async fn a_stopped_turn_is_framed_by_its_start_and_its_end() {
 #[tokio::test(start_paused = true)]
 async fn commands_called_while_the_session_opens_are_served_in_the_order_called() {
     let gate = CancellationToken::new();
-    let (parts, _store, _provider, _row, _mcp) = Setup::new(vec![holding(&gate)]).parts().await;
+    let (parts, _store, _provider, _row, _mcp, _reports) =
+        Setup::new(vec![holding(&gate)]).parts().await;
     let opening = Arc::new(Notify::new());
     let (handle, _task) = open(None, {
         let opening = Arc::clone(&opening);
@@ -3447,7 +3465,7 @@ async fn a_set_and_the_tools_asked_while_the_session_closes_are_answered_that_it
 /// cannot pace: the loop's `select` is free to serve a read ahead of the row's report.
 #[tokio::test(start_paused = true)]
 async fn a_row_read_ahead_of_the_first_prompts_row_does_not_swallow_its_title() {
-    let (parts, store, _provider, row, _mcp) = Setup::new(Vec::new()).parts().await;
+    let (parts, store, _provider, row, _mcp, _reports) = Setup::new(Vec::new()).parts().await;
     let row = row.expect("the row");
     let (mailbox, received) = mpsc::unbounded_channel::<Command>();
     let (shown, _live) = watch::channel(Live::OPENING);

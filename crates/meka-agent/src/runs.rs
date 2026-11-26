@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use meka_base::task::{BackgroundTask, TaskStatus};
+use meka_base::{
+    error::Result,
+    task::{BackgroundTask, TaskStatus},
+};
 use meka_store::Store;
 use meka_tools::session::SessionCells;
 use tokio_util::sync::CancellationToken;
@@ -22,14 +25,21 @@ use crate::{
 #[async_trait]
 pub trait Runs: Send + Sync {
     /// How many of `session`'s calls hold a slot now, one still starting included: what a call is
-    /// admitted against before anybody is asked to approve it.
-    async fn count(&self, session: Uuid) -> usize;
+    /// admitted against before anybody is asked to approve it. An error is the owner's refusal of
+    /// every call, which the call is answered with.
+    async fn count(&self, session: Uuid) -> Result<usize>;
 
     /// Claim a slot for the call `task` of `session`, stopped by `stop`, while fewer than `max`
-    /// are held: `false` when the ceiling is full. One step, since the calls of one reply start
-    /// concurrently and a count followed by a claim would let all of them past a ceiling of one.
-    async fn reserve(&self, task: &str, session: Uuid, stop: CancellationToken, max: usize)
-    -> bool;
+    /// are held: `false` when the ceiling is full, an error when the owner refuses every call. One
+    /// step, since the calls of one reply start concurrently and a count followed by a claim would
+    /// let all of them past a ceiling of one.
+    async fn reserve(
+        &self,
+        task: &str,
+        session: Uuid,
+        stop: CancellationToken,
+        max: usize,
+    ) -> Result<bool>;
 
     /// Hand back the slot of a call whose start step did not start it.
     async fn withdraw(&self, task: &str);
@@ -167,8 +177,8 @@ impl RegisteredRuns {
 
 #[async_trait]
 impl Runs for RegisteredRuns {
-    async fn count(&self, session: Uuid) -> usize {
-        self.0.running_count(session).await
+    async fn count(&self, session: Uuid) -> Result<usize> {
+        Ok(self.0.running_count(session).await)
     }
 
     async fn reserve(
@@ -177,10 +187,11 @@ impl Runs for RegisteredRuns {
         session: Uuid,
         stop: CancellationToken,
         max: usize,
-    ) -> bool {
-        self.0
+    ) -> Result<bool> {
+        Ok(self
+            .0
             .try_reserve(task.to_string(), session, stop, max)
-            .await
+            .await)
     }
 
     async fn withdraw(&self, task: &str) {

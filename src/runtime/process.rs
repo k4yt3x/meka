@@ -57,6 +57,7 @@ use super::{
     prompt::{Asking, Asks, ClientAnswers, Desk},
     session::{self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots},
     sink::{Intake, Report, Sink},
+    tree::SessionRuns,
     watcher::{Waiting, Watcher},
 };
 
@@ -74,6 +75,9 @@ pub(crate) struct RuntimeSetup {
     /// Scripted providers, one script a session.
     #[cfg(test)]
     pub(crate) providers: Option<meka_provider::ProviderFactory>,
+    /// Tools every session's registry is given beside its own, for a test whose turns call one.
+    #[cfg(test)]
+    pub(crate) tools: Vec<Arc<dyn meka_tools::Tool>>,
 }
 
 /// Which sessions the process opens turns for on its own, for the work that waits for them.
@@ -209,6 +213,8 @@ struct Process {
     watcher: std::sync::OnceLock<Watcher>,
     #[cfg(test)]
     providers: Option<meka_provider::ProviderFactory>,
+    #[cfg(test)]
+    tools: Vec<Arc<dyn meka_tools::Tool>>,
 }
 
 impl Drop for Process {
@@ -248,6 +254,8 @@ impl Runtime {
             settings,
             #[cfg(test)]
             providers,
+            #[cfg(test)]
+            tools,
         } = setup;
         // Before the store is opened or a credential resolved, so a misconfigured profile is
         // reported as such rather than as a credential error.
@@ -280,6 +288,8 @@ impl Runtime {
                     watcher: std::sync::OnceLock::new(),
                     #[cfg(test)]
                     providers,
+                    #[cfg(test)]
+                    tools,
                 }),
             },
             warnings,
@@ -635,6 +645,8 @@ impl Process {
             slots: Arc::clone(&self.slots),
             #[cfg(test)]
             providers: self.providers.clone(),
+            #[cfg(test)]
+            tools: self.tools.clone(),
         }
     }
 }
@@ -1079,6 +1091,8 @@ struct Opening {
     slots: Arc<Slots>,
     #[cfg(test)]
     providers: Option<meka_provider::ProviderFactory>,
+    #[cfg(test)]
+    tools: Vec<Arc<dyn meka_tools::Tool>>,
 }
 
 /// A session's engine and what was built with it.
@@ -1353,6 +1367,7 @@ impl Opening {
         let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone()));
         let desk = Arc::new(Desk::default());
         let asks: Arc<dyn Asks> = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
+        let runs = Arc::new(SessionRuns::new(sender.clone(), store.clone()));
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
         let agent = build_session_agent(&self.assembly, SessionSpec {
             session_id,
@@ -1369,8 +1384,17 @@ impl Opening {
             resolved: Some(resolved),
         })
         .await?;
+        #[cfg(test)]
+        for tool in &self.tools {
+            agent.tool_registry().register(Arc::clone(tool))?;
+        }
         Ok(Engine {
-            agent: Arc::new(agent.with_journal(sink).with_arrivals(arrivals)),
+            agent: Arc::new(
+                agent
+                    .with_journal(sink)
+                    .with_arrivals(arrivals)
+                    .with_runs(runs),
+            ),
             reports,
             shows_reasoning,
             desk,
@@ -1420,6 +1444,7 @@ impl Opening {
             residency: Box::new(residence),
             idle_release: self.settings.idle_release,
             delete_when_idle: self.settings.delete_when_idle,
+            run_grace: self.settings.shutdown_grace,
             // Every session opened here is a root's, whose registry its build attached.
             follows_the_client: true,
             interrupts,

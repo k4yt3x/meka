@@ -204,6 +204,8 @@ impl Tool for TaskCancelTool {
             let canceled = store
                 .stop_background_tasks(running, TaskStatus::Canceled)
                 .await?;
+            // A session of the runtime holds its runs itself, so nothing is registered here to
+            // signal: step 3.10 sends this through the runtime's `Tasks` door.
             for id in &canceled {
                 self.context.tasks.cancel(id).await;
             }
@@ -266,6 +268,8 @@ impl Tool for TaskCancelTool {
                 false,
             ));
         }
+        // Nothing is registered here for a session of the runtime, which holds its runs itself:
+        // step 3.10 sends this through the runtime's `Tasks` door.
         let signaled = self.context.tasks.cancel(&task.id).await;
         if !signaled {
             // The row was ours to retire but the handle was not: the task belonged to a process

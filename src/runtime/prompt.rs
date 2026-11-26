@@ -386,8 +386,8 @@ pub(crate) struct Asking {
     /// The sub-agent session whose work asks through this asker, when it is one's.
     child: Option<Uuid>,
     /// Each detached run's pins, by the task it runs on and the path, with the run's stop. A pin
-    /// goes when the run's stop fires or the run reads or writes the path again, so a run that
-    /// ends without a stop leaves its pins: the end of a run is step 3.8's to tell.
+    /// goes when the run's stop fires or the run reads or writes the path again; the session fires
+    /// a run's stop as the run ends, so what the run pinned goes with it.
     runs: Mutex<HashMap<(tokio::task::Id, PathBuf), (CancellationToken, Serving)>>,
 }
 

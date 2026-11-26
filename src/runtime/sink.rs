@@ -49,6 +49,7 @@ use super::{
     },
     history::{HistoryEdge, history},
     prompt::{Ask, Asks},
+    tree::RunRequest,
 };
 
 /// How many reports the turn's side may have sent that the session's side has not taken, before
@@ -89,6 +90,8 @@ pub(crate) enum Report {
     /// What a round's boundary takes, asked of the session behind what the engine said before
     /// asking.
     Take(Box<Take>),
+    /// What the engine asks of the session's background runs, behind what it said before.
+    Run(Box<RunRequest>),
 }
 
 impl Report {
@@ -926,13 +929,15 @@ fn part_event(event: PartEvent) -> Report {
 // The session's side.
 
 /// What the session's side answers for a report: an event to publish, a fact of the engine's for
-/// the session to fold into its own, or a question for the session's prompts.
+/// the session to fold into its own, a question for the session's prompts, or a request of its
+/// runs.
 #[derive(Debug)]
 pub(crate) enum Taken {
     Publish(Box<Event>),
     Fact(EngineFact),
     Ask(Box<Ask>),
     Take(Box<Take>),
+    Run(Box<RunRequest>),
 }
 
 impl Taken {
@@ -1060,6 +1065,7 @@ impl Intake {
             Report::Wrote(written) => self.wrote(written, &mut out).await,
             Report::Asked(ask) => out.push(Taken::Ask(ask)),
             Report::Take(take) => out.push(Taken::Take(take)),
+            Report::Run(request) => out.push(Taken::Run(request)),
         }
         out
     }
@@ -1093,7 +1099,7 @@ impl Intake {
             .into_iter()
             .filter_map(|taken| match taken {
                 Taken::Publish(event) => Some(*event),
-                Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) => None,
+                Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) | Taken::Run(_) => None,
             })
             .collect();
         self.delivered.clear();
