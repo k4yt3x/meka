@@ -1666,6 +1666,135 @@ async fn a_delete_is_refused_while_the_worker_is_held() {
     assert!(!store.session_exists(child).await.expect("exists"));
 }
 
+/// A worker at work in a session of the runtime refuses its delete as a turn in flight, which
+/// reads as the worker still running, as a held lock does.
+#[tokio::test]
+async fn a_delete_refused_as_a_turn_in_flight_says_the_worker_is_still_running() {
+    struct AtWork;
+
+    #[async_trait::async_trait]
+    impl meka_tools::subagent::ChildSessions for AtWork {
+        async fn start(
+            &self,
+            _parent: &ToolBuilderParams,
+            _parent_session: Uuid,
+            _terms: meka_tools::subagent::ChildTerms,
+            _task: meka_base::conversation::ContentBlock,
+            _call: &meka_tools::ToolContext,
+        ) -> Result<meka_tools::subagent::StartedChild> {
+            Err(MekaError::Leaving)
+        }
+
+        async fn follow_up(
+            &self,
+            _parent: &ToolBuilderParams,
+            _parent_session: Uuid,
+            _child: Uuid,
+            _terms: meka_tools::subagent::ChildTerms,
+            _prompt: String,
+            _call: &meka_tools::ToolContext,
+        ) -> Result<meka_tools::subagent::StartedChild> {
+            Err(MekaError::Leaving)
+        }
+
+        async fn delete(&self, _parent: &ToolBuilderParams, _child: Uuid) -> Result<()> {
+            Err(MekaError::TurnInFlight {
+                doing: "delete the session",
+            })
+        }
+    }
+
+    let store = store_for_test().await;
+    let parent_sid = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("parent");
+    let child = store
+        .create_child_session_for_test(
+            parent_sid,
+            None,
+            Vec::new(),
+            Some(r#"{"permission":"read"}"#.to_string()),
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("child")
+        .0;
+    let params = ToolBuilderParams {
+        children: Arc::new(AtWork),
+        ..params_for_test(
+            store.clone(),
+            meka_tools::session::SharedSessionId::new(Some(parent_sid)),
+        )
+    };
+
+    let error = agent_delete_for_test(params, InFlightFollowups::default())
+        .execute(
+            serde_json::json!({ "id": child.to_string() }),
+            meka_tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("refused");
+
+    let still =
+        format!("sub-agent '{child}' is still running; wait for it to finish before deleting it.");
+    assert!(error.to_string().contains(&still), "{error}");
+}
+
+/// A delete through a session of the runtime whose process is gone goes through the store's door
+/// as every other host's does.
+#[tokio::test]
+async fn a_delete_with_no_process_goes_through_the_store_s_door() {
+    let store = store_for_test().await;
+    let parent_sid = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("parent");
+    let child = store
+        .create_child_session_for_test(
+            parent_sid,
+            None,
+            Vec::new(),
+            Some(r#"{"permission":"read"}"#.to_string()),
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("child")
+        .0;
+    let (reports, _unread) = crate::runtime::sink::Sink::channel();
+    let asking = crate::runtime::prompt::Asking::new(
+        reports,
+        crate::runtime::prompt::ClientAnswers::default(),
+        Arc::default(),
+    );
+    let children = crate::runtime::tree::SessionChildren::new(
+        crate::runtime::process::WeakRuntime::gone_for_test(),
+        Arc::new(asking),
+        tokio::sync::mpsc::unbounded_channel().0,
+    );
+    let params = ToolBuilderParams {
+        children: Arc::new(children),
+        ..params_for_test(
+            store.clone(),
+            meka_tools::session::SharedSessionId::new(Some(parent_sid)),
+        )
+    };
+
+    let said = agent_delete_for_test(params, InFlightFollowups::default())
+        .execute(
+            serde_json::json!({ "id": child.to_string() }),
+            meka_tools::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("deleted")
+        .text_content();
+
+    assert_eq!(said, format!("deleted agent {child}"));
+    assert!(!store.session_exists(child).await.expect("read"));
+}
+
 /// `agent_delete` shares the follow-up guard, so the two cannot run on one worker at once.
 /// Without it, a delete landing between a follow-up's ownership check and its first write makes
 /// the follow-up fail on a foreign-key violation, a raw database error, on a path where the

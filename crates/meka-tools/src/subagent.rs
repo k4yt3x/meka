@@ -28,10 +28,11 @@ use crate::session::AgentOptions;
 /// exceed this height.
 pub const SUBAGENT_ABSOLUTE_MAX_DEPTH: usize = 16;
 
-/// What starts and resumes a worker for `agent_spawn` and `agent_followup`. Implemented by the
-/// layer above the agent, which owns sessions, so the tools name neither the agent nor the system
-/// prompt. Each method answers once the child is ready to run and before its turn starts: the call
-/// that asked records the child's id first.
+/// What starts and resumes a worker for `agent_spawn` and `agent_followup`, and steers and deletes
+/// one for `agent_steer` and `agent_delete`. Implemented by the layer above the agent, which owns
+/// sessions, so the tools name neither the agent nor the system prompt. A start or a resume
+/// answers once the child is ready to run and before its turn starts: the call that asked records
+/// the child's id first.
 #[async_trait]
 pub trait ChildSessions: Send + Sync {
     /// A new child of `parent_session` under `terms`, whose first turn says `task`: bound to its
@@ -57,6 +58,44 @@ pub trait ChildSessions: Send + Sync {
         prompt: String,
         call: &crate::ToolContext,
     ) -> Result<StartedChild>;
+
+    /// Leave `body` in the inbox of the child `child`, from its parent, as `class`: answered with
+    /// the item as the store has it. Stored and told to nobody; the child reads it at its next
+    /// step or its next follow-up.
+    async fn steer(
+        &self,
+        parent: &ToolBuilderParams,
+        child: Uuid,
+        class: meka_base::conversation::InboxClass,
+        body: String,
+    ) -> Result<Option<meka_base::inbox::InboxItem>> {
+        let item = steered(child, class, body)?;
+        let enqueued = parent.materials.store.inbox_store().enqueue(item).await?;
+        Ok(enqueued.item)
+    }
+
+    /// Delete the child `child` with its tree, through the store's door, which refuses one someone
+    /// holds as [`MekaError::SessionLocked`].
+    async fn delete(&self, parent: &ToolBuilderParams, child: Uuid) -> Result<()> {
+        // One statement; `sessions.parent_session_id`, `messages.session_id` and
+        // `scratchpad_entries.session_id` all carry `ON DELETE CASCADE`, so the worker's messages,
+        // its scratchpad entries and its own descendants go with it.
+        let store = &parent.materials.store;
+        store.delete_session_unless_attached(child).await.map(drop)
+    }
+}
+
+/// Who an item a parent leaves its child is from, as the child's model is shown.
+pub const STEERED_BY: &str = "your parent agent";
+
+/// `body` as the inbox item a parent leaves its child `child` as `class`.
+pub fn steered(
+    child: Uuid,
+    class: meka_base::conversation::InboxClass,
+    body: String,
+) -> Result<meka_store::inbox::NewInboxItem> {
+    let source = Some(STEERED_BY.to_string());
+    meka_store::inbox::NewInboxItem::from_parts(child, class, source, body)
 }
 
 /// The terms a child runs under, as the door that asked settled them.
@@ -89,8 +128,8 @@ pub struct ChildEnding {
     pub last_text: Option<String>,
 }
 
-/// A port with no child sessions behind it, for a test whose agent never spawns: both methods
-/// refuse.
+/// A port with no child sessions behind it, for a test whose agent never spawns: a start and a
+/// resume refuse.
 #[cfg(any(test, feature = "testing"))]
 pub fn no_children_for_test() -> Arc<dyn ChildSessions> {
     struct NoChildren;
@@ -1434,17 +1473,10 @@ impl Tool for AgentSteerTool {
         } else {
             meka_base::conversation::InboxClass::Steer
         };
-        let item = meka_store::inbox::NewInboxItem::from_parts(
-            row.id,
-            class,
-            Some("your parent agent".to_string()),
-            message,
-        )?;
-        self.tool_builder_params
-            .materials
-            .store
-            .inbox_store()
-            .enqueue(item)
+        let params = &self.tool_builder_params;
+        params
+            .children
+            .steer(params, row.id, class, message)
             .await
             .map_err(|error| MekaError::ToolExecution {
                 tool_name: "agent_steer".to_string(),
@@ -1850,21 +1882,19 @@ impl Tool for AgentDeleteTool {
             &agent_id.to_string(),
         )
         .await?;
-        // One statement; `sessions.parent_session_id`, `messages.session_id` and
-        // `scratchpad_entries.session_id` all carry `ON DELETE CASCADE`, so the worker's messages,
-        // its scratchpad entries and its own descendants go with it. Through the locked door,
-        // because the guard above serializes this against this registry's follow-ups only: a spawn
-        // detached with `background: true` holds the worker's own lock while it runs and never
-        // enters the guard, and neither does a sub-agent of the worker's own.
-        self.tool_builder_params
-            .materials
-            .store
-            .delete_session_unless_attached(row.id)
+        // Through a door that refuses a worker someone holds, because the guard above serializes
+        // this against this registry's follow-ups only: a spawn detached with `background: true`
+        // holds the worker's own lock while it runs and never enters the guard, and neither does a
+        // sub-agent of the worker's own.
+        let params = &self.tool_builder_params;
+        params
+            .children
+            .delete(params, row.id)
             .await
             .map_err(|error| MekaError::ToolExecution {
                 tool_name: "agent_delete".to_string(),
                 message: match error {
-                    MekaError::SessionLocked(_) => format!(
+                    MekaError::SessionLocked(_) | MekaError::TurnInFlight { .. } => format!(
                         "sub-agent '{agent_id}' is still running; wait for it to finish before \
                          deleting it."
                     ),

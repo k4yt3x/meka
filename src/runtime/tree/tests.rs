@@ -12,6 +12,7 @@ use meka_agent::testing::{call, tool_round};
 use meka_base::{
     conversation::{ContentBlock, Conversation, PromptRetention},
     frontend::{PermissionOutcome, PermissionRequest},
+    inbox::InboxState,
     turn::{CancelReason, TurnSource, TurnStatus},
 };
 use meka_provider::mock::{MockEvent, text_round};
@@ -32,7 +33,7 @@ use crate::runtime::{
         requests_reach, until_ended, waiting, watch, within,
     },
     sink::Sink,
-    stream::ProcessEvent,
+    stream::{ProcessEvent, ProcessSubscription},
 };
 
 // Fixtures.
@@ -3992,6 +3993,391 @@ async fn observing_a_sub_agent_after_a_shutdown_is_refused_as_leaving() {
         .await
         .map(|_| "attached");
     assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
+}
+
+// `agent_steer` and `agent_delete`, through the port.
+
+/// A call of `agent_steer` on `child` saying `message`, cutting in when `interrupt`.
+fn steering(id: &str, child: Uuid, message: &str, interrupt: bool) -> Vec<MockEvent> {
+    call(
+        id,
+        "agent_steer",
+        serde_json::json!({"id": child.to_string(), "message": message, "interrupt": interrupt}),
+    )
+}
+
+/// A root of `runtime` on `rounds` whose rounds name its sub-agent, stored before the root opens:
+/// the root's handle, its id and the sub-agent's.
+async fn a_root_with_a_child(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+    runtime: &Runtime,
+    rounds: impl FnOnce(Uuid) -> Vec<Vec<MockEvent>>,
+) -> (SessionHandle, Uuid, Uuid) {
+    let root = stored(install, runtime).await;
+    let child = a_child_of(install, runtime, root).await;
+    scripts.give(root, rounds(child));
+    (runtime.session(root), root, child)
+}
+
+/// Each inbox item `process` holds told now: its session, its id and the state it was in.
+fn inbox_told(process: &mut ProcessSubscription) -> Vec<(Uuid, Uuid, Option<InboxState>)> {
+    let mut told = Vec::new();
+    while let Some(Some(published)) = process.next().now_or_never() {
+        if let ProcessEvent::Inbox { session, change } = &*published.event {
+            told.push((*session, change.item.id, change.was));
+        }
+    }
+    told
+}
+
+/// A steer to a sub-agent at work goes through its session: told on its stream as it is left, on
+/// the process stream through it once, and an interrupt cuts its request at once, before the clock
+/// moves to the interrupts' next read.
+#[tokio::test(start_paused = true)]
+async fn agent_steer_to_a_sub_agent_at_work_is_told_on_its_stream_and_cuts_at_once() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![
+            tool_round(vec![following_up("f1", child, "look around", true)]),
+            text_round("asked"),
+            tool_round(vec![steering("t1", child, "stop that", true)]),
+            text_round("steered"),
+        ]
+    })
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give(child, vec![held_until(&gate), text_round("heard")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+    let mut process = runtime.subscribe(None);
+    let from = tokio::time::Instant::now();
+
+    within(root.start(says("steer it")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    within(child_script.streams_reach(2)).await;
+
+    assert_eq!(from.elapsed(), Duration::ZERO, "cut before the clock moves");
+    let queued = format!("Queued for sub-agent {child}.");
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|said| said.starts_with(&queued)),
+        "{:?}",
+        results_of(&seen)
+    );
+    // To the sub-agent's close, its turn's writes with it.
+    let told: Vec<_> = until_closed(&mut watching)
+        .await
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Inbox(change) if change.item.body == "stop that" && change.was.is_none() => {
+                Some(change.item.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "told once as it was left");
+    assert_eq!(told[0].origin, meka_base::inbox::InboxOrigin::Sent {
+        source: Some(STEERED_BY.to_string()),
+    });
+    let left: Vec<_> = inbox_told(&mut process)
+        .into_iter()
+        .filter(|(session, _, was)| (*session, *was) == (child, None))
+        .collect();
+    assert_eq!(
+        left,
+        [(child, told[0].id, None)],
+        "and once on the process stream"
+    );
+    // Every row of the sub-agent's inbox open again, whatever it reached, to count them.
+    let store = runtime.store_for_test();
+    store
+        .run_sql_for_test(&format!(
+            "UPDATE inbox_items SET delivered_at = NULL, withdrawn_at = NULL WHERE session_id = \
+             '{child}'"
+        ))
+        .await;
+    let rows = store
+        .inbox_store()
+        .list_open(child)
+        .await
+        .expect("its inbox");
+    assert_eq!(rows.len(), 1, "left once: {rows:?}");
+}
+
+/// A steer sent to a sub-agent that waits for its one turn waits for the turn: it opens no turn of
+/// its own, and the one turn reads it.
+#[tokio::test(start_paused = true)]
+async fn a_steer_sent_before_a_sub_agent_s_turn_opens_no_turn_and_that_turn_reads_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let turn = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        turn: Some(Arc::clone(&turn)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![
+        held_before(
+            &gate,
+            tool_round(vec![call("c1", "look", serde_json::json!({}))]),
+        ),
+        text_round("heard"),
+    ]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    within(turn.reached.notified()).await;
+    let store = runtime.store_for_test();
+
+    let weak = runtime.downgrade();
+    let mut steered = Box::pin(steer_a_child(
+        &weak,
+        &store,
+        child,
+        InboxClass::Steer,
+        "look here too".to_string(),
+    ));
+    // Under a paused clock the bound is reached only once nothing else can run.
+    let unserved = tokio::time::timeout(Duration::from_secs(1), &mut steered).await;
+    assert!(unserved.is_err(), "it waits for the turn");
+    turn.open.notify_one();
+    within(steered).await.expect("left").expect("its row");
+    gate.cancel();
+    until_child_ended(&mut events, child).await;
+    until_ended(&mut events).await;
+
+    let (turns, _) = store
+        .turn_store()
+        .list_turns(child, 10, None)
+        .await
+        .expect("its turns");
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    let read = format!("{:?}", child_script.streams());
+    assert!(read.contains("look here too"), "{read}");
+}
+
+/// A steer sent to a sub-agent as it closes is left in the store, pending, and told on the
+/// process stream once.
+#[tokio::test(start_paused = true)]
+async fn a_steer_to_a_sub_agent_that_closes_is_left_pending_and_told_once() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let closing = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        closing: Some(Arc::clone(&closing)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("found it")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    within(closing.reached.notified()).await;
+    let store = runtime.store_for_test();
+    let mut process = runtime.subscribe(None);
+
+    let weak = runtime.downgrade();
+    let mut steered = Box::pin(steer_a_child(
+        &weak,
+        &store,
+        child,
+        InboxClass::Steer,
+        "next time".to_string(),
+    ));
+    assert!(futures::poll!(&mut steered).is_pending(), "sent, unserved");
+    closing.open.notify_one();
+    let item = within(steered).await.expect("left").expect("its row");
+    until_ended(&mut events).await;
+
+    assert_eq!(item.state(), InboxState::Pending);
+    assert_eq!(inbox_told(&mut process), [(child, item.id, None)]);
+}
+
+/// A steer sent to an opening of a dormant sub-agent that another door made, which is refused as
+/// not drivable, is left for its next follow-up and told once.
+#[tokio::test(start_paused = true)]
+async fn a_steer_to_an_opening_refused_as_not_drivable_is_left_for_its_next_follow_up() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let root = stored(&install, &runtime).await;
+    let child = a_child_of(&install, &runtime, root).await;
+    let store = runtime.store_for_test();
+    let mut process = runtime.subscribe(None);
+
+    // Registered as the call returns and refused once its task runs: the steer is sent between.
+    let opening = runtime.session(child);
+    let refused = opening.status();
+    let weak = runtime.downgrade();
+    let steered = steer_a_child(&weak, &store, child, InboxClass::Steer, "next".to_string());
+    let item = within(steered).await.expect("left").expect("its row");
+
+    let refused = within(refused).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotDrivable(_))),
+        "{refused:?}"
+    );
+    assert_eq!(item.state(), InboxState::Pending);
+    assert_eq!(inbox_told(&mut process), [(child, item.id, None)]);
+}
+
+/// A steer to a sub-agent that is not at work is left for its next follow-up, told on the process
+/// stream once; with no process there is no stream, and it is left all the same.
+#[tokio::test(start_paused = true)]
+async fn agent_steer_to_a_sub_agent_not_at_work_is_left_and_told_once() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![
+            tool_round(vec![steering("t1", child, "next time", false)]),
+            text_round("steered"),
+        ]
+    })
+    .await;
+    let mut events = watch(&root).await;
+    let mut process = runtime.subscribe(None);
+
+    within(root.start(says("steer it")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+
+    let queued = format!("Queued for sub-agent {child}.");
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|said| said.starts_with(&queued)),
+        "{:?}",
+        results_of(&seen)
+    );
+    let store = runtime.store_for_test();
+    let left = store
+        .inbox_store()
+        .list_open(child)
+        .await
+        .expect("its inbox");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].state(), InboxState::Pending);
+    assert_eq!(inbox_told(&mut process), [(child, left[0].id, None)]);
+    let gone = WeakRuntime::gone_for_test();
+    let without = steer_a_child(
+        &gone,
+        &store,
+        child,
+        InboxClass::Steer,
+        "and again".to_string(),
+    );
+    within(without).await.expect("left").expect("its row");
+}
+
+/// A call of `agent_delete` on `child`.
+fn deleting(id: &str, child: Uuid) -> Vec<MockEvent> {
+    call(
+        id,
+        "agent_delete",
+        serde_json::json!({"id": child.to_string()}),
+    )
+}
+
+/// A delete of a sub-agent not at work goes through the catalog's door, which tells each row of
+/// its tree deleted, once.
+#[tokio::test(start_paused = true)]
+async fn agent_delete_tells_each_row_of_the_sub_agent_s_tree_deleted_once() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![tool_round(vec![deleting("d1", child)]), text_round("gone")]
+    })
+    .await;
+    let grandchild = a_child_of(&install, &runtime, child).await;
+    let mut events = watch(&root).await;
+    let mut process = runtime.subscribe(None);
+
+    within(root.start(says("delete it")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+
+    assert!(
+        results_of(&seen).contains(&format!("deleted agent {child}")),
+        "{:?}",
+        results_of(&seen)
+    );
+    let mut deleted = Vec::new();
+    while let Some(Some(published)) = process.next().now_or_never() {
+        if let ProcessEvent::SessionDeleted { id } = &*published.event {
+            deleted.push(*id);
+        }
+    }
+    deleted.sort();
+    let mut tree = vec![child, grandchild];
+    tree.sort();
+    assert_eq!(deleted, tree);
+}
+
+/// A delete of a sub-agent its row is gone from by the time of the write is answered as deleted:
+/// what was asked is so.
+#[tokio::test(start_paused = true)]
+async fn agent_delete_of_a_sub_agent_gone_meanwhile_says_it_is_deleted() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![tool_round(vec![deleting("d1", child)]), text_round("gone")]
+    })
+    .await;
+    let (there, go_on) = runtime.catalog().hold_dormant_edit_for_test(child);
+    let mut events = watch(&root).await;
+
+    within(root.start(says("delete it")))
+        .await
+        .expect("admitted");
+    within(there).await.expect("held");
+    assert!(
+        runtime
+            .store_for_test()
+            .delete_session_unless_attached(child)
+            .await
+            .expect("deleted under it")
+    );
+    drop(go_on);
+    let (seen, _) = until_ended(&mut events).await;
+
+    assert!(
+        results_of(&seen).contains(&format!("deleted agent {child}")),
+        "{:?}",
+        results_of(&seen)
+    );
 }
 
 // `task_cancel`, through the port.

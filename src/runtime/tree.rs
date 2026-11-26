@@ -26,12 +26,13 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use meka_agent::{Agent, Run, Runs, TurnCancellation};
 use meka_base::{
-    conversation::{ContentBlock, Conversation},
+    conversation::{ContentBlock, Conversation, InboxClass},
     error::{MekaError, Result},
     frontend::{
         Delegation, ElicitationPrompt, ElicitationResponse, Frontend, FrontendEvent,
         PermissionOutcome, PermissionRequest,
     },
+    inbox::InboxItem,
     task::{BackgroundTask, Canceled, TaskStatus},
     turn::CancelReason,
 };
@@ -40,8 +41,8 @@ use meka_tools::{
     ToolContext,
     session::{RunningGuard, SubagentRun},
     subagent::{
-        ChildEnding, ChildSessions, ChildTerms, StartedChild, SubagentSpec, ToolBuilderParams,
-        worker_binding,
+        ChildEnding, ChildSessions, ChildTerms, STEERED_BY, StartedChild, SubagentSpec,
+        ToolBuilderParams, steered, worker_binding,
     },
 };
 use tokio::{
@@ -58,8 +59,10 @@ use super::{
         lock_worker, pinned_profile, record_follow_up, spawn_turn, unless_built,
         worker_conversation,
     },
-    event::{ClosedBecause, OpenedOn},
-    handle::{Answer, Leave, Pending, SessionHandle, Undelivered, answer_later, reply},
+    event::{ClosedBecause, InboxChange, OpenedOn},
+    handle::{
+        Answer, Leave, NewInboxItem, Pending, SessionHandle, Undelivered, answer_later, reply,
+    },
     process::{ChildPlace, Residence, Runtime, Tree, WeakRuntime, retire_what_was_left},
     prompt::{self, Asking, Work},
     session::{ParentCall, Residency, Stays, edit_died},
@@ -1145,6 +1148,7 @@ impl ChildSessions for SessionChildren {
         )
         .await;
         let agent = unless_built(store, child, built).await?;
+        // What `agent_list` reads to say the child is running, as it reads the old hosts' children.
         let running = parent.materials.core.running_subagents.run(
             child,
             SubagentRun::Spawned,
@@ -1223,6 +1227,75 @@ impl ChildSessions for SessionChildren {
         self.open(&runtime, place, parent_session, built, call)
             .await
     }
+
+    async fn steer(
+        &self,
+        parent: &ToolBuilderParams,
+        child: Uuid,
+        class: InboxClass,
+        body: String,
+    ) -> Result<Option<InboxItem>> {
+        steer_a_child(&self.runtime, &parent.materials.store, child, class, body).await
+    }
+
+    async fn delete(&self, parent: &ToolBuilderParams, child: Uuid) -> Result<()> {
+        let Some(runtime) = self.runtime.upgrade() else {
+            let store = &parent.materials.store;
+            return store.delete_session_unless_attached(child).await.map(drop);
+        };
+        // Through the catalog's door, which tells each row deleted: one gone already is deleted.
+        match runtime.catalog().delete(child).await {
+            Err(MekaError::SessionNotFound(_)) => Ok(()),
+            deleted => deleted,
+        }
+    }
+}
+
+/// Leave `body` for the sub-agent `child` as `class`, from its parent: through its session while
+/// it is at work in `runtime`, which tells the item and cuts its turn at once for an interrupt; in
+/// `store` otherwise, told on the process stream and waking nothing, since only its parent's call
+/// runs a sub-agent's turn, or told to nobody with no process. Sent before anything is awaited.
+pub(super) async fn steer_a_child(
+    runtime: &WeakRuntime,
+    store: &Store,
+    child: Uuid,
+    class: InboxClass,
+    body: String,
+) -> Result<Option<InboxItem>> {
+    let item = NewInboxItem {
+        class,
+        source: Some(STEERED_BY.to_string()),
+        body: body.clone(),
+        key: None,
+    };
+    let runtime = runtime.upgrade();
+    let sent = runtime
+        .as_ref()
+        .and_then(|runtime| runtime.send_if_resident(child, |handle| handle.enqueue(item)));
+    if let Some(sent) = sent {
+        match sent.await {
+            Ok(enqueued) => return Ok(Some(enqueued.item)),
+            // Closing, or an opening that is not the child at work, refused as one: what it
+            // would have read waits for its next follow-up.
+            Err(MekaError::SessionClosed | MekaError::SessionNotDrivable(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let item = steered(child, class, body)?;
+    let enqueued = store.inbox_store().enqueue(item).await?;
+    if let (Some(runtime), Some(item)) = (runtime, &enqueued.item) {
+        let change = InboxChange {
+            item: item.clone(),
+            was: None,
+            replaces: None,
+            failure: None,
+        };
+        runtime.announce(ProcessEvent::Inbox {
+            session: child,
+            change,
+        });
+    }
+    Ok(enqueued.item)
 }
 
 /// What a child's engine is wired to, made before the engine is built.
