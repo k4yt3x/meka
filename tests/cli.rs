@@ -5397,3 +5397,756 @@ fn mcp_logout_refuses_a_name_nothing_holds() {
         "{stderr}"
     );
 }
+
+/// A config at `unrestricted` on the scripted profile, for a one-shot whose calls run unasked; a
+/// test appends the tables it adds.
+const UNRESTRICTED_CONFIG: &str = "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \
+                                   \"anthropic-messages\"\n\n[profiles.mock]\naccount = \
+                                   \"mock\"\nmodel = \"claude-sonnet-4-5\"\n\n[permissions]\n\
+                                   default = \"unrestricted\"\nenabled = [\"read\", \
+                                   \"unrestricted\"]\n";
+
+/// The blocks of each message of `kind` the session stored, oldest first.
+fn stored_blocks(install: &Install, session: &str, kind: &str) -> Vec<Vec<serde_json::Value>> {
+    store(install)
+        .prepare("SELECT content FROM messages WHERE session_id = ?1 AND kind = ?2 ORDER BY id")
+        .expect("prepare")
+        .query_map([session, kind], |row| row.get::<_, String>(0))
+        .expect("query")
+        .map(|content| serde_json::from_str(&content.expect("row")).expect("JSON blocks"))
+        .collect()
+}
+
+/// The names a `<context>` block lists in its `[<section>]`, each entry's `- **name** (level ...)`
+/// line, sorted: the order is the catalog's to choose.
+fn listed_tools(context: &str, section: &str) -> Vec<String> {
+    let heading = format!("{section}]\n");
+    let mut names: Vec<String> = context
+        .split("\n[")
+        .find(|block| block.starts_with(&heading))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix("- **")?.split_once("** (level `"))
+        .map(|(name, _)| name.to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A child's output, read to its end, with a deadline on silence: a run that waits on something
+/// that never comes fails the test that started it, killed, rather than hanging the suite.
+fn output_without_hanging(mut child: std::process::Child) -> std::process::Output {
+    let stdout = support::drain(child.stdout.take().expect("piped stdout"));
+    let mut lines = support::TimedLines::spawn(child.stderr.take().expect("piped stderr"));
+    let mut stderr = String::new();
+    loop {
+        match lines.read_line(&mut stderr) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) => {
+                child.kill().ok();
+                panic!("the run did not end ({error}): {stderr}");
+            }
+        }
+    }
+    let status = child.wait().expect("wait for Meka");
+    std::process::Output {
+        status,
+        stdout: stdout.join().expect("stdout drained").into_bytes(),
+        stderr: stderr.into_bytes(),
+    }
+}
+
+/// What a one-shot sends the model: a system prompt that says the run ends with its answer, asks
+/// for no approval, prints background results at exit and fires no schedule; a context that shows
+/// approvals off whatever the switch says; and the tools it lists, to which a configured MCP server
+/// adds the MCP meta-tools, deferred, and the two that load them.
+///
+/// The tools are read off the context block the turn stored, whose `[Available tools]` are the
+/// schemas the request carries and whose `[Tool discovery]` the ones it leaves to be loaded: the
+/// scripted provider keeps the request itself in its own process.
+#[test]
+fn what_a_oneshot_sends_the_model_with_and_without_an_mcp_server() {
+    let config = "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \
+                  \"anthropic-messages\"\n\n[profiles.mock]\naccount = \"mock\"\nmodel = \
+                  \"claude-sonnet-4-5\"\n\n[permissions]\ndefault = \"read\"\napprovals = true\n\
+                  enabled = [\"read\"]\n\n[background]\nenabled = true\n";
+    // A round that finds a sentence missing fails, and with it the run.
+    let expected =
+        |contains: &str| serde_json::json!({"type": "expect_system_prompt", "contains": contains});
+    let script = serde_json::json!([[
+        expected("This run ends after your answer and cannot ask for approval."),
+        expected("Results are printed for the user at exit, without another model turn."),
+        expected(
+            "Schedules are saved, but this run does not fire them; a scheduler must be running \
+             later."
+        ),
+        { "type": "text", "text": "ok" },
+        { "type": "message_end", "stop_reason": "end_turn" }
+    ]]);
+    let mut catalogs = Vec::new();
+    for server in [
+        "",
+        "\n[[mcp.servers]]\nname = \"stray\"\ntransport = \"http\"\nurl = \
+         \"http://127.0.0.1:9/mcp\"\n",
+    ] {
+        let install = Install::new();
+        install.write_config(&format!("{config}{server}"));
+        install.write_script(&script);
+        let output = install
+            .meka(&["--oneshot", "-p", "hi"])
+            .output()
+            .expect("run Meka");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{server:?}: {stderr}");
+        let opening = stored_blocks(&install, &only_session(&install), "user_blocks");
+        let context = opening[0][0]["text"].as_str().unwrap_or_default();
+        assert_eq!(opening[0][0]["type"], "turn_context", "{opening:?}");
+        assert!(
+            context.contains("[Permission context]\nLevel: read. Approvals: off.\n"),
+            "{context}"
+        );
+        catalogs.push((
+            listed_tools(context, "Available tools"),
+            listed_tools(context, "Tool discovery"),
+        ));
+    }
+    let offered = [
+        "agent_delete",
+        "agent_followup",
+        "agent_list",
+        "agent_spawn",
+        "agent_steer",
+        "checklist_add",
+        "checklist_edit",
+        "checklist_read",
+        "context_check",
+        "context_compact",
+        "context_replace",
+        "conversation_read",
+        "conversation_search",
+        "file_edit",
+        "file_find",
+        "file_read",
+        "file_search",
+        "file_write",
+        "image_render",
+        "memory_delete",
+        "memory_edit",
+        "memory_read",
+        "memory_search",
+        "memory_write",
+        "schedule_cancel",
+        "schedule_create",
+        "schedule_list",
+        "scratchpad_delete",
+        "scratchpad_edit",
+        "scratchpad_list",
+        "scratchpad_load_file",
+        "scratchpad_merge",
+        "scratchpad_read",
+        "scratchpad_rename",
+        "scratchpad_save_file",
+        "scratchpad_write",
+        "session_list",
+        "session_search",
+        "shell_execute",
+        "skill_read",
+        "skill_search",
+        "task_cancel",
+        "task_list",
+        "web_fetch",
+    ];
+    assert_eq!(
+        catalogs[0],
+        (offered.map(String::from).to_vec(), Vec::new()),
+        "with no MCP server, nothing of MCP's and nothing deferred"
+    );
+    let mut with_server = offered.map(String::from).to_vec();
+    with_server.extend(["tool_load".to_string(), "tool_search".to_string()]);
+    with_server.sort();
+    let deferred = [
+        "mcp_prompt_get",
+        "mcp_prompt_list",
+        "mcp_resource_list",
+        "mcp_resource_read",
+        "mcp_resource_subscribe",
+        "mcp_resource_unsubscribe",
+        "mcp_resource_updates_list",
+    ];
+    assert_eq!(
+        catalogs[1],
+        (with_server, deferred.map(String::from).to_vec()),
+        "with one, its meta-tools deferred and the tools that load them"
+    );
+}
+
+/// `-c` continues the session updated last, not the one a pin puts at the head of the listing.
+#[test]
+fn continue_takes_the_latest_session_past_a_pinned_one() {
+    let install = Install::new();
+    write_provider_config(&install, "alpha", &["alpha"]);
+    let older = run_scripted(&install, &["--oneshot", "-p", "older"]);
+    assert!(
+        older.status.success(),
+        "{}",
+        String::from_utf8_lossy(&older.stderr)
+    );
+    let older = only_session(&install);
+    let pinned = run_isolated(&install, &["session", "set", &older, "pinned", "true"]);
+    assert!(
+        pinned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+    let newer = run_scripted(&install, &["--oneshot", "-p", "newer"]);
+    assert!(
+        newer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&newer.stderr)
+    );
+    // A second apart or not, the pinned session is the older one by its row.
+    store(&install)
+        .execute(
+            "UPDATE sessions SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = ?1",
+            [&older],
+        )
+        .expect("age the pinned session");
+    let listed = json_stdout(run_isolated(&install, &[
+        "session", "list", "--format", "json",
+    ]));
+    assert_eq!(
+        listed["sessions"][0]["id"],
+        older.as_str(),
+        "the pin leads: {listed}"
+    );
+
+    let continued = run_scripted(&install, &["-c", "--oneshot", "-p", "again"]);
+    assert!(
+        continued.status.success(),
+        "{}",
+        String::from_utf8_lossy(&continued.stderr)
+    );
+    let turns: Vec<(String, i64)> = store(&install)
+        .prepare("SELECT id, turns FROM sessions ORDER BY updated_at")
+        .expect("prepare")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .map(|row| row.expect("row"))
+        .collect();
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!(turns[0], (older, 1), "the pinned session is left alone");
+    assert_eq!(turns[1].1, 2, "the latest one is continued");
+}
+
+/// Each thing `-r` can name that is not there is refused alone, in its own words and with status
+/// 1, before anything is written: an id no session has, a profile not configured, a project not
+/// added.
+#[test]
+fn each_unknown_name_on_a_resume_is_refused_alone() {
+    let install = Install::new();
+    write_provider_config(&install, "alpha", &["alpha"]);
+    let created = run_scripted(&install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let id = only_session(&install);
+    let unknown = "00000000-0000-4000-8000-000000000000";
+    for (named, refusal) in [
+        (
+            vec!["-r", unknown],
+            format!("Error: session '{unknown}' not found\n"),
+        ),
+        (
+            vec!["-r", &id, "--profile", "ghost"],
+            "Error: no profile named 'ghost' (configured: alpha)\n".to_string(),
+        ),
+        (
+            vec!["-r", &id, "--project", "ghost"],
+            "Error: no project named 'ghost' (none configured)\n".to_string(),
+        ),
+    ] {
+        let mut args = named.clone();
+        args.extend(["--oneshot", "-p", "again"]);
+        let refused = run_scripted(&install, &args);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(stderr, refusal, "{named:?}");
+        assert_eq!(refused.status.code(), Some(1), "{named:?}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{named:?}");
+        let row: (i64, String, String, i64) = store(&install)
+            .query_row(
+                "SELECT (SELECT count(*) FROM sessions), profile, project, turns FROM sessions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("the one row");
+        assert_eq!(row, (1, "alpha".to_string(), String::new(), 1), "{named:?}");
+    }
+}
+
+/// A plain run whose answer may not be whole says so on stderr: a reply with nothing in it, and
+/// one cut at the model's output limit, whose words still go to stdout.
+#[test]
+fn a_oneshot_warns_of_an_empty_answer_and_of_one_cut_at_the_output_limit() {
+    for (script, answer, warning) in [
+        (
+            r#"[[{"type":"message_end","stop_reason":"end_turn"}]]"#,
+            "",
+            "WARN meka::host::oneshot: the model returned no answer",
+        ),
+        (
+            r#"[[{"type":"text","text":"The first half"},
+                 {"type":"message_end","stop_reason":"max_tokens"}]]"#,
+            "The first half\n",
+            "WARN meka::host::oneshot: the answer stopped at the model's output limit and may be \
+             cut short",
+        ),
+    ] {
+        let install = Install::new();
+        write_provider_config(&install, "alpha", &["alpha"]);
+        install.write_script(script);
+        let output = install
+            .meka(&["--oneshot", "-p", "hi"])
+            .output()
+            .expect("run Meka");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), answer);
+        assert_eq!(log_lines(&stderr), [warning], "{stderr}");
+    }
+}
+
+/// Each line of a log on stderr from its level on: the time it was written is the one part that
+/// differs between two runs.
+fn log_lines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .map(|line| match line.split_once("Z ") {
+            Some((_, logged)) => logged.trim_start(),
+            None => line,
+        })
+        .collect()
+}
+
+/// A turn that fails puts nothing on stdout, answer or report, and the run exits 1 with the
+/// failure on stderr: an object beside the error would read as an answer.
+#[test]
+fn a_failed_oneshot_turn_prints_nothing_on_stdout_and_exits_1() {
+    for format in ["plain", "json"] {
+        let install = Install::new();
+        write_provider_config(&install, "alpha", &["alpha"]);
+        install.write_script(r#"[[{"type":"fail","message":"the provider is down"}]]"#);
+        let output = install
+            .meka(&["--oneshot", "--format", format, "-p", "hi"])
+            .output()
+            .expect("run Meka");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{format}: {stderr}");
+        assert!(
+            output.stdout.is_empty(),
+            "{format}: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(
+            stderr, "Error: provider error: the provider is down\n",
+            "{format}"
+        );
+    }
+}
+
+/// An MCP server's elicitation has nobody to show it in a one-shot: it is declined, and the run
+/// says so, on stderr in a plain run and among the report's notices under `--format json`, each in
+/// its own words.
+#[test]
+fn a_oneshot_declines_an_elicitation_and_says_so() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/mcp_stub_server.py"
+    );
+    for json in [false, true] {
+        let install = Install::new();
+        let state = install.root().join("state.json");
+        let elicit = serde_json::json!({
+            "message": "Name?",
+            "schema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        });
+        std::fs::write(
+            &state,
+            serde_json::json!({"tools": ["search"], "elicit": elicit}).to_string(),
+        )
+        .expect("write the server's state");
+        // The grace is how long the turn waits for the server, a process of its own that a loaded
+        // runner may not have up within the default.
+        install.write_config(&format!(
+            "{UNRESTRICTED_CONFIG}\n[mcp]\ndeferral = \"eager\"\ngrace = \"60s\"\n\n\
+             [[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = \"python3\"\n\
+             args = [{fixture:?}, {:?}]\n",
+            state.to_string_lossy()
+        ));
+        install.write_script(
+            r#"[[{"type":"tool_use_start","id":"t1","name":"mcp__stub__search"},
+                 {"type":"tool_use_end","input":{}},
+                 {"type":"message_end","stop_reason":"tool_use"}],
+                [{"type":"text","text":"done"},{"type":"message_end","stop_reason":"end_turn"}]]"#,
+        );
+        let mut args = vec!["--oneshot", "-p", "search"];
+        if json {
+            args.extend(["--format", "json"]);
+        }
+        let output = install.meka(&args).output().expect("run Meka");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        if json {
+            let report = json_stdout(output);
+            assert!(
+                report["notices"]
+                    .as_array()
+                    .is_some_and(|notices| notices.contains(&serde_json::json!({
+                        "level": "warn",
+                        "text": "MCP elicitation from 'stub' declined: nothing here can show a \
+                                 prompt",
+                    }))),
+                "{report}"
+            );
+        } else {
+            assert!(
+                stderr.contains(
+                    "MCP elicitation from 'stub' declined: no interactive prompt is available here"
+                ),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+/// A resumed session whose row says its client answers prompts on return still has nobody to ask
+/// in a one-shot: a gated call is refused at once, and said, as on a session made here.
+#[test]
+fn a_resumed_session_that_answers_on_return_refuses_an_approval_at_once() {
+    let install = Install::new();
+    install.write_config(
+        "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \"anthropic-messages\"\n\n\
+         [profiles.mock]\naccount = \"mock\"\nmodel = \"claude-sonnet-4-5\"\n\n[permissions]\n\
+         default = \"read\"\napprovals = true\nenabled = [\"read\"]\n",
+    );
+    let work = install.work_dir();
+    let created = run_scripted_from(
+        &install,
+        &work,
+        r#"[[{"type":"text","text":"ok"},{"type":"message_end","stop_reason":"end_turn"}]]"#,
+        &["--oneshot", "-p", "hello"],
+    );
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let id = only_session(&install);
+    // What `meka serve` records for a session created with `answers_prompts_on_return: true`.
+    store(&install)
+        .execute(
+            "UPDATE sessions SET capabilities_json = ?1 WHERE id = ?2",
+            [
+                r#"{"supports_reasoning_stream":false,"supports_permission_prompts":true,
+                    "answers_prompts_on_return":true,"supports_elicitation":false}"#,
+                &id,
+            ],
+        )
+        .expect("record the answers");
+    install.write_script(WRITE_A_MARKER);
+    let child = install
+        .meka(&["-r", &id, "--oneshot", "-p", "write the marker"])
+        .current_dir(&work)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn Meka");
+    let output = output_without_hanging(child);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "Approvals are on but nobody can answer here, so 'file_write' was refused without \
+             asking."
+        ),
+        "{stderr}"
+    );
+    assert!(
+        !work.join("marker.txt").exists(),
+        "the refused call did not run"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+}
+
+/// A run opened with `--skill` opens its turn on the invocation: the model reads the skill's body
+/// with the words `-p` gave it, the stored opening is the invocation block, and the answer is on
+/// stdout as for any run.
+#[test]
+fn a_skill_run_opens_on_its_invocation() {
+    let install = Install::new();
+    write_provider_config(&install, "alpha", &["alpha"]);
+    let skill = install.config_dir().join("skills").join("demo");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\ndescription: a demo\n---\nsay something brief\n",
+    )
+    .expect("write SKILL.md");
+    let output = run_scripted(&install, &[
+        "--oneshot",
+        "--skill",
+        "demo",
+        "-p",
+        "about parsers",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ok\n");
+    let id = only_session(&install);
+    let openings = stored_blocks(&install, &id, "user_blocks");
+    assert_eq!(openings.len(), 1, "{openings:?}");
+    let kinds: Vec<&str> = openings[0]
+        .iter()
+        .filter_map(|block| block["type"].as_str())
+        .collect();
+    assert_eq!(kinds, ["turn_context", "invocation"]);
+    let invocation = &openings[0][1];
+    assert_eq!(invocation["name"], "demo");
+    assert_eq!(invocation["directive"], "about parsers");
+    let read = invocation["text"].as_str().unwrap_or_default();
+    assert!(
+        read.contains("say something brief") && read.contains("about parsers"),
+        "{invocation}"
+    );
+    let (status, turns): (String, i64) = store(&install)
+        .query_row(
+            "SELECT (SELECT status FROM turns), turns FROM sessions",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the turn");
+    assert_eq!((status.as_str(), turns), ("succeeded", 1));
+}
+
+/// A reader of stdout slower than the turn loses nothing: an answer longer than a pipe holds and
+/// written in more deltas than a subscriber's buffer, not read until the run's last call has run,
+/// arrives whole, the plain answer as the last block and the report's text as every round.
+#[cfg(unix)]
+#[test]
+fn a_slow_reader_of_stdout_gets_every_byte_of_the_answer() {
+    use std::io::Read as _;
+    // 320 deltas of 256 bytes a round: past 256 events, and 80 KiB, past a pipe's 64.
+    let round = |label: &str| -> Vec<String> {
+        (0..320)
+            .map(|index| format!("{label} {index:04} {}", "x".repeat(256 - label.len() - 6)))
+            .collect()
+    };
+    let (first, last) = (round("first"), round("last"));
+    let texts = |deltas: &[String]| -> Vec<serde_json::Value> {
+        deltas
+            .iter()
+            .map(|text| serde_json::json!({ "type": "text", "text": text }))
+            .collect()
+    };
+    for json in [false, true] {
+        let install = Install::new();
+        install.write_config(UNRESTRICTED_CONFIG);
+        let mut opening = texts(&first);
+        opening.extend([
+            serde_json::json!({"type": "tool_use_start", "id": "call-1", "name": "shell_execute"}),
+            serde_json::json!({"type": "tool_use_end", "input": {"command": "touch called"}}),
+            serde_json::json!({"type": "message_end", "stop_reason": "tool_use"}),
+        ]);
+        let mut closing = texts(&last);
+        closing.push(serde_json::json!({ "type": "message_end", "stop_reason": "end_turn" }));
+        install.write_script(serde_json::json!([opening, closing]));
+        let mut args = vec!["--oneshot", "-p", "write a lot"];
+        if json {
+            args.extend(["--format", "json"]);
+        }
+        let mut child = install
+            .meka(&args)
+            .current_dir(install.work_dir())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn Meka");
+        let stderr = support::drain(child.stderr.take().expect("piped stderr"));
+        support::wait_until(
+            "the run's last call",
+            std::time::Duration::from_secs(60),
+            || install.work_dir().join("called").exists(),
+        );
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .expect("piped stdout")
+            .read_to_string(&mut stdout)
+            .expect("read stdout");
+        let status = child.wait().expect("wait for Meka");
+        let stderr = stderr.join().expect("stderr drained");
+        assert!(status.success(), "{stderr}");
+        if json {
+            let report: serde_json::Value =
+                serde_json::from_str(stdout.trim()).expect("one object");
+            assert_eq!(
+                report["text"].as_str(),
+                Some(format!("{}\n\n{}", first.concat(), last.concat()).as_str())
+            );
+        } else {
+            assert_eq!(stdout, format!("{}\n", last.concat()));
+        }
+    }
+}
+
+/// A background task the way out stops, after a Ctrl+C cut the wait for it short, is neither
+/// printed nor marked delivered: its outcome was not ready when the run asked for what was, and it
+/// is the session's next opening that reports it.
+#[cfg(unix)]
+#[test]
+fn a_task_stopped_at_exit_is_left_for_the_next_opening() {
+    let install = Install::new();
+    install.write_config(&format!(
+        "{UNRESTRICTED_CONFIG}\n[background]\nenabled = true\n"
+    ));
+    install.write_script(serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "call-1", "name": "shell_execute" },
+            {
+                "type": "tool_use_end",
+                "input": { "command": "touch started; exec sleep 303", "background": true }
+            },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "started" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]));
+    let mut child = install
+        .meka(&["--oneshot", "--format", "json", "-p", "run it"])
+        .current_dir(install.work_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn Meka");
+    // The report goes out after the turn and ahead of the wait, so a press once it is read lands
+    // on the wait.
+    let mut report = String::new();
+    {
+        use std::io::BufRead;
+        std::io::BufReader::new(child.stdout.take().expect("piped stdout"))
+            .read_line(&mut report)
+            .expect("the report line");
+    }
+    assert!(report.contains("\"stop_reason\":\"end_turn\""), "{report}");
+    support::wait_until(
+        "the task's command",
+        std::time::Duration::from_secs(20),
+        || install.work_dir().join("started").exists(),
+    );
+    // SAFETY: `child.id()` is a live process this test spawned and still owns.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+    }
+    let output = child.wait_with_output().expect("wait for Meka");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("stopping 1 background task"), "{stderr}");
+    assert!(
+        !stderr.contains("[Background task"),
+        "nothing was printed for it: {stderr}"
+    );
+    let id = only_session(&install);
+    let task = || -> (String, Option<String>) {
+        store(&install)
+            .query_row(
+                "SELECT status, delivered_at FROM background_tasks",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("the one task")
+    };
+    assert_eq!(task(), ("interrupted".to_string(), None), "{stderr}");
+
+    install.write_script(
+        r#"[[{"type":"text","text":"noted"},{"type":"message_end","stop_reason":"end_turn"}]]"#,
+    );
+    let next = install
+        .meka(&["-r", &id, "--oneshot", "-p", "what happened?"])
+        .output()
+        .expect("run Meka");
+    assert!(
+        next.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next.stderr)
+    );
+    let openings = stored_blocks(&install, &id, "user_blocks");
+    let carried = serde_json::to_string(openings.last().expect("the next opening")).expect("json");
+    assert!(
+        carried.contains("[Background task") && carried.contains("sleep 303"),
+        "the next opening reports it, under the header the way out did not print: {carried}"
+    );
+    assert!(task().1.is_some(), "and it is delivered there");
+}
+
+/// An interrupted `--format json` run reports what it has, with the usage a finished turn
+/// reports and an interrupted one does not: none, though the round before the press reported
+/// some. The press waits for the call that round made.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_json_run_reports_no_usage() {
+    let install = Install::new();
+    install.write_config(UNRESTRICTED_CONFIG);
+    let command = format!("touch started; {}", support::wait_for_file_command("never"));
+    install.write_script(serde_json::json!([
+        [
+            { "type": "usage", "input_tokens": 7 },
+            { "type": "text", "text": "Waiting." },
+            { "type": "tool_use_start", "id": "call-1", "name": "shell_execute" },
+            { "type": "tool_use_end", "input": { "command": command } },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "never reached" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]));
+    let child = install
+        .meka(&["--oneshot", "--format", "json", "-p", "wait"])
+        .current_dir(install.work_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn Meka");
+    support::wait_until(
+        "the call's command",
+        std::time::Duration::from_secs(20),
+        || install.work_dir().join("started").exists(),
+    );
+    // SAFETY: `child.id()` is a live process this test spawned and still owns.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+    }
+    let output = child.wait_with_output().expect("wait for Meka");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(130), "{stderr}");
+    // Compared as written, so the fields' order is held too.
+    let report = format!(
+        "{{\"session_id\":\"{id}\",\"profile\":\"mock\",\"stop_reason\":\"interrupted\",\
+         \"text\":\"Waiting.\",\"tool_calls\":[{{\"name\":\"shell_execute\",\"input\":\
+         {{\"command\":{command}}},\"is_error\":true}}],\"usage\":{{\"input_tokens\":0,\
+         \"output_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}},\
+         \"notices\":[],\"compactions\":[]}}\n",
+        id = only_session(&install),
+        command = serde_json::Value::from(command),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), report, "{stderr}");
+}
