@@ -266,7 +266,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Enqueue { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Withdraw { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
-            Command::Wake => {}
+            Command::Wake | Command::Arrived { .. } => {}
             #[cfg(test)]
             Command::AbortTurn => {}
             #[cfg(test)]
@@ -624,6 +624,7 @@ impl Session {
             }
             Command::Withdraw { item, answer } => reply(answer, self.withdraw(item).await),
             Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
+            Command::Arrived { item, replaces } => self.arrived(item, replaces).await,
             Command::Release {
                 leave,
                 undelivered,
@@ -1079,6 +1080,29 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// The process queued the fire `item` for the session, in the place of the waiting fire
+    /// `replaces`: told while it still waits, so a reader sees the fire ahead of the turn it opens,
+    /// then the wake. A busy session is only told: its turn takes the fire at its next pause, or
+    /// the wake at its end opens one on it.
+    async fn arrived(&mut self, item: Uuid, replaces: Option<Uuid>) {
+        if matches!(self.state, State::Closing { .. }) {
+            return;
+        }
+        match self.store.inbox_store().get(item).await {
+            Ok(Some(found)) if found.state() == InboxState::Pending => {
+                self.publish(Event::Inbox(InboxChange {
+                    item: found,
+                    was: None,
+                    replaces,
+                }));
+            }
+            // A turn took it first, and told it as it did.
+            Ok(_) => tracing::debug!("inbox item {item} was taken before it was told"),
+            Err(error) => tracing::warn!("failed to read inbox item {item}: {error}"),
+        }
+        self.wake(WakeOn::ItemsOrOutcomes).await;
     }
 
     /// The session's own handle, which whatever wakes it holds while it waits.
@@ -2179,9 +2203,9 @@ pub(crate) async fn put_off_for_the_longest_wait(
     put_off(store, items.to_vec(), not_before, ceiling).await
 }
 
-/// Put `items` off until `not_before`, counting the attempt, giving up first on each whose next
-/// attempt would land past `ceiling`, so whoever waits for it hears at once. Answers each change,
-/// the items given up on first.
+/// Put `items` off until `not_before`, counting the attempt, each only while it is still as its
+/// caller read it, giving up first on each whose next attempt would land past `ceiling`, so
+/// whoever waits for it hears at once. Answers each change, the items given up on first.
 async fn put_off(
     store: &Store,
     items: Vec<InboxItem>,
@@ -2206,8 +2230,9 @@ async fn put_off(
             Err(error) => tracing::warn!("failed to withdraw inbox item {}: {error}", item.id),
         }
     }
-    let ids: Vec<Uuid> = retried.iter().map(|item| item.id).collect();
-    match inbox.defer_pending(&ids, not_before, None).await {
+    // As read: the items of a session nobody holds are written without its lock, so another
+    // process that read them alike puts them off at the same time, and only one counts.
+    match inbox.defer_as_read(&retried, not_before, None).await {
         Ok(deferred) => changed.extend(deferred),
         Err(error) => tracing::warn!("failed to put off inbox items: {error}"),
     }
@@ -2262,6 +2287,7 @@ fn is_activity(command: &Command) -> bool {
         Command::Status { .. }
         | Command::Tools { .. }
         | Command::Wake
+        | Command::Arrived { .. }
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,
         #[cfg(test)]

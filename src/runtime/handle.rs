@@ -89,6 +89,12 @@ pub(super) enum Command {
     },
     /// Work may wait for the session: open a turn for it if it may.
     Wake,
+    /// The process queued the fire `item` for the session, which took the place of the waiting
+    /// fire `replaces`: tell it, then wake.
+    Arrived {
+        item: Uuid,
+        replaces: Option<Uuid>,
+    },
     /// Let the session go as `leave` says, and with `undelivered` what becomes of the outcomes not
     /// delivered yet.
     Release {
@@ -303,6 +309,19 @@ impl SessionHandle {
     pub(crate) fn wake(&self) {
         if self.mailbox.send(Command::Wake).is_err() {
             tracing::debug!("a wake reached a session that is gone");
+        }
+    }
+
+    /// [`Self::wake`], for a fire the process queued for the session, `item`, which took the place
+    /// of the waiting fire `replaces`: the session tells it while it still waits, ahead of the turn
+    /// it opens.
+    pub(super) fn arrived(&self, item: Uuid, replaces: Option<Uuid>) {
+        if self
+            .mailbox
+            .send(Command::Arrived { item, replaces })
+            .is_err()
+        {
+            tracing::debug!("a fire reached a session that is gone");
         }
     }
 

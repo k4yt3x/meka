@@ -3026,12 +3026,16 @@ async fn a_wake_refused_as_leaving_puts_nothing_off() {
     assert_eq!(after.not_before, None, "{after:?}");
 }
 
-/// A session let go for idleness leaves the outcomes not delivered yet for its next turn.
+/// A session let go for idleness leaves the outcomes not delivered yet for its next turn: in a
+/// process that opens no turn for them meanwhile.
 #[tokio::test(start_paused = true)]
 async fn an_idle_release_leaves_the_outcomes_undelivered() {
     let install = Install::with("\n[background]\nenabled = true\n");
     let scripts = Scripts::new();
-    let runtime = install.runtime_with(&scripts, idle_after_a_minute()).await;
+    let runtime = install
+        .open_with(&scripts, Serves::Nothing, idle_after_a_minute())
+        .await
+        .runtime;
     let store = runtime.store_for_test();
     let handle = within(runtime.create(install.session()))
         .await

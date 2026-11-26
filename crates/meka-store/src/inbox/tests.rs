@@ -923,3 +923,70 @@ async fn only_root_sessions_with_pending_items_have_work_for_a_driver() {
         root
     ]);
 }
+
+/// Items are put off as their caller read them, each only while it is still as read: one as read
+/// is put off and counted once, a second put-off over the same read touching it no more; one taken
+/// back since is not touched and not named; one another caller put off since, due again, is not
+/// touched either, its attempts having moved.
+#[tokio::test]
+async fn an_item_is_put_off_as_read_only_while_it_is_still_as_it_was_read() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let as_read = inbox
+        .enqueue(item(session_id, InboxClass::Followup, "as read"))
+        .await
+        .expect("enqueue")
+        .id;
+    let taken_back = inbox
+        .enqueue(item(session_id, InboxClass::Followup, "taken back"))
+        .await
+        .expect("enqueue")
+        .id;
+    let moved = inbox
+        .enqueue(item(session_id, InboxClass::Followup, "put off by another"))
+        .await
+        .expect("enqueue")
+        .id;
+    let read = inbox
+        .take_pending(session_id, &[], Utc::now())
+        .await
+        .expect("read");
+    assert_eq!(read.len(), 3);
+    inbox
+        .withdraw(taken_back, None, None)
+        .await
+        .expect("taken back");
+    let due_again = Utc::now() - chrono::Duration::seconds(1);
+    inbox
+        .defer_pending(&[moved], due_again, None)
+        .await
+        .expect("put off by another");
+
+    let not_before = Utc::now() + chrono::Duration::minutes(5);
+    let deferred = inbox
+        .defer_as_read(&read, not_before, None)
+        .await
+        .expect("put off");
+    assert_eq!(deferred, vec![as_read]);
+    let again = inbox
+        .defer_as_read(&read, not_before, None)
+        .await
+        .expect("put off again");
+    assert!(again.is_empty(), "{again:?}");
+
+    let put_off = inbox.get(as_read).await.expect("get").expect("row");
+    assert_eq!(put_off.attempts, 1, "{put_off:?}");
+    assert_eq!(
+        put_off.not_before.map(|at| at.timestamp()),
+        Some(not_before.timestamp())
+    );
+    let withdrawn = inbox.get(taken_back).await.expect("get").expect("row");
+    assert_eq!(withdrawn.state(), InboxState::Withdrawn, "{withdrawn:?}");
+    assert_eq!(withdrawn.attempts, 0, "{withdrawn:?}");
+    let other = inbox.get(moved).await.expect("get").expect("row");
+    assert_eq!(other.attempts, 1, "{other:?}");
+    assert_eq!(
+        other.not_before.map(|at| at.timestamp()),
+        Some(due_again.timestamp())
+    );
+}

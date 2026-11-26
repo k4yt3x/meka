@@ -54,6 +54,7 @@ use super::{
     prompt::{Asking, Asks, ClientAnswers, Desk},
     session::{self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots},
     sink::{Intake, Report, Sink},
+    watcher::{Waiting, Watcher},
 };
 
 // What the process is opened with.
@@ -200,6 +201,9 @@ struct Process {
     sweeper: tokio::task::JoinHandle<()>,
     /// The runtime's own tasks, which hold it weakly.
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
+    /// What waits for the sessions, and the schedule sweep: none for a process that serves
+    /// nothing.
+    watcher: std::sync::OnceLock<Watcher>,
     #[cfg(test)]
     providers: Option<meka_provider::ProviderFactory>,
 }
@@ -258,7 +262,7 @@ impl Runtime {
             assembly.store.clone(),
         );
         let slots = Arc::new(Slots::capped(settings.max_concurrent_turns));
-        Ok(Opened {
+        let opened = Opened {
             runtime: Self {
                 process: Arc::new(Process {
                     doors: super::doors::Doors::new(&assembly),
@@ -270,12 +274,38 @@ impl Runtime {
                     slots,
                     sweeper,
                     tasks: std::sync::Mutex::default(),
+                    watcher: std::sync::OnceLock::new(),
                     #[cfg(test)]
                     providers,
                 }),
             },
             warnings,
-        })
+        };
+        opened.runtime.start_watching();
+        Ok(opened)
+    }
+
+    /// Start what waits for the sessions, and the schedule sweep, once the process exists to hold
+    /// them weakly.
+    fn start_watching(&self) {
+        let process = &self.process;
+        if let Some(watcher) = Watcher::start(
+            self,
+            &process.assembly,
+            process.serves,
+            process.settings.inbox_retry_ceiling,
+        ) && process.watcher.set(watcher).is_err()
+        {
+            tracing::debug!("the process's watcher was started twice");
+        }
+    }
+
+    /// Something waits for session `id` that this process queued: the one call every producer
+    /// makes, which wakes the session or opens it as the process serves it.
+    pub(crate) fn tell(&self, id: Uuid, waiting: Waiting) {
+        if let Some(watcher) = self.process.watcher.get() {
+            watcher.tell(id, waiting);
+        }
     }
 
     /// The process held weakly.
@@ -307,16 +337,20 @@ impl Runtime {
         self.process.slots.leaving.load(Ordering::SeqCst)
     }
 
-    /// Stop every session and shut the process down, in this order: leaving begins; every session
-    /// is released, its turn stopped and waited for up to `shutdown_grace`, then given up on and
-    /// settled as a dead one, the outcomes left for its next turn; each answer and each session's
-    /// end is waited for, and what had not ended is aborted where it stands; the hourly sweeper
-    /// stops; the MCP client is shut down; what the sandbox granted is released; the store is
-    /// closed and waited for. No session opens here once its sessions are released.
+    /// Stop every session and shut the process down, in this order: leaving begins; the watcher and
+    /// the schedule sweep end; every session is released, its turn stopped and waited for up to
+    /// `shutdown_grace`, then given up on and settled as a dead one, the outcomes left for its next
+    /// turn; each answer and each session's end is waited for, and what had not ended is aborted
+    /// where it stands; the leases of the gates the sweep was running are handed back; the hourly
+    /// sweeper stops; the MCP client is shut down; what the sandbox granted is released; the store
+    /// is closed and waited for. No session opens here once its sessions are released.
     pub(crate) async fn shutdown(self) -> ShutdownReport {
         self.begin_leaving();
         // The watcher and its schedule sweep end here, ahead of the sessions' release, so neither
-        // opens one meanwhile (step 3.6).
+        // opens one meanwhile.
+        if let Some(watcher) = self.process.watcher.get() {
+            watcher.stop();
+        }
         let grace = self.process.settings.shutdown_grace;
         let leaving: Vec<_> = self
             .process
@@ -359,9 +393,12 @@ impl Runtime {
                 }
             }
         }
-        // The catalog's claims are waited for here (step 3.7), and the schedule leases handed back
-        // (step 3.6); the logins are ended, the queue of installation edits drained and the process
-        // stream closed (step 3.9).
+        // The catalog's claims are waited for here (step 3.7), and the schedule leases handed back;
+        // the logins are ended, the queue of installation edits drained and the process stream
+        // closed (step 3.9).
+        if let Some(watcher) = self.process.watcher.get() {
+            watcher.give_back_leases().await;
+        }
         self.process.sweeper.abort();
         if let Some(manager) = self.process.assembly.mcp_manager.clone() {
             shutdown_mcp_manager(manager).await;
@@ -494,6 +531,25 @@ impl Runtime {
             .map(|resident| (resident.handle.clone(), resident.handle.live()))
     }
 
+    /// Whether the registry has an entry for session `id`, in whatever phase: a session this
+    /// process may hold the lock of, which a probe of its lock would take for another process's.
+    /// Never opens one, and is not activity.
+    pub(crate) fn is_registered(&self, id: Uuid) -> bool {
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        residents.by_id.contains_key(&id)
+            || residents
+                .superseded
+                .iter()
+                .any(|resident| resident.handle.id() == Some(id))
+    }
+
+    /// The sessions resident here that serve whoever asks for them, read in one step under the
+    /// registry's lock: what the runtime walks for itself, which is not activity.
+    pub(crate) fn serving(&self) -> Vec<SessionHandle> {
+        self.process.registry.serving()
+    }
+
     /// Watch session `id` while it is resident here; never opens one, and refused as
     /// [`MekaError::SessionNotLoaded`] otherwise. The attach is sent under the registry's lock, so
     /// the session cannot be let go between being found and being asked.
@@ -580,6 +636,20 @@ impl Registry {
             .chain(&residents.superseded)
             .filter(|resident| shutdown_releases(resident))
             .map(|resident| (resident.handle.clone(), resident.task.clone()))
+            .collect()
+    }
+
+    /// The sessions that serve whoever asks for them, those whose row is not written yet among
+    /// them: the one walk of every serving session.
+    fn serving(&self) -> Vec<SessionHandle> {
+        let mut residents = self.lock();
+        residents.index_written();
+        residents
+            .by_id
+            .values()
+            .chain(&residents.unwritten)
+            .filter(|resident| resident.serves())
+            .map(|resident| resident.handle.clone())
             .collect()
     }
 

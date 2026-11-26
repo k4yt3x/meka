@@ -430,6 +430,52 @@ impl InboxStore {
             .map_err(|error| MekaError::Database(format!("failed to defer inbox items: {error}")))
     }
 
+    /// [`Self::defer_pending`] for `items` as their caller read them: each is held back only while
+    /// it is still due and still counts the attempts it was read with, so callers that read it
+    /// alike (two processes that found it at once) count one attempt between them. Answers the ids
+    /// it held back.
+    pub async fn defer_as_read(
+        &self,
+        items: &[InboxItem],
+        not_before: DateTime<Utc>,
+        last_error: Option<&str>,
+    ) -> Result<Vec<Uuid>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read: Vec<(Uuid, u32)> = items.iter().map(|item| (item.id, item.attempts)).collect();
+        let now = self.clock.now().to_rfc3339();
+        let not_before = not_before.to_rfc3339();
+        let last_error = last_error.map(str::to_string);
+        self.connection
+            .call(move |connection| -> rusqlite::Result<Vec<Uuid>> {
+                let transaction = connection.transaction()?;
+                let mut deferred = Vec::new();
+                {
+                    let mut statement = transaction.prepare(&format!(
+                        "UPDATE inbox_items SET not_before = ?3, attempts = attempts + 1, \
+                         last_error = ?4 WHERE id = ?1 AND {PENDING} AND attempts = ?5"
+                    ))?;
+                    for (id, attempts) in &read {
+                        let changed = statement.execute(rusqlite::params![
+                            id.to_string(),
+                            now,
+                            not_before,
+                            last_error,
+                            attempts
+                        ])?;
+                        if changed > 0 {
+                            deferred.push(*id);
+                        }
+                    }
+                }
+                transaction.commit()?;
+                Ok(deferred)
+            })
+            .await
+            .map_err(|error| MekaError::Database(format!("failed to defer inbox items: {error}")))
+    }
+
     /// [`Self::defer_pending`] for everything pending on a session, when the session itself could
     /// not be brought up to run a turn on them.
     pub async fn defer_session_pending(
