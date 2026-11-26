@@ -154,7 +154,9 @@ impl Stand {
                 Taken::Publish(event) => self.publish(*event),
                 Taken::Fact(fact) => self.facts.push(fact),
                 Taken::Ask(ask) => panic!("the stand-in asks nothing: {ask:?}"),
-                Taken::Take(_) => panic!("the stand-in takes nothing"),
+                Taken::Take(_) | Taken::Claim(_) | Taken::PutBack(_) => {
+                    panic!("the stand-in takes nothing")
+                }
                 Taken::Run(request) => panic!("the stand-in runs nothing: {request:?}"),
             }
         }
@@ -287,8 +289,8 @@ impl Stand {
     /// No part is a block of a user-role message but a call's result. A reply's row follows its
     /// words, its calls and its reasoning, all under the ref it carries; a row holding calls'
     /// results stands under the ref their parts were sent under; every other row under none, after
-    /// a `Task` for each task its report names and an `Inbox` change for each item it carries. No
-    /// part of a ref follows the last row under it but a dropped call's.
+    /// an `Inbox` change for each item it carries. No part of a ref follows the last row under it
+    /// but a dropped call's.
     fn assert_rows_after_what_they_follow(&self) {
         for event in &self.published {
             if let Event::Part(PartEvent::Completed { block, .. }) = event {
@@ -378,24 +380,15 @@ impl Stand {
                         ),
                     }
                     for block in &body.content {
-                        match block {
-                            ContentBlock::BackgroundReport { task_ids, .. } => {
-                                for id in task_ids {
-                                    assert!(
-                                        before.iter().any(|event| matches!(event,
-                                            Event::Task(task) if task.id == *id)),
-                                        "task {id} is published ahead of the row that reports it"
-                                    );
-                                }
-                            }
-                            ContentBlock::Inbox {
-                                item_id: Some(id), ..
-                            } => assert!(
+                        if let ContentBlock::Inbox {
+                            item_id: Some(id), ..
+                        } = block
+                        {
+                            assert!(
                                 before.iter().any(|event| matches!(event,
                                     Event::Inbox(change) if change.item.id == *id)),
                                 "item {id} is published ahead of the row that carries it"
-                            ),
-                            _ => {}
+                            );
                         }
                     }
                 }
@@ -493,7 +486,12 @@ fn event_of(report: &Report) -> Option<&Event> {
 fn published_of(taken: &Taken) -> Option<&Event> {
     match taken {
         Taken::Publish(event) => Some(event),
-        Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) | Taken::Run(_) => None,
+        Taken::Fact(_)
+        | Taken::Ask(_)
+        | Taken::Take(_)
+        | Taken::Claim(_)
+        | Taken::PutBack(_)
+        | Taken::Run(_) => None,
     }
 }
 
@@ -929,73 +927,6 @@ async fn a_schedules_fire_is_published_as_history_reads_it_back() {
     assert!(
         told < carried,
         "the item is told ahead of the row that carries it"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_background_report_is_published_as_history_reads_it_back() {
-    let store = store().await;
-    let session = store
-        .create_session(None, "test-profile".to_string())
-        .await
-        .expect("a session");
-    let task = BackgroundTask {
-        id: Uuid::new_v4().to_string(),
-        session_id: session,
-        tool: "shell_execute".to_string(),
-        label: "cargo test".to_string(),
-        status: TaskStatus::Running,
-        outcome: None,
-        scratchpad_entry: None,
-        started_at: start(),
-        finished_at: None,
-        announced_at: None,
-        delivered_at: None,
-        subagent_id: None,
-    };
-    let background = store.background_store();
-    background
-        .start_background_task(&task)
-        .await
-        .expect("started");
-    background
-        .finish_background_task(
-            &task.id,
-            TaskStatus::Completed,
-            Some("42 passed".to_string()),
-            None,
-        )
-        .await
-        .expect("finished");
-    let mut harness = Harness::on(
-        store,
-        vec![
-            tool_round(vec![echo("call-1", "pong")]),
-            text_round("noted"),
-        ],
-        vec![Arc::new(Echo)],
-        Some(session),
-    )
-    .await;
-    harness.agent.enable_background_for_test(2);
-    harness
-        .turn(prompt("carry on"))
-        .await
-        .expect("the turn ends");
-    harness.assert_live_equals_stored().await;
-    let published = &harness.stand.published;
-    let told = published
-        .iter()
-        .position(|event| matches!(event, Event::Task(told) if told.id == task.id))
-        .expect("the task is published");
-    let reported = published
-        .iter()
-        .position(|event| matches!(event, Event::Recorded(Recorded { row: Row::Message { body, .. }, .. })
-            if body.content.iter().any(|block| matches!(block, ContentBlock::BackgroundReport { .. }))))
-        .expect("the row holding the report is published");
-    assert!(
-        told < reported,
-        "a task is published ahead of the row that reports it"
     );
 }
 
@@ -1896,7 +1827,12 @@ fn said(taken: &[Taken]) -> Vec<String> {
         .iter()
         .filter_map(|taken| match taken {
             Taken::Publish(event) => Some(event_said(event)),
-            Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) | Taken::Run(_) => None,
+            Taken::Fact(_)
+            | Taken::Ask(_)
+            | Taken::Take(_)
+            | Taken::Claim(_)
+            | Taken::PutBack(_)
+            | Taken::Run(_) => None,
         })
         .collect()
 }
@@ -2257,6 +2193,8 @@ fn reported(reports: &[Report]) -> Vec<String> {
             Report::Swept { .. } => "swept".to_string(),
             Report::Asked(_) => "asked".to_string(),
             Report::Take(_) => "take".to_string(),
+            Report::Claim(_) => "claim".to_string(),
+            Report::PutBack(_) => "put back".to_string(),
             Report::Run(_) => "run".to_string(),
         })
         .collect()

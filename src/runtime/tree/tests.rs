@@ -11,7 +11,7 @@ use meka_agent::testing::{call, tool_round};
 use meka_base::{
     conversation::{ContentBlock, Conversation, PromptRetention},
     frontend::{PermissionOutcome, PermissionRequest},
-    turn::{CancelReason, TurnSource},
+    turn::{CancelReason, TurnSource, TurnStatus},
 };
 use meka_provider::mock::{MockEvent, text_round};
 use tokio::sync::Notify;
@@ -27,8 +27,8 @@ use crate::runtime::{
     },
     prompt::ClientAnswers,
     session::tests::{
-        Echo, Gate, Opened, RUN_GRACE, Setup, echo, holding, next, requests_reach, until_ended,
-        waiting, watch, within,
+        Act, Echo, Gate, Opened, RUN_GRACE, Setup, Spot, Trap, echo, holding, next, requests_reach,
+        until_ended, waiting, watch, within,
     },
     sink::Sink,
 };
@@ -716,6 +716,148 @@ async fn a_run_that_ends_while_a_turn_runs_is_carried_by_that_turn() {
     assert_eq!(status.state, SessionState::Idle, "no turn of its own");
 }
 
+// A run's outcome claimed or put back around its end.
+
+/// Hold each run `session` detaches from here on once its outcome is recorded, until the answer
+/// lets it go: a run whose row has ended and whose end the session has not heard.
+async fn hold_run_ends(session: &Opened) -> Arc<HeldEnds> {
+    let held = Arc::new(HeldEnds::default());
+    session
+        .reports
+        .send(Report::Run(Box::new(RunRequest::HoldEndsForTest(
+            Arc::clone(&held),
+        ))))
+        .await
+        .expect("the session reads its channel");
+    held
+}
+
+/// Wait until the session has heard the end of each of its runs.
+async fn until_every_run_end_is_heard(session: &Opened) {
+    let mut live = session.handle.watch_live();
+    within(live.wait_for(|live| live.tasks_running == 0))
+        .await
+        .expect("the session goes on");
+}
+
+/// A script whose one turn sends `build`'s call to the background, then calls the gate, then says
+/// `words`; and the gate.
+fn builds_then_gated(words: &str) -> (Arc<Gate>, Vec<Vec<MockEvent>>) {
+    let gate = Arc::new(Gate {
+        reached: Arc::new(Notify::new()),
+        open: Arc::new(Notify::new()),
+    });
+    let rounds = vec![
+        sent_away("c1", "build"),
+        tool_round(vec![call("g1", "gate", serde_json::json!({}))]),
+        text_round(words),
+    ];
+    (gate, rounds)
+}
+
+/// A run whose outcome a round's boundary claims before its session has heard the run end is told
+/// once as ended: the claim is told as the run's record, and its end, which reads the same, tells
+/// nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_run_claimed_before_its_end_is_heard_is_told_once() {
+    let run = Build::new(true);
+    let (gate, rounds) = builds_then_gated("done");
+    let session = with_runs(
+        &run,
+        rounds,
+        vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>],
+        |setup| setup.serving_nothing().arriving_through_the_session(),
+    )
+    .await;
+    let held = hold_run_ends(&session).await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("build it")))
+        .await
+        .expect("admitted");
+    within(gate.reached.notified()).await;
+    within(run.reached.notified()).await;
+    run.open.notify_one();
+    within(held.reached.notified()).await;
+    // The run's row has ended and its session has not heard: the boundary claims the outcome.
+    gate.open.notify_one();
+    let (mut seen, ended) = until_ended(&mut events).await;
+    assert!(ended.failure.is_none(), "{ended:?}");
+    held.open.notify_one();
+    until_every_run_end_is_heard(&session).await;
+    let released = session.handle.release(Undelivered::Stay);
+    seen.extend(until_closed(&mut events).await);
+    within(released).await.expect("released");
+    let task = task_told(&seen);
+    let ended: Vec<BackgroundTask> = told_of(&seen, &task.id)
+        .into_iter()
+        .filter(|told| told.status == TaskStatus::Completed)
+        .collect();
+    assert_eq!(
+        ended
+            .iter()
+            .map(|told| told.delivered_at.is_some())
+            .collect::<Vec<_>>(),
+        vec![true],
+        "told once as ended, as claimed: {ended:?}"
+    );
+}
+
+/// A put-back made after the session heard the run end is told last: the run's record ends on its
+/// outcome waiting again, not on the claim that was put back.
+#[tokio::test(start_paused = true)]
+async fn a_put_back_after_the_run_end_was_heard_is_told_last() {
+    let run = Build::new(true);
+    let (gate, rounds) = builds_then_gated("never");
+    // The first round's save passes; the second's, which carries the outcome, is held and refused.
+    let saves = Trap::all(&[
+        (Spot::RoundsSave, Act::Hold),
+        (Spot::RoundsSave, Act::HoldThenRefuse),
+    ]);
+    let session = with_runs(
+        &run,
+        rounds,
+        vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>],
+        |setup| {
+            setup
+                .serving_nothing()
+                .arriving_through_the_session()
+                .trapped(Arc::clone(&saves))
+        },
+    )
+    .await;
+    let held = hold_run_ends(&session).await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("build it")))
+        .await
+        .expect("admitted");
+    within(saves.reached.notified()).await;
+    saves.open.notify_one();
+    within(gate.reached.notified()).await;
+    within(run.reached.notified()).await;
+    run.open.notify_one();
+    within(held.reached.notified()).await;
+    gate.open.notify_one();
+    // The round that carries the claimed outcome is held in its save while the run's end is heard.
+    within(saves.reached.notified()).await;
+    held.open.notify_one();
+    until_every_run_end_is_heard(&session).await;
+    saves.open.notify_one();
+    let (mut seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed, "{ended:?}");
+    let released = session.handle.release(Undelivered::Stay);
+    seen.extend(until_closed(&mut events).await);
+    within(released).await.expect("released");
+    let task = task_told(&seen);
+    let told = told_of(&seen, &task.id);
+    let last = told.last().expect("told");
+    assert_eq!(
+        (last.status, last.delivered_at),
+        (TaskStatus::Completed, None),
+        "the last record says it waits again: {told:?}"
+    );
+    assert!(row(&session.store, &task.id).await.delivered_at.is_none());
+}
+
 // A close.
 
 /// A release records each run interrupted and then tells it to stop, and the session closes once
@@ -1195,7 +1337,9 @@ async fn a_run_that_reaches_a_session_gone_is_recorded_interrupted() {
                     }
                     return;
                 }
-                RunRequest::Withdraw { .. } | RunRequest::Detach(_) => {}
+                RunRequest::Withdraw { .. }
+                | RunRequest::Detach(_)
+                | RunRequest::HoldEndsForTest(_) => {}
             }
         }
     });

@@ -258,16 +258,20 @@ pub const OUTCOME_INLINE_BYTES: usize = 4 * meka_base::text::KIB;
 /// Longest task label shown in the `[Background]` index and in delivered headers.
 pub const LABEL_MAX_CHARS: usize = 80;
 
-/// Keep only the outcomes a stamp actually won.
+/// Keep only the outcomes a stamp actually won, as they were read: `claimed` is what the stamp
+/// answered.
 ///
 /// The stamps are compare-and-swaps that return the rows they took, and every caller must report
 /// against that rather than against the snapshot it chose from: two claimers reading the same row
 /// as unclaimed is the ordinary case, and acting on the read is how the same outcome reaches the
 /// model twice.
-pub fn only_what_was_won(ready: Vec<BackgroundTask>, claimed: &[String]) -> Vec<BackgroundTask> {
+pub fn only_what_was_won(
+    ready: Vec<BackgroundTask>,
+    claimed: &[BackgroundTask],
+) -> Vec<BackgroundTask> {
     ready
         .into_iter()
-        .filter(|task| claimed.contains(&task.id))
+        .filter(|task| claimed.iter().any(|won| won.id == task.id))
         .collect()
 }
 

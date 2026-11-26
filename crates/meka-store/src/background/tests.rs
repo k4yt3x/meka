@@ -247,7 +247,10 @@ async fn a_second_attempt_on_a_stamped_row_wins_nothing() {
             .background_store()
             .mark_background_tasks_delivered(&ids)
             .await
-            .expect("deliver"),
+            .expect("deliver")
+            .into_iter()
+            .map(|won| won.id)
+            .collect::<Vec<_>>(),
         ids,
         "the first claimer wins the row"
     );
@@ -278,6 +281,104 @@ async fn a_second_attempt_on_a_stamped_row_wins_nothing() {
             .expect("announce")
             .is_empty(),
         "and the second sends no second `task.finished`"
+    );
+}
+
+/// Three finished tasks of `session_id`, in the order they were made.
+async fn three_finished(store: &Store, session_id: Uuid) -> Vec<String> {
+    let mut ids = Vec::new();
+    for label in ["cargo build", "cargo test", "cargo doc"] {
+        let task = task_fixture(store, session_id, label).await;
+        store
+            .background_store()
+            .finish_background_task(&task.id, TaskStatus::Completed, None, None)
+            .await
+            .expect("finish");
+        ids.push(task.id);
+    }
+    ids
+}
+
+/// A stamp answers each row it won as it left it, in the order asked, and nothing for a row it
+/// lost: what a claimer tells of the rows is what the store holds after its write.
+#[tokio::test]
+async fn a_stamp_answers_each_row_it_won_as_it_left_it() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let background = store.background_store();
+    let made = three_finished(&store, session_id).await;
+    background
+        .mark_background_tasks_delivered(&made[2..])
+        .await
+        .expect("the third is claimed first");
+
+    // Asked in the other order than they were made.
+    let asked: Vec<String> = made.iter().rev().cloned().collect();
+    let won = background
+        .mark_background_tasks_delivered(&asked)
+        .await
+        .expect("deliver");
+    let mut stamped = Vec::new();
+    for id in [&made[1], &made[0]] {
+        let row = background
+            .background_task_by_id(id)
+            .await
+            .expect("read")
+            .expect("the row");
+        assert!(row.delivered_at.is_some());
+        stamped.push((row.id, row.delivered_at));
+    }
+    assert_eq!(
+        won.into_iter()
+            .map(|task| (task.id, task.delivered_at))
+            .collect::<Vec<_>>(),
+        stamped,
+        "the rows it won, stamped, in the order asked, and not the one it lost"
+    );
+}
+
+/// A release answers each row it put back as it left it, in the order asked, and nothing for a
+/// row that was not delivered: what a claimer tells of the rows is what the store holds after its
+/// write.
+#[tokio::test]
+async fn a_release_answers_each_row_it_put_back_as_it_left_it() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let background = store.background_store();
+    let made = three_finished(&store, session_id).await;
+    background
+        .mark_background_tasks_delivered(&made[..2])
+        .await
+        .expect("the first two are claimed");
+
+    // Asked in the other order than they were made.
+    let asked: Vec<String> = made.iter().rev().cloned().collect();
+    let released = background
+        .release_background_tasks(&asked)
+        .await
+        .expect("release");
+    assert_eq!(
+        released
+            .iter()
+            .map(|task| (task.id.as_str(), task.delivered_at))
+            .collect::<Vec<_>>(),
+        vec![(made[1].as_str(), None), (made[0].as_str(), None)],
+        "the rows it put back, waiting again, in the order asked, and not the one that was \
+         waiting already"
+    );
+    assert_eq!(
+        background
+            .list_undelivered_background_tasks(session_id)
+            .await
+            .expect("list undelivered")
+            .len(),
+        3
     );
 }
 

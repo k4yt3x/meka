@@ -472,7 +472,7 @@ fn a_report_carries_only_the_outcomes_the_stamp_won() {
     lost.id = "22222222-0000-0000-0000-000000000000".to_string();
     let read = vec![won.clone(), lost.clone()];
 
-    let reported = only_what_was_won(read.clone(), &[won.id.clone()]);
+    let reported = only_what_was_won(read.clone(), std::slice::from_ref(&won));
     assert_eq!(
         reported.iter().map(|task| &task.id).collect::<Vec<_>>(),
         vec![&won.id],
@@ -483,7 +483,7 @@ fn a_report_carries_only_the_outcomes_the_stamp_won() {
         "a caller that won nothing reports nothing"
     );
     assert_eq!(
-        only_what_was_won(read, &[won.id, lost.id]).len(),
+        only_what_was_won(read, &[won, lost]).len(),
         2,
         "and winning everything reports everything"
     );

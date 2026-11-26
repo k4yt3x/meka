@@ -142,8 +142,8 @@ pub(super) enum Command {
     /// Abort the running turn's task, as a task that is dropped or panics ends.
     #[cfg(test)]
     AbortTurn,
-    /// Abort the running turn's task once the session has answered its next boundary's take,
-    /// before the turn has read the answer.
+    /// Abort the running turn's task once the session has answered its next boundary's take, or
+    /// its opening's claim, before the turn has read the answer.
     #[cfg(test)]
     AbortAfterTheTake,
     /// Serve nothing until `until` answers or is dropped, as a session stuck in a call does.
@@ -487,7 +487,8 @@ impl SessionHandle {
         }
     }
 
-    /// Abort the running turn's task once the session has answered its next boundary's take.
+    /// Abort the running turn's task once the session has answered its next boundary's take, or
+    /// its opening's claim.
     #[cfg(test)]
     pub(crate) fn abort_after_the_take_for_test(&self) {
         if self.mailbox.send(Command::AbortAfterTheTake).is_err() {

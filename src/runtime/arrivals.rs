@@ -5,12 +5,15 @@
 //! cell the session's task alone writes, the interrupts it knows wait: a request in flight is cut
 //! the moment the cell holds one the turn does not carry, with no round trip and no read. A
 //! round's boundary is a question on the sink's channel, behind everything the engine said before
-//! asking, which the session's task answers with the rows. What another process left is found by
-//! one task of the process, which reads once for every session whose turn is in flight and tells
+//! asking, which the session's task answers with the rows; so are the claim a turn's opening makes
+//! and the put-back of what a turn claimed, which the session's task makes and tells, so every
+//! change of an outcome's row is told once, in the order made. What another process left is found
+//! by one task of the process, which reads once for every session whose turn is in flight and tells
 //! each what it found; it reads nothing while no turn is in flight.
 
 use async_trait::async_trait;
 use meka_agent::Arrived;
+use meka_base::task::BackgroundTask;
 use meka_store::Store;
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
@@ -21,14 +24,44 @@ use super::{handle::SessionHandle, process::WeakRuntime, sink::Report};
 pub(crate) struct SessionArrivals {
     /// The interrupts the session knows wait, which only its task writes.
     waiting: watch::Receiver<Vec<Uuid>>,
-    /// The session's channel, where a boundary's take is asked.
+    /// The session's channel, where a boundary's take, a turn's opening claim and a put-back are
+    /// asked.
     reports: mpsc::Sender<Report>,
+    /// Where a put-back the session cannot be asked is written.
+    store: Store,
 }
 
 impl SessionArrivals {
-    pub(crate) fn new(waiting: watch::Receiver<Vec<Uuid>>, reports: mpsc::Sender<Report>) -> Self {
-        Self { waiting, reports }
+    pub(crate) fn new(
+        waiting: watch::Receiver<Vec<Uuid>>,
+        reports: mpsc::Sender<Report>,
+        store: Store,
+    ) -> Self {
+        Self {
+            waiting,
+            reports,
+            store,
+        }
     }
+
+    /// The outcomes ready for a turn's opening to carry, claimed by the session into the turn's
+    /// ledger and told before it answers. Nothing when the session cannot be asked or does not
+    /// answer, as a take that cannot be asked takes nothing.
+    pub(crate) async fn claim(&self) -> Vec<BackgroundTask> {
+        let (answer, answered) = oneshot::channel();
+        if self.reports.send(Report::Claim(answer)).await.is_err() {
+            return Vec::new();
+        }
+        answered.await.unwrap_or_default()
+    }
+}
+
+/// A put-back, as the session is asked it: the outcomes, and where its answer goes once they are
+/// put back and told.
+#[derive(Debug)]
+pub(crate) struct PutBack {
+    pub(crate) outcomes: Vec<BackgroundTask>,
+    pub(crate) answer: oneshot::Sender<()>,
 }
 
 /// A boundary's take, as the session is asked it: what the turn carries, whether it takes
@@ -70,6 +103,34 @@ impl meka_agent::Arrivals for SessionArrivals {
             return Arrived::default();
         }
         answered.await.unwrap_or_default()
+    }
+
+    /// Asked of the session, which puts them back and tells each row. One the session cannot be
+    /// asked, or that it drops unanswered as it goes, is written here and told to nobody.
+    async fn put_back(&self, outcomes: &[BackgroundTask]) {
+        let (answer, answered) = oneshot::channel();
+        let put = PutBack {
+            outcomes: outcomes.to_vec(),
+            answer,
+        };
+        if self
+            .reports
+            .send(Report::PutBack(Box::new(put)))
+            .await
+            .is_ok()
+            && answered.await.is_ok()
+        {
+            return;
+        }
+        let ids: Vec<String> = outcomes.iter().map(|task| task.id.clone()).collect();
+        if let Err(error) = self
+            .store
+            .background_store()
+            .release_background_tasks(&ids)
+            .await
+        {
+            tracing::warn!("failed to put background outcomes back: {error}");
+        }
     }
 }
 

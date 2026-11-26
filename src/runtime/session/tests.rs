@@ -98,6 +98,11 @@ pub(in crate::runtime) struct Setup {
     listed: Vec<(String, Vec<String>, Vec<String>)>,
     idle_release: Option<Duration>,
     stream: Arc<ProcessStream>,
+    /// Whether the engine asks the session what arrives, as a process builds it, rather than
+    /// reading the store.
+    arriving: bool,
+    /// Whether the turn's task dies as it asks its first put-back, before the session is asked.
+    dies_at_the_put_back: bool,
 }
 
 /// A session opened in a test, and what the test reads beside it.
@@ -198,7 +203,24 @@ impl Setup {
                 &Clock::following_tokio_for_test(start_of_the_tests()),
                 256,
             )),
+            arriving: false,
+            dies_at_the_put_back: false,
         }
+    }
+
+    /// With an engine that asks the session what arrives, as a process builds it: an interrupt a
+    /// peer leaves in the store cuts nothing then, since no process reads for it.
+    pub(in crate::runtime) fn arriving_through_the_session(mut self) -> Self {
+        self.arriving = true;
+        self
+    }
+
+    /// [`Self::arriving_through_the_session`], but for the turn's first put-back: its task dies as
+    /// it asks it, before the session has it.
+    fn dying_at_the_put_back(mut self) -> Self {
+        self.arriving = true;
+        self.dies_at_the_put_back = true;
+        self
     }
 
     /// With `server` listing `eager` and `deferred` before the registry is built.
@@ -548,7 +570,22 @@ impl Setup {
             }),
             None => sink,
         };
-        let agent = Arc::new(agent.with_journal(journal).with_runs(runs));
+        let (interrupts, waiting) = tokio::sync::watch::channel(Vec::new());
+        let arrivals = Arc::new(crate::runtime::arrivals::SessionArrivals::new(
+            waiting,
+            reports_sender.clone(),
+            store.clone(),
+        ));
+        let mut agent = agent.with_journal(journal).with_runs(runs);
+        if self.dies_at_the_put_back {
+            agent = agent.with_arrivals(Arc::new(DiesAtThePutBack {
+                arrivals: Arc::clone(&arrivals),
+                armed: AtomicBool::new(true),
+            }));
+        } else if self.arriving {
+            agent = agent.with_arrivals(Arc::clone(&arrivals) as Arc<dyn meka_agent::Arrivals>);
+        }
+        let agent = Arc::new(agent);
         let intake = Intake::open(store.clone(), row)
             .await
             .expect("the intake opens");
@@ -578,8 +615,9 @@ impl Setup {
             delete_when_idle: false,
             run_grace: RUN_GRACE,
             follows_the_client: true,
-            // The engine here reads the store for what arrives: nothing reads the cell.
-            interrupts: tokio::sync::watch::channel(Vec::new()).0,
+            // Read by the engine only when it asks the session what arrives: otherwise it reads
+            // the store.
+            interrupts,
             tee: Tee::new(
                 &self.stream,
                 Sharing::Root,
@@ -591,6 +629,7 @@ impl Setup {
                 &meka_base::paths::Directories::new(None, None),
             )),
             subagents: meka_tools::session::RunningSubagents::default(),
+            arrivals,
         };
         (parts, store, provider, row, mcp, reports_sender)
     }
@@ -611,6 +650,31 @@ impl Setup {
             reports,
             stream,
         }
+    }
+}
+
+/// The session's side of what arrives, but for the first put-back, at which the turn's task dies
+/// before the session is asked: the put-back is left unmade.
+struct DiesAtThePutBack {
+    arrivals: Arc<crate::runtime::arrivals::SessionArrivals>,
+    armed: AtomicBool,
+}
+
+#[async_trait]
+impl meka_agent::Arrivals for DiesAtThePutBack {
+    async fn interrupt(&self, session: Uuid, carried: &[Uuid]) {
+        meka_agent::Arrivals::interrupt(&*self.arrivals, session, carried).await;
+    }
+
+    async fn take(&self, session: Uuid, carried: &[Uuid], outcomes: bool) -> Arrived {
+        meka_agent::Arrivals::take(&*self.arrivals, session, carried, outcomes).await
+    }
+
+    async fn put_back(&self, outcomes: &[BackgroundTask]) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            die();
+        }
+        meka_agent::Arrivals::put_back(&*self.arrivals, outcomes).await;
     }
 }
 
@@ -708,6 +772,8 @@ pub(in crate::runtime) enum Act {
     /// Write straight to the store, past the sink, and then kill the turn's task: the store took
     /// the write, and no report of it came.
     WriteThenDie,
+    /// Say it was reached, wait to be let go, and then refuse the write.
+    HoldThenRefuse,
 }
 
 /// Traps in the engine's journal, each sprung the first time the engine passes its spot: a turn
@@ -724,7 +790,9 @@ impl Trap {
         Self::all(&[(spot, act)])
     }
 
-    fn all(sets: &[(Spot, Act)]) -> Arc<Self> {
+    /// Traps at each of `sets`; two at one spot are sprung in turn, at its first pass and its
+    /// second.
+    pub(in crate::runtime) fn all(sets: &[(Spot, Act)]) -> Arc<Self> {
         Arc::new(Self {
             sets: sets
                 .iter()
@@ -850,6 +918,18 @@ impl Journal for Trapped {
             Some(Act::Hold) => {
                 self.trap.reached.notify_one();
                 self.trap.open.notified().await;
+            }
+            Some(Act::Refuse) => {
+                return Err(MekaError::Database(
+                    "the test refuses the round".to_string(),
+                ));
+            }
+            Some(Act::HoldThenRefuse) => {
+                self.trap.reached.notify_one();
+                self.trap.open.notified().await;
+                return Err(MekaError::Database(
+                    "the test refuses the round".to_string(),
+                ));
             }
             _ => {}
         }
@@ -4201,6 +4281,25 @@ async fn the_mailbox_is_not_read_while_a_wake_turn_waits_for_the_engine() {
     assert_eq!(ended.ending.status, TurnStatus::Succeeded);
 }
 
+/// The opening of the turn whose start is the first event among `seen` but the outcomes told
+/// as claimed for it.
+fn started_after_its_claim(seen: &[Arc<Event>]) -> &TurnOpening {
+    let at = seen
+        .iter()
+        .position(|event| is_started(event))
+        .unwrap_or_else(|| panic!("a turn started: {seen:?}"));
+    assert!(
+        seen[..at]
+            .iter()
+            .all(|event| matches!(&**event, Event::Task(told) if told.delivered_at.is_some())),
+        "only what it was claimed to carry is told ahead of its start: {seen:?}"
+    );
+    let Event::Turn(TurnEvent::Started(opening)) = &*seen[at] else {
+        panic!("a turn started: {seen:?}");
+    };
+    opening
+}
+
 /// A wake opens a turn on the outcomes that are ready when no item waits.
 #[tokio::test(start_paused = true)]
 async fn a_wake_opens_a_turn_on_the_outcomes_ready_when_no_item_waits() {
@@ -4213,9 +4312,7 @@ async fn a_wake_opens_a_turn_on_the_outcomes_ready_when_no_item_waits() {
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     let (seen, ended) = until_ended(&mut events).await;
-    let Some(Event::Turn(TurnEvent::Started(opening))) = seen.first().map(|event| &**event) else {
-        panic!("a turn started: {seen:?}");
-    };
+    let opening = started_after_its_claim(&seen);
     assert_eq!(opening.source, TurnSource::Background);
     assert_eq!(ended.ending.status, TurnStatus::Succeeded);
     assert!(delivered(&session.store, &task).await);
@@ -4292,6 +4389,421 @@ async fn a_release_hands_the_outcomes_back_only_when_asked() {
         [task.as_str()]
     );
     assert!(delivered(&session.store, &task).await, "marked delivered");
+}
+
+// What a claimed or put-back outcome tells.
+
+/// Each record of the task `task` told among `seen`, in order.
+fn told_of_task(seen: &[Arc<Event>], task: &str) -> Vec<BackgroundTask> {
+    seen.iter()
+        .filter_map(|event| match &**event {
+            Event::Task(told) if told.id == task => Some(told.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether each record of the task `task` told among `seen` says it was delivered, in order.
+fn delivered_as_told(seen: &[Arc<Event>], task: &str) -> Vec<bool> {
+    told_of_task(seen, task)
+        .iter()
+        .map(|told| told.delivered_at.is_some())
+        .collect()
+}
+
+/// What the subscription is handed up to the session's close, the close included.
+async fn until_closed(subscription: &mut Subscription) -> Vec<Arc<Event>> {
+    let mut seen = Vec::new();
+    loop {
+        let event = next(subscription).await.event;
+        let closed = matches!(&*event, Event::Closed(_));
+        seen.push(event);
+        if closed {
+            return seen;
+        }
+    }
+}
+
+/// A gate tool, and a script whose first round calls it and whose second says `words`.
+fn gated(words: &str) -> (Arc<Gate>, Vec<Vec<MockEvent>>) {
+    let gate = Arc::new(Gate {
+        reached: Arc::new(Notify::new()),
+        open: Arc::new(Notify::new()),
+    });
+    let rounds = vec![
+        tool_round(vec![call("g1", "gate", serde_json::json!({}))]),
+        text_round(words),
+    ];
+    (gate, rounds)
+}
+
+/// Whether `event` is the row of a message whose report names the task `task`.
+fn reports(event: &Event, task: &str) -> bool {
+    matches!(event, Event::Recorded(Recorded { row: Row::Message { body, .. }, .. })
+        if body.content.iter().any(|block| matches!(block,
+            ContentBlock::BackgroundReport { task_ids, .. } if task_ids.iter().any(|id| id == task))))
+}
+
+/// An outcome a turn opens with is told as claimed ahead of the turn's start: the session claims it
+/// for the turn's opening before the engine admits the turn.
+#[tokio::test(start_paused = true)]
+async fn an_outcome_a_turn_opens_with_is_told_before_it_starts() {
+    let session = Setup::new(vec![text_round("noted")])
+        .with_background()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("and?")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    let told = seen
+        .iter()
+        .position(|event| {
+            matches!(&**event, Event::Task(told) if told.id == task && told.delivered_at.is_some())
+        })
+        .unwrap_or_else(|| panic!("the claim is told: {seen:?}"));
+    let started = seen
+        .iter()
+        .position(|event| is_started(event))
+        .expect("the turn started");
+    assert!(told < started, "told before the turn starts: {seen:?}");
+}
+
+/// A prompt that carries an outcome, joined by an interrupt that cut its reply before a word,
+/// tells the outcome once: the joined message carries the report again and tells nothing.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_an_interrupt_joins_tells_its_outcomes_once() {
+    let first = CancellationToken::new();
+    let second = CancellationToken::new();
+    let session = Setup::new(vec![holding(&first), held(&second)])
+        .with_background()
+        .arriving_through_the_session()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("start")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    within(session.handle.enqueue(NewInboxItem {
+        class: meka_base::conversation::InboxClass::Interrupt,
+        source: Some("peer".to_string()),
+        body: "stop and read this".to_string(),
+        key: None,
+    }))
+    .await
+    .expect("left");
+    let mut seen = seen_until(&mut events, |event| says_words(event, "partial")).await;
+    assert!(
+        seen.iter().any(|event| matches!(
+            &**event,
+            Event::Recorded(Recorded {
+                row: Row::Join { .. },
+                ..
+            })
+        )),
+        "the prompt was joined: {seen:?}"
+    );
+    assert_eq!(
+        seen.iter().filter(|event| reports(event, &task)).count(),
+        2,
+        "the prompt's row and the joined message's both report it: {seen:?}"
+    );
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    seen.extend(until_ended(&mut events).await.0);
+    assert_eq!(
+        delivered_as_told(&seen, &task),
+        vec![true],
+        "told once, as claimed: {seen:?}"
+    );
+}
+
+/// A turn the engine refuses after its opening claimed what was ready tells the claim and then the
+/// put-back, though no turn is announced.
+#[tokio::test(start_paused = true)]
+async fn a_refused_turn_tells_its_outcomes_put_back() {
+    let session = Setup::new(Vec::new())
+        .with_background()
+        .blind()
+        .arriving_through_the_session()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    let refused = within(session.handle.start(showing("look"))).await;
+    assert!(refused.is_err(), "a profile that reads no images refuses");
+    let released = session.handle.release(Undelivered::Stay);
+    let seen = until_closed(&mut events).await;
+    within(released).await.expect("released");
+    assert!(!seen.iter().any(|event| is_started(event)), "{seen:?}");
+    assert_eq!(
+        delivered_as_told(&seen, &task),
+        vec![true, false],
+        "claimed, then put back: {seen:?}"
+    );
+    assert!(!delivered(&session.store, &task).await);
+}
+
+/// A round whose save the store refuses tells the outcomes its boundary claimed as put back, after
+/// the claim.
+#[tokio::test(start_paused = true)]
+async fn a_round_whose_save_fails_tells_its_outcomes_put_back() {
+    let (gate, rounds) = gated("never");
+    let session = Setup::new(rounds)
+        .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
+        .with_background()
+        .arriving_through_the_session()
+        .trapped(Trap::at(Spot::RoundsSave, Act::Refuse))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("pass the gate")))
+        .await
+        .expect("admitted");
+    within(gate.reached.notified()).await;
+    let task = finished_outcome(&session.store, row).await;
+    gate.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed, "{ended:?}");
+    assert_eq!(
+        delivered_as_told(&seen, &task),
+        vec![true, false],
+        "claimed, then put back: {seen:?}"
+    );
+    assert!(!delivered(&session.store, &task).await);
+}
+
+/// A turn whose task is killed once its boundary's take is answered tells what that take claimed,
+/// then the settle's put-back.
+#[tokio::test(start_paused = true)]
+async fn a_turn_killed_after_its_take_tells_its_outcomes_put_back() {
+    let (gate, rounds) = gated("never");
+    let session = Setup::new(rounds)
+        .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
+        .with_background()
+        .arriving_through_the_session()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("pass the gate")))
+        .await
+        .expect("admitted");
+    within(gate.reached.notified()).await;
+    let task = finished_outcome(&session.store, row).await;
+    session.handle.abort_after_the_take_for_test();
+    // Served in the order sent: once this is answered, the abort waits for the take.
+    within(session.handle.status()).await.expect("its status");
+    gate.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed, "{ended:?}");
+    assert_eq!(
+        delivered_as_told(&seen, &task),
+        vec![true, false],
+        "claimed, then put back: {seen:?}"
+    );
+    assert!(!delivered(&session.store, &task).await);
+}
+
+/// A turn whose task dies as it asks a put-back, before the session has made it, still holds the
+/// outcome in its ledger: the settle puts it back, told once.
+#[tokio::test(start_paused = true)]
+async fn a_turn_dying_as_it_asks_a_put_back_has_its_settle_put_the_outcome_back() {
+    let (gate, rounds) = gated("never");
+    let session = Setup::new(rounds)
+        .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
+        .with_background()
+        .dying_at_the_put_back()
+        .trapped(Trap::at(Spot::RoundsSave, Act::Refuse))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("pass the gate")))
+        .await
+        .expect("admitted");
+    within(gate.reached.notified()).await;
+    let task = finished_outcome(&session.store, row).await;
+    gate.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed, "{ended:?}");
+    assert_eq!(
+        delivered_as_told(&seen, &task),
+        vec![true, false],
+        "claimed, then put back once, by the settle: {seen:?}"
+    );
+    assert!(!delivered(&session.store, &task).await);
+}
+
+/// A release that hands back the outcomes not delivered tells each as claimed, ahead of `Closed`,
+/// and hands it back as it is told.
+#[tokio::test(start_paused = true)]
+async fn a_release_tells_what_it_hands_back_before_closed() {
+    let session = Setup::new(Vec::new()).with_background().open().await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    let released = session.handle.release(Undelivered::HandBack);
+    let seen = until_closed(&mut events).await;
+    let released = within(released).await.expect("released");
+    let told = told_of_task(&seen, &task);
+    assert_eq!(
+        told.iter()
+            .map(|told| told.delivered_at.is_some())
+            .collect::<Vec<_>>(),
+        vec![true],
+        "told as claimed, before the close: {seen:?}"
+    );
+    assert_eq!(
+        released
+            .outcomes
+            .iter()
+            .map(|outcome| (outcome.id.as_str(), outcome.delivered_at))
+            .collect::<Vec<_>>(),
+        told.iter()
+            .map(|told| (told.id.as_str(), told.delivered_at))
+            .collect::<Vec<_>>(),
+        "handed back as stamped"
+    );
+}
+
+/// A turn whose task dies inside its round's save, once the store took the round, tells what its
+/// boundary claimed, then the settle's put-back, both ahead of the round's row.
+#[tokio::test(start_paused = true)]
+async fn a_turn_dying_inside_its_rounds_save_tells_claim_then_put_back() {
+    let (gate, rounds) = gated("never");
+    let session = Setup::new(rounds)
+        .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
+        .with_background()
+        .arriving_through_the_session()
+        .trapped(Trap::at(Spot::RoundsSave, Act::WriteThenDie))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("pass the gate")))
+        .await
+        .expect("admitted");
+    within(gate.reached.notified()).await;
+    let task = finished_outcome(&session.store, row).await;
+    gate.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed, "{ended:?}");
+    assert_eq!(
+        delivered_as_told(&seen, &task),
+        vec![true, false],
+        "claimed, then put back: {seen:?}"
+    );
+    let reported = seen
+        .iter()
+        .position(|event| reports(event, &task))
+        .unwrap_or_else(|| panic!("the round the store took is published: {seen:?}"));
+    let last_told = seen
+        .iter()
+        .rposition(|event| matches!(&**event, Event::Task(told) if told.id == task))
+        .expect("told");
+    assert!(last_told < reported, "told ahead of the row: {seen:?}");
+}
+
+/// An outcome a round's boundary takes is told as claimed ahead of the row that carries its report.
+#[tokio::test(start_paused = true)]
+async fn an_outcome_a_round_takes_is_told_before_its_row() {
+    let (gate, rounds) = gated("noted");
+    let session = Setup::new(rounds)
+        .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
+        .with_background()
+        .arriving_through_the_session()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("pass the gate")))
+        .await
+        .expect("admitted");
+    within(gate.reached.notified()).await;
+    let task = finished_outcome(&session.store, row).await;
+    gate.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded, "{ended:?}");
+    let told = seen
+        .iter()
+        .position(|event| {
+            matches!(&**event, Event::Task(told) if told.id == task && told.delivered_at.is_some())
+        })
+        .unwrap_or_else(|| panic!("the claim is told: {seen:?}"));
+    let reported = seen
+        .iter()
+        .position(|event| reports(event, &task))
+        .unwrap_or_else(|| panic!("the row that reports it is published: {seen:?}"));
+    assert!(told < reported, "told ahead of the row: {seen:?}");
+}
+
+/// An outcome claimed for a turn's opening is in the turn's ledger before the opening is answered:
+/// a turn whose task dies before it reads the answer has it put back.
+#[tokio::test(start_paused = true)]
+async fn an_outcome_claimed_for_an_opening_whose_task_dies_before_it_reads_the_answer_is_put_back()
+{
+    let session = Setup::new(vec![text_round("noted")])
+        .with_background()
+        .arriving_through_the_session()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    session.handle.abort_after_the_take_for_test();
+    let refused = within(session.handle.start(says("and?"))).await;
+    assert!(
+        refused.is_err(),
+        "a turn whose task died before its row is refused: {refused:?}"
+    );
+    let released = session.handle.release(Undelivered::Stay);
+    let seen = until_closed(&mut events).await;
+    within(released).await.expect("released");
+    assert_eq!(
+        delivered_as_told(&seen, &task),
+        vec![true, false],
+        "claimed for the opening, then put back by the settle: {seen:?}"
+    );
+    assert!(!delivered(&session.store, &task).await, "put back");
+}
+
+/// An outcome waits for a turn that can start: a wake of a session whose turn cannot start, its
+/// required MCP server down, claims nothing and tells nothing.
+#[tokio::test(start_paused = true)]
+async fn an_opening_that_cannot_start_claims_nothing() {
+    let session = Setup::new(Vec::new())
+        .with_background()
+        .arriving_through_the_session()
+        .gated_by_a_server_down()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    // Served once the refusal is settled: the mailbox is not read while the engine admits.
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle);
+    let released = session.handle.release(Undelivered::Stay);
+    let seen = until_closed(&mut events).await;
+    within(released).await.expect("released");
+    assert!(session.provider.streams().is_empty());
+    assert_eq!(
+        delivered_as_told(&seen, &task),
+        Vec::<bool>::new(),
+        "nothing claimed, nothing told: {seen:?}"
+    );
+    assert!(!delivered(&session.store, &task).await, "still waiting");
 }
 
 /// An item is refused for a session whose row is not written yet: an item belongs to a row.
@@ -5093,9 +5605,7 @@ async fn an_item_and_an_outcome_that_both_wait_open_one_turn_on_the_item() {
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     let (seen, ended) = until_ended(&mut events).await;
-    let Some(Event::Turn(TurnEvent::Started(opening))) = seen.first().map(|event| &**event) else {
-        panic!("a turn started: {seen:?}");
-    };
+    let opening = started_after_its_claim(&seen);
     assert_eq!(
         (opening.source, &opening.opened_on),
         (TurnSource::Inbox, &OpenedOn::Inbox { items: vec![id] })

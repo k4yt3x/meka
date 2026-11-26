@@ -23,6 +23,10 @@ pub trait Arrivals: Send + Sync {
     /// first, but `carried`; and, when `outcomes`, the background outcomes ready, claimed. Nothing
     /// when it cannot be read: what waits is taken at the next boundary.
     async fn take(&self, session: Uuid, carried: &[Uuid], outcomes: bool) -> Arrived;
+
+    /// Put `outcomes`, claimed for a message that will not carry them after all, back among the
+    /// outcomes ready, for a later turn to read.
+    async fn put_back(&self, outcomes: &[BackgroundTask]);
 }
 
 /// What a round's boundary took.
@@ -96,5 +100,17 @@ impl Arrivals for StoreArrivals {
             Vec::new()
         };
         Arrived { items, outcomes }
+    }
+
+    async fn put_back(&self, outcomes: &[BackgroundTask]) {
+        let ids: Vec<String> = outcomes.iter().map(|task| task.id.clone()).collect();
+        if let Err(error) = self
+            .store
+            .background_store()
+            .release_background_tasks(&ids)
+            .await
+        {
+            tracing::warn!("failed to put background outcomes back: {error}");
+        }
     }
 }

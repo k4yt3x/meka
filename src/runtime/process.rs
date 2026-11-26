@@ -1126,6 +1126,9 @@ struct Engine {
     desk: Arc<Desk>,
     /// The cell of the interrupts the session knows wait, which its engine's arrivals read.
     interrupts: watch::Sender<Vec<Uuid>>,
+    /// The engine's arrivals, which the session keeps too: a turn's opening asks it for the
+    /// outcomes it carries.
+    arrivals: Arc<SessionArrivals>,
 }
 
 /// What a session's engine is built for.
@@ -1401,7 +1404,7 @@ impl Opening {
         let shows_reasoning = Arc::new(AtomicBool::new(false));
         let (sender, reports) = Sink::channel();
         let (interrupts, waiting) = watch::channel(Vec::new());
-        let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone()));
+        let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone(), store.clone()));
         let desk = Arc::new(Desk::default());
         let asks: Arc<dyn Asks> = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
         let runs = Arc::new(SessionRuns::new(sender.clone(), store.clone()));
@@ -1429,13 +1432,14 @@ impl Opening {
             agent: Arc::new(
                 agent
                     .with_journal(sink)
-                    .with_arrivals(arrivals)
+                    .with_arrivals(Arc::clone(&arrivals) as Arc<dyn meka_agent::Arrivals>)
                     .with_runs(runs),
             ),
             reports,
             shows_reasoning,
             desk,
             interrupts,
+            arrivals,
         })
     }
 
@@ -1460,6 +1464,7 @@ impl Opening {
             shows_reasoning,
             desk,
             interrupts,
+            arrivals,
         } = engine;
         let slots: Arc<dyn TurnSlots> = self.slots;
         SessionParts {
@@ -1489,6 +1494,7 @@ impl Opening {
             tee: Tee::new(&self.stream, Sharing::Root, entering),
             config: Arc::clone(&self.assembly.config),
             subagents: self.assembly.running_subagents.clone(),
+            arrivals,
         }
     }
 }

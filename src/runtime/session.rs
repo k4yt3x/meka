@@ -40,14 +40,14 @@ use meka_store::{
     SessionPatch, SessionSummary, SourceLock, Store, export::SessionExport, inbox::Withdrawal,
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::{JoinError, JoinHandle},
     time::Instant,
 };
 use uuid::Uuid;
 
 use super::{
-    arrivals::Take,
+    arrivals::{PutBack, SessionArrivals, Take},
     assembly::refuse_a_spawned_session,
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
@@ -226,6 +226,9 @@ pub(crate) struct SessionParts {
     /// The sub-agents the process runs, among which a fork counts the session's at work, until
     /// the session holds its children itself (step 3.8c).
     pub(crate) subagents: meka_tools::session::RunningSubagents,
+    /// The session's side of its engine's arrivals, which a turn's opening asks for the outcomes
+    /// it carries.
+    pub(crate) arrivals: Arc<SessionArrivals>,
 }
 
 /// Start a session's task on what `opening` yields, and answer with its handle at once, and the
@@ -668,7 +671,10 @@ struct Session {
     dropped_interrupts: Vec<Uuid>,
     config: Arc<ResolvedConfig>,
     subagents: meka_tools::session::RunningSubagents,
-    /// Abort the running turn's task once the next take is answered.
+    /// The session's side of its engine's arrivals, handed to each turn's task, which asks it for
+    /// the outcomes its opening carries.
+    arrivals: Arc<SessionArrivals>,
+    /// Abort the running turn's task once the next take, or opening's claim, is answered.
     #[cfg(test)]
     abort_after_the_take: bool,
     #[cfg(test)]
@@ -708,6 +714,7 @@ impl Session {
             tee,
             config,
             subagents,
+            arrivals,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let mut session = Self {
@@ -755,6 +762,7 @@ impl Session {
             dropped_interrupts: Vec::new(),
             config,
             subagents,
+            arrivals,
             #[cfg(test)]
             abort_after_the_take: false,
             #[cfg(test)]
@@ -989,6 +997,7 @@ impl Session {
         let cancellation = TurnCancellation::new();
         let task = tokio::spawn(run_turn(
             Arc::clone(&self.agent),
+            Arc::clone(&self.arrivals),
             self.store.clone(),
             conversation,
             Begun {
@@ -1483,14 +1492,13 @@ impl Session {
     }
 
     /// A round's boundary asks what has arrived: the steers and interrupts waiting now, but what
-    /// the turn carries, and, when it asks, the outcomes ready, claimed into the turn's ledger
-    /// ahead of the answer, so a turn whose task dies before it reads the answer has them put
-    /// back. Read on this task, behind everything the engine said before asking; it changes no
-    /// row. The interrupts the cell held are let go as the take begins, whatever the read then
-    /// answers, so a cut that found nothing, or a read that failed, is not made again for the same
-    /// one: what still waits is a later boundary's, which reads the store and not the cell. Every
-    /// interrupt the take answers is let go too, so a report read before its stamp does not put
-    /// it in the cell.
+    /// the turn carries, and, when it asks, the outcomes ready, claimed as every claim of the
+    /// session's is ([`Self::claim_ready_outcomes`]). Read on this task, behind everything the
+    /// engine said before asking; it changes no row. The interrupts the cell held are let go as
+    /// the take begins, whatever the read then answers, so a cut that found nothing, or a read
+    /// that failed, is not made again for the same one: what still waits is a later boundary's,
+    /// which reads the store and not the cell. Every interrupt the take answers is let go too, so
+    /// a report read before its stamp does not put it in the cell.
     async fn answer_take(&mut self, take: Take) {
         let Take {
             carried,
@@ -1532,17 +1540,84 @@ impl Session {
                 }
             }
             if outcomes {
-                arrived.outcomes =
-                    meka_tools::background::claim_outcomes_now(&self.store, session).await;
-                if let Some(flight) = self.turn_flight() {
-                    flight.turn.ledger.claim(&arrived.outcomes);
-                }
+                arrived.outcomes = self.claim_ready_outcomes().await;
             }
         }
         if answer.send(arrived).is_err() {
             tracing::debug!("a turn stopped waiting for what its boundary takes");
         }
         #[cfg(test)]
+        self.abort_after_the_take_if_asked();
+    }
+
+    /// A turn's opening asks for the outcomes ready to ride with it, as its task asks the engine's
+    /// readiness first: claimed as a boundary's take claims them.
+    async fn answer_claim(&mut self, answer: oneshot::Sender<Vec<BackgroundTask>>) {
+        let claimed = self.claim_ready_outcomes().await;
+        send_back(answer, claimed);
+        #[cfg(test)]
+        self.abort_after_the_take_if_asked();
+    }
+
+    /// Claim the session's outcomes ready: listed, stamped, written into the ledger of the turn in
+    /// flight, so a turn whose task dies before it reads the answer has them put back, and each
+    /// row the stamp answered told, ahead of the row that will carry it. What the stamp won, as it
+    /// left the rows. Every claim the session makes is this one, so each is told once, as made.
+    async fn claim_ready_outcomes(&mut self) -> Vec<BackgroundTask> {
+        let Some(session) = self.id.get().copied() else {
+            return Vec::new();
+        };
+        let background = self.store.background_store();
+        let ready = match background.list_undelivered_background_tasks(session).await {
+            Ok(ready) => ready,
+            Err(error) => {
+                tracing::warn!("failed to load background task outcomes: {error}");
+                return Vec::new();
+            }
+        };
+        let ids: Vec<String> = ready.into_iter().map(|task| task.id).collect();
+        let claimed = match background.mark_background_tasks_delivered(&ids).await {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                tracing::warn!("failed to stamp background outcomes as delivered: {error}");
+                return Vec::new();
+            }
+        };
+        if let Some(flight) = self.turn_flight() {
+            flight.turn.ledger.claim(&claimed);
+        }
+        for row in &claimed {
+            self.told(row.clone());
+        }
+        claimed
+    }
+
+    /// The turn in flight, or the settle of its dead task, puts back the outcomes `put` names,
+    /// claimed for a message that will not carry them: released, and each row the release
+    /// answered told, before the answer.
+    async fn put_back(&mut self, put: PutBack) {
+        let PutBack { outcomes, answer } = put;
+        let ids: Vec<String> = outcomes.into_iter().map(|task| task.id).collect();
+        match self
+            .store
+            .background_store()
+            .release_background_tasks(&ids)
+            .await
+        {
+            Ok(released) => {
+                for row in released {
+                    self.told(row);
+                }
+            }
+            Err(error) => tracing::warn!("failed to put background outcomes back: {error}"),
+        }
+        send_back(answer, ());
+    }
+
+    /// Abort the running turn's task when a test asked for that once the next take or opening's
+    /// claim was answered.
+    #[cfg(test)]
+    fn abort_after_the_take_if_asked(&mut self) {
         if std::mem::take(&mut self.abort_after_the_take)
             && let Some(TurnFlight {
                 task: Task::Running(task),
@@ -2191,6 +2266,8 @@ impl Session {
                     }
                 }
             }
+            #[cfg(test)]
+            RunRequest::HoldEndsForTest(held) => self.runs.hold_ends(held),
         }
         self.show_tasks();
     }
@@ -2478,12 +2555,12 @@ impl Session {
             self.publish(event);
         }
         // Claimed whatever ended the turn, unlike the claim a turn makes: nothing starts after
-        // this, so a turn that could not start now is no reason to hold them.
-        let outcomes = match (undelivered, self.agent.session_id()) {
-            (Undelivered::HandBack, Some(session)) if self.agent.background_enabled() => {
-                meka_tools::background::claim_outcomes_now(&self.store, session).await
-            }
-            _ => Vec::new(),
+        // this, so a turn that could not start now is no reason to hold them. Told ahead of the
+        // close.
+        let outcomes = if undelivered == Undelivered::HandBack && self.agent.background_enabled() {
+            self.claim_ready_outcomes().await
+        } else {
+            Vec::new()
         };
         // The children are stopped here (step 3.8c). The background runs ended, or were given up
         // on, before the loop let the session go.
@@ -2551,6 +2628,8 @@ impl Session {
                 Taken::Fact(fact) => self.fold(fact).await,
                 Taken::Ask(ask) => self.asked(*ask),
                 Taken::Take(take) => self.answer_take(*take).await,
+                Taken::Claim(answer) => self.answer_claim(answer).await,
+                Taken::PutBack(put) => self.put_back(*put).await,
                 Taken::Run(request) => self.run_request(*request).await,
             }
         }
@@ -3220,11 +3299,11 @@ async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) -> bool {
     }
 }
 
-/// Send the engine `answered` for what it asked of the session's runs. An engine that stopped
-/// waiting has stopped its call.
+/// Send the engine `answered` for what it asked of the session: of its runs, the outcomes a turn's
+/// opening claims, or a put-back. An engine that stopped waiting has stopped what asked.
 fn send_back<T>(answer: tokio::sync::oneshot::Sender<T>, answered: T) {
     if answer.send(answered).is_err() {
-        tracing::debug!("a call stopped waiting for the session's answer about its run");
+        tracing::debug!("the engine stopped waiting for what it asked of the session");
     }
 }
 
@@ -3458,6 +3537,7 @@ struct Begun {
 /// outcomes ready claimed, then the turn, whose first act is the engine's own admission.
 async fn run_turn(
     agent: Arc<Agent>,
+    arrivals: Arc<SessionArrivals>,
     store: Store,
     conversation: Option<Conversation>,
     begun: Begun,
@@ -3480,9 +3560,9 @@ async fn run_turn(
         ..
     } = begun;
     let input = match prepared {
-        Prepared::Input(input) => input.riding(claim_outcomes(&agent, &store).await),
+        Prepared::Input(input) => input.riding(claim_outcomes(&agent, &arrivals).await),
         Prepared::Outcomes => {
-            let outcomes = claim_outcomes(&agent, &store).await;
+            let outcomes = claim_outcomes(&agent, &arrivals).await;
             // Another claimer, a turn's pause or another process, took them first, or a turn
             // cannot start now: they wait for one that can.
             if outcomes.is_empty() {
@@ -3552,19 +3632,17 @@ async fn compact_between_turns(
 
 /// The session's outcomes not delivered yet, claimed for a turn to carry when one can: none when
 /// the session runs no background work, has no row, or a turn could not start now, so that a
-/// claim, which is one-way, is not made for nothing.
-async fn claim_outcomes(agent: &Agent, store: &Store) -> Vec<BackgroundTask> {
-    let Some(session) = agent.session_id() else {
-        return Vec::new();
-    };
-    if !agent.background_enabled() {
+/// claim, which is one-way, is not made for nothing. The session makes the claim, asked through
+/// `arrivals`, and tells it.
+async fn claim_outcomes(agent: &Agent, arrivals: &SessionArrivals) -> Vec<BackgroundTask> {
+    if agent.session_id().is_none() || !agent.background_enabled() {
         return Vec::new();
     }
     if let Err(error) = agent.ensure_ready_for_turn().await {
         tracing::warn!("holding background task outcomes: a turn cannot start right now: {error}");
         return Vec::new();
     }
-    meka_tools::background::claim_outcomes_now(store, session).await
+    arrivals.claim().await
 }
 
 /// Settle a turn whose task died, then read the conversation again, which died with the task.

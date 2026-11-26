@@ -49,11 +49,25 @@ pub(crate) enum RunRequest {
     Withdraw { task: String },
     /// A call its start step started, the session's to run from here on.
     Detach(Box<Run>),
+    /// Hold each run detached from here on once its outcome is recorded, until `held` lets it go.
+    #[cfg(test)]
+    HoldEndsForTest(Arc<HeldEnds>),
+}
+
+/// What holds a run's task once its outcome is recorded: a run whose row has ended and whose end
+/// its session has not heard. Said at `reached`, let go at `open`.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct HeldEnds {
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) open: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for RunRequest {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(test)]
+            Self::HoldEndsForTest(_) => formatter.write_str("HoldEndsForTest"),
             Self::Count { .. } => formatter.write_str("Count"),
             Self::Reserve { task, max, .. } => formatter
                 .debug_struct("Reserve")
@@ -174,6 +188,8 @@ pub(crate) struct RunTable {
     running: JoinSet<()>,
     /// The call each run's task runs, by the task.
     tasks: HashMap<tokio::task::Id, String>,
+    #[cfg(test)]
+    held_ends: Option<Arc<HeldEnds>>,
 }
 
 /// One call that holds a slot.
@@ -251,15 +267,28 @@ impl RunTable {
         });
         call.detached = true;
         let stopped_as = Arc::clone(&call.stopped_as);
+        #[cfg(test)]
+        let held = self.held_ends.clone();
         let task = self.running.spawn(async move {
             (*run)
                 .finish(move |is_error| {
                     std::future::ready(status_of(is_error, stopped_as.get().copied()))
                 })
                 .await;
+            #[cfg(test)]
+            if let Some(held) = held {
+                held.reached.notify_one();
+                held.open.notified().await;
+            }
         });
         self.tasks.insert(task.id(), record.id.clone());
         record
+    }
+
+    /// Hold each run detached from here on once its outcome is recorded, until `held` lets it go.
+    #[cfg(test)]
+    pub(crate) fn hold_ends(&mut self, held: Arc<HeldEnds>) {
+        self.held_ends = Some(held);
     }
 
     /// Whether a stop has reached the call `task`.

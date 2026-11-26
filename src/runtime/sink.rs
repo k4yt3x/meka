@@ -35,14 +35,15 @@ use meka_base::{
     inbox::InboxState,
     permission::Permission,
     stats::TokenUsage,
+    task::BackgroundTask,
     turn::{TurnEnding, TurnSource},
 };
 use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::{
-    arrivals::Take,
+    arrivals::{PutBack, Take},
     event::{
         CheckpointCall, CompactionEvent, Event, InboxChange, LiveExtras, MessageRef, Notice,
         NoticeKind, PartDelta, PartEvent, PartKind, PartRef, Preview, Recorded, Row, RowPosition,
@@ -90,6 +91,10 @@ pub(crate) enum Report {
     /// What a round's boundary takes, asked of the session behind what the engine said before
     /// asking.
     Take(Box<Take>),
+    /// The outcomes ready for a turn's opening, asked of the session by the turn's task.
+    Claim(oneshot::Sender<Vec<BackgroundTask>>),
+    /// Outcomes a turn claimed, put back.
+    PutBack(Box<PutBack>),
     /// What the engine asks of the session's background runs, behind what it said before.
     Run(Box<RunRequest>),
 }
@@ -929,14 +934,16 @@ fn part_event(event: PartEvent) -> Report {
 // The session's side.
 
 /// What the session's side answers for a report: an event to publish, a fact of the engine's for
-/// the session to fold into its own, a question for the session's prompts, or a request of its
-/// runs.
+/// the session to fold into its own, a question for the session's prompts, what a turn asks of
+/// what arrives for it (a take, a claim, a put-back), or a request of its runs.
 #[derive(Debug)]
 pub(crate) enum Taken {
     Publish(Box<Event>),
     Fact(EngineFact),
     Ask(Box<Ask>),
     Take(Box<Take>),
+    Claim(oneshot::Sender<Vec<BackgroundTask>>),
+    PutBack(Box<PutBack>),
     Run(Box<RunRequest>),
 }
 
@@ -1065,6 +1072,8 @@ impl Intake {
             Report::Wrote(written) => self.wrote(written, &mut out).await,
             Report::Asked(ask) => out.push(Taken::Ask(ask)),
             Report::Take(take) => out.push(Taken::Take(take)),
+            Report::Claim(answer) => out.push(Taken::Claim(answer)),
+            Report::PutBack(put) => out.push(Taken::PutBack(put)),
             Report::Run(request) => out.push(Taken::Run(request)),
         }
         out
@@ -1080,7 +1089,7 @@ impl Intake {
             match self.read_back(session, self.floor, through).await {
                 Ok(entries) => {
                     for entry in entries {
-                        self.arrive(entry, &mut out).await;
+                        self.arrive(entry, &mut out);
                     }
                     self.floor = self.floor.max(through);
                 }
@@ -1099,7 +1108,12 @@ impl Intake {
             .into_iter()
             .filter_map(|taken| match taken {
                 Taken::Publish(event) => Some(*event),
-                Taken::Fact(_) | Taken::Ask(_) | Taken::Take(_) | Taken::Run(_) => None,
+                Taken::Fact(_)
+                | Taken::Ask(_)
+                | Taken::Take(_)
+                | Taken::Claim(_)
+                | Taken::PutBack(_)
+                | Taken::Run(_) => None,
             })
             .collect();
         self.delivered.clear();
@@ -1198,7 +1212,7 @@ impl Intake {
                     if last.takes_back && entry.position == last.position {
                         shown = Some(entry.row.clone());
                     }
-                    self.arrive(entry, out).await;
+                    self.arrive(entry, out);
                 }
                 self.unsettled = last.takes_back.then_some((last.position, shown));
                 self.unread = None;
@@ -1247,7 +1261,7 @@ impl Intake {
 
     /// An entry read back: published once, or for a trailing empty repair whose meaning a later
     /// row changed, said again as `HistoryChanged` when it was published as something else.
-    async fn arrive(&mut self, entry: Recorded, out: &mut Vec<Taken>) {
+    fn arrive(&mut self, entry: Recorded, out: &mut Vec<Taken>) {
         if let Some((position, shown)) = self
             .unsettled
             .take_if(|(position, _)| *position == entry.position)
@@ -1258,37 +1272,21 @@ impl Intake {
                     out.push(Taken::publish(Event::HistoryChanged { position }));
                 }
                 Some(_) => {}
-                None => self.publish(entry, out).await,
+                None => self.publish(entry, out),
             }
             return;
         }
         if entry.position <= self.published_through {
             return;
         }
-        self.publish(entry, out).await;
+        self.publish(entry, out);
     }
 
-    /// Publish `entry`, with what it was paired with, after a `Task` for each task a report in it
-    /// names, and with `HistoryChanged` behind it when it changes what earlier rows mean.
-    async fn publish(&mut self, entry: Recorded, out: &mut Vec<Taken>) {
+    /// Publish `entry`, with what it was paired with, and with `HistoryChanged` behind it when it
+    /// changes what earlier rows mean. The tasks a report in it names were told by the session as
+    /// it claimed them, before the turn could write the row.
+    fn publish(&mut self, entry: Recorded, out: &mut Vec<Taken>) {
         self.published_through = self.published_through.max(entry.position);
-        let mut reported = Vec::new();
-        if let Row::Message { body, .. } = &entry.row {
-            let background = self.store.background_store();
-            let ids = body.content.iter().flat_map(|block| match block {
-                ContentBlock::BackgroundReport { task_ids, .. } => task_ids.as_slice(),
-                _ => &[],
-            });
-            for id in ids {
-                match background.background_task_by_id(id).await {
-                    Ok(Some(task)) => reported.push(Taken::publish(Event::Task(task))),
-                    Ok(None) => tracing::warn!("task {id} a report names has no row"),
-                    Err(error) => {
-                        tracing::warn!("failed to read task {id} a report names: {error}");
-                    }
-                }
-            }
-        }
         let preview = self
             .written
             .get(&entry.position)
@@ -1296,7 +1294,6 @@ impl Intake {
         let changes_history = matches!(entry.row, Row::Rewind { .. } | Row::Compaction { .. });
         let position = entry.position;
         let row = Taken::publish(Event::Recorded(Recorded { preview, ..entry }));
-        out.extend(reported);
         out.push(row);
         if changes_history {
             out.push(Taken::publish(Event::HistoryChanged { position }));

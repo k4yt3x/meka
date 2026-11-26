@@ -861,21 +861,14 @@ impl Agent {
 
     /// Put `outcomes`, claimed for a message that will not carry them after all, back in the
     /// undelivered pool: a later turn then reads them, where otherwise nothing would. The running
-    /// turn holds them no longer.
+    /// turn holds them no longer once they are back: a turn whose task dies before then leaves
+    /// them in its ledger, for its settle to put back.
     pub(super) async fn put_back(&self, outcomes: &[meka_base::task::BackgroundTask]) {
         if outcomes.is_empty() {
             return;
         }
+        self.arrivals.put_back(outcomes).await;
         self.in_ledger(|ledger| ledger.unclaim(outcomes));
-        let ids: Vec<String> = outcomes.iter().map(|task| task.id.clone()).collect();
-        if let Err(error) = self
-            .store
-            .background_store()
-            .release_background_tasks(&ids)
-            .await
-        {
-            tracing::warn!("failed to put background outcomes back: {error}");
-        }
     }
 }
 
