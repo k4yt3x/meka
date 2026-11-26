@@ -54,9 +54,9 @@ use super::{
     event::{
         Answer as PromptAnswer, ChildEvent, ClosedBecause, CompactionEvent, Event, EventId,
         HighWaterMark, InboxChange, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview,
-        ProfileFit, PromptId, Publisher, Recorded, Row, RowPosition, SessionRecord,
-        SessionSettings, SessionState, Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening,
-        Work,
+        ProfileFit, Prompt, PromptEvent, PromptId, PromptOutcome, Publisher, Recorded, Row,
+        RowPosition, SessionRecord, SessionSettings, SessionState, Snapshot, TurnClosing,
+        TurnEvent, TurnInFlight, TurnOpening, Work,
     },
     handle::{
         Answer, Command, ContextGauge, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released,
@@ -155,6 +155,12 @@ pub(crate) trait Residency: Send + Sync {
     /// answer to the call that ran it. Nothing for a root, whose process is told as this is
     /// dropped.
     fn ended(&self) {}
+
+    /// The session `session` resident here and not leaving, read without activity: what a root
+    /// tells of a prompt it holds for one of its sub-agents.
+    fn reach(&self, _session: Uuid) -> Option<SessionHandle> {
+        None
+    }
 }
 
 /// Why a session that asked to be let go for idleness stays.
@@ -236,9 +242,6 @@ pub(crate) struct SessionParts {
     pub(crate) tee: Tee,
     /// The configuration the process runs on, by which a record read from a row is judged.
     pub(crate) config: Arc<ResolvedConfig>,
-    /// The sub-agents the process runs, among which a fork counts the session's at work, until
-    /// the count is the session's own children (step 3.8e).
-    pub(crate) subagents: meka_tools::session::RunningSubagents,
     /// The session's side of its engine's arrivals, which a turn's opening asks for the outcomes
     /// it carries.
     pub(crate) arrivals: Arc<SessionArrivals>,
@@ -260,6 +263,8 @@ pub(crate) struct ParentCall {
     call_gone: Option<oneshot::Receiver<std::convert::Infallible>>,
     owed: Option<Owed<ChildEnding>>,
     ending: Option<ChildEnding>,
+    /// The prompts its root holds open for its work, as the root told them: a late observer's.
+    prompts: Vec<Prompt>,
     /// Where the session's task waits as it begins to close, and once the call is answered, for a
     /// test.
     #[cfg(test)]
@@ -281,6 +286,7 @@ impl ParentCall {
             call_gone: None,
             owed: None,
             ending: None,
+            prompts: Vec::new(),
             #[cfg(test)]
             holds,
         }
@@ -417,7 +423,8 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             | Command::Arrived { .. }
             | Command::ToolsChanged
             | Command::InterruptsWaiting { .. }
-            | Command::Renamed(_) => {}
+            | Command::Renamed(_)
+            | Command::Mirror(_) => {}
             #[cfg(test)]
             Command::AbortTurn | Command::AbortAfterTheTake => {}
             #[cfg(test)]
@@ -706,6 +713,8 @@ struct Turn {
     ended: Option<TurnEnding>,
     /// A shutdown gave up on it and aborted its task.
     given_up: bool,
+    /// What the session's tree had spent as the turn was admitted.
+    spent: TurnUsage,
 }
 
 /// A turn's row as the engine wrote it.
@@ -803,12 +812,14 @@ struct Session {
     dropped_interrupts: Vec<Uuid>,
     write_order: Arc<tokio::sync::Mutex<()>>,
     config: Arc<ResolvedConfig>,
-    subagents: meka_tools::session::RunningSubagents,
     /// The session's side of its engine's arrivals, handed to each turn's task, which asks it for
     /// the outcomes its opening carries.
     arrivals: Arc<SessionArrivals>,
     children: Children,
     parent_call: Option<ParentCall>,
+    /// The prompts held open for a sub-agent's work, by the sub-agent that asked: told to it as
+    /// each opens and closes.
+    mirrored: HashMap<PromptId, Uuid>,
     /// Abort the running turn's task once the next take, or opening's claim, is answered.
     #[cfg(test)]
     abort_after_the_take: bool,
@@ -851,7 +862,6 @@ impl Session {
             write_order,
             tee,
             config,
-            subagents,
             arrivals,
             children,
             parent_call,
@@ -902,10 +912,10 @@ impl Session {
             dropped_interrupts: Vec::new(),
             write_order,
             config,
-            subagents,
             arrivals,
             children,
             parent_call,
+            mirrored: HashMap::new(),
             #[cfg(test)]
             abort_after_the_take: false,
             #[cfg(test)]
@@ -1021,7 +1031,7 @@ impl Session {
             Command::Fork { fork, answer } => {
                 let doing = "fork the session";
                 if let Some(answer) = self.idle_for(answer, doing) {
-                    self.fork(Owed::new(answer, doing), fork).await;
+                    self.fork(Owed::new(answer, doing), fork);
                 }
             }
             Command::Export { answer } => {
@@ -1039,6 +1049,7 @@ impl Session {
             Command::ToolsChanged => self.tools_changed(),
             Command::InterruptsWaiting { items } => self.interrupts_wait(&items),
             Command::Renamed(renaming) => self.renamed(renaming).await,
+            Command::Mirror(event) => self.mirrored(event),
             Command::Release {
                 leave,
                 undelivered,
@@ -1204,6 +1215,7 @@ impl Session {
                     announced: false,
                     ended: None,
                     given_up: false,
+                    spent: tree_spend(&self.agent),
                 },
                 task: Task::Running(task),
             })),
@@ -1306,6 +1318,7 @@ impl Session {
             prompts_open: self.prompts.count(),
             tasks_running: self.runs.unstopped(),
             children_at_work: self.children.count(),
+            spend: self.agent.session_stats_snapshot(),
         })
     }
 
@@ -1583,34 +1596,19 @@ impl Session {
     /// Copy the session as `fork` asks, on a task the conversation is lent to, unless its
     /// sub-agents are at work. Its lock is the session's own, so the store is told it holds the
     /// source.
-    async fn fork(&mut self, owed: Owed<SessionRecord>, fork: Fork) {
+    fn fork(&mut self, owed: Owed<SessionRecord>, fork: Fork) {
         let Some(id) = self.id.get().copied() else {
             return owed.answer(Err(MekaError::SessionNotStored));
         };
-        match self.children_at_work(id).await {
-            Ok(0) => {}
-            Ok(children) => return owed.answer(Err(MekaError::ChildrenAtWork { children })),
-            Err(error) => return owed.answer(Err(error)),
+        let children = self.children.count();
+        if children > 0 {
+            return owed.answer(Err(MekaError::ChildrenAtWork { children }));
         }
         let store = self.store.clone();
         self.begin_edit(Owing::Fork(owed), move |conversation| async move {
             let forked = edits::fork(&store, id, fork, SourceLock::HeldByCaller).await;
             (conversation, Box::new(Done::Forked(forked)))
         });
-    }
-
-    /// How many of the sub-agents of session `id`'s tree the process runs now, by its registry of
-    /// running sub-agents (step 3.8e counts the session's own children).
-    async fn children_at_work(&self, id: Uuid) -> Result<usize> {
-        let running = self.subagents.running_ids();
-        if running.is_empty() {
-            return Ok(0);
-        }
-        let tree = self.store.load_session_tree(id).await?;
-        Ok(tree
-            .iter()
-            .filter(|row| row.id != id && running.contains(&row.id))
-            .count())
     }
 
     /// The session's archive, made from its rows on a task the conversation is lent to, so the
@@ -2887,9 +2885,20 @@ impl Session {
         let mut closed = release.leave.closed;
         let deletes = release.idle && self.delete_when_idle;
         let deleting = release.deletes.is_some();
-        // What the session still asks is asked of nobody now: every prompt closes before `Closed`.
+        // What the session still asks is asked of nobody now: every prompt closes before `Closed`,
+        // those its root told it of too, whose close by the root finds nobody here now.
         for event in self.prompts.close_all() {
             self.publish(event);
+        }
+        let mirrored = self
+            .parent_call
+            .as_mut()
+            .map(|call| std::mem::take(&mut call.prompts));
+        for prompt in mirrored.unwrap_or_default() {
+            self.publish(Event::Prompt(PromptEvent::Closed {
+                id: prompt.id,
+                outcome: PromptOutcome::Canceled,
+            }));
         }
         // Claimed whatever ended the turn, unlike the claim a turn makes: nothing starts after
         // this, so a turn that could not start now is no reason to hold them. Told ahead of the
@@ -3324,10 +3333,11 @@ impl Session {
             Outcome::Returned(Err(error)) => (owed, Err(error.clone())),
             Outcome::Died { .. } => (owed, Err(task_died())),
         });
+        let spent = tree_spend(&self.agent);
         let Some(flight) = self.turn_flight() else {
             return;
         };
-        let closing = closing_of(&flight.turn, outcome, position, ended_at);
+        let closing = closing_of(&flight.turn, outcome, position, ended_at, spent);
         // The ending is on record by now: the engine closed the turn's row, or the settle of the
         // dead turn did.
         drop(self.take_flight(conversation));
@@ -3367,9 +3377,51 @@ impl Session {
     fn publish(&mut self, event: Event) {
         self.note(&event);
         self.tee.share(&event);
+        if let Event::Prompt(prompt) = &event {
+            self.mirror(prompt);
+        }
         if !self.publisher.publish(event).behind.is_empty() {
             self.fell_behind();
         }
+    }
+
+    /// Tell a sub-agent of a prompt held open for its work, as it opens and closes: the session
+    /// that asked alone, not those between it and this one, and through the registry's read,
+    /// which is not activity, into its mailbox, whose answer nobody waits on.
+    fn mirror(&mut self, event: &PromptEvent) {
+        let asked_by = match event {
+            PromptEvent::Opened(prompt) if self.id.get() != Some(&prompt.asked_by) => {
+                self.mirrored.insert(prompt.id, prompt.asked_by);
+                prompt.asked_by
+            }
+            PromptEvent::Opened(_) => return,
+            PromptEvent::Closed { id, .. } => match self.mirrored.remove(id) {
+                Some(asked_by) => asked_by,
+                None => return,
+            },
+        };
+        if let Some(handle) = self.residency.reach(asked_by) {
+            handle.mirror(event.clone());
+        }
+    }
+
+    /// A prompt its root holds for this sub-agent's work opened or closed: published on its own
+    /// stream, and the open ones kept for a late observer's snapshot. A close of one it was not
+    /// told opened is dropped, and so is everything sent to a session no call runs.
+    fn mirrored(&mut self, event: PromptEvent) {
+        let Some(call) = &mut self.parent_call else {
+            return;
+        };
+        match &event {
+            PromptEvent::Opened(prompt) => call.prompts.push(prompt.clone()),
+            PromptEvent::Closed { id, .. } => {
+                let Some(at) = call.prompts.iter().position(|prompt| prompt.id == *id) else {
+                    return;
+                };
+                call.prompts.remove(at);
+            }
+        }
+        self.publish(Event::Prompt(event));
     }
 
     /// Keep what an observer that attaches later is told of `event`, and show what of it a reader
@@ -3442,7 +3494,16 @@ impl Session {
             state: self.state(),
             turn: self.in_flight.as_ref().map(InFlight::view),
             last_turn: self.last_turn.clone(),
-            prompts: self.prompts.open(),
+            prompts: self
+                .prompts
+                .open()
+                .into_iter()
+                .chain(
+                    self.parent_call
+                        .iter()
+                        .flat_map(|call| call.prompts.clone()),
+                )
+                .collect(),
             checklist: self.checklist.clone(),
             context: self.context,
             children_at_work: self.children.ids(),
@@ -3765,6 +3826,7 @@ fn is_activity(command: &Command) -> bool {
         | Command::ToolsChanged
         | Command::InterruptsWaiting { .. }
         | Command::Renamed(_)
+        | Command::Mirror(_)
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,
         #[cfg(test)]
@@ -4148,13 +4210,26 @@ pub(super) fn edit_died(doing: &str) -> MekaError {
     MekaError::Internal(format!("the session's task to {doing} ended before it did"))
 }
 
+/// What a session's tree has spent, by the counters the session and its sub-agents share.
+fn tree_spend(agent: &Agent) -> TurnUsage {
+    let spent = agent.session_stats_snapshot();
+    TurnUsage {
+        input_tokens: spent.input_tokens,
+        output_tokens: spent.output_tokens,
+        cache_creation_input_tokens: spent.cache_creation_input_tokens,
+        cache_read_input_tokens: spent.cache_read_input_tokens,
+    }
+}
+
 /// A turn's end, built from its ending (the engine's, or the dead turn's settlement), whether its
-/// prompt was taken back, the log's end and, live only, the error a failed turn ended on.
+/// prompt was taken back, the log's end, what the tree spent across it (`spent`, the counters
+/// now) and, live only, the error a failed turn ended on.
 fn closing_of(
     turn: &Turn,
     outcome: Outcome,
     position: RowPosition,
     ended_at: DateTime<Utc>,
+    spent: TurnUsage,
 ) -> TurnClosing {
     let recorded = || turn.ended.clone().or_else(|| turn.ledger.ending());
     let (ending, refusal_text, error) = match outcome {
@@ -4173,8 +4248,17 @@ fn closing_of(
         let unrecorded = MekaError::Internal("the turn ended with no ending on record".to_string());
         TurnEnding::failed(error.as_ref().unwrap_or(&unrecorded), TurnUsage::default())
     });
-    // What its sub-agents spent is added here (step 3.8e).
-    let tree_usage = ending.usage;
+    // The tree's counters across the turn: what ran beside it in the same tree is in them too.
+    let tree_usage = TurnUsage {
+        input_tokens: spent.input_tokens.saturating_sub(turn.spent.input_tokens),
+        output_tokens: spent.output_tokens.saturating_sub(turn.spent.output_tokens),
+        cache_creation_input_tokens: spent
+            .cache_creation_input_tokens
+            .saturating_sub(turn.spent.cache_creation_input_tokens),
+        cache_read_input_tokens: spent
+            .cache_read_input_tokens
+            .saturating_sub(turn.spent.cache_read_input_tokens),
+    };
     let failure = error
         .filter(|_| ending.status == TurnStatus::Failed)
         .map(Arc::new);

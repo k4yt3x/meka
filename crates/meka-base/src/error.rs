@@ -192,6 +192,11 @@ pub enum MekaError {
     #[error("session {0} is not open here")]
     SessionNotLoaded(uuid::Uuid),
 
+    /// The session is a sub-agent's that is not at work here: its stream exists only while its
+    /// parent runs it, and nothing opens it to be watched.
+    #[error("sub-agent {0} is not at work here")]
+    SubagentNotRunning(uuid::Uuid),
+
     /// What waits for a session belongs to its row, and this session's is not written yet: it is
     /// written at its first turn.
     #[error("the session is not stored yet")]
@@ -1178,6 +1183,7 @@ impl MekaError {
             Self::Leaving => ErrorKind::ShuttingDown,
             Self::TurnMismatch { .. } => ErrorKind::TurnMismatch,
             Self::SessionClosed | Self::SessionNotLoaded(_) => ErrorKind::SessionNotLoaded,
+            Self::SubagentNotRunning(_) => ErrorKind::SubagentNotRunning,
             Self::SessionNotStored => ErrorKind::SessionNotFound,
             Self::InboxItemNotOpen { .. } => ErrorKind::NotFound,
             Self::InboxItemAppended { .. } => ErrorKind::InboxAppended,
@@ -1249,6 +1255,7 @@ impl MekaError {
             | Self::TurnMismatch { .. }
             | Self::SessionClosed
             | Self::SessionNotLoaded(_)
+            | Self::SubagentNotRunning(_)
             | Self::SessionNotStored
             | Self::InboxItemNotOpen { .. }
             | Self::InboxItemAppended { .. }

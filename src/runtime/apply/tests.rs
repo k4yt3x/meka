@@ -693,43 +693,20 @@ async fn an_account_is_in_use_through_a_credential_that_refreshes_alone_a_fallba
     );
 }
 
-/// A sub-agent running here counts by its row toward the sessions that may bill an account.
+/// A sub-agent at work here counts once toward the sessions that may bill an account, as the
+/// session it is, beside the root whose call runs it.
 #[tokio::test(start_paused = true)]
-async fn a_running_sub_agent_counts_toward_an_account_in_use_by_its_row() {
+async fn a_sub_agent_at_work_counts_once_toward_an_account_in_use() {
     let install = Install::with(SUBSCRIBED);
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let store = runtime.store_for_test();
-    store
+    runtime
+        .store_for_test()
         .token_store()
         .save_account_credential("subscribed", &AuthCredential::ApiKey("rt".to_string()))
         .await
         .expect("a credential");
-    let parent = stored(&install, &runtime).await;
-    let (child, lock) = store
-        .create_child_session_for_test(
-            parent,
-            None,
-            Vec::new(),
-            None,
-            "read".to_string(),
-            "on-it".to_string(),
-        )
-        .await
-        .expect("a sub-agent's row");
-    drop(lock);
-    let cell = meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
-        provider: Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new())),
-        profile: "on-it".to_string(),
-        context_window: 0,
-        vision: false,
-        max_output_tokens: None,
-    });
-    let _running = runtime.assembly().running_subagents.run(
-        child,
-        meka_tools::session::SubagentRun::Spawned,
-        &cell,
-    );
+    let (root, gate, child) = with_a_sub_agent_at_work(&install, &scripts, &runtime, "on-it").await;
 
     let in_use = refused(&runtime, InstallationEdit::RenameAccount {
         name: "subscribed".to_string(),
@@ -737,9 +714,50 @@ async fn a_running_sub_agent_counts_toward_an_account_in_use_by_its_row() {
     })
     .await;
     assert!(
-        matches!(&in_use, MekaError::AccountInUse { sessions: 1, .. }),
+        matches!(&in_use, MekaError::AccountInUse { sessions: 2, .. }),
         "{in_use:?}"
     );
+    gate.cancel();
+    within(child.closed()).await;
+    drop(root);
+}
+
+/// A root on `profile` whose turn runs a sub-agent inside its call, the sub-agent at work until
+/// the gate opens: the root's handle, the gate and the sub-agent's handle, read as the process
+/// reads it.
+async fn with_a_sub_agent_at_work(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+    runtime: &Runtime,
+    profile: &str,
+) -> (SessionHandle, CancellationToken, SessionHandle) {
+    scripts.give_unwritten(vec![
+        meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+            "s1",
+            "agent_spawn",
+            serde_json::json!({"prompt": "look around"}),
+        )]),
+        text_round("done"),
+    ]);
+    let root = resident_on(install, runtime, profile, WriteRow::Now).await;
+    let gate = CancellationToken::new();
+    let child_script = scripts.give_child(vec![holding(&gate)]);
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    within(child_script.streams_reach(1)).await;
+    let root_id = root.id().expect("its row");
+    let child = runtime
+        .store_for_test()
+        .load_session_tree(root_id)
+        .await
+        .expect("the tree")
+        .into_iter()
+        .find(|row| row.id != root_id)
+        .expect("the sub-agent's row")
+        .id;
+    let (child, _) = runtime.lookup(child).expect("at work here");
+    (root, gate, child)
 }
 
 /// The profile the process started on with `--profile` is neither renamed nor removed, and no
@@ -1179,26 +1197,26 @@ async fn an_edit_is_answered_while_a_resident_session_serves_nothing() {
     assert_eq!(profile_held(&session).await, "renamed");
 }
 
-/// A sub-agent running here takes a renamed profile in its cell.
+/// A sub-agent at work here takes a renamed profile on its own task, as the session it is.
 #[tokio::test(start_paused = true)]
-async fn a_running_sub_agent_takes_a_renamed_profile_in_its_cell() {
+async fn a_sub_agent_at_work_takes_a_renamed_profile_on_its_own_task() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let cell = meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
-        provider: Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new())),
-        profile: "other-profile".to_string(),
-        context_window: 0,
-        vision: false,
-        max_output_tokens: None,
-    });
-    let _running = runtime.assembly().running_subagents.run(
-        Uuid::new_v4(),
-        meka_tools::session::SubagentRun::Spawned,
-        &cell,
-    );
+    let (_root, gate, child) =
+        with_a_sub_agent_at_work(&install, &scripts, &runtime, "other-profile").await;
+    let mut live = child.watch_live();
+
     applied(&runtime, renamed("other-profile", "renamed")).await;
-    assert_eq!(cell.named().profile, "renamed");
+    within(live.wait_for(|live| {
+        live.settings
+            .as_ref()
+            .is_some_and(|settings| settings.profile == "renamed")
+    }))
+    .await
+    .expect("renamed");
+    gate.cancel();
+    within(child.closed()).await;
 }
 
 /// A session that takes a renamed profile mid-turn renames its engine's cell, which names the

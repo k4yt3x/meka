@@ -223,7 +223,9 @@ pub(crate) struct TurnClosing {
     pub(crate) turn_id: Uuid,
     pub(crate) ended_at: DateTime<Utc>,
     pub(crate) ending: TurnEnding,
-    /// What the turn spent with what its sub-agents spent; `ending` has the turn's own.
+    /// What the session's tree spent across the turn, by the counters it shares: the turn's own,
+    /// its sub-agents', and what ran beside it in the same tree meanwhile (a background run's,
+    /// a detached sub-agent's); `ending` has the turn's own.
     pub(crate) tree_usage: TurnUsage,
     pub(crate) refusal_text: Option<String>,
     pub(crate) prompt_withdrawn: bool,

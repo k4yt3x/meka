@@ -29,8 +29,8 @@ use uuid::Uuid;
 use super::{
     edits::{Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
-        Answer as PromptAnswer, ClosedBecause, ObserverId, PromptId, RowPosition, SessionRecord,
-        SessionSettings, SessionState, TurnOpening,
+        Answer as PromptAnswer, ClosedBecause, ObserverId, PromptEvent, PromptId, RowPosition,
+        SessionRecord, SessionSettings, SessionState, TurnOpening,
     },
     observer::{Observer, Subscription},
     tree::{Canceled, RunsStopped},
@@ -128,6 +128,9 @@ pub(super) enum Command {
     /// A profile or a project was renamed in the installation and on the rows: the session takes
     /// the new name where it holds the old one. No answer.
     Renamed(Renaming),
+    /// A prompt its root holds for a sub-agent's work opened or closed: the sub-agent publishes
+    /// it. No answer.
+    Mirror(PromptEvent),
     /// Let the session go as `leave` says, and with `undelivered` what becomes of the outcomes not
     /// delivered yet.
     Release {
@@ -473,6 +476,14 @@ impl SessionHandle {
         }
     }
 
+    /// Tell a sub-agent's session of a prompt its root holds for its work, as it opens or closes:
+    /// what the root sends, and waits on nothing.
+    pub(super) fn mirror(&self, event: PromptEvent) {
+        if self.mailbox.send(Command::Mirror(event)).is_err() {
+            tracing::debug!("a prompt reached a sub-agent that is gone");
+        }
+    }
+
     /// Tell the session that the interrupts `items` wait for it, as the process read them: what
     /// another process left while its turn is in flight.
     pub(super) fn interrupts_waiting(&self, items: Vec<Uuid>) {
@@ -764,6 +775,8 @@ pub(crate) struct SessionStatus {
     pub(crate) tasks_running: usize,
     /// How many of its children are at work.
     pub(crate) children_at_work: usize,
+    /// What its tree has spent, by the counters the tree shares: its turns and their tokens.
+    pub(crate) spend: meka_base::stats::SessionStatsSnapshot,
 }
 
 /// A change of one of a session's settings.

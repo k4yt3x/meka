@@ -666,7 +666,6 @@ impl Setup {
                 &meka_base::config::Environment::default(),
                 &meka_base::paths::Directories::new(None, None),
             )),
-            subagents: meka_tools::session::RunningSubagents::default(),
             arrivals,
             children: crate::runtime::tree::Children::new(tokio::sync::mpsc::unbounded_channel().1),
             parent_call: None,

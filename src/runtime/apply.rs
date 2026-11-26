@@ -601,17 +601,13 @@ impl Runtime {
         {
             return Ok(());
         }
-        // A resident session's profile is its task's: the one its `Live` shows.
-        let mut profiles: Vec<String> = self
+        // A resident session's profile is its task's: the one its `Live` shows. A sub-agent at
+        // work here is one of them.
+        let profiles: Vec<String> = self
             .residents()
             .iter()
             .filter_map(|handle| handle.live().settings.map(|settings| settings.profile))
             .collect();
-        // The sub-agents running here, by their rows: each is a resident session too, counted
-        // above, until this walk goes (step 3.8e).
-        for id in self.assembly().running_subagents.running_ids() {
-            profiles.extend(store.recorded_profile(id).await?);
-        }
         let catalog = self.assembly().providers.catalog();
         let sessions = profiles
             .iter()
@@ -646,15 +642,12 @@ impl Runtime {
 
     /// Tell what holds the old name of `renaming`, now moved on the rows and in the file: every
     /// session resident here, a leaving one's included, takes it on its own task, and nothing
-    /// waits for it; a sub-agent running here has its cell renamed (step 3.8e); and each row of
+    /// waits for it, a sub-agent at work here among them; and each row of
     /// `moved` no session here took it for is told by its record.
     async fn follow_the_rename(&self, renaming: Renaming, moved: &[Uuid]) {
         let residents = self.residents();
         for handle in &residents {
             handle.renamed(renaming.clone());
-        }
-        if let Renaming::Profile { from, to } = &renaming {
-            self.assembly().running_subagents.rename_profile(from, to);
         }
         let taken: HashSet<Uuid> = residents.iter().filter_map(SessionHandle::id).collect();
         let catalog = self.catalog();

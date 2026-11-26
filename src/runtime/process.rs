@@ -664,12 +664,15 @@ impl Runtime {
         self.process.registry.serving(tree)
     }
 
-    /// Watch session `id` while it is resident here; never opens one, and refused as
-    /// [`MekaError::SessionNotLoaded`] otherwise. The attach is sent under the registry's lock, so
-    /// the session cannot be let go between being found and being asked.
+    /// Watch session `id` while it is resident here; never opens one, and refused otherwise, by its
+    /// row, as [`MekaError::SubagentNotRunning`] for a sub-agent's and
+    /// [`MekaError::SessionNotLoaded`] for any other, or as [`MekaError::Leaving`] once the process
+    /// is. The attach is sent under the registry's lock, so the session cannot be let go between
+    /// being found and being asked.
     pub(crate) fn observe(&self, id: Uuid, observer: Observer) -> Pending<Subscription> {
         let mut residents = self.process.registry.lock();
         residents.index_written();
+        let leaving = residents.closed;
         match residents
             .by_id
             .get(&id)
@@ -678,7 +681,19 @@ impl Runtime {
             Some(resident) => resident.handle.attach_quietly(observer),
             None => {
                 let (answer, pending) = answer_later();
-                reply(answer, Err(MekaError::SessionNotLoaded(id)));
+                if leaving {
+                    reply(answer, Err(MekaError::Leaving));
+                    return pending;
+                }
+                let store = self.process.assembly.store.clone();
+                tokio::spawn(async move {
+                    let refused = match store.spawn_terms(id).await {
+                        Ok(Some(_)) => MekaError::SubagentNotRunning(id),
+                        Ok(None) => MekaError::SessionNotLoaded(id),
+                        Err(error) => error,
+                    };
+                    reply(answer, Err(refused));
+                });
                 pending
             }
         }
@@ -999,6 +1014,16 @@ impl Residency for Residence {
             None => Ok(()),
         }
     }
+
+    fn reach(&self, session: Uuid) -> Option<SessionHandle> {
+        let mut residents = self.registry.lock();
+        residents.index_written();
+        residents
+            .by_id
+            .get(&session)
+            .filter(|resident| resident.serves())
+            .map(|resident| resident.handle.clone())
+    }
 }
 
 impl Drop for Residence {
@@ -1127,7 +1152,6 @@ impl Runtime {
             follows_the_client: false,
             interrupts: wiring.interrupts,
             config: Arc::clone(&opening.assembly.config),
-            subagents: opening.assembly.running_subagents.clone(),
             arrivals: wiring.arrivals,
             write_order: wiring.write_order,
             children: Children::new(wiring.heard),
@@ -1811,7 +1835,6 @@ impl Opening {
             write_order,
             tee: Tee::new(&self.stream, Sharing::Root, entering),
             config: Arc::clone(&self.assembly.config),
-            subagents: self.assembly.running_subagents.clone(),
             arrivals,
             children,
             parent_call: None,

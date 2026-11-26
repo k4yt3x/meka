@@ -2128,47 +2128,6 @@ async fn a_rewind_of_a_session_another_process_holds_is_refused_as_locked() {
     assert_eq!(rewinds(&store, id).await, 0);
 }
 
-/// A fork of a session whose sub-agents are at work is refused, naming how many; once they are
-/// not, it is made.
-#[tokio::test(start_paused = true)]
-async fn a_fork_of_a_session_with_sub_agents_at_work_is_refused() {
-    let install = Install::new();
-    let scripts = Scripts::new();
-    let runtime = install.runtime(&scripts).await;
-    let store = runtime.store_for_test();
-    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
-    let (child, lock) = store
-        .create_child_session_for_test(
-            id,
-            Some(install.work()),
-            Vec::new(),
-            None,
-            "read".to_string(),
-            "test-profile".to_string(),
-        )
-        .await
-        .expect("a sub-agent's session");
-    drop(lock);
-    within(runtime.session(id).status())
-        .await
-        .expect("resident");
-    let running = runtime.assembly().running_subagents.run(
-        child,
-        meka_tools::session::SubagentRun::Spawned,
-        &meka_provider::PublishedProfile::unbound(),
-    );
-
-    let refused = within(runtime.catalog().fork(id, Fork::default())).await;
-    assert!(
-        matches!(refused, Err(MekaError::ChildrenAtWork { children: 1 })),
-        "{refused:?}"
-    );
-    drop(running);
-    within(runtime.catalog().fork(id, Fork::default()))
-        .await
-        .expect("forked");
-}
-
 /// A fork at a turn copies the conversation as it stood before that turn, and leaves the source
 /// as it was.
 #[tokio::test(start_paused = true)]
