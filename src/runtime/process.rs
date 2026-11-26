@@ -54,6 +54,7 @@ use super::{
         Answer, Command, Leave, Live, Pending, Released, SessionHandle, Undelivered, answer_later,
         reply,
     },
+    login::LoginTable,
     observer::{Observer, Subscription},
     prompt::{Asking, Asks, ClientAnswers, Desk},
     schedules::SessionSchedules,
@@ -210,6 +211,8 @@ struct Process {
     installation: SharedDeps,
     /// The edits of the installation waiting, and the task that runs them one at a time.
     edits: EditQueue,
+    /// The browser logins, and the tasks that run them.
+    logins: Arc<LoginTable>,
     doors: super::doors::Doors,
     settings: RuntimeSettings,
     serves: Serves,
@@ -245,6 +248,7 @@ impl Drop for Process {
             task.abort();
         }
         self.registry.abort_every_session();
+        self.logins.abort_every_task();
     }
 }
 
@@ -316,6 +320,7 @@ impl Runtime {
                     doors: super::doors::Doors::new(&assembly),
                     installation: SharedDeps::over(assembly.clone(), wrote_device_ids, serving),
                     edits: EditQueue::default(),
+                    logins: Arc::default(),
                     assembly,
                     settings,
                     serves,
@@ -407,11 +412,12 @@ impl Runtime {
     /// settled as a dead one, the outcomes left for its next turn; each answer and each session's
     /// end is waited for, and what had not ended is aborted where it stands; the catalog's edits in
     /// flight are waited for and aborted alike; the leases of the gates the sweep was running are
-    /// handed back; the edit of the installation running is waited for to its end, none starting
-    /// once leaving began; the process stream closes; the hourly sweeper stops; the MCP client is
-    /// shut down; what the sandbox granted
-    /// is released; the store is closed and waited for. No session opens here once its sessions are
-    /// released.
+    /// handed back; every login not committing ends, none beginning from then, and its task is
+    /// waited out, though an MCP server's probe may live on to its connector's own bound; the edit
+    /// of the installation running is waited for to its end, none starting once leaving began, and
+    /// the logins whose commit it answered end; the process stream closes; the hourly sweeper
+    /// stops; the MCP client is shut down; what the sandbox granted is released; the store is
+    /// closed and waited for. No session opens here once its sessions are released.
     pub(crate) async fn shutdown(self) -> ShutdownReport {
         self.begin_leaving();
         // The watcher and its schedule sweep end here, ahead of the sessions' release, so neither
@@ -492,8 +498,10 @@ impl Runtime {
         if let Some(watcher) = self.process.watcher.get() {
             watcher.give_back_leases().await;
         }
-        // The logins are ended here (step 3.9e).
+        self.end_logins_at_shutdown().await;
         self.drain_edits().await;
+        // A login whose commit the drain answered ends with that answer.
+        self.wait_out_logins().await;
         self.process.stream.close();
         self.process.sweeper.abort();
         if let Some(manager) = self.process.assembly.mcp_manager.clone() {
@@ -524,6 +532,11 @@ impl Runtime {
     /// The serving of the installation and the queue of its edits, which `apply.rs` runs.
     pub(super) fn installation_edits(&self) -> (&SharedDeps, &EditQueue) {
         (&self.process.installation, &self.process.edits)
+    }
+
+    /// The browser logins, which `login.rs` runs.
+    pub(super) fn login_table(&self) -> &Arc<LoginTable> {
+        &self.process.logins
     }
 
     /// Every session resident here, leaving ones included, but a claim: what an edit asks of

@@ -219,6 +219,11 @@ pub enum MekaError {
     #[error("no background task '{task}'")]
     TaskNotFound { task: String },
 
+    /// No login of this process has this id: none was begun on it, or it ended and its lifetime
+    /// has passed.
+    #[error("no login {login} is held")]
+    LoginNotFound { login: uuid::Uuid },
+
     /// No message of the session holds an image by this hash, so a reader of one session cannot
     /// reach another's images by theirs.
     #[error("this session has no image '{hash}'")]
@@ -444,6 +449,18 @@ pub enum MekaError {
     /// is the shell's sentence; a surface with a login of its own words it from the field.
     #[error("provider error: {message}; run `meka account login {account}` to sign in again")]
     AccountLoginSpent { account: String, message: String },
+
+    /// An account's browser login the authorization server rejected at the token exchange.
+    /// `message` is its own words, as the exchange read them, for the log and a relay.
+    #[error("{message}")]
+    AccountLoginRejected { account: String, message: String },
+
+    /// An account's browser login whose token exchange got no answer Meka can read: the endpoint
+    /// unreachable, silent past its bound, or replying with something that is not a token.
+    #[error(
+        "the token exchange for account '{account}' got no answer; the reason is in the Meka log"
+    )]
+    AccountLoginUnanswered { account: String },
 
     /// An archive's session names a profile this installation does not configure. The display is
     /// the shell's sentence; a surface that cannot pick another profile for the import words it
@@ -1174,6 +1191,7 @@ impl MekaError {
             | Self::ProfilePinnedBySubagents { .. }
             | Self::ProfileUnselected(_)
             | Self::ProfileSelectedAtStart { .. }
+            | Self::AccountLoginRejected { .. }
             | Self::McpCredentialInTheWay { .. } => ErrorKind::InvalidBody,
             // Its own type, as a resident session's use of the account is: the request is right
             // and the remedy is to wait, not to change it.
@@ -1191,7 +1209,9 @@ impl MekaError {
             // here despite naming a 400: what the upstream called invalid is the conversation
             // Meka assembled, which the caller neither sent nor can fix by correcting its own
             // payload, and sending it again unchanged gets the same 400 back.
-            Self::Provider(_) | Self::InvalidRequest(_) => ErrorKind::Provider,
+            Self::Provider(_) | Self::InvalidRequest(_) | Self::AccountLoginUnanswered { .. } => {
+                ErrorKind::Provider
+            }
             // The transient class, recovered from the branch the retry classifier took rather
             // than guessed at here. `StreamError` belongs with it because every producer is
             // transport-shaped: an idle timeout, an `Err` from the SSE stream itself, a stream
@@ -1245,9 +1265,10 @@ impl MekaError {
             Self::SessionNotStored => ErrorKind::SessionNotFound,
             Self::InboxItemNotOpen { .. } => ErrorKind::NotFound,
             Self::InboxItemAppended { .. } => ErrorKind::InboxAppended,
-            Self::TurnNotFound { .. } | Self::TaskNotFound { .. } | Self::BlobNotFound { .. } => {
-                ErrorKind::NotFound
-            }
+            Self::TurnNotFound { .. }
+            | Self::TaskNotFound { .. }
+            | Self::LoginNotFound { .. }
+            | Self::BlobNotFound { .. } => ErrorKind::NotFound,
             Self::Precondition { .. } => ErrorKind::PreconditionFailed,
             Self::TurnNotInContext { .. } | Self::TooFewTurns { .. } => ErrorKind::InvalidBody,
             Self::ChildrenAtWork { .. } => ErrorKind::TurnInFlight,
@@ -1319,6 +1340,8 @@ impl MekaError {
             | Self::InboxItemAppended { .. }
             | Self::TurnNotFound { .. }
             | Self::TaskNotFound { .. }
+            | Self::LoginNotFound { .. }
+            | Self::AccountLoginUnanswered { .. }
             | Self::BlobNotFound { .. }
             | Self::Precondition { .. }
             | Self::TurnNotInContext { .. }
@@ -1357,6 +1380,10 @@ impl MekaError {
             ),
             Self::AccountLoginSpent { account, .. } => format!(
                 "account '{account}' must sign in again; run `meka account login {account}`"
+            ),
+            Self::AccountLoginRejected { account, .. } => format!(
+                "the authorization server rejected the login for account '{account}'; its reason \
+                 is in the Meka log"
             ),
             Self::Provider(_) | Self::InvalidRequest(_) => {
                 "the provider rejected or failed this turn".to_string()
@@ -1451,7 +1478,8 @@ impl MekaError {
             | Self::ProviderExhausted { message, .. }
             | Self::OutputCapTooLarge { message, .. }
             | Self::ContextOverflow(message)
-            | Self::AccountLoginSpent { message, .. } => Some(message),
+            | Self::AccountLoginSpent { message, .. }
+            | Self::AccountLoginRejected { message, .. } => Some(message),
             _ => None,
         }
     }

@@ -10,7 +10,10 @@ use meka_base::{
 use meka_store::memory::{IfExists, MemoryFilter, MemoryView, MemoryWrite};
 
 use super::{Doors, Memories, Skills};
-use crate::runtime::assembly::Assembly;
+use crate::runtime::{
+    assembly::Assembly,
+    process::tests::{logged, text},
+};
 
 /// An installation in a temporary directory: `config.toml` with one profile and a read-only skills
 /// root named by `[skills].additional_directories`, and a store file in the data directory.
@@ -1548,35 +1551,6 @@ async fn a_runtime_hands_out_the_doors_it_made_as_it_opened() {
         &runtime.recall().expect("the recall").store,
         &runtime.recall().expect("the recall").store
     ));
-}
-
-/// What `tracing` logs on this thread while the guard [`logged`] gives is held.
-#[derive(Clone, Default)]
-struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logged {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        meka_base::sync::lock(&self.0).extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn logged() -> (Logged, tracing::subscriber::DefaultGuard) {
-    let logged = Logged::default();
-    let writer = logged.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    (logged, tracing::subscriber::set_default(subscriber))
-}
-
-fn text(logged: &Logged) -> String {
-    String::from_utf8_lossy(&meka_base::sync::lock(&logged.0)).into_owned()
 }
 
 /// A listing of tools that fails is refused as upstream and by the server's name: the shell reads

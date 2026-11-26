@@ -41,6 +41,37 @@ pub(in crate::runtime) async fn within<T>(future: impl Future<Output = T>) -> T 
         .expect("the runtime does not wait forever")
 }
 
+/// What `tracing` logs on this thread while the guard [`logged`] gives is held.
+#[derive(Clone, Default)]
+pub(in crate::runtime) struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        meka_base::sync::lock(&self.0).extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Capture what `tracing` logs on this thread until the guard is dropped.
+pub(in crate::runtime) fn logged() -> (Logged, tracing::subscriber::DefaultGuard) {
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    (logged, tracing::subscriber::set_default(subscriber))
+}
+
+/// What [`logged`] has captured, as text.
+pub(in crate::runtime) fn text(logged: &Logged) -> String {
+    String::from_utf8_lossy(&meka_base::sync::lock(&logged.0)).into_owned()
+}
+
 /// An installation in a temporary directory: one configured profile, a store file, and a working
 /// directory for the sessions it opens.
 pub(in crate::runtime) struct Install {

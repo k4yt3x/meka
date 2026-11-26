@@ -25,6 +25,7 @@ use uuid::Uuid;
 use super::{
     assembly::{InstructionsFailure, ServedServers},
     handle::{Answer, Pending, Renaming, SessionHandle, answer_later, reply},
+    login::LoginCommit,
     process::{Runtime, WeakRuntime, session_row},
     stream::ProcessEvent,
 };
@@ -278,13 +279,19 @@ impl Drop for EditQueue {
 }
 
 struct Asked {
-    edit: InstallationEdit,
+    queued: Queued,
     answer: Answer<Applied>,
+}
+
+/// What the queue runs: an edit a host asked, or a login's commit, which only `Logins` makes.
+enum Queued {
+    Edit(Box<InstallationEdit>),
+    Login(LoginCommit),
 }
 
 /// What an edit's door did beyond what serving answers.
 #[derive(Default)]
-struct Done {
+pub(super) struct Done {
     /// What it owes the server a grant was cleared for.
     revocation: Option<Revocation>,
 }
@@ -309,13 +316,22 @@ impl Runtime {
     /// [`MekaError::Leaving`] once leaving has begun; an edit asked before that and not started
     /// then is answered so, with nothing of it written.
     pub(crate) fn apply(&self, edit: InstallationEdit) -> Pending<Applied> {
+        self.enqueue(Queued::Edit(Box::new(edit)))
+    }
+
+    /// Commit what a login obtained, queued as an edit is.
+    pub(super) fn commit_login(&self, commit: LoginCommit) -> Pending<Applied> {
+        self.enqueue(Queued::Login(commit))
+    }
+
+    fn enqueue(&self, queued: Queued) -> Pending<Applied> {
         let (answer, pending) = answer_later();
         if self.is_leaving() {
             reply(answer, Err(MekaError::Leaving));
             return pending;
         }
         let (_, edits) = self.installation_edits();
-        let asked = Asked { edit, answer };
+        let asked = Asked { queued, answer };
         let refused = match &*meka_base::sync::lock(&edits.asked) {
             Some(queue) => queue.send(asked).err().map(|unsent| unsent.0),
             None => Some(asked),
@@ -352,9 +368,12 @@ impl Runtime {
         }
     }
 
-    /// Run `edit` to its end, tell what it applied, then send the revocation it owes.
-    async fn run_and_tell(&self, edit: InstallationEdit) -> Result<Applied> {
-        let (applied, revocation) = self.run_edit(edit).await?;
+    /// Run `queued` to its end, tell what it applied, then send the revocation it owes.
+    async fn run_and_tell(&self, queued: Queued) -> Result<Applied> {
+        let (applied, revocation) = match queued {
+            Queued::Edit(edit) => self.run_edit(*edit).await?,
+            Queued::Login(commit) => (self.run_commit(commit).await?, None),
+        };
         self.announce(ProcessEvent::Applied(Box::new(applied.clone())));
         // Bounded by the revocation's own requests, ten seconds each, which the next edit waits
         // behind: the grant is cleared here already, and the request is the server's to answer.
@@ -554,17 +573,20 @@ impl Runtime {
     }
 
     /// Run `door` through the one sequence that writes `config.toml` and serves it, on the parse
-    /// it hands over, and answer what was applied with what the door did.
-    async fn through_the_file<D: Into<Done>>(
+    /// it hands over, and answer what was applied with what the door did. A login whose subject
+    /// the file no longer names ends once the write has returned, however it returned.
+    pub(super) async fn through_the_file<D: Into<Done>>(
         &self,
         edit: Edited,
         door: impl AsyncFnOnce(&ConfigFile) -> Result<D>,
     ) -> Result<(Applied, Done)> {
         let (installation, _) = self.installation_edits();
-        let (done, servers) = installation
-            .write_installation(door)
-            .await
-            .map_err(MekaError::from)?;
+        let written = installation.write_installation(door).await;
+        // After every return, a door's that wrote and then failed included: the check reads the
+        // file itself and ends only a login whose subject the file lacks, so after a door that
+        // wrote nothing it ends nothing.
+        self.end_logins_whose_subject_is_gone();
+        let (done, servers) = written.map_err(MekaError::from)?;
         let done = done.into();
         let applied = Applied {
             edit,
@@ -667,7 +689,7 @@ impl Runtime {
 /// The edits' task: each edit in the order asked, run to its end, told on the process stream,
 /// then the revocation it owes sent, then answered. Ends once the queue is closed and empty.
 async fn run_edits(runtime: WeakRuntime, mut asked: mpsc::UnboundedReceiver<Asked>) {
-    while let Some(Asked { edit, answer }) = asked.recv().await {
+    while let Some(Asked { queued, answer }) = asked.recv().await {
         let Some(runtime) = runtime.upgrade() else {
             reply(answer, Err(MekaError::Leaving));
             continue;
@@ -679,7 +701,7 @@ async fn run_edits(runtime: WeakRuntime, mut asked: mpsc::UnboundedReceiver<Aske
         }
         // On a task of its own, waited for before the next starts: a panic in a door, in serving
         // or in what follows a rename ends that edit, which is answered so, and not the queue.
-        let ran = tokio::spawn(async move { runtime.run_and_tell(edit).await }).await;
+        let ran = tokio::spawn(async move { runtime.run_and_tell(queued).await }).await;
         reply(
             answer,
             ran.unwrap_or_else(|ended| {
@@ -703,7 +725,7 @@ fn without_the_file(edit: Edited) -> Applied {
 }
 
 /// The account `name` as `file` configures it, or the refusal naming the ones it does.
-fn require_account<'a>(
+pub(super) fn require_account<'a>(
     file: &'a ConfigFile,
     name: &str,
 ) -> Result<&'a meka_base::config::AccountConfig> {
@@ -734,7 +756,7 @@ fn require_profile(file: &ConfigFile, name: &str) -> Result<()> {
 }
 
 /// Refused unless `file` has an entry for the MCP server `name`.
-fn require_server(file: &ConfigFile, name: &str) -> Result<()> {
+pub(super) fn require_server(file: &ConfigFile, name: &str) -> Result<()> {
     let servers = file.mcp_servers();
     if servers.iter().any(|server| server.name == name) {
         return Ok(());

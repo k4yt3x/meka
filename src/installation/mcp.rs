@@ -384,6 +384,21 @@ pub(crate) struct McpGrant {
     assumed_auth: bool,
 }
 
+#[cfg(test)]
+impl McpGrant {
+    /// What a flow run against `entry` would answer, minting `bundle`.
+    pub(crate) fn for_test(
+        entry: McpServerConfig,
+        bundle: Option<meka_store::McpCredential>,
+    ) -> Self {
+        Self {
+            entry,
+            bundle,
+            assumed_auth: false,
+        }
+    }
+}
+
 /// Run a server's OAuth flow, with `prompt` as the person's side of it, and answer what it minted
 /// without storing it: `meka mcp login`, the screen's `/mcp login` and `POST /v1/mcp/{name}/login`
 /// with no body, each of which stores it through [`commit_login`].
