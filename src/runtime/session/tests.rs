@@ -87,6 +87,13 @@ pub(in crate::runtime) struct Setup {
     approving: Option<Permission>,
     file_tools: bool,
     blocking: bool,
+    /// The MCP servers its registry is attached to the client for, as a session's build attaches
+    /// it: each configured and disabled, so its tools are what a test lists for it.
+    following: Vec<String>,
+    /// What the client lists for those servers before the registry is built: each server, its
+    /// eager tools and its deferred ones, named in full.
+    listed: Vec<(String, Vec<String>, Vec<String>)>,
+    idle_release: Option<Duration>,
 }
 
 /// A session opened in a test, and what the test reads beside it.
@@ -100,8 +107,9 @@ pub(in crate::runtime) struct Opened {
     shows_reasoning: Arc<AtomicBool>,
     /// The engine, whose cells a turn reads.
     pub(in crate::runtime) agent: Arc<Agent>,
-    /// The MCP client the engine's turns are gated by, kept for as long as the session.
-    _mcp: Option<Arc<meka_mcp::McpClientManager>>,
+    /// The MCP client the engine's turns are gated by, or its registry follows, kept for as long
+    /// as the session.
+    pub(in crate::runtime) mcp: Option<Arc<meka_mcp::McpClientManager>>,
 }
 
 /// How long a held turn runs on with nobody attached, in every test.
@@ -172,7 +180,30 @@ impl Setup {
             approving: None,
             file_tools: false,
             blocking: false,
+            following: Vec::new(),
+            listed: Vec::new(),
+            idle_release: None,
         }
+    }
+
+    /// With `server` listing `eager` and `deferred` before the registry is built.
+    fn listed(mut self, server: &str, eager: &[&str], deferred: &[&str]) -> Self {
+        let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        self.listed
+            .push((server.to_string(), named(eager), named(deferred)));
+        self
+    }
+
+    /// With a registry attached to an MCP client of `servers`, as a session's build attaches it.
+    pub(in crate::runtime) fn following(mut self, servers: &[&str]) -> Self {
+        self.following = servers.iter().map(|server| server.to_string()).collect();
+        self
+    }
+
+    /// Let go `after` its last activity, while nothing holds it.
+    fn idle_after(mut self, after: Duration) -> Self {
+        self.idle_release = Some(after);
+        self
     }
 
     /// On an engine that asks for whole replies, which tells of a reply's calls as it runs them.
@@ -365,12 +396,26 @@ impl Setup {
         for tool in self.tools {
             registry.register(tool).expect("the tool registers");
         }
-        let mcp = if self.mcp_down {
+        let servers: Vec<_> = if self.mcp_down {
             let mut bridge = meka_base::config::McpServerConfig::for_test("bridge");
             bridge.required = Some(true);
+            vec![bridge]
+        } else {
+            self.following
+                .iter()
+                .map(|name| {
+                    let mut server = meka_base::config::McpServerConfig::for_test(name);
+                    server.disabled = Some(true);
+                    server
+                })
+                .collect()
+        };
+        let mcp = if servers.is_empty() {
+            None
+        } else {
             Some(
                 meka_mcp::McpClientManager::prepare(
-                    &[bridge],
+                    &servers,
                     None,
                     None,
                     meka_mcp::McpClientContext::new(),
@@ -379,8 +424,6 @@ impl Setup {
                 .await
                 .expect("the MCP client prepares"),
             )
-        } else {
-            None
         };
         let mut agent = match &mcp {
             Some(manager) => meka_agent::testing::build_test_agent_on(
@@ -402,6 +445,17 @@ impl Setup {
         };
         if let Some(row) = row {
             agent.cells().session_id.set(row);
+        }
+        if let Some(manager) = mcp.as_ref().filter(|_| !self.following.is_empty()) {
+            for (server, eager, deferred) in &self.listed {
+                publish(manager, server, eager, deferred).await;
+            }
+            let subscription = meka_tools::mcp_adapter::attach_session_registry(
+                manager,
+                agent.tool_registry().clone(),
+            )
+            .await;
+            agent.hold_mcp_subscription(subscription);
         }
         if self.blind {
             agent.set_provider(ResolvedProfile {
@@ -497,8 +551,9 @@ impl Setup {
             answers: self.answers.unwrap_or_default(),
             desk,
             residency: Box::new(Unregistered),
-            idle_release: None,
+            idle_release: self.idle_release,
             delete_when_idle: false,
+            follows_the_client: true,
         };
         (parts, store, provider, row, mcp)
     }
@@ -514,7 +569,7 @@ impl Setup {
             row,
             shows_reasoning,
             agent,
-            _mcp: mcp,
+            mcp,
         }
     }
 }
@@ -742,12 +797,19 @@ impl Journal for Trapped {
         marking: &[Uuid],
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>> {
-        if self.trap.sprung(Spot::RoundsSave) == Some(Act::WriteThenDie) {
-            self.store
-                .save_events_atomic_marking_inbox(session_id, events, marking, turn)
-                .await
-                .expect("the store takes the round");
-            die();
+        match self.trap.sprung(Spot::RoundsSave) {
+            Some(Act::WriteThenDie) => {
+                self.store
+                    .save_events_atomic_marking_inbox(session_id, events, marking, turn)
+                    .await
+                    .expect("the store takes the round");
+                die();
+            }
+            Some(Act::Hold) => {
+                self.trap.reached.notify_one();
+                self.trap.open.notified().await;
+            }
+            _ => {}
         }
         self.sink
             .save_events(session_id, events, marking, turn)
@@ -5033,4 +5095,343 @@ async fn the_project_a_row_is_moved_onto_is_applied_at_the_next_admission() {
         .await
         .expect("admitted");
     assert_eq!(session.agent.project().as_deref(), Some("rendering"));
+}
+
+// A server's tools changing.
+
+/// Have the client list `eager` and `deferred` for `server`, named in full, as a server does once
+/// it connects or says its tools changed: every observer of the client is told.
+pub(in crate::runtime) async fn publish<S: AsRef<str>>(
+    manager: &meka_mcp::McpClientManager,
+    server: &str,
+    eager: &[S],
+    deferred: &[S],
+) {
+    let entry = manager.server_entry(server).expect("a configured server");
+    let tool = |name: &S| {
+        Arc::new(meka_mcp::McpTool::for_test(
+            name.as_ref().to_string(),
+            name.as_ref().to_string(),
+            "listed".to_string(),
+            serde_json::json!({"type": "object", "properties": {}}),
+            Permission::Read,
+            Arc::clone(&entry),
+        ))
+    };
+    manager
+        .update_server_tools_for_test(&entry, meka_mcp::ServerTools {
+            tools: eager.iter().chain(deferred).map(tool).collect(),
+            deferred: deferred
+                .iter()
+                .map(|name| name.as_ref().to_string())
+                .collect(),
+        })
+        .await;
+}
+
+/// The names of the tools the session's registry holds now, asked of the session: answered once
+/// every command sent before it, the session's word of a listing staged included, has been served.
+async fn registered(session: &Opened) -> Vec<String> {
+    within(session.handle.tools())
+        .await
+        .expect("the tools")
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect()
+}
+
+/// The names of the tools the provider's `request`-th request carried, in its order.
+fn carried(session: &Opened, request: usize) -> Vec<String> {
+    session.provider.streams()[request]
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect()
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+/// A listing served while the session is idle is its registry's at once, and its next turn's first
+/// request carries it.
+#[tokio::test(start_paused = true)]
+async fn an_idle_sessions_listing_is_its_registrys_at_once_and_in_its_next_turns_first_request() {
+    let session = Setup::new(vec![text_round("ok")])
+        .following(&["srv"])
+        .open()
+        .await;
+    let manager = session.mcp.clone().expect("the client");
+    // Served once the session follows the client, which it does before it serves anything.
+    within(session.handle.status()).await.expect("status");
+    publish(&manager, "srv", &["mcp__srv__a"], &[]).await;
+    assert!(
+        registered(&session)
+            .await
+            .contains(&"mcp__srv__a".to_string())
+    );
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    assert!(carried(&session, 0).contains(&"mcp__srv__a".to_string()));
+}
+
+/// A listing the client tells while the session serves nothing, stuck as in a call, is staged all
+/// the same, where it arrives, and the registry's once it is taken.
+#[tokio::test(start_paused = true)]
+async fn a_listing_told_while_the_session_serves_nothing_is_staged_all_the_same() {
+    let session = Setup::new(Vec::new()).following(&["srv"]).open().await;
+    let manager = session.mcp.clone().expect("the client");
+    within(session.handle.status()).await.expect("status");
+    let go_on = session.handle.stall_for_test();
+    publish(&manager, "srv", &["mcp__srv__a"], &[]).await;
+    let registry = session.agent.tool_registry();
+    assert!(registry.get("mcp__srv__a").is_none(), "staged, not written");
+    registry.take_staged();
+    assert!(
+        registry.get("mcp__srv__a").is_some(),
+        "staged while the session served nothing"
+    );
+    drop(go_on);
+}
+
+/// A listing that arrives while a round's request is in flight waits for the next round's top:
+/// the registry keeps the round's list while the turn runs, the round's calls reach the tools it
+/// listed, and the next request carries the change.
+#[tokio::test(start_paused = true)]
+async fn a_listing_during_a_rounds_request_reaches_the_next_request_and_not_the_rounds_calls() {
+    let gate = CancellationToken::new();
+    let mut round = holding(&gate);
+    round.extend(tool_round(vec![call(
+        "call-a",
+        "mcp__srv__a",
+        serde_json::json!({}),
+    )]));
+    let session = Setup::new(vec![round, text_round("done")])
+        .following(&["srv"])
+        .open()
+        .await;
+    let manager = session.mcp.clone().expect("the client");
+    publish(&manager, "srv", &["mcp__srv__a"], &[]).await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    publish(&manager, "srv", &["mcp__srv__b"], &[]).await;
+    let held = registered(&session).await;
+    assert!(
+        held.contains(&"mcp__srv__a".to_string()) && !held.contains(&"mcp__srv__b".to_string()),
+        "the registry keeps the round's list while the turn runs: {held:?}"
+    );
+    gate.cancel();
+    until_ended(&mut events).await;
+    assert_eq!(
+        carried(&session, 0)
+            .iter()
+            .filter(|name| name.starts_with("mcp__srv__"))
+            .collect::<Vec<_>>(),
+        ["mcp__srv__a"]
+    );
+    assert_eq!(
+        carried(&session, 1)
+            .iter()
+            .filter(|name| name.starts_with("mcp__srv__"))
+            .collect::<Vec<_>>(),
+        ["mcp__srv__b"]
+    );
+    assert!(
+        session.provider.streams()[1]
+            .tools_used
+            .iter()
+            .any(|used| used.name == "mcp__srv__a"),
+        "the round's call reached the tool the round listed"
+    );
+}
+
+/// A listing that arrives between two rounds, as the first round's results are saved, is the next
+/// round's request's.
+#[tokio::test(start_paused = true)]
+async fn a_listing_between_two_rounds_is_in_the_next_rounds_request() {
+    let trap = Trap::at(Spot::RoundsSave, Act::Hold);
+    let session = Setup::new(vec![
+        tool_round(vec![echo("call-1", "hi")]),
+        text_round("done"),
+    ])
+    .tools(vec![Arc::new(Echo)])
+    .following(&["srv"])
+    .trapped(Arc::clone(&trap))
+    .open()
+    .await;
+    let manager = session.mcp.clone().expect("the client");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    within(trap.reached.notified()).await;
+    publish(&manager, "srv", &["mcp__srv__b"], &[]).await;
+    assert!(
+        !registered(&session)
+            .await
+            .contains(&"mcp__srv__b".to_string())
+    );
+    trap.open.notify_one();
+    until_ended(&mut events).await;
+    assert!(!carried(&session, 0).contains(&"mcp__srv__b".to_string()));
+    assert!(carried(&session, 1).contains(&"mcp__srv__b".to_string()));
+}
+
+/// Listings that arrive while a turn runs end, at the next round's top, on each server's latest:
+/// a server listed twice keeps its later list alone, and the other server's is not lost.
+#[tokio::test(start_paused = true)]
+async fn a_server_listed_twice_during_a_turn_ends_on_its_later_listing() {
+    let gate = CancellationToken::new();
+    let mut round = holding(&gate);
+    round.extend(tool_round(vec![echo("call-1", "hi")]));
+    let session = Setup::new(vec![round, text_round("done")])
+        .tools(vec![Arc::new(Echo)])
+        .following(&["srv", "other"])
+        .open()
+        .await;
+    let manager = session.mcp.clone().expect("the client");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    publish(&manager, "srv", &["mcp__srv__first"], &[]).await;
+    publish(&manager, "other", &["mcp__other__x"], &[]).await;
+    publish(&manager, "srv", &["mcp__srv__second"], &[]).await;
+    registered(&session).await;
+    gate.cancel();
+    until_ended(&mut events).await;
+    let servers: Vec<String> = carried(&session, 1)
+        .into_iter()
+        .filter(|name| name.starts_with("mcp__srv__") || name.starts_with("mcp__other__"))
+        .collect();
+    assert_eq!(servers, names(&["mcp__other__x", "mcp__srv__second"]));
+}
+
+/// A listing that arrives after a turn's last round has begun is the registry's once the session
+/// is idle again, ahead of the turn's end, without a round to take it.
+#[tokio::test(start_paused = true)]
+async fn a_listing_after_the_last_rounds_top_is_applied_when_the_turn_ends() {
+    let trap = Trap::at(Spot::RowsClose, Act::Hold);
+    let session = Setup::new(vec![text_round("done")])
+        .following(&["srv"])
+        .trapped(Arc::clone(&trap))
+        .open()
+        .await;
+    let manager = session.mcp.clone().expect("the client");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    within(trap.reached.notified()).await;
+    publish(&manager, "srv", &["mcp__srv__b"], &[]).await;
+    assert!(
+        !registered(&session)
+            .await
+            .contains(&"mcp__srv__b".to_string())
+    );
+    trap.open.notify_one();
+    until_ended(&mut events).await;
+    assert!(
+        session.agent.tool_registry().get("mcp__srv__b").is_some(),
+        "taken as the session became idle, ahead of the turn's end"
+    );
+}
+
+/// The listings the client hands over as the session starts following it, the registry's as it was
+/// built, change no request: a session whose history loaded a deferred tool sends a first request
+/// whose tools are the built registry's, the loaded one included, in the same order.
+#[tokio::test(start_paused = true)]
+async fn the_replay_at_a_sessions_opening_changes_no_request() {
+    let load = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: "load-1".to_string(),
+            name: "tool_load".to_string(),
+            input: serde_json::json!({"name": "mcp__srv__d"}),
+            unparsed: None,
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    };
+    let loaded = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "load-1".to_string(),
+            content: vec![meka_base::conversation::ToolResultContent::Text {
+                text: "loaded".to_string(),
+            }],
+            is_error: false,
+            display: None,
+        }],
+        provider_fields: None,
+    };
+    let session = Setup::new(vec![text_round("ok")])
+        .seeded(vec![Message::user("load it"), load, loaded])
+        .following(&["srv"])
+        .listed("srv", &["mcp__srv__e"], &["mcp__srv__d"])
+        .open()
+        .await;
+    let built: Vec<String> = session
+        .agent
+        .tool_registry()
+        .active_tools(&names(&["mcp__srv__d"]))
+        .definitions
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(
+        built.last().map(String::as_str),
+        Some("mcp__srv__d"),
+        "{built:?}"
+    );
+    // Served once the session follows the client, behind the word of the replay it stages as it
+    // starts to, and the turn behind it.
+    within(session.handle.status()).await.expect("status");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    assert_eq!(carried(&session, 0), built);
+}
+
+/// What the client sends is no activity: a session idle past its time is let go although listings
+/// kept arriving, and once it has closed the client tells it nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_session_idle_past_its_time_is_let_go_although_listings_kept_arriving() {
+    let idle = Duration::from_secs(60);
+    let session = Setup::new(Vec::new())
+        .following(&["srv"])
+        .idle_after(idle)
+        .open()
+        .await;
+    let manager = session.mcp.clone().expect("the client");
+    let mut events = watch(&session.handle).await;
+    let watched_at = tokio::time::Instant::now();
+    for step in ["mcp__srv__a", "mcp__srv__b"] {
+        tokio::time::advance(idle / 3).await;
+        publish(&manager, "srv", &[step], &[]).await;
+    }
+    loop {
+        if matches!(*next(&mut events).await.event, Event::Closed(_)) {
+            break;
+        }
+    }
+    assert!(
+        watched_at.elapsed() <= idle,
+        "let go its idle time after its last activity, not after the last listing: {:?}",
+        watched_at.elapsed()
+    );
+    assert_eq!(
+        manager.observers_for_test().await,
+        0,
+        "nothing follows the client for it now"
+    );
 }

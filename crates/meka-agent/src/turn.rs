@@ -1426,6 +1426,9 @@ impl Agent {
             self.put_back(&outcomes).await;
             return Err(refused);
         }
+        // What the servers listed up to here, those that connected in the grace among them, is
+        // the registry's before the turn reads it: the opening's context block first.
+        self.tool_registry.take_staged();
         let TurnInput {
             images,
             inbox,
@@ -1997,6 +2000,9 @@ impl Agent {
                 return Err(MekaError::Interrupted);
             }
             self.drop_unrun(std::mem::take(&mut unrun)).await;
+            // A server's listing that arrived since the last take joins the registry here, between
+            // rounds, so this round's request, its fallback and its calls read one list.
+            self.tool_registry.take_staged();
 
             // Conversation length behind this request, stamped onto `last_accepted_len` when the
             // provider takes it.

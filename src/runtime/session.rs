@@ -200,6 +200,9 @@ pub(crate) struct SessionParts {
     pub(crate) idle_release: Option<Duration>,
     /// A session let go for idleness is deleted, when nothing in its tree is pinned or scheduled.
     pub(crate) delete_when_idle: bool,
+    /// Whether the session follows the MCP client's listings itself, its registry attached to the
+    /// client as it was built: a sub-agent's registry is its parent's listing and follows nothing.
+    pub(crate) follows_the_client: bool,
 }
 
 /// Start a session's task on what `opening` yields, and answer with its handle at once, and the
@@ -271,7 +274,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Enqueue { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Withdraw { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
-            Command::Wake | Command::Arrived { .. } => {}
+            Command::Wake | Command::Arrived { .. } | Command::ToolsChanged => {}
             #[cfg(test)]
             Command::AbortTurn => {}
             #[cfg(test)]
@@ -492,6 +495,10 @@ struct Session {
     delete_when_idle: bool,
     /// When the turn a shutdown stopped is given up on, if it has not ended by then.
     give_up_at: Option<Instant>,
+    follows_the_client: bool,
+    /// What follows the MCP client's listings for the registry, onto its stage, once the session
+    /// serves; the client stops telling it when the session closes.
+    following: Option<meka_tools::mcp_adapter::McpSubscription>,
 }
 
 impl Session {
@@ -521,6 +528,7 @@ impl Session {
             residency,
             idle_release,
             delete_when_idle,
+            follows_the_client,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let mut session = Self {
@@ -558,6 +566,8 @@ impl Session {
             idle_release,
             delete_when_idle,
             give_up_at: None,
+            follows_the_client,
+            following: None,
         };
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
@@ -574,6 +584,7 @@ impl Session {
     /// The loop: one `select` serves the mailbox, the sink's channel, the flight's task and the
     /// observers that leave, until the session is let go.
     async fn run(mut self) {
+        self.follow_the_client().await;
         self.read_the_title_told().await;
         while !matches!(self.state, State::Closing { flight: None, .. }) {
             // Not read while a turn waits for the engine's admission, so commands are served in the
@@ -635,6 +646,7 @@ impl Session {
             Command::Withdraw { item, answer } => reply(answer, self.withdraw(item).await),
             Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
             Command::Arrived { item, replaces } => self.arrived(item, replaces).await,
+            Command::ToolsChanged => self.tools_changed(),
             Command::Release {
                 leave,
                 undelivered,
@@ -921,6 +933,44 @@ impl Session {
                 deferred,
             })
             .collect())
+    }
+
+    /// Have the MCP client's listings staged on the registry from now on, wherever they arrive and
+    /// whatever the session is doing, in place of the client writing the registry, which it did
+    /// while the session was built, so the servers' tools are in it before anything is served.
+    /// Done ahead of everything else the session does; the listings the client hands over as it
+    /// subscribes are what the registry holds already.
+    async fn follow_the_client(&mut self) {
+        let registry = self.agent.tool_registry();
+        if !self.follows_the_client {
+            return;
+        }
+        let Some(manager) = registry.mcp_manager() else {
+            return;
+        };
+        let (stage, itself) = (registry.clone(), self.itself.clone());
+        // On whatever task tells it, this one as it subscribes, under what the client holds while
+        // it tells its observers: a stage held for a push, and a send, which never waits and to a
+        // session that is gone is nothing.
+        let forward = move |server: &str, tools: &meka_mcp::ServerTools| {
+            meka_tools::mcp_adapter::stage_listing(&stage, server, tools);
+            if let Some(mailbox) = itself.upgrade()
+                && mailbox.send(Command::ToolsChanged).is_err()
+            {
+                tracing::debug!("a server's tools reached a session that is gone");
+            }
+        };
+        self.following = Some(
+            meka_tools::mcp_adapter::attach_session_follower(&manager, registry, forward).await,
+        );
+    }
+
+    /// Take what the servers listed into the registry while the session is idle. A busy session
+    /// leaves it staged, for the engine's next take or the flight's end; a leaving one, to nobody.
+    fn tools_changed(&self) {
+        if matches!(self.state, State::Idle { .. }) {
+            self.agent.tool_registry().take_staged();
+        }
     }
 
     // What waits for the session.
@@ -1723,6 +1773,9 @@ impl Session {
         if let Some(manager) = self.agent.tool_registry().mcp_manager() {
             meka_tools::mcp_adapter::detach_session_registry(&manager, self.agent.tool_registry())
                 .await;
+            if let Some(following) = self.following.take() {
+                following.end(&manager).await;
+            }
         }
         if deletes
             && let Some(id) = self.id.get().copied()
@@ -2179,6 +2232,9 @@ impl Session {
                 None
             }
         };
+        // What the servers listed after the flight's last round is the registry's from now on: no
+        // task reads it but this one until the next flight.
+        self.agent.tool_registry().take_staged();
         self.show();
         flight
     }
@@ -2337,6 +2393,7 @@ fn is_activity(command: &Command) -> bool {
         | Command::Tools { .. }
         | Command::Wake
         | Command::Arrived { .. }
+        | Command::ToolsChanged
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,
         #[cfg(test)]

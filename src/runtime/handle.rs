@@ -96,6 +96,9 @@ pub(super) enum Command {
         item: Uuid,
         replaces: Option<Uuid>,
     },
+    /// The registry's stage holds a server's listing, staged where the client told it: an idle
+    /// session takes it, a busy one leaves it for the engine or the flight's end. No answer.
+    ToolsChanged,
     /// Let the session go as `leave` says, and with `undelivered` what becomes of the outcomes not
     /// delivered yet.
     Release {

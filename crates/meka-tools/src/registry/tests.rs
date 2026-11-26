@@ -793,6 +793,75 @@ fn a_listing_that_adds_or_drops_a_tool_moves_no_other() {
     ]);
 }
 
+/// Stage `server`'s listing, its `eager` and `deferred` tools named bare, as [`list_server`]
+/// would apply it.
+fn stage_server(registry: &ToolRegistry, server: &str, eager: &[&str], deferred: &[&str]) {
+    let namespaced = |tool: &&str| format!("mcp__{server}__{tool}");
+    let tools = eager
+        .iter()
+        .chain(deferred)
+        .map(|tool| {
+            Arc::new(StubTool {
+                name: namespaced(tool),
+            }) as Arc<dyn Tool>
+        })
+        .collect();
+    let deferred: Vec<String> = deferred.iter().map(namespaced).collect();
+    registry.stage_server_tools(server, tools, &deferred);
+}
+
+/// A staged listing changes nothing a round reads, its request, its fallback's or a call's lookup,
+/// until it is taken; taken, it is what the listing applied would be, and nothing is left staged.
+#[test]
+fn a_staged_listing_changes_nothing_until_it_is_taken() {
+    let registry = declaring_registry();
+    list_server(&registry, "alpha", &["search"], &["write"]);
+    let before = carried_names(&registry);
+    stage_server(&registry, "alpha", &["fetch"], &[]);
+    assert_eq!(
+        carried_names(&registry),
+        before,
+        "a staged listing changes no request"
+    );
+    assert!(
+        registry.get("mcp__alpha__search").is_some() && registry.get("mcp__alpha__fetch").is_none(),
+        "a call is looked up in the list the round began with"
+    );
+
+    registry.take_staged();
+    let applied = declaring_registry();
+    list_server(&applied, "alpha", &["fetch"], &[]);
+    assert_eq!(carried_names(&registry), carried_names(&applied));
+    assert!(registry.get("mcp__alpha__search").is_none());
+    assert!(
+        meka_base::sync::lock(&registry.staged).is_empty(),
+        "nothing is left staged"
+    );
+}
+
+/// Listings staged before a take end on each server's latest, the others' all applied: a server
+/// listed twice keeps its later list alone, one entry on the stage however often it lists, and a
+/// listing for another server between the two is not lost.
+#[test]
+fn listings_staged_before_a_take_end_on_each_servers_latest() {
+    let registry = declaring_registry();
+    stage_server(&registry, "alpha", &["first"], &[]);
+    stage_server(&registry, "beta", &["query"], &["delete"]);
+    stage_server(&registry, "alpha", &["second"], &["write"]);
+    assert_eq!(
+        meka_base::sync::lock(&registry.staged).len(),
+        2,
+        "a server staged twice is one entry"
+    );
+    registry.take_staged();
+
+    let expected = declaring_registry();
+    list_server(&expected, "beta", &["query"], &["delete"]);
+    list_server(&expected, "alpha", &["second"], &["write"]);
+    assert_eq!(carried_names(&registry), carried_names(&expected));
+    assert!(registry.get("mcp__alpha__first").is_none());
+}
+
 /// Tools that are not a server's come first, in the order they were registered, even one
 /// registered after a server's tools arrived.
 #[test]

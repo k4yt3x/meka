@@ -99,12 +99,41 @@ fn call_context(context: ToolContext) -> CallContext {
 
 /// Put one server's listing into a registry, its tools and its deferred marks in one step.
 fn apply(registry: &ToolRegistry, server_name: &str, tools: &ServerTools) {
-    let adapted = tools
+    registry.replace_server_tools(server_name, adapted(tools), &tools.deferred);
+}
+
+/// A server's listing as the registry holds its tools.
+fn adapted(tools: &ServerTools) -> Vec<Arc<dyn Tool>> {
+    tools
         .tools
         .iter()
         .map(|tool| Arc::new(McpToolAdapter::new(Arc::clone(tool))) as Arc<dyn Tool>)
-        .collect();
-    registry.replace_server_tools(server_name, adapted, &tools.deferred);
+        .collect()
+}
+
+/// Stage one server's listing on a registry, for [`ToolRegistry::take_staged`] to apply.
+pub fn stage_listing(registry: &ToolRegistry, server_name: &str, tools: &ServerTools) {
+    registry.stage_server_tools(server_name, adapted(tools), &tools.deferred);
+}
+
+/// What follows the servers' tools in a registry's place: each listing handed to `forward`.
+struct Follower {
+    forward: Forward,
+}
+
+/// Where a [`Follower`] hands each server's listing.
+type Forward = Box<dyn Fn(&str, &ServerTools) + Send + Sync>;
+
+impl ServerToolsObserver for Follower {
+    /// The follower's own allocation, apart from the registry's, so the two can both be
+    /// subscribed while one takes the other's place.
+    fn identity(&self) -> usize {
+        std::ptr::from_ref(self).addr()
+    }
+
+    fn server_tools_changed(&self, server_name: &str, tools: &ServerTools) {
+        (self.forward)(server_name, tools);
+    }
 }
 
 impl ServerToolsObserver for ToolRegistry {
@@ -122,7 +151,15 @@ impl ServerToolsObserver for ToolRegistry {
 /// detaching lets go of its registry with it.
 #[must_use = "the registry follows the manager only while its subscription lives"]
 pub struct McpSubscription {
-    _observer: Arc<dyn ServerToolsObserver>,
+    observer: Arc<dyn ServerToolsObserver>,
+}
+
+impl McpSubscription {
+    /// End the subscription at the manager now, so it holds nothing of it, not even a dead
+    /// observer until its next change.
+    pub async fn end(self, manager: &McpClientManager) {
+        manager.unsubscribe(self.observer.identity()).await;
+    }
 }
 
 /// Wire a session's registry to the manager: it learns everything discovered so far, follows every
@@ -142,15 +179,34 @@ pub async fn attach_session_registry(
     mcp_resources::register_all(&registry, Arc::clone(manager));
     let observer: Arc<dyn ServerToolsObserver> = Arc::new(registry);
     manager.subscribe(&observer).await;
-    McpSubscription {
-        _observer: observer,
-    }
+    McpSubscription { observer }
 }
 
 /// Undo [`attach_session_registry`]. Identity is the registry's inner allocation, so any clone of
 /// the handle that attached will do.
 pub async fn detach_session_registry(manager: &McpClientManager, registry: &ToolRegistry) {
     manager.unsubscribe(registry.inner_identity()).await;
+}
+
+/// Follow every server's tools for `registry` through `forward` rather than by writing it, until
+/// the subscription returned is ended ([`McpSubscription::end`]). `forward` is told what the
+/// manager holds now, on this task as it subscribes, and every change from here on, on whatever
+/// task makes it, under the manager's hold of its observers: so it must not wait, and may take
+/// only a lock nobody holds across a wait. The registry is attached already
+/// ([`attach_session_registry`]); the follower is subscribed before the registry's own
+/// subscription is ended, so there is no moment when neither follows, and while both do, a
+/// listing is written and handed over, which comes to the same registry.
+pub async fn attach_session_follower(
+    manager: &Arc<McpClientManager>,
+    registry: &ToolRegistry,
+    forward: impl Fn(&str, &ServerTools) + Send + Sync + 'static,
+) -> McpSubscription {
+    let observer: Arc<dyn ServerToolsObserver> = Arc::new(Follower {
+        forward: Box::new(forward),
+    });
+    manager.subscribe(&observer).await;
+    detach_session_registry(manager, registry).await;
+    McpSubscription { observer }
 }
 
 /// Install MCP tools onto a freshly built worker registry. Mirrors [`attach_session_registry`]

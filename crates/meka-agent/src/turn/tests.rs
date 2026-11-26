@@ -1415,6 +1415,238 @@ async fn a_tool_the_wire_does_not_carry_is_never_called() {
     );
 }
 
+/// A server's listing of the tools `names`, each on an entry that never connects.
+fn listing_of(names: &[&str]) -> meka_mcp::ServerTools {
+    let entry = meka_mcp::testing::pending_entry("srv", meka_base::config::McpTransport::Stdio);
+    meka_mcp::ServerTools {
+        tools: names
+            .iter()
+            .map(|name| {
+                Arc::new(meka_mcp::McpTool::for_test(
+                    (*name).to_string(),
+                    (*name).to_string(),
+                    "listed".to_string(),
+                    serde_json::json!({"type": "object", "properties": {}}),
+                    meka_base::permission::Permission::Read,
+                    Arc::clone(&entry),
+                ))
+            })
+            .collect(),
+        deferred: Vec::new(),
+    }
+}
+
+/// What a session stages on its registry while a turn reads it, standing in for a server whose
+/// listing changes in the middle of a round: `mcp__srv__y` in `mcp__srv__x`'s place.
+struct StagesAListing(meka_tools::ToolRegistry);
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for StagesAListing {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "stager".to_string(),
+            description: "Stage a listing.".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        meka_tools::mcp_adapter::stage_listing(&self.0, "srv", &listing_of(&["mcp__srv__y"]));
+        Ok(meka_tools::ToolOutput::text("staged".to_string(), false))
+    }
+}
+
+/// A listing staged while a round runs is the next round's: that round's request carries it, and
+/// the round it arrived in keeps the list it began with, for its request and for its calls.
+#[tokio::test]
+async fn a_listing_staged_during_a_round_reaches_the_next_request_and_not_its_own() {
+    let registry = meka_tools::ToolRegistry::new();
+    meka_tools::mcp_adapter::stage_listing(&registry, "srv", &listing_of(&["mcp__srv__x"]));
+    registry.take_staged();
+    registry
+        .register(Arc::new(StagesAListing(registry.clone())))
+        .expect("the stager registers");
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        crate::testing::tool_round(vec![
+            call("call-stage", "stager", serde_json::json!({})),
+            call("call-x", "mcp__srv__x", serde_json::json!({})),
+        ]),
+        text_round("done"),
+    ]));
+    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+        &meka_provider::ResolvedProfile {
+            provider: Arc::clone(&provider) as Arc<dyn Provider>,
+            profile: "test".to_string(),
+            context_window: 200_000,
+            vision: true,
+            max_output_tokens: None,
+        },
+    ));
+    let (agent, _store) =
+        agent_with_registry_for_test(Arc::clone(&provider) as Arc<dyn Provider>, registry).await;
+    let mut messages = Conversation::new();
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("go".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn runs");
+
+    let streams = provider.streams();
+    let names = |request: &meka_provider::mock::StreamRequest| -> Vec<String> {
+        request.tools.iter().map(|tool| tool.name.clone()).collect()
+    };
+    let (first, second) = (names(&streams[0]), names(&streams[1]));
+    assert!(
+        first.contains(&"mcp__srv__x".to_string()) && !first.contains(&"mcp__srv__y".to_string()),
+        "{first:?}"
+    );
+    assert!(
+        second.contains(&"mcp__srv__y".to_string()) && !second.contains(&"mcp__srv__x".to_string()),
+        "{second:?}"
+    );
+    assert!(
+        streams[1]
+            .tools_used
+            .iter()
+            .any(|used| used.name == "mcp__srv__x"),
+        "the call in the round the listing arrived in reached the tool that round listed: {:?}",
+        streams[1].tools_used
+    );
+}
+
+/// A listing staged before a turn starts, as one a server lists while the turn waits out the MCP
+/// grace, is the registry's once the turn is admitted, ahead of its opening: the opening's context
+/// block names the server's tool, and the first request carries it.
+#[tokio::test]
+async fn a_listing_staged_before_a_turn_starts_is_in_its_opening_and_its_first_request() {
+    let registry = meka_tools::ToolRegistry::new();
+    meka_tools::mcp_adapter::stage_listing(&registry, "srv", &listing_of(&["mcp__srv__x"]));
+    let provider = Arc::new(MockProvider::from_rounds(vec![text_round("done")]));
+    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+        &meka_provider::ResolvedProfile {
+            provider: Arc::clone(&provider) as Arc<dyn Provider>,
+            profile: "test".to_string(),
+            context_window: 200_000,
+            vision: true,
+            max_output_tokens: None,
+        },
+    ));
+    let (agent, _store) =
+        agent_with_registry_for_test(Arc::clone(&provider) as Arc<dyn Provider>, registry).await;
+    let mut messages = Conversation::new();
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("go".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn runs");
+
+    let first = &provider.streams()[0];
+    assert!(
+        first.tools.iter().any(|tool| tool.name == "mcp__srv__x"),
+        "{:?}",
+        first.tools
+    );
+    let opening: Vec<&str> = first
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::TurnContext { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        opening
+            .iter()
+            .any(|block| block.contains("[Available tools]") && block.contains("mcp__srv__x")),
+        "{opening:?}"
+    );
+}
+
+/// A listing staged while a turn waits out the MCP grace, as a server that connects in it stages
+/// one, is the registry's before the turn reads it: the take stands behind the admission, so the
+/// opening's context block names the server's tool.
+#[tokio::test(start_paused = true)]
+async fn a_listing_staged_while_a_turn_waits_out_the_grace_is_in_its_opening() {
+    const GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+    let provider = Arc::new(MockProvider::from_rounds(vec![text_round("done")]));
+    let resolved = meka_provider::ResolvedProfile {
+        provider: Arc::clone(&provider) as Arc<dyn Provider>,
+        profile: "test".to_string(),
+        context_window: 200_000,
+        vision: true,
+        max_output_tokens: None,
+    };
+    let registry = meka_tools::ToolRegistry::new();
+    registry.publish_profile(&meka_provider::PublishedProfile::detached(&resolved));
+    // A server nothing connects: the admission waits the whole grace for it.
+    let manager = meka_mcp::McpClientManager::prepare(
+        &[meka_base::config::McpServerConfig::for_test("srv")],
+        None,
+        None,
+        meka_mcp::McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    let store = Store::for_test().await;
+    let mut agent = crate::testing::build_test_agent_on(
+        meka_tools::session::SessionMaterials {
+            mcp_manager: Some(Arc::downgrade(&manager)),
+            ..meka_tools::session::SessionMaterials::for_test(store.clone())
+        },
+        resolved,
+        Arc::new(meka_base::frontend::SilentFrontend),
+        registry.clone(),
+    );
+    agent.options.mcp_grace = GRACE;
+    let mut messages = Conversation::new();
+    let (turn, ()) = tokio::join!(
+        agent.run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("go".into(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        ),
+        async {
+            tokio::time::sleep(GRACE / 2).await;
+            meka_tools::mcp_adapter::stage_listing(&registry, "srv", &listing_of(&["mcp__srv__x"]));
+        },
+    );
+    turn.expect("the turn runs");
+
+    let first = &provider.streams()[0];
+    let opening: Vec<&str> = first
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::TurnContext { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        opening
+            .iter()
+            .any(|block| block.contains("[Available tools]") && block.contains("mcp__srv__x")),
+        "{opening:?}"
+    );
+}
+
 /// The replies of a turn's rows, in order, with what was recorded about each.
 async fn recorded_replies(
     store: &Store,

@@ -1311,6 +1311,39 @@ async fn a_session_that_closes_leaves_nothing_in_the_mcp_client_or_the_registry(
     assert_eq!(runtime.registered_for_test(), 0, "after a refused create");
 }
 
+/// A turn sent before its session has opened runs with the servers' tools from its first request:
+/// the session's build takes what the client holds into the registry, and what the client hands
+/// over once the session follows it is staged, the same listings again.
+#[tokio::test(start_paused = true)]
+async fn a_turn_sent_while_the_session_opens_has_the_servers_tools_in_its_first_request() {
+    let install = Install::with(
+        "\n[[mcp.servers]]\nname = \"srv\"\ntransport = \"stdio\"\ncommand = \"true\"\ndisabled = \
+         true\n",
+    );
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let manager = runtime
+        .process
+        .assembly
+        .mcp_manager
+        .clone()
+        .expect("a client, always");
+    crate::runtime::session::tests::publish(&manager, "srv", &["mcp__srv__a"], &[]).await;
+    let id = stored(&install, &runtime).await;
+    let provider = scripts.give(id, vec![text_round("ok")]);
+
+    let handle = runtime.session(id);
+    let started = handle.start(says("go"));
+    within(started).await.expect("admitted");
+    within(provider.streams_reach(1)).await;
+    let carried: Vec<String> = provider.streams()[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    assert!(carried.contains(&"mcp__srv__a".to_string()), "{carried:?}");
+}
+
 /// Opening the process sweeps nothing: a session is spared by its lock alone, and a host sweeps
 /// once it holds what it resumes. `sweep_expired` deletes what has expired and spares what another
 /// process holds.

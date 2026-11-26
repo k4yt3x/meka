@@ -563,6 +563,17 @@ pub struct ToolRegistry {
     pub(super) inherited_scratchpad_names: Arc<std::sync::RwLock<Vec<String>>>,
     /// Where this registry's `context_replace` lands, armed by a checkpoint turn for its duration.
     pub(super) checkpoint: context::CheckpointSlot,
+    /// The servers' listings a session's follower staged where they arrived, oldest first, at
+    /// most one per server: applied by [`Self::take_staged`] where one reader owns the registry,
+    /// so a round's request, its fallback and its calls read one list.
+    pub(super) staged: Arc<std::sync::Mutex<Vec<StagedListing>>>,
+}
+/// One server's listing, staged for a registry to take: its tools, adapted, and the names of
+/// those that are deferred.
+pub(super) struct StagedListing {
+    server_name: String,
+    tools: Vec<Arc<dyn Tool>>,
+    deferred: Vec<String>,
 }
 /// The registered tools in the order a request carries them, each with the definition it answered
 /// when it was registered, indexed by name.
@@ -717,6 +728,7 @@ impl ToolRegistry {
             write_scope: Arc::new(std::sync::RwLock::new(None)),
             inherited_scratchpad_names: Arc::new(std::sync::RwLock::new(Vec::new())),
             checkpoint: context::CheckpointSlot::default(),
+            staged: Arc::new(std::sync::Mutex::new(Vec::new())),
         };
         // Compaction's plumbing, in every catalog from construction, so the checkpoint's request
         // carries the turn's own tool list and shares its cached prefix. Past `register_builtin`
@@ -880,6 +892,36 @@ impl ToolRegistry {
         );
         drop(tools);
         drop(marks);
+    }
+
+    /// Hold `server_name`'s listing for [`Self::take_staged`], in [`Self::replace_server_tools`]'s
+    /// terms, changing nothing a request, a fallback or a call reads until it is taken. A listing
+    /// staged before for the server is dropped: a listing is the server's whole list, so the later
+    /// one is what applying both in order would leave.
+    pub(crate) fn stage_server_tools(
+        &self,
+        server_name: &str,
+        new_tools: Vec<Arc<dyn Tool>>,
+        deferred: &[String],
+    ) {
+        let mut staged = meka_base::sync::lock(&self.staged);
+        staged.retain(|listing| listing.server_name != server_name);
+        staged.push(StagedListing {
+            server_name: server_name.to_string(),
+            tools: new_tools,
+            deferred: deferred.to_vec(),
+        });
+    }
+
+    /// Apply every listing staged by [`Self::stage_server_tools`], in the order they came, and
+    /// leave none: what a turn calls once it is admitted and at the top of each round, and its
+    /// session while it is idle or once a flight is over. Nothing to do on a registry nobody
+    /// stages into, as every registry the MCP client writes itself is.
+    pub fn take_staged(&self) {
+        let staged = std::mem::take(&mut *meka_base::sync::lock(&self.staged));
+        for listing in staged {
+            self.replace_server_tools(&listing.server_name, listing.tools, &listing.deferred);
+        }
     }
 
     /// Register just `tool_load`, for tests that exercise its unfindable-name path against a real

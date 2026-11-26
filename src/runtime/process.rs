@@ -1395,6 +1395,8 @@ impl Opening {
             residency: Box::new(residence),
             idle_release: self.settings.idle_release,
             delete_when_idle: self.settings.delete_when_idle,
+            // Every session opened here is a root's, whose registry its build attached.
+            follows_the_client: true,
         }
     }
 }

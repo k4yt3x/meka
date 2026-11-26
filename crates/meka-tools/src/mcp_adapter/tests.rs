@@ -808,6 +808,145 @@ async fn a_registry_attaching_after_discovery_still_learns_which_tools_are_defer
     );
 }
 
+/// A registry the client writes itself, every host's but the runtime's, takes a listing at once
+/// and stages nothing, so the engine's take at a round's top finds nothing there.
+#[tokio::test]
+async fn a_registry_the_client_writes_takes_a_listing_at_once_and_stages_nothing() {
+    let manager = McpClientManager::prepare(
+        &[McpServerConfig::for_test("notion")],
+        None,
+        None,
+        McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    let notion = manager.entry("notion").expect("the configured entry");
+    let registry = crate::ToolRegistry::new();
+    let _subscription =
+        crate::mcp_adapter::attach_session_registry(&manager, registry.clone()).await;
+
+    manager
+        .update_server_tools_for_test(&notion, ServerTools {
+            tools: vec![fixture_tool("mcp__notion__search")],
+            deferred: Vec::new(),
+        })
+        .await;
+    assert!(registry.get("mcp__notion__search").is_some());
+    assert!(meka_base::sync::lock(&registry.staged).is_empty());
+}
+
+/// A follower takes the registry's place: it is told what the client holds and every change from
+/// then on, the registry no longer is, and the follower is subscribed under an identity of its own,
+/// which detaching the registry leaves alone and ending the follower ends.
+#[tokio::test]
+async fn a_follower_takes_the_registrys_place_until_it_is_ended() {
+    let manager = McpClientManager::prepare(
+        &[McpServerConfig::for_test("notion")],
+        None,
+        None,
+        McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    let notion = manager.entry("notion").expect("the configured entry");
+    manager
+        .update_server_tools_for_test(&notion, ServerTools {
+            tools: vec![fixture_tool("mcp__notion__search")],
+            deferred: Vec::new(),
+        })
+        .await;
+    let registry = crate::ToolRegistry::new();
+    let _attached = crate::mcp_adapter::attach_session_registry(&manager, registry.clone()).await;
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let following = crate::mcp_adapter::attach_session_follower(&manager, &registry, {
+        let told = Arc::clone(&told);
+        move |server: &str, tools: &ServerTools| {
+            let names = tools.tools.iter().map(|tool| tool.namespaced_name.clone());
+            meka_base::sync::lock(&told).push((server.to_string(), names.collect::<Vec<_>>()));
+        }
+    })
+    .await;
+    assert_eq!(
+        manager.observers_for_test().await,
+        1,
+        "the follower alone follows"
+    );
+    assert_eq!(*meka_base::sync::lock(&told), vec![(
+        "notion".to_string(),
+        vec!["mcp__notion__search".to_string()]
+    )]);
+
+    manager
+        .update_server_tools_for_test(&notion, ServerTools {
+            tools: vec![fixture_tool("mcp__notion__create_page")],
+            deferred: Vec::new(),
+        })
+        .await;
+    assert_eq!(
+        meka_base::sync::lock(&told).len(),
+        2,
+        "every change is told"
+    );
+    assert!(
+        registry.get("mcp__notion__create_page").is_none()
+            && registry.get("mcp__notion__search").is_some(),
+        "the client writes the registry no longer"
+    );
+
+    crate::mcp_adapter::detach_session_registry(&manager, &registry).await;
+    assert_eq!(
+        manager.observers_for_test().await,
+        1,
+        "the registry's identity is not the follower's"
+    );
+    following.end(&manager).await;
+    assert_eq!(manager.observers_for_test().await, 0);
+}
+
+/// At the swap there is no moment when neither follows: the follower is subscribed, and told what
+/// the client holds, while the registry's own subscription still stands, ended only after.
+#[tokio::test]
+async fn a_follower_is_subscribed_before_the_registrys_own_subscription_ends() {
+    let manager = McpClientManager::prepare(
+        &[McpServerConfig::for_test("notion")],
+        None,
+        None,
+        McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    let notion = manager.entry("notion").expect("the configured entry");
+    manager
+        .update_server_tools_for_test(&notion, ServerTools {
+            tools: vec![fixture_tool("mcp__notion__search")],
+            deferred: Vec::new(),
+        })
+        .await;
+    let registry = crate::ToolRegistry::new();
+    let _attached = crate::mcp_adapter::attach_session_registry(&manager, registry.clone()).await;
+    let subscribed_when_told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let _following = crate::mcp_adapter::attach_session_follower(&manager, &registry, {
+        let (subscribed_when_told, manager) =
+            (Arc::clone(&subscribed_when_told), Arc::clone(&manager));
+        // The replay runs on this task inside `subscribe`, holding no lock of the observers, so
+        // their count is read there at once: it is what stands between the swap's two steps.
+        move |_: &str, _: &ServerTools| {
+            let subscribed = futures::executor::block_on(manager.observers_for_test());
+            meka_base::sync::lock(&subscribed_when_told).push(subscribed);
+        }
+    })
+    .await;
+    assert_eq!(
+        *meka_base::sync::lock(&subscribed_when_told),
+        vec![2],
+        "both followed while the follower was told what the client holds"
+    );
+    assert_eq!(manager.observers_for_test().await, 1);
+}
+
 /// `update_server_tools` racing against `attach_registry` must not lose updates: every
 /// published tool list must reach every session that attaches before or during the publish,
 /// with no silent miss window. Regression guard for the race fixed in
