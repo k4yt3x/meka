@@ -13,7 +13,8 @@ use chrono::{DateTime, Utc};
 use meka_base::{
     conversation::{AnnotatedView, CompactionRecord, Message, materialize_annotated},
     error::{MekaError, Result},
-    inbox::InboxItem,
+    inbox::{InboxItem, InboxState},
+    permission::Permission,
     turn::{CancelReason, TurnRecord},
 };
 pub(crate) use meka_store::SessionFilter;
@@ -22,19 +23,21 @@ use tokio::{sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 
 use super::{
-    assembly::Assembly,
+    assembly::{Assembly, refuse_a_spawned_session},
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
         InboxChange, ProfileFit, Recorded, RowPosition, SessionRecord, SessionSettings,
         SessionState,
     },
     handle::{
-        ContextGauge, Live, Pending, SessionHandle, SettingChange, Stopped, answer_later, reply,
+        ContextGauge, Enqueued, Live, NewInboxItem, Pending, SessionHandle, SettingChange, Stopped,
+        answer_later, reply,
     },
     history::{HistoryEdge, HistoryPage, history, recorded, written_at},
-    process::{Claim, Route, Runtime, session_row, settings_of},
-    session::{Checking, check_change},
+    process::{Claim, Route, Runtime, refuse_a_disabled_level, session_row, settings_of},
+    session::{Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
     stream::ProcessEvent,
+    watcher::Waiting,
 };
 
 impl Runtime {
@@ -152,6 +155,15 @@ pub(crate) struct TurnWithRows {
 pub(crate) struct Blob {
     pub(crate) media_type: String,
     pub(crate) bytes: Vec<u8>,
+}
+
+/// What an import binds that its archive does not carry: the profile every session it holds takes,
+/// none for the one each records, else the configured default; and the level its root sessions
+/// start at, none for the configured one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ImportBinding {
+    pub(crate) profile: Option<String>,
+    pub(crate) level: Option<Permission>,
 }
 
 /// Whether the profile `name` serves as `providers` configure it now, and reads images: the one
@@ -531,6 +543,158 @@ impl Catalog {
         )
     }
 
+    /// Delete session `id` with every row of its tree, answered once it is gone: by the session's
+    /// own command when it is resident here, which waits for what it runs and deletes its rows as
+    /// it closes; through the store's door that refuses a session someone holds otherwise, a
+    /// sub-agent's too. Each row is told deleted as the write lands.
+    pub(crate) fn delete(&self, id: Uuid) -> Pending<()> {
+        self.edit(
+            id,
+            SessionHandle::delete,
+            move |catalog, claim| async move {
+                // Kept to the end: an opening here, another edit and a shutdown wait behind it.
+                let _claim = claim;
+                let store = catalog.store();
+                let removed = tree_ids(store, id).await;
+                #[cfg(test)]
+                catalog.held_dormant(id).await;
+                // Not held by the claim: the store locks the tree itself, and a lock this process
+                // held would refuse it.
+                if !store.delete_session_unless_attached(id).await? {
+                    return Err(MekaError::SessionNotFound(id));
+                }
+                for id in removed {
+                    catalog
+                        .runtime
+                        .announce(ProcessEvent::SessionDeleted { id });
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Leave `item` for session `id`, answered with it as the store has it: by the session's own
+    /// command when it is resident here; on a dormant one under its lock, then told on the process
+    /// stream and to what waits for sessions, once the claim is let go, which opens its turn where
+    /// the process opens turns. Refused as locked when another process holds the session.
+    pub(crate) fn enqueue(&self, id: Uuid, item: NewInboxItem) -> Pending<Enqueued> {
+        let sent = item.clone();
+        self.edit(
+            id,
+            move |handle| handle.enqueue(sent.clone()),
+            move |catalog, mut claim| async move {
+                catalog.require(id).await?;
+                let store = catalog.store();
+                refuse_a_spawned_session(store, Some(id)).await?;
+                claim.hold(store.lock_session(id)?);
+                let enqueued = leave_item(store, id, item).await?;
+                // An opening the watcher makes would wait behind the claim.
+                drop(claim);
+                if !enqueued.replayed {
+                    catalog.runtime.announce(ProcessEvent::Inbox {
+                        session: id,
+                        change: InboxChange {
+                            item: enqueued.item.clone(),
+                            was: None,
+                            replaces: None,
+                            failure: None,
+                        },
+                    });
+                    catalog.runtime.tell(id, Waiting::Item);
+                }
+                Ok(enqueued)
+            },
+        )
+    }
+
+    /// Take back `item` of session `id`, answered with it as the store left it: by the session's
+    /// own command when it is resident here; otherwise with no lock, on a session another process
+    /// holds too, since the store takes it back in one step a turn's take cannot split, and told
+    /// on the process stream.
+    pub(crate) fn withdraw(&self, id: Uuid, item: Uuid) -> Pending<InboxItem> {
+        self.edit(
+            id,
+            move |handle| handle.withdraw(item),
+            move |catalog, claim| async move {
+                // Kept to the end: an opening here, another edit and a shutdown wait behind it.
+                let _claim = claim;
+                catalog.require(id).await?;
+                let store = catalog.store();
+                owned_item(store, id, item).await?;
+                #[cfg(test)]
+                catalog.held_dormant(id).await;
+                let after = take_back_item(store, item).await?;
+                catalog.runtime.announce(ProcessEvent::Inbox {
+                    session: id,
+                    change: InboxChange {
+                        item: after.clone(),
+                        was: Some(InboxState::Pending),
+                        replaces: None,
+                        failure: None,
+                    },
+                });
+                Ok(after)
+            },
+        )
+    }
+
+    /// Recreate the sessions of `archive` under new ids, bound as `bind` says, answered with each
+    /// one's record, the root first, each told created once. Every refusal comes before the write:
+    /// a level not enabled here, and what the store's planner refuses (a format it cannot bring
+    /// forward, no session, an id twice, a profile or a project this installation lacks). A row
+    /// that cannot be read back after the write is left out of the answer and logged, as the
+    /// import that wrote it cannot be answered as one that did not.
+    pub(crate) fn import(
+        &self,
+        archive: meka_store::export::SessionExport,
+        bind: ImportBinding,
+    ) -> Pending<Vec<SessionRecord>> {
+        let catalog = self.clone();
+        answered(async move {
+            let config = &catalog.assembly().config;
+            let level = bind.level.unwrap_or(config.permission);
+            refuse_a_disabled_level(config, level)?;
+            let store = catalog.store();
+            let served = catalog.assembly().providers.catalog();
+            let plan =
+                meka_store::export::plan_import(archive, meka_store::export::ImportInstallation {
+                    selected: bind.profile.as_deref(),
+                    default: served.default_profile.as_deref().ok(),
+                    configured: Some(&served.profiles),
+                    projects: store.project_names().await?,
+                    permission: level,
+                    approvals: config.approvals,
+                    accept_directory: meka_base::workspace::judge_directory,
+                })?;
+            // Parents first, as the store writes them, and the root ahead of them all: a session
+            // whose parent the archive lacks may be listed ahead of it.
+            let mut imported: Vec<Uuid> = plan.records.iter().map(|record| record.new_id).collect();
+            if let Some(at) = imported.iter().position(|id| *id == plan.root_new_id) {
+                let root = imported.remove(at);
+                imported.insert(0, root);
+            }
+            store.import_sessions(plan.records, plan.blobs).await?;
+            let mut records = Vec::with_capacity(imported.len());
+            for id in imported {
+                match session_row(store, id).await {
+                    Ok(row) => {
+                        let record = catalog.record(settings_of(&row, config), Some(row));
+                        catalog
+                            .runtime
+                            .announce(ProcessEvent::SessionCreated(Box::new(record.clone())));
+                        records.push(record);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "imported session {id}, and failed to read it back: {error}"
+                        );
+                    }
+                }
+            }
+            Ok(records)
+        })
+    }
+
     /// Compact session `id`'s conversation between turns, which needs the engine, so the session
     /// is made resident for it: a turn of its own, sent as this is called and answered once it has
     /// ended. One sent to a session that closed without beginning it is sent to the session again.
@@ -717,6 +881,45 @@ pub(super) async fn context_messages(
 fn canonical(mut filter: SessionFilter) -> SessionFilter {
     filter.cwd = filter.cwd.as_deref().map(meka_base::workspace::cwd_filter);
     filter
+}
+
+/// A dormant edit a test holds: its session, where it says it got there, and what lets it go on.
+#[cfg(test)]
+pub(super) type HeldDormant = (Uuid, oneshot::Sender<()>, oneshot::Receiver<()>);
+
+#[cfg(test)]
+impl Catalog {
+    /// Hold the next dormant delete or withdrawal of session `id` once, before its write: answers
+    /// where it is told it got there, and what lets it go on, by answering or by being dropped.
+    pub(crate) fn hold_dormant_edit_for_test(
+        &self,
+        id: Uuid,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, there) = oneshot::channel();
+        let (go_on, until) = oneshot::channel();
+        self.runtime
+            .dormant_holds_for_test()
+            .push((id, reached, until));
+        (there, go_on)
+    }
+
+    /// Wait where a test holds a dormant edit of session `id`, once.
+    async fn held_dormant(&self, id: Uuid) {
+        let held = {
+            let mut held = self.runtime.dormant_holds_for_test();
+            let at = held.iter().position(|(session, ..)| *session == id);
+            at.map(|at| held.swap_remove(at))
+        };
+        let Some((_, reached, until)) = held else {
+            return;
+        };
+        if reached.send(()).is_err() {
+            tracing::debug!("nobody waits for a held edit to get there");
+        }
+        if until.await.is_err() {
+            tracing::debug!("a test let a held edit go by dropping its hold");
+        }
+    }
 }
 
 /// The answer `work` gives, worked out on a task of its own.

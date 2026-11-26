@@ -224,6 +224,9 @@ struct Process {
     /// Where a test holds the children opened from now on.
     #[cfg(test)]
     child_holds: std::sync::Mutex<super::tree::ChildHolds>,
+    /// The dormant edits a test holds once before their write.
+    #[cfg(test)]
+    dormant_holds: std::sync::Mutex<Vec<super::catalog::HeldDormant>>,
 }
 
 impl Drop for Process {
@@ -309,6 +312,8 @@ impl Runtime {
                     tools,
                     #[cfg(test)]
                     child_holds: std::sync::Mutex::default(),
+                    #[cfg(test)]
+                    dormant_holds: std::sync::Mutex::default(),
                 }),
             },
             warnings,
@@ -1118,6 +1123,14 @@ impl Runtime {
     pub(super) fn child_holds_for_test(&self) -> super::tree::ChildHolds {
         meka_base::sync::lock(&self.process.child_holds).clone()
     }
+
+    /// The dormant edits a test holds, which the catalog keeps and takes.
+    #[cfg(test)]
+    pub(super) fn dormant_holds_for_test(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Vec<super::catalog::HeldDormant>> {
+        meka_base::sync::lock(&self.process.dormant_holds)
+    }
 }
 
 // What the catalog asks of the registry.
@@ -1800,7 +1813,7 @@ fn unplaced() -> MekaError {
 
 /// What a level the configuration does not enable is refused as, by the rule the level cell holds
 /// every setter to.
-fn refuse_a_disabled_level(config: &ResolvedConfig, level: Permission) -> Result<()> {
+pub(super) fn refuse_a_disabled_level(config: &ResolvedConfig, level: Permission) -> Result<()> {
     let enabled = config.enabled_permissions;
     if enabled.is_enabled(level) {
         Ok(())

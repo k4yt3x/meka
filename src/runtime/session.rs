@@ -409,6 +409,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Rewind { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Fork { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Export { answer } => reply(answer, Err(failure.clone())),
+            Command::Delete { answer } => reply(answer, Err(failure.clone())),
             Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
             Command::CancelRun { answer, .. } => reply(answer, Err(failure.clone())),
             Command::StopRuns { answer } => reply(answer, Err(failure.clone())),
@@ -451,6 +452,8 @@ struct Release {
     leave: Leave,
     /// The session let itself go for idleness, which may delete it.
     idle: bool,
+    /// Where a delete is answered, once the session's rows are gone and it has closed.
+    deletes: Option<Answer<()>>,
     stopped: Option<Uuid>,
     /// The stopped turn outlived the grace it was given, and was aborted.
     abandoned: bool,
@@ -1025,6 +1028,11 @@ impl Session {
                     self.export(answer);
                 }
             }
+            Command::Delete { answer } => {
+                if let Some(answer) = self.idle_for(answer, "delete the session") {
+                    self.delete(answer).await;
+                }
+            }
             Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
             Command::Arrived { item, replaces } => self.arrived(item, replaces).await,
             Command::ToolsChanged => self.tools_changed(),
@@ -1418,22 +1426,10 @@ impl Session {
         let Some(session) = self.id.get().copied() else {
             return Err(MekaError::SessionNotStored);
         };
-        let NewInboxItem {
-            class,
-            source,
-            body,
-            key,
-        } = item;
-        let mut new = meka_store::inbox::NewInboxItem::from_parts(session, class, source, body)?;
-        if let Some((token, key)) = key {
-            new = new.idempotent(token, key);
-        }
-        let enqueued = self.store.inbox_store().enqueue(new).await?;
+        let enqueued = leave_item(&self.store, session, item).await?;
         #[cfg(test)]
         self.held_at(HeldAt::Enqueued).await;
-        let item = enqueued
-            .item
-            .ok_or(MekaError::InboxItemNotOpen { item: enqueued.id })?;
+        let item = &enqueued.item;
         if !enqueued.replayed {
             self.publish(Event::Inbox(InboxChange {
                 item: item.clone(),
@@ -1446,10 +1442,7 @@ impl Session {
         if item.class == InboxClass::Interrupt && item.state() == InboxState::Pending {
             self.interrupts_wait(&[item.id]);
         }
-        Ok(Enqueued {
-            item,
-            replayed: enqueued.replayed,
-        })
+        Ok(enqueued)
     }
 
     /// Take back `item`, one of this session's that still waits, answered as it is after; refused
@@ -1463,16 +1456,10 @@ impl Session {
         // not this session's, or no longer waits, is in no cut either, and a withdrawal that fails
         // leaves a waiting one to the next boundary's take.
         self.interrupts_dropped(&[item]);
-        let not_open = MekaError::InboxItemNotOpen { item };
         let Some(session) = self.id.get().copied() else {
-            return Err(not_open);
+            return Err(MekaError::InboxItemNotOpen { item });
         };
-        let inbox = self.store.inbox_store();
-        // Another session's item is not found here, so an id cannot reach across sessions.
-        match inbox.get(item).await? {
-            Some(found) if found.session_id == session => {}
-            _ => return Err(not_open),
-        }
+        owned_item(&self.store, session, item).await?;
         // A turn's write of the item holds the order across its write and its report, so the
         // withdrawal is told after what that write did and never between the two; what the
         // channel holds is taken meanwhile, since the turn's side may be waiting to send it.
@@ -1489,18 +1476,14 @@ impl Session {
             }
         };
         self.drain().await;
-        let after = match inbox.withdraw(item, None, None).await? {
-            Withdrawal::Withdrawn(after) => after.ok_or(not_open)?,
-            Withdrawal::AlreadyAppended => return Err(MekaError::InboxItemAppended { item }),
-            Withdrawal::Closed | Withdrawal::Missing => return Err(not_open),
-        };
+        let after = take_back_item(&self.store, item).await?;
         self.publish(Event::Inbox(InboxChange {
-            item: (*after).clone(),
+            item: after.clone(),
             was: Some(InboxState::Pending),
             replaces: None,
             failure: None,
         }));
-        Ok(*after)
+        Ok(after)
     }
 
     // The edits, and a compaction.
@@ -1609,6 +1592,22 @@ impl Session {
             let exported = meka_store::export::build_session_export(&store, id).await;
             (conversation, Box::new(Done::Exported(exported)))
         });
+    }
+
+    /// Delete the session: let go as a release lets it go, its runs stopped and waited for, and
+    /// its rows deleted in [`Self::close`], once nothing of it runs any more, which answers. A
+    /// session with no row has none to delete.
+    async fn delete(&mut self, answer: Answer<()>) {
+        if self.id.get().is_none() {
+            return reply(answer, Err(MekaError::SessionNotStored));
+        }
+        // Its children at work are no refusal, as they are a fork's (`ChildrenAtWork`): they are
+        // let go with it, as its runs are stopped.
+        self.release(Leave::ASKED, Undelivered::Stay, None);
+        if let State::Closing { release, .. } = &mut self.state {
+            release.deletes = Some(answer);
+        }
+        self.stop_runs(TaskStatus::Interrupted, false).await;
     }
 
     /// Lend the conversation to the task `work` makes of it, the session busy with an edit until
@@ -2332,6 +2331,7 @@ impl Session {
                     answers,
                     leave,
                     idle: false,
+                    deletes: None,
                     stopped: None,
                     abandoned: false,
                     undelivered,
@@ -2354,6 +2354,7 @@ impl Session {
                         answers,
                         leave,
                         idle: false,
+                        deletes: None,
                         stopped,
                         abandoned: false,
                         undelivered,
@@ -2836,7 +2837,8 @@ impl Session {
     /// Let the session go: the outcomes not delivered yet handed back when a release asked, the
     /// session deleted when it let itself go for idleness and the process deletes such a session,
     /// its lock given up, every subscription ended with `Closed`, after what it has not read, and
-    /// every release answered, in that order.
+    /// every release answered, in that order; a delete's rows go after the loop and it is answered
+    /// last.
     async fn close(mut self) {
         #[cfg(test)]
         if let Some(closing) = self
@@ -2852,6 +2854,7 @@ impl Session {
         let undelivered = release.undelivered;
         let mut closed = release.leave.closed;
         let deletes = release.idle && self.delete_when_idle;
+        let deleting = release.deletes.is_some();
         // What the session still asks is asked of nobody now: every prompt closes before `Closed`.
         for event in self.prompts.close_all() {
             self.publish(event);
@@ -2879,6 +2882,15 @@ impl Session {
             && let Some(id) = self.id.get().copied()
             && delete_if_expirable(&self.store, id, &self.tee).await
         {
+            closed = ClosedBecause::Deleted;
+        }
+        // Here, after the loop: what the session ran has ended, or was given up on, and so have
+        // its children, so nothing of the tree reads or writes a row once its rows are gone.
+        let deleted = match self.id.get().copied() {
+            Some(id) if deleting => Some(delete_tree(&self.store, id, &self.tee).await),
+            _ => None,
+        };
+        if matches!(deleted, Some(Ok(()))) {
             closed = ClosedBecause::Deleted;
         }
         // Given up last, and taken out of the engine's own slot, where a session created at its
@@ -2920,6 +2932,10 @@ impl Session {
             );
         }
         drop(residency);
+        // Last: a delete answered finds the session gone from the registry.
+        if let Some(answer) = release.deletes {
+            reply(answer, deleted.unwrap_or(Err(MekaError::SessionNotStored)));
+        }
     }
 
     // The channel.
@@ -3606,14 +3622,7 @@ async fn put_off(
 /// Delete the session `id` let go for idleness, when nothing in its tree is pinned or scheduled,
 /// told on `tee` row by row: whether it was.
 async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) -> bool {
-    // Read ahead of the delete, since afterwards nothing can say which rows it took.
-    let removed: Vec<Uuid> = match store.load_session_tree(id).await {
-        Ok(tree) => tree.into_iter().map(|row| row.id).collect(),
-        Err(error) => {
-            tracing::warn!("failed to read the sub-agents of {id} ahead of its deletion: {error}");
-            vec![id]
-        }
-    };
+    let removed = tree_ids(store, id).await;
     match store.delete_session_if_expirable(id).await {
         Ok(deleted) => {
             if deleted {
@@ -3629,6 +3638,79 @@ async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) -> bool {
             tracing::warn!("failed to delete session {id}, let go for idleness: {error}");
             false
         }
+    }
+}
+
+/// The rows a deletion of session `id` takes, its tree's, read ahead of it, since afterwards
+/// nothing can say which they were: its own alone when the tree cannot be read.
+pub(super) async fn tree_ids(store: &Store, id: Uuid) -> Vec<Uuid> {
+    match store.load_session_tree(id).await {
+        Ok(tree) => tree.into_iter().map(|row| row.id).collect(),
+        Err(error) => {
+            tracing::warn!("failed to read the sub-agents of {id} ahead of its deletion: {error}");
+            vec![id]
+        }
+    }
+}
+
+/// Delete session `id`, which this session holds, with every row of its tree, each told deleted
+/// as the write lands: through the owner's door, since the session holds the lock the other door
+/// takes.
+async fn delete_tree(store: &Store, id: Uuid, tee: &Tee) -> Result<()> {
+    let removed = tree_ids(store, id).await;
+    if !store.delete_session(id).await? {
+        return Err(MekaError::SessionNotFound(id));
+    }
+    tee.deleted(&removed);
+    Ok(())
+}
+
+/// Leave `item` for session `session`: answered with the item as the write left it, the earlier
+/// one for a key used before. The one write of an item a host leaves, on a session resident here
+/// and on a dormant one.
+pub(super) async fn leave_item(
+    store: &Store,
+    session: Uuid,
+    item: NewInboxItem,
+) -> Result<Enqueued> {
+    let NewInboxItem {
+        class,
+        source,
+        body,
+        key,
+    } = item;
+    let mut new = meka_store::inbox::NewInboxItem::from_parts(session, class, source, body)?;
+    if let Some((token, key)) = key {
+        new = new.idempotent(token, key);
+    }
+    let enqueued = store.inbox_store().enqueue(new).await?;
+    let item = enqueued
+        .item
+        .ok_or(MekaError::InboxItemNotOpen { item: enqueued.id })?;
+    Ok(Enqueued {
+        item,
+        replayed: enqueued.replayed,
+    })
+}
+
+/// Refused as [`MekaError::InboxItemNotOpen`] unless `item` is session `session`'s, so an id
+/// cannot reach across sessions: read ahead of the withdrawal, since the store's withdraw takes
+/// back any session's item and its answer says whose only once it has.
+pub(super) async fn owned_item(store: &Store, session: Uuid, item: Uuid) -> Result<()> {
+    match store.inbox_store().get(item).await? {
+        Some(found) if found.session_id == session => Ok(()),
+        _ => Err(MekaError::InboxItemNotOpen { item }),
+    }
+}
+
+/// Take back `item`, answered with it as the write left it: refused as the store answers for one
+/// that no longer waits and for one already in the conversation.
+pub(super) async fn take_back_item(store: &Store, item: Uuid) -> Result<InboxItem> {
+    let not_open = MekaError::InboxItemNotOpen { item };
+    match store.inbox_store().withdraw(item, None, None).await? {
+        Withdrawal::Withdrawn(after) => after.map(|after| *after).ok_or(not_open),
+        Withdrawal::AlreadyAppended => Err(MekaError::InboxItemAppended { item }),
+        Withdrawal::Closed | Withdrawal::Missing => Err(not_open),
     }
 }
 
@@ -3672,7 +3754,8 @@ fn is_activity(command: &Command) -> bool {
         | Command::StopRuns { .. }
         | Command::Compact { .. }
         | Command::Rewind { .. }
-        | Command::Fork { .. } => true,
+        | Command::Fork { .. }
+        | Command::Delete { .. } => true,
     }
 }
 

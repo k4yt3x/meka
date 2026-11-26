@@ -6706,6 +6706,24 @@ async fn an_edit_or_a_compaction_of_a_session_with_no_row_is_refused_as_not_stor
     assert_eq!(session.handle.live().state, SessionState::Idle);
 }
 
+/// A delete of a session whose row is not written yet is refused as not stored, and lets nothing
+/// go: the session goes on serving, and nothing is told.
+#[tokio::test(start_paused = true)]
+async fn a_delete_of_a_session_with_no_row_is_refused_and_lets_nothing_go() {
+    let session = Setup::new(Vec::new()).unwritten().open().await;
+    let mut events = watch(&session.handle).await;
+
+    let refused = within(session.handle.delete()).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotStored)),
+        "{refused:?}"
+    );
+    within(session.handle.status())
+        .await
+        .expect("it goes on serving");
+    assert!(waiting(&mut events).is_empty(), "nothing is told");
+}
+
 /// A rewind of more turns than a resident session's conversation holds is refused, naming how
 /// many it holds, and nothing is cut or told.
 #[tokio::test(start_paused = true)]

@@ -106,6 +106,9 @@ pub(super) enum Command {
     Export {
         answer: Answer<meka_store::export::SessionExport>,
     },
+    Delete {
+        answer: Answer<()>,
+    },
     /// Work may wait for the session: open a turn for it if it may.
     Wake,
     /// The process queued the fire `item` for the session, which took the place of the waiting
@@ -429,6 +432,12 @@ impl SessionHandle {
     /// The session's archive, made while it stands still: refused while anything is in flight.
     pub(crate) fn export(&self) -> Pending<meka_store::export::SessionExport> {
         self.send(|answer| Command::Export { answer })
+    }
+
+    /// Delete the session's rows, its tree's with them, and let it go as deleted: refused while
+    /// anything is in flight, and answered once it has closed.
+    pub(crate) fn delete(&self) -> Pending<()> {
+        self.send(|answer| Command::Delete { answer })
     }
 
     /// Say that work may wait for the session, which opens a turn for it if the session is idle

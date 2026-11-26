@@ -31,6 +31,7 @@ use crate::runtime::{
         requests_reach, until_ended, waiting, watch, within,
     },
     sink::Sink,
+    stream::ProcessEvent,
 };
 
 // Fixtures.
@@ -917,6 +918,84 @@ async fn a_run_that_ignores_its_stop_is_aborted_at_the_grace() {
         row(&session.store, &task.id).await.status,
         TaskStatus::Interrupted
     );
+}
+
+/// A delete of a session whose run is at work records the run interrupted and stops it, and is
+/// answered once the run has ended, within the grace: its rows go after that, so nothing of the run
+/// is told behind their deletion, and the session's release is told last.
+#[tokio::test(start_paused = true)]
+async fn a_delete_with_a_run_at_work_tells_nothing_of_it_behind_its_deletion() {
+    let run = Build::new(true);
+    let session = with_runs(&run, sends_away_first(Vec::new()), Vec::new(), |setup| {
+        setup
+    })
+    .await;
+    let mut events = watch(&session.handle).await;
+    let task = task_told(&turn(&session, &mut events, "build it").await);
+    within(run.reached.notified()).await;
+    let mut process = session.stream.subscribe(None);
+
+    tokio::time::timeout(RUN_GRACE - Duration::from_secs(1), session.handle.delete())
+        .await
+        .expect("answered once the run ended, within the grace")
+        .expect("deleted");
+    let mut told = Vec::new();
+    while let Some(Some(published)) = futures::FutureExt::now_or_never(process.next()) {
+        told.push(match &*published.event {
+            ProcessEvent::Task(record) if record.id == task.id => format!("{:?}", record.status),
+            ProcessEvent::SessionDeleted { .. } => "deleted".to_string(),
+            ProcessEvent::Released { .. } => "released".to_string(),
+            _ => continue,
+        });
+    }
+    let deleted = told
+        .iter()
+        .position(|said| said == "deleted")
+        .expect("told deleted");
+    assert!(
+        told[..deleted].contains(&"Interrupted".to_string()),
+        "{told:?}"
+    );
+    assert_eq!(told[deleted..], ["deleted", "released"], "{told:?}");
+    let row = session.row.expect("its row");
+    assert!(!session.store.session_exists(row).await.expect("reads"));
+}
+
+/// A delete deletes no row while a run it stopped has not ended: with the run's end held, the
+/// session, which has served the delete, tells nothing deleted and its row stays; once the end is
+/// heard, the rows go and the delete is answered.
+#[tokio::test(start_paused = true)]
+async fn a_delete_deletes_no_row_until_the_run_it_stopped_has_ended() {
+    let run = Build::new(true);
+    let session = with_runs(&run, sends_away_first(Vec::new()), Vec::new(), |setup| {
+        setup
+    })
+    .await;
+    let held = hold_run_ends(&session).await;
+    let mut events = watch(&session.handle).await;
+    turn(&session, &mut events, "build it").await;
+    within(run.reached.notified()).await;
+    let mut process = session.stream.subscribe(None);
+
+    let deleting = session.handle.delete();
+    within(held.reached.notified()).await;
+    // Answered once the session has served the delete: what it does there is done by then.
+    let _status = within(session.handle.status()).await;
+    let row = session.row.expect("its row");
+    let mut told = Vec::new();
+    while let Some(Some(published)) = futures::FutureExt::now_or_never(process.next()) {
+        told.push(published.event);
+    }
+    assert!(
+        !told
+            .iter()
+            .any(|event| matches!(&**event, ProcessEvent::SessionDeleted { .. })),
+        "{told:?}"
+    );
+    assert!(session.store.session_exists(row).await.expect("reads"));
+    held.open.notify_one();
+    within(deleting).await.expect("deleted");
+    assert!(!session.store.session_exists(row).await.expect("reads"));
 }
 
 /// A run waiting on its own prompt does not hold its session's close: the close's stop closes the
