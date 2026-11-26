@@ -64,6 +64,7 @@ use super::{
     prompt::{self, Asking, Work},
     session::{ParentCall, Residency, Stays, edit_died},
     sink::{Intake, Report, Sink},
+    stream::ProcessEvent,
 };
 
 // The port.
@@ -588,7 +589,7 @@ impl Tasks {
                     }
                 }
             }
-            cancel_by_the_row(&store, &task).await
+            cancel_by_the_row(&runtime, &store, &task).await
         })
     }
 
@@ -598,6 +599,7 @@ impl Tasks {
         let sent = self
             .runtime
             .send_if_resident(session, super::handle::SessionHandle::stop_runs);
+        let runtime = self.runtime.clone();
         let store = self.store();
         answered(async move {
             if let Some(sent) = sent {
@@ -618,8 +620,55 @@ impl Tasks {
             let moved = background
                 .stop_background_tasks(running, TaskStatus::Canceled)
                 .await?;
-            // The process stream announces each record here (step 3.9).
+            for task in &moved {
+                match background.background_task_by_id(task).await {
+                    Ok(Some(found)) => runtime.announce(ProcessEvent::Task(found)),
+                    Ok(None) => tracing::debug!("task {task} is gone by the time it is announced"),
+                    Err(error) => tracing::warn!("failed to read task {task}: {error}"),
+                }
+            }
             Ok(moved.len())
+        })
+    }
+
+    /// Claim the announcement of the ended tasks `ids`, for a host that tells the outside world of
+    /// each once: answered with the ids this caller won, each won by one caller in every process
+    /// on the store.
+    pub(crate) fn claim_announcement(&self, ids: Vec<String>) -> Pending<Vec<String>> {
+        let store = self.store();
+        answered(async move {
+            store
+                .background_store()
+                .mark_background_tasks_announced(&ids)
+                .await
+        })
+    }
+
+    /// The tasks of every session resident here that have ended and whose announcement nobody
+    /// has claimed: what a host sweeps after a `Gap`, or a claim of its own that failed. A session
+    /// whose tasks cannot be read is warned about and left out.
+    pub(crate) fn unannounced(&self) -> Pending<Vec<BackgroundTask>> {
+        let store = self.store();
+        let sessions: Vec<Uuid> = self
+            .runtime
+            // A sub-agent runs nothing in the background: its tasks are none.
+            .serving(Tree::Roots)
+            .iter()
+            .filter_map(SessionHandle::id)
+            .collect();
+        answered(async move {
+            let tasks = store.background_store();
+            let mut unannounced = Vec::new();
+            for session in sessions {
+                match tasks.list_unannounced_background_tasks(session).await {
+                    Ok(listed) => unannounced.extend(listed),
+                    Err(error) => tracing::warn!(
+                        "failed to list the unannounced background tasks of session {session}: \
+                         {error}"
+                    ),
+                }
+            }
+            Ok(unannounced)
         })
     }
 }
@@ -638,7 +687,7 @@ async fn row(store: &Store, task: &str) -> Result<BackgroundTask> {
 /// Cancel the task `task` by its row alone: its session is not resident here, so nothing here
 /// runs it. A task of a session another process holds goes on there until that process hears of
 /// it; what it reports then is refused, the row saying canceled.
-async fn cancel_by_the_row(store: &Store, task: &str) -> Result<Canceled> {
+async fn cancel_by_the_row(runtime: &Runtime, store: &Store, task: &str) -> Result<Canceled> {
     let moved = store
         .background_store()
         .stop_background_tasks(vec![task.to_string()], TaskStatus::Canceled)
@@ -647,7 +696,7 @@ async fn cancel_by_the_row(store: &Store, task: &str) -> Result<Canceled> {
     if moved.is_empty() {
         return Ok(Canceled::Finished(found));
     }
-    // The process stream announces the record here (step 3.9).
+    runtime.announce(ProcessEvent::Task(found.clone()));
     Ok(Canceled::Recorded(found))
 }
 

@@ -1521,6 +1521,7 @@ async fn a_runtime_hands_out_the_doors_it_made_as_it_opened() {
         &installation.directories(),
     );
     let opened = crate::runtime::process::Runtime::open(crate::runtime::process::RuntimeSetup {
+        serving: None,
         config,
         clock: Clock::following_tokio_for_test("2030-01-01T00:00:00Z".parse().expect("a time")),
         serves: crate::runtime::process::Serves::Nothing,

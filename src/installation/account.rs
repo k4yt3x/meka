@@ -85,7 +85,7 @@ pub(crate) async fn remove_account(
             .into_iter()
             .filter(|account| !configured.contains(account))
             .collect();
-        return Err(super::refusal(unknown_account(
+        return Err(super::refusal(meka_base::text::unknown_account(
             name,
             &configured,
             &orphaned,
@@ -327,20 +327,6 @@ pub(crate) async fn account_views(
         views.push(crate::view::AccountView::new(name, account, authenticated));
     }
     Ok(views)
-}
-
-/// The sentence for a name that is neither an account nor a stored credential, from a door that
-/// takes either: the accounts configured, then the credentials no account claims, each as what it
-/// is.
-pub(crate) fn unknown_account(name: &str, configured: &[String], orphaned: &[String]) -> String {
-    let mut sentence = meka_base::text::unknown_name("account", name, configured);
-    if !orphaned.is_empty() {
-        sentence.push_str(&format!(
-            "; stored credentials with no account: {}",
-            orphaned.join(", ")
-        ));
-    }
-    sentence
 }
 
 /// Account names holding a stored credential that no configured account claims.

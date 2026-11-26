@@ -62,20 +62,6 @@ fn a_tool_name_cap_is_refused_where_it_is_inert_too_small_or_too_large() {
     assert!(large.contains("holds at most"), "{large}");
 }
 
-/// The hint tells the accounts configured from the credentials no account claims, since the
-/// door takes a name of either kind.
-#[test]
-fn an_unknown_account_hint_tells_configured_from_orphaned() {
-    let configured = vec!["work".to_string()];
-    assert_eq!(
-        unknown_account("x", &configured, &[]),
-        "no account named 'x' (configured: work)"
-    );
-    assert_eq!(
-        unknown_account("x", &configured, &["old".to_string()]),
-        "no account named 'x' (configured: work); stored credentials with no account: old"
-    );
-}
 /// The credential table is keyed by account name and nothing prunes it, so a hand-deleted
 /// `[accounts.<name>]` block leaves a live API key or refresh token behind. This diff is the
 /// only thing that can name one.

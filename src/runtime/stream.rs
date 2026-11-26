@@ -14,12 +14,12 @@ use meka_mcp::{ServerStatus, ServerStatusObserver};
 use uuid::Uuid;
 
 use super::{
+    apply::Applied,
     event::{
         ChildEvent, ClosedBecause, Event, EventId, HighWaterMark, InboxChange, PromptEvent,
         Published, Publisher, Reader, SessionRecord, TurnEvent, Vocabulary,
     },
-    handle::{Pending, SessionHandle, answer_later, reply},
-    process::{Runtime, Tree},
+    process::Runtime,
 };
 
 /// What this process did, as a host that keeps a list of sessions is told it.
@@ -58,6 +58,8 @@ pub(crate) enum ProcessEvent {
         session: Uuid,
         event: ChildEvent,
     },
+    /// An edit of the installation, applied to what runs here.
+    Applied(Box<Applied>),
     /// An MCP server's state as it changed.
     McpServer {
         name: String,
@@ -350,53 +352,6 @@ impl Runtime {
     /// session, an inbox change of a session nobody holds here.
     pub(super) fn announce(&self, event: ProcessEvent) {
         self.stream().publish(event);
-    }
-
-    /// Claim the announcement of the ended background tasks `ids`, for a host that tells the
-    /// outside world of each once: answered with the ids this caller won, each won by one caller
-    /// in every process on the store.
-    pub(crate) fn claim_announcement(&self, ids: Vec<String>) -> Pending<Vec<String>> {
-        let (answer, pending) = answer_later();
-        let store = self.assembly().store.clone();
-        tokio::spawn(async move {
-            reply(
-                answer,
-                store
-                    .background_store()
-                    .mark_background_tasks_announced(&ids)
-                    .await,
-            );
-        });
-        pending
-    }
-
-    /// The background tasks of every session resident here that have ended and whose announcement
-    /// nobody has claimed: what a host sweeps after a `Gap`, or a claim of its own that failed. A
-    /// session whose tasks cannot be read is warned about and left out.
-    pub(crate) fn unannounced(&self) -> Pending<Vec<BackgroundTask>> {
-        let (answer, pending) = answer_later();
-        let store = self.assembly().store.clone();
-        // A sub-agent runs nothing in the background: its tasks are none.
-        let sessions: Vec<Uuid> = self
-            .serving(Tree::Roots)
-            .iter()
-            .filter_map(SessionHandle::id)
-            .collect();
-        tokio::spawn(async move {
-            let tasks = store.background_store();
-            let mut unannounced = Vec::new();
-            for session in sessions {
-                match tasks.list_unannounced_background_tasks(session).await {
-                    Ok(listed) => unannounced.extend(listed),
-                    Err(error) => tracing::warn!(
-                        "failed to list the unannounced background tasks of session {session}: \
-                         {error}"
-                    ),
-                }
-            }
-            reply(answer, Ok(unannounced));
-        });
-        pending
     }
 }
 

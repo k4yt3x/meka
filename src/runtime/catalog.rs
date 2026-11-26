@@ -375,6 +375,11 @@ impl Catalog {
         }
     }
 
+    /// The record of the session `row` is, its settings as the row has them: a dormant one's.
+    pub(super) fn record_of(&self, row: SessionSummary) -> SessionRecord {
+        self.record(settings_of(&row, &self.assembly().config), Some(row))
+    }
+
     /// A session's record, its profile judged as the installation configures it now.
     fn record(&self, settings: SessionSettings, row: Option<SessionSummary>) -> SessionRecord {
         SessionRecord {
@@ -498,7 +503,16 @@ impl Catalog {
                         change,
                     });
                 }
-                // The process stream announces the session's record here (step 3.9).
+                match session_row(catalog.store(), id).await {
+                    Ok(row) => catalog
+                        .runtime
+                        .announce(ProcessEvent::Session(Box::new(catalog.record_of(row)))),
+                    Err(error) => {
+                        tracing::warn!(
+                            "failed to read the row of session {id} it rewound: {error}"
+                        );
+                    }
+                }
                 Ok(rewound)
             },
         )
@@ -522,9 +536,10 @@ impl Catalog {
                 Ok(catalog.record(settings, Some(row)))
             },
         );
+        let runtime = self.runtime.clone();
         answered(async move {
             let copy = forked.await?;
-            // The process stream announces the copy as created here, once (step 3.9).
+            runtime.announce(ProcessEvent::SessionCreated(Box::new(copy.clone())));
             Ok(copy)
         })
     }

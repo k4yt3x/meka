@@ -80,3 +80,55 @@ pub(crate) fn refuse_an_unusable_name(noun: &str, name: &str) -> meka_base::erro
     }
     Ok(())
 }
+
+/// Where a write of the standing instructions lands, or why it would change nothing: the
+/// conventional file is read only when nothing above it in the resolution is set, and the
+/// directory form beside it takes precedence over it.
+pub(crate) fn instructions_target(
+    config: &meka_base::config::ResolvedConfig,
+) -> std::result::Result<std::path::PathBuf, String> {
+    use meka_base::config::StandingInstructions;
+    let above = match &config.standing_instructions {
+        StandingInstructions::Flag(_) => Some("`--instructions`"),
+        StandingInstructions::Inline(_) => Some("`MEKA_INSTRUCTIONS`"),
+        StandingInstructions::File(_) => Some("`MEKA_INSTRUCTIONS_FILE`"),
+        StandingInstructions::Conflict => Some("`MEKA_INSTRUCTIONS` and `MEKA_INSTRUCTIONS_FILE`"),
+        StandingInstructions::Conventional => None,
+    };
+    if let Some(source) = above {
+        return Err(format!(
+            "the standing instructions come from {source}, which `instructions.md` does not change"
+        ));
+    }
+    if meka_base::instructions::discover_directory(&config.directories).is_some() {
+        return Err(
+            "the standing instructions come from the `instructions/` directory, which takes \
+             precedence over `instructions.md`"
+                .to_string(),
+        );
+    }
+    meka_base::instructions::instructions_file(&config.directories)
+        .ok_or_else(|| "failed to determine the config directory".to_string())
+}
+
+/// Write `content` as the standing instructions at `path`, or remove the file when `content` is
+/// blank, which is nothing to do when the file is absent already.
+pub(crate) fn write_instructions_file(
+    path: &std::path::Path,
+    content: &str,
+) -> std::io::Result<()> {
+    if content.trim().is_empty() {
+        match std::fs::remove_file(path) {
+            Ok(()) => tracing::info!("removed the standing instructions"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    } else {
+        meka_base::fs::write_file_atomic(path, content)?;
+        tracing::info!(
+            "wrote the standing instructions ({bytes} bytes)",
+            bytes = content.len()
+        );
+    }
+    Ok(())
+}

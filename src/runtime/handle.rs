@@ -125,6 +125,9 @@ pub(super) enum Command {
     InterruptsWaiting {
         items: Vec<Uuid>,
     },
+    /// A profile or a project was renamed in the installation and on the rows: the session takes
+    /// the new name where it holds the old one. No answer.
+    Renamed(Renaming),
     /// Let the session go as `leave` says, and with `undelivered` what becomes of the outcomes not
     /// delivered yet.
     Release {
@@ -461,6 +464,15 @@ impl SessionHandle {
         }
     }
 
+    /// Tell the session that `renaming` was made in the installation and on the rows, which it
+    /// takes where it holds the old name: what an edit of the installation sends, and waits on
+    /// nothing.
+    pub(super) fn renamed(&self, renaming: Renaming) {
+        if self.mailbox.send(Command::Renamed(renaming)).is_err() {
+            tracing::debug!("a rename reached a session that is gone");
+        }
+    }
+
     /// Tell the session that the interrupts `items` wait for it, as the process read them: what
     /// another process left while its turn is in flight.
     pub(super) fn interrupts_waiting(&self, items: Vec<Uuid>) {
@@ -777,6 +789,13 @@ impl SettingChange {
     pub(crate) fn is_label(&self) -> bool {
         matches!(self, Self::Title(_) | Self::Pinned(_))
     }
+}
+
+/// A name the installation and the rows moved, which a session holding the old one takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Renaming {
+    Profile { from: String, to: String },
+    Project { from: String, to: String },
 }
 
 /// A tool a session's turns may call.

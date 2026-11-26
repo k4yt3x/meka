@@ -778,42 +778,12 @@ pub(crate) struct InstructionsResponse {
     pub(crate) writable: bool,
 }
 
-/// Where a `PUT /v1/instructions` lands, or why it would change nothing: the conventional file is
-/// read only when nothing above it in the resolution is set, and the directory form beside it
-/// takes precedence over it.
-fn instructions_target(
-    config: &meka_base::config::ResolvedConfig,
-) -> std::result::Result<std::path::PathBuf, String> {
-    use meka_base::config::StandingInstructions;
-    let above = match &config.standing_instructions {
-        StandingInstructions::Flag(_) => Some("`--instructions`"),
-        StandingInstructions::Inline(_) => Some("`MEKA_INSTRUCTIONS`"),
-        StandingInstructions::File(_) => Some("`MEKA_INSTRUCTIONS_FILE`"),
-        StandingInstructions::Conflict => Some("`MEKA_INSTRUCTIONS` and `MEKA_INSTRUCTIONS_FILE`"),
-        StandingInstructions::Conventional => None,
-    };
-    if let Some(source) = above {
-        return Err(format!(
-            "the standing instructions come from {source}, which `instructions.md` does not change"
-        ));
-    }
-    if meka_base::instructions::discover_directory(&config.directories).is_some() {
-        return Err(
-            "the standing instructions come from the `instructions/` directory, which takes \
-             precedence over `instructions.md`"
-                .to_string(),
-        );
-    }
-    meka_base::instructions::instructions_file(&config.directories)
-        .ok_or_else(|| "failed to determine the config directory".to_string())
-}
-
 /// The instructions as this server holds them now, with where a write would land. Where they came
 /// from and where a write lands are host paths, which only a caller that may read the
 /// installation is shown.
 fn instructions_response(state: &ServerState, shows_paths: bool) -> InstructionsResponse {
     let found = meka_base::sync::read(&state.shared.instructions).clone();
-    let path = instructions_target(&state.shared.config).ok();
+    let path = crate::installation::instructions_target(&state.shared.config).ok();
     InstructionsResponse {
         source: found
             .as_ref()
@@ -893,40 +863,25 @@ pub(crate) async fn put_instructions(
 ) -> Result<Json<InstructionsResponse>, ProblemDetail> {
     let body: WriteInstructionsRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("instructions", error))?;
-    let path = instructions_target(&state.shared.config).map_err(|reason| {
-        ProblemDetail::new(
-            ErrorKind::InstructionsOverridden,
-            StatusCode::CONFLICT,
-            reason,
-        )
-    })?;
+    let path =
+        crate::installation::instructions_target(&state.shared.config).map_err(|reason| {
+            ProblemDetail::new(
+                ErrorKind::InstructionsOverridden,
+                StatusCode::CONFLICT,
+                reason,
+            )
+        })?;
     state
         .shared
         .write_instructions(|| {
-            if body.content.trim().is_empty() {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => tracing::info!("removed the standing instructions via HTTP"),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(ProblemDetail::internal_sanitized(
-                            "failed to remove the instructions file",
-                            error,
-                        ));
-                    }
-                }
-            } else {
-                meka_base::fs::write_file_atomic(&path, &body.content).map_err(|error| {
-                    ProblemDetail::internal_sanitized(
-                        "failed to write the instructions file",
-                        error,
-                    )
-                })?;
-                tracing::info!(
-                    "wrote the standing instructions via HTTP ({bytes} bytes)",
-                    bytes = body.content.len()
-                );
-            }
-            Ok(())
+            crate::installation::write_instructions_file(&path, &body.content).map_err(|error| {
+                let failed = if body.content.trim().is_empty() {
+                    "failed to remove the instructions file"
+                } else {
+                    "failed to write the instructions file"
+                };
+                ProblemDetail::internal_sanitized(failed, error)
+            })
         })
         .await
         .map_err(|failure| match failure {

@@ -3473,3 +3473,131 @@ impl crate::runtime::prompt::FileService for NoFiles {
         false
     }
 }
+
+/// A task's announcement is won by one claimer: each answered with the ids it won, and a claimed
+/// task is no longer unannounced.
+#[tokio::test(start_paused = true)]
+async fn a_task_s_announcement_is_won_by_one_claimer_and_is_no_longer_unannounced() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    let first = finished_unannounced(&store, id).await;
+    let second = finished_unannounced(&store, id).await;
+    let mut unannounced: Vec<String> = within(runtime.tasks().unannounced())
+        .await
+        .expect("listed")
+        .into_iter()
+        .map(|task| task.id)
+        .collect();
+    unannounced.sort();
+    let mut both = vec![first.clone(), second.clone()];
+    both.sort();
+    assert_eq!(unannounced, both);
+
+    let one = runtime.tasks().claim_announcement(vec![first.clone()]);
+    let other = runtime
+        .tasks()
+        .claim_announcement(vec![first.clone(), second.clone()]);
+    assert_eq!(within(one).await.expect("claimed"), [first]);
+    assert_eq!(within(other).await.expect("claimed"), [second]);
+    assert!(
+        within(runtime.tasks().unannounced())
+            .await
+            .expect("listed")
+            .is_empty()
+    );
+}
+
+/// A background task of session `id` that ran and finished, whose outcome nobody has announced.
+async fn finished_unannounced(store: &Store, id: Uuid) -> String {
+    let task = BackgroundTask {
+        id: Uuid::new_v4().to_string(),
+        session_id: id,
+        tool: "shell_execute".to_string(),
+        label: "a long build".to_string(),
+        status: TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: store.clock().now(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    let background = store.background_store();
+    background
+        .start_background_task(&task)
+        .await
+        .expect("started");
+    background
+        .finish_background_task(
+            &task.id,
+            TaskStatus::Completed,
+            Some("it built".to_string()),
+            None,
+        )
+        .await
+        .expect("finished");
+    task.id
+}
+
+/// A task of a session not resident here, canceled by its row alone, is told on the process
+/// stream: one canceled by its id, and each one a cancel of every running task of the session
+/// recorded.
+#[tokio::test(start_paused = true)]
+async fn a_task_canceled_by_its_row_alone_is_told_on_the_process_stream() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let running = |label: &str| BackgroundTask {
+        id: Uuid::new_v4().to_string(),
+        session_id: id,
+        tool: "shell_execute".to_string(),
+        label: label.to_string(),
+        status: TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: store.clock().now(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    let tasks: Vec<BackgroundTask> = ["one", "two", "three"].map(running).into();
+    for task in &tasks {
+        store
+            .background_store()
+            .start_background_task(task)
+            .await
+            .expect("started");
+    }
+    let mut process = runtime.subscribe(None);
+    let one = within(runtime.tasks().cancel(&tasks[0].id))
+        .await
+        .expect("canceled");
+    assert!(matches!(one, Canceled::Recorded(_)), "{one:?}");
+    assert_eq!(
+        within(runtime.tasks().cancel_every(id))
+            .await
+            .expect("canceled"),
+        2
+    );
+    let mut told = Vec::new();
+    while let Some(Some(published)) = futures::FutureExt::now_or_never(process.next()) {
+        if let ProcessEvent::Task(task) = &*published.event {
+            assert_eq!(task.status, TaskStatus::Canceled, "{task:?}");
+            told.push(task.id.clone());
+        }
+    }
+    told.sort();
+    let mut expected: Vec<String> = tasks.iter().map(|task| task.id.clone()).collect();
+    expected.sort();
+    assert_eq!(told, expected);
+}

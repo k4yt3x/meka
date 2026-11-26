@@ -60,8 +60,8 @@ use super::{
     },
     handle::{
         Answer, Command, ContextGauge, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released,
-        SessionHandle, SessionStatus, SettingChange, Stopped, ToolEntry, TurnAdmitted, TurnOrigin,
-        Undelivered, reply,
+        Renaming, SessionHandle, SessionStatus, SettingChange, Stopped, ToolEntry, TurnAdmitted,
+        TurnOrigin, Undelivered, reply,
     },
     observer::{Observer, Subscription},
     process::settings_of,
@@ -416,7 +416,8 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Wake
             | Command::Arrived { .. }
             | Command::ToolsChanged
-            | Command::InterruptsWaiting { .. } => {}
+            | Command::InterruptsWaiting { .. }
+            | Command::Renamed(_) => {}
             #[cfg(test)]
             Command::AbortTurn | Command::AbortAfterTheTake => {}
             #[cfg(test)]
@@ -1037,6 +1038,7 @@ impl Session {
             Command::Arrived { item, replaces } => self.arrived(item, replaces).await,
             Command::ToolsChanged => self.tools_changed(),
             Command::InterruptsWaiting { items } => self.interrupts_wait(&items),
+            Command::Renamed(renaming) => self.renamed(renaming).await,
             Command::Release {
                 leave,
                 undelivered,
@@ -1245,6 +1247,36 @@ impl Session {
             Err(error) => tracing::warn!("failed to read the session's row after a move: {error}"),
         }
         Ok(())
+    }
+
+    /// Take `renaming`, made in the installation and on the rows, where the session holds the old
+    /// name: in its engine's cell, which only this task writes, wherever the cell holds it, a
+    /// fallback serving the turn included; in its settings, and then in its record, published.
+    /// Busy or not, as the row moved under it: what a reply records names the profile from now on,
+    /// and the turn in flight keeps the provider it was admitted on.
+    async fn renamed(&mut self, renaming: Renaming) {
+        if let Renaming::Profile { from, to } = &renaming {
+            self.agent.cells().profile.rename_profile(from, to);
+        }
+        match renaming {
+            Renaming::Profile { from, to } if self.settings.profile == from => {
+                self.settings.profile = to;
+            }
+            Renaming::Project { from, to }
+                if self.settings.project.as_deref() == Some(from.as_str()) =>
+            {
+                self.agent.set_project(Some(to.clone()));
+                self.settings.project = Some(to);
+            }
+            Renaming::Profile { .. } | Renaming::Project { .. } => return,
+        }
+        self.show();
+        match self.record().await {
+            Ok(record) => self.publish(Event::Session(Box::new(record))),
+            Err(error) => {
+                tracing::warn!("failed to read the session's row after a rename: {error}")
+            }
+        }
     }
 
     /// Stop the turn in flight for `reason`: a dead one being settled has nothing left to stop,
@@ -3732,6 +3764,7 @@ fn is_activity(command: &Command) -> bool {
         | Command::Arrived { .. }
         | Command::ToolsChanged
         | Command::InterruptsWaiting { .. }
+        | Command::Renamed(_)
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,
         #[cfg(test)]

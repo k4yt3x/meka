@@ -1022,7 +1022,7 @@ impl Unservable {
 }
 
 /// What serving the file brought the running manager to, by server name.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ServedServers {
     /// Servers the file names that were not running, started.
     pub(crate) added: Vec<String>,
@@ -1355,24 +1355,38 @@ pub(crate) async fn build_shared_deps(
     mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
 ) -> anyhow::Result<SharedDeps> {
     let (assembly, wrote_device_ids) = Assembly::build(config, store, mcp_manager, None).await?;
-    let config = &assembly.config;
+    Ok(SharedDeps::over(assembly, wrote_device_ids, None))
+}
 
-    // A device id the preload wrote is Meka's own write of the file this read saw, so the read
-    // takes the file's time after it rather than reporting the write as an edit unread.
-    let whole_read = Arc::new(std::sync::Mutex::new(WholeRead {
-        at: config.read_at,
-        modified: if wrote_device_ids {
-            meka_base::config::config_file_modified(&config.directories)
-        } else {
-            config.file_modified
-        },
-    }));
-    Ok(SharedDeps {
-        assembly,
-        installation_doors: Arc::new(tokio::sync::Mutex::new(())),
-        whole_read,
-        serve_also: Arc::new(std::sync::OnceLock::new()),
-    })
+impl SharedDeps {
+    /// The serving of the installation over `assembly`, just built, whose preload wrote device ids
+    /// into the file when `wrote_device_ids`, with `serving`, a host's own part of it, when one
+    /// is handed in at once.
+    pub(crate) fn over(
+        assembly: Assembly,
+        wrote_device_ids: bool,
+        serving: Option<Box<dyn HostServing>>,
+    ) -> Self {
+        let config = &assembly.config;
+        // A device id the preload wrote is Meka's own write of the file this read saw, so the read
+        // takes the file's time after it rather than reporting the write as an edit unread.
+        let whole_read = Arc::new(std::sync::Mutex::new(WholeRead {
+            at: config.read_at,
+            modified: if wrote_device_ids {
+                meka_base::config::config_file_modified(&config.directories)
+            } else {
+                config.file_modified
+            },
+        }));
+        Self {
+            assembly,
+            installation_doors: Arc::new(tokio::sync::Mutex::new(())),
+            whole_read,
+            serve_also: Arc::new(
+                serving.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
+            ),
+        }
+    }
 }
 
 /// What one host serves of `config.toml` beyond what every host serves, under the installation's

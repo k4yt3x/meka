@@ -1,0 +1,1352 @@
+//! The installation's edits through the runtime: runtimes over an installation in a temporary
+//! directory, a scripted provider per session. Every test paces itself on an answer or on a point
+//! in the code under test: the doors' lock, the serving's hook, an authorization server's request.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures::FutureExt;
+use meka_base::config::{CliOverrides, ResolvedConfig};
+use meka_provider::mock::text_round;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::Notify,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::runtime::{
+    assembly::{HostServing, Unservable},
+    handle::Undelivered,
+    observer::Observer,
+    process::{
+        NewSession, WriteRow,
+        tests::{Install, Scripts, holding, next_end, says, showing, stored, within},
+    },
+    stream::ProcessSubscription,
+};
+
+// Fixtures.
+
+/// An account a Claude subscription bills, whose credential refreshes, and a profile on it.
+const SUBSCRIBED: &str = "\n[accounts.subscribed]\nbackend = \"claude-subscription\"\n\n\
+                          [profiles.on-it]\naccount = \"subscribed\"\nmodel = \"claude-model\"\n";
+
+/// An MCP server entry that is never connected: disabled, over HTTP.
+const DOCS: &str = "\n[[mcp.servers]]\nname = \"docs\"\ntransport = \"http\"\nurl = \
+                    \"https://example.invalid/mcp\"\ndisabled = true\n";
+
+/// The installation's `config.toml` as it stands.
+fn file_of(install: &Install) -> String {
+    std::fs::read_to_string(install.config_file()).expect("config.toml")
+}
+
+/// `future`, which must end within thirty seconds of the real clock: the bound of a test that runs
+/// unpaused on a loopback server, which `within`'s hour would make a hang.
+async fn soon<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), future)
+        .await
+        .expect("it ends in seconds")
+}
+
+/// Whether `future` still waits once nothing else can run: under a paused clock the bound is
+/// reached only then.
+async fn still_waits(future: &mut (impl Future + Unpin)) -> bool {
+    tokio::time::timeout(Duration::from_secs(1), future)
+        .await
+        .is_err()
+}
+
+async fn applied(runtime: &Runtime, edit: InstallationEdit) -> Applied {
+    within(runtime.apply(edit)).await.expect("applied")
+}
+
+async fn refused(runtime: &Runtime, edit: InstallationEdit) -> MekaError {
+    within(runtime.apply(edit)).await.expect_err("refused")
+}
+
+/// What `subscription` holds now, without waiting.
+fn held(subscription: &mut ProcessSubscription) -> Vec<Arc<ProcessEvent>> {
+    let mut held = Vec::new();
+    while let Some(Some(published)) = subscription.next().now_or_never() {
+        held.push(published.event);
+    }
+    held
+}
+
+fn an_api_key_account(name: &str, key: &str) -> InstallationEdit {
+    InstallationEdit::AddAccount {
+        account: AccountToAdd {
+            name: name.to_string(),
+            backend: Backend::OpenAiChatCompletions,
+            base_url: Some("http://127.0.0.1:9/".to_string()),
+            settings: OAuthSettings::default(),
+            endpoint: EndpointSettings::default(),
+        },
+        credential: Some(AuthCredential::ApiKey(key.to_string())),
+    }
+}
+
+fn a_profile(name: &str, default: bool) -> InstallationEdit {
+    InstallationEdit::AddProfile {
+        name: name.to_string(),
+        account: "test".to_string(),
+        model: "added-model".to_string(),
+        tuning: ProfileTuning::default(),
+        default,
+    }
+}
+
+fn its_model(name: &str, model: &str) -> InstallationEdit {
+    InstallationEdit::EditProfile {
+        name: name.to_string(),
+        changes: ProfileChanges {
+            model: installation::Patch::Set(model.to_string()),
+            ..ProfileChanges::default()
+        },
+        default: false,
+    }
+}
+
+fn renamed(name: &str, to: &str) -> InstallationEdit {
+    InstallationEdit::RenameProfile {
+        name: name.to_string(),
+        to: to.to_string(),
+    }
+}
+
+/// An MCP server entry that is never connected: disabled, over HTTP.
+fn a_disabled_server(name: &str) -> McpServerConfig {
+    let mut server = McpServerConfig::for_test(name);
+    server.url = Some("https://example.invalid/mcp".to_string());
+    server.disabled = Some(true);
+    server
+}
+
+/// A session on `profile`, its row written now or at its first turn, resident in `runtime`.
+async fn resident_on(
+    install: &Install,
+    runtime: &Runtime,
+    profile: &str,
+    write_row: WriteRow,
+) -> SessionHandle {
+    within(runtime.create(NewSession {
+        profile: Some(profile.to_string()),
+        write_row,
+        ..install.session()
+    }))
+    .await
+    .expect("created")
+}
+
+/// The profile session `handle` holds, as its task answers it.
+async fn profile_held(handle: &SessionHandle) -> String {
+    within(handle.status())
+        .await
+        .expect("status")
+        .record
+        .settings
+        .profile
+}
+
+/// A credential that refreshes: an OAuth grant with its refresh token.
+fn a_grant() -> AuthCredential {
+    AuthCredential::OAuthToken {
+        access_token: "at".to_string(),
+        refresh_token: Some("rt".to_string()),
+        expires_at: None,
+        account_id: None,
+    }
+}
+
+/// The refusal of an edit as not found: what it names, and the name.
+fn not_found(refusal: &MekaError) -> Option<(&'static str, &str)> {
+    match refusal {
+        MekaError::UnknownAccount { name, .. } => Some(("account", name)),
+        MekaError::ProfileNotConfigured { name, .. } => Some(("profile", name)),
+        MekaError::UnknownMcpServer { name, .. } => Some(("server", name)),
+        _ => None,
+    }
+}
+
+/// A host's part of serving that refuses, once told to, every file it is asked to hold: an edit
+/// from outside that broke the file between a write and its serving, as the serving finds it.
+#[derive(Default)]
+struct RefusesOnceTold(Arc<AtomicBool>);
+
+impl HostServing for RefusesOnceTold {
+    fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(Unservable::Startup(MekaError::Config(
+                "the host's own section is broken".to_string(),
+            )));
+        }
+        Ok(())
+    }
+
+    fn serve(&self, _file: &ConfigFile) {}
+}
+
+/// An authorization server that names its revocation endpoint and holds each revocation it is
+/// sent until it is let go: where the revocation an edit owes goes.
+struct Issuer {
+    url: String,
+    /// Told as a revocation reaches it.
+    reached: Arc<Notify>,
+    /// Lets one revocation be answered.
+    release: Arc<Notify>,
+    revoked: Arc<AtomicUsize>,
+}
+
+impl Issuer {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port for the issuer");
+        let url = format!("http://{}", listener.local_addr().expect("its address"));
+        let issuer = Self {
+            url: url.clone(),
+            reached: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+            revoked: Arc::new(AtomicUsize::new(0)),
+        };
+        let (reached, release, revoked) = (
+            Arc::clone(&issuer.reached),
+            Arc::clone(&issuer.release),
+            Arc::clone(&issuer.revoked),
+        );
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let request = read_request(&mut stream).await;
+                if request.starts_with("GET ") {
+                    let metadata =
+                        format!(r#"{{"issuer":"{url}","revocation_endpoint":"{url}/revoke"}}"#);
+                    respond(&mut stream, &metadata).await;
+                } else {
+                    reached.notify_one();
+                    release.notified().await;
+                    revoked.fetch_add(1, Ordering::SeqCst);
+                    respond(&mut stream, "").await;
+                }
+            }
+        });
+        issuer
+    }
+
+    /// A grant stored for server `name`, minted by this issuer.
+    async fn grant(&self, runtime: &Runtime, name: &str) {
+        runtime
+            .store_for_test()
+            .token_store()
+            .save_mcp_credentials(
+                name,
+                McpCredentialKind::OAuth,
+                &format!(
+                    r#"{{"client_id":"stub-client","token_response":{{"access_token":"at","token_type":"bearer","refresh_token":"rt"}},"issuer":"{}"}}"#,
+                    self.url
+                ),
+                "https://docs.example/mcp",
+            )
+            .await
+            .expect("a grant");
+    }
+}
+
+/// One request's head and body.
+async fn read_request(stream: &mut tokio::net::TcpStream) -> String {
+    let mut read = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        let count = stream.read(&mut buffer).await.expect("the request reads");
+        if count == 0 {
+            break;
+        }
+        read.extend_from_slice(buffer.get(..count).expect("what was read"));
+        let text = String::from_utf8_lossy(&read).to_string();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let length = text
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            if read.len() >= end + 4 + length {
+                return text;
+            }
+        }
+    }
+    String::from_utf8_lossy(&read).to_string()
+}
+
+async fn respond(stream: &mut tokio::net::TcpStream, body: &str) {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: \
+         close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(response.as_bytes())
+        .await
+        .expect("the response writes");
+    stream.shutdown().await.expect("the connection closes");
+}
+
+// Each edit runs its door.
+
+/// Each account edit runs its door: added with its key, a key stored, renamed with its
+/// credential, removed with it.
+#[tokio::test(start_paused = true)]
+async fn each_account_edit_runs_its_door() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let tokens = runtime.store_for_test().token_store();
+    let key = async |account: &str| match tokens
+        .load_account_credential(account)
+        .await
+        .expect("reads")
+    {
+        Some(AuthCredential::ApiKey(key)) => Some(key),
+        _ => None,
+    };
+
+    let added = applied(&runtime, an_api_key_account("added", "sk-first")).await;
+    assert_eq!(added.edit, Edited::AccountAdded {
+        name: "added".to_string()
+    });
+    assert!(added.read_at.is_some());
+    assert!(file_of(&install).contains("[accounts.added]"));
+    assert_eq!(key("added").await.as_deref(), Some("sk-first"));
+
+    applied(&runtime, InstallationEdit::StoreAccountCredential {
+        name: "added".to_string(),
+        credential: AuthCredential::ApiKey("sk-second".to_string()),
+    })
+    .await;
+    assert_eq!(key("added").await.as_deref(), Some("sk-second"));
+
+    applied(&runtime, InstallationEdit::RenameAccount {
+        name: "added".to_string(),
+        to: "moved".to_string(),
+    })
+    .await;
+    let file = file_of(&install);
+    assert!(
+        file.contains("[accounts.moved]") && !file.contains("[accounts.added]"),
+        "{file}"
+    );
+    assert_eq!(key("moved").await.as_deref(), Some("sk-second"));
+
+    applied(&runtime, InstallationEdit::RemoveAccount {
+        name: "moved".to_string(),
+    })
+    .await;
+    assert!(!file_of(&install).contains("[accounts.moved]"));
+    assert_eq!(key("moved").await, None);
+}
+
+/// Each profile edit runs its door, and the catalog serves what the file holds after it.
+#[tokio::test(start_paused = true)]
+async fn each_profile_edit_runs_its_door() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let served = |name: &str| {
+        runtime
+            .assembly()
+            .providers
+            .catalog()
+            .profiles
+            .get(name)
+            .and_then(|profile| profile.model.clone())
+    };
+
+    applied(&runtime, a_profile("third", false)).await;
+    assert_eq!(served("third"), Some("added-model".to_string()));
+    applied(&runtime, its_model("third", "edited-model")).await;
+    assert_eq!(served("third"), Some("edited-model".to_string()));
+    applied(&runtime, renamed("third", "fourth")).await;
+    assert_eq!(
+        (served("third"), served("fourth")),
+        (None, Some("edited-model".to_string()))
+    );
+    applied(&runtime, InstallationEdit::RemoveProfile {
+        name: "fourth".to_string(),
+    })
+    .await;
+    assert_eq!(served("fourth"), None);
+    assert!(!file_of(&install).contains("fourth"));
+}
+
+/// Each MCP server edit runs its door, and the client runs what the file holds after it.
+#[tokio::test(start_paused = true)]
+async fn each_server_edit_runs_its_door() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let tokens = runtime.store_for_test().token_store();
+    let manager = runtime.assembly().mcp_manager.clone().expect("a client");
+
+    let added = applied(&runtime, InstallationEdit::AddServer {
+        server: a_disabled_server("docs"),
+        secrets: ServerSecrets::default(),
+    })
+    .await;
+    assert_eq!(added.servers.added, ["docs"]);
+    assert!(manager.server_names().contains(&"docs".to_string()));
+
+    applied(&runtime, InstallationEdit::EditServer {
+        name: "docs".to_string(),
+        changes: ServerChanges {
+            url: installation::Patch::Set("https://example.invalid/other".to_string()),
+            ..ServerChanges::default()
+        },
+    })
+    .await;
+    assert!(file_of(&install).contains("https://example.invalid/other"));
+
+    applied(&runtime, InstallationEdit::StoreServerSecret {
+        name: "docs".to_string(),
+        kind: McpCredentialKind::Bearer,
+        secret: "a-bearer".to_string(),
+    })
+    .await;
+    assert!(tokens.has_mcp_credentials("docs").await.expect("reads"));
+
+    applied(&runtime, InstallationEdit::LogoutServer {
+        name: "docs".to_string(),
+    })
+    .await;
+    assert!(!tokens.has_mcp_credentials("docs").await.expect("reads"));
+
+    let removed = applied(&runtime, InstallationEdit::RemoveServer {
+        name: "docs".to_string(),
+    })
+    .await;
+    assert_eq!(removed.servers.removed, ["docs"]);
+    assert!(!file_of(&install).contains("docs"));
+}
+
+/// The instructions, the projects and a reload each run their own: the instructions written and
+/// removed, a project added, renamed and removed, the file served as it stands.
+#[tokio::test(start_paused = true)]
+async fn the_instructions_the_projects_and_a_reload_each_run_their_own() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let instructions = install.config_file().with_file_name("instructions.md");
+
+    applied(&runtime, InstallationEdit::WriteInstructions {
+        content: "Be brief.".to_string(),
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(&instructions).ok().as_deref(),
+        Some("Be brief.")
+    );
+    let written = applied(&runtime, InstallationEdit::WriteInstructions {
+        content: " ".to_string(),
+    })
+    .await;
+    assert!(!instructions.exists());
+    assert_eq!(written.read_at, None, "no file served");
+
+    applied(&runtime, InstallationEdit::AddProject {
+        name: "alpha".to_string(),
+    })
+    .await;
+    applied(&runtime, InstallationEdit::RenameProject {
+        name: "alpha".to_string(),
+        to: "beta".to_string(),
+    })
+    .await;
+    assert_eq!(store.project_names().await.expect("reads"), ["beta"]);
+    applied(&runtime, InstallationEdit::RemoveProject {
+        name: "beta".to_string(),
+    })
+    .await;
+    assert!(store.project_names().await.expect("reads").is_empty());
+
+    let reloaded = applied(&runtime, InstallationEdit::Reload).await;
+    assert_eq!(reloaded.edit, Edited::Reload);
+    assert!(reloaded.read_at.is_some());
+}
+
+// What an edit is refused for.
+
+/// Each edit naming what the file lacks is refused by its typed not-found, and nothing of it is
+/// written to the file or the store. A removal, which takes the name of a credential no account
+/// claims, names those too.
+#[tokio::test(start_paused = true)]
+async fn each_edit_naming_what_the_file_lacks_is_refused_as_not_found_and_changes_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let tokens = runtime.store_for_test().token_store();
+    tokens
+        .save_account_credential("left", &AuthCredential::ApiKey("sk-left".to_string()))
+        .await
+        .expect("a credential no account claims");
+    let stands = async || {
+        let credentials = tokens.list_credential_accounts().await.expect("reads");
+        let secrets = tokens.has_mcp_credentials("missing").await.expect("reads");
+        (file_of(&install), credentials, secrets)
+    };
+    let before = stands().await;
+    let missing = || "missing".to_string();
+    for (edit, noun) in [
+        (
+            InstallationEdit::RenameAccount {
+                name: missing(),
+                to: "found".to_string(),
+            },
+            "account",
+        ),
+        (
+            InstallationEdit::RemoveAccount { name: missing() },
+            "account",
+        ),
+        (
+            InstallationEdit::StoreAccountCredential {
+                name: missing(),
+                credential: AuthCredential::ApiKey("sk-missing".to_string()),
+            },
+            "account",
+        ),
+        (its_model("missing", "edited-model"), "profile"),
+        (renamed("missing", "found"), "profile"),
+        (
+            InstallationEdit::RemoveProfile { name: missing() },
+            "profile",
+        ),
+        (
+            InstallationEdit::EditServer {
+                name: missing(),
+                changes: ServerChanges::default(),
+            },
+            "server",
+        ),
+        (InstallationEdit::RemoveServer { name: missing() }, "server"),
+        (
+            InstallationEdit::StoreServerSecret {
+                name: missing(),
+                kind: McpCredentialKind::Bearer,
+                secret: "a-bearer".to_string(),
+            },
+            "server",
+        ),
+        (InstallationEdit::LogoutServer { name: missing() }, "server"),
+    ] {
+        let edited = edit.edited();
+        let refusal = refused(&runtime, edit).await;
+        assert_eq!(
+            not_found(&refusal),
+            Some((noun, "missing")),
+            "{edited:?}: {refusal:?}"
+        );
+        let sentence = refusal.to_string();
+        assert_eq!(
+            sentence.ends_with("; stored credentials with no account: left"),
+            matches!(edited, Edited::AccountRemoved { .. }),
+            "{edited:?}: {sentence}"
+        );
+    }
+    assert_eq!(stands().await, before);
+}
+
+/// A name only a stored credential holds is removed or logged out all the same: an account's key
+/// with no account, a server's secrets with no entry.
+#[tokio::test(start_paused = true)]
+async fn a_name_only_a_stored_credential_holds_is_removed_or_logged_out() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let tokens = runtime.store_for_test().token_store();
+    tokens
+        .save_account_credential("left", &AuthCredential::ApiKey("sk-left".to_string()))
+        .await
+        .expect("a key");
+    for server in ["removed", "logged-out"] {
+        tokens
+            .save_mcp_credentials(
+                server,
+                McpCredentialKind::Bearer,
+                "a-bearer",
+                "https://docs.example/mcp",
+            )
+            .await
+            .expect("a secret");
+    }
+
+    applied(&runtime, InstallationEdit::RemoveAccount {
+        name: "left".to_string(),
+    })
+    .await;
+    applied(&runtime, InstallationEdit::RemoveServer {
+        name: "removed".to_string(),
+    })
+    .await;
+    applied(&runtime, InstallationEdit::LogoutServer {
+        name: "logged-out".to_string(),
+    })
+    .await;
+    let credentials = tokens.list_credential_accounts().await.expect("reads");
+    assert!(
+        !credentials.contains(&"left".to_string()),
+        "{credentials:?}"
+    );
+    for server in ["removed", "logged-out"] {
+        assert!(
+            !tokens.has_mcp_credentials(server).await.expect("reads"),
+            "{server}"
+        );
+    }
+}
+
+/// An account a session running here may bill through a credential it refreshes is not renamed:
+/// a resident session counts by the profile it holds, its row written or not, and nothing is
+/// written. Once it is let go, the rename goes through.
+#[tokio::test(start_paused = true)]
+async fn an_account_a_resident_session_may_bill_is_not_renamed_until_it_is_let_go() {
+    let install = Install::with(SUBSCRIBED);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    runtime
+        .store_for_test()
+        .token_store()
+        .save_account_credential("subscribed", &a_grant())
+        .await
+        .expect("a credential");
+    let session = resident_on(&install, &runtime, "on-it", WriteRow::AtFirstTurn).await;
+    let before = file_of(&install);
+    let rename = || InstallationEdit::RenameAccount {
+        name: "subscribed".to_string(),
+        to: "moved".to_string(),
+    };
+
+    let in_use = refused(&runtime, rename()).await;
+    assert!(
+        matches!(&in_use, MekaError::AccountInUse { account, sessions: 1 } if account == "subscribed"),
+        "{in_use:?}"
+    );
+    assert_eq!(file_of(&install), before);
+
+    within(session.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    within(session.closed()).await;
+    applied(&runtime, rename()).await;
+    assert!(file_of(&install).contains("[accounts.moved]"));
+}
+
+/// Only a credential that refreshes holds an account in use, and a fallback bills it too: an
+/// account held by a key is renamed while a session runs on it, and so is one with no credential
+/// stored; once one is, a session on a profile that falls back to the account holds it.
+#[tokio::test(start_paused = true)]
+async fn an_account_is_in_use_through_a_credential_that_refreshes_alone_a_fallback_s_included() {
+    let install = Install::with(&format!(
+        "{SUBSCRIBED}\n[accounts.another]\nbackend = \"claude-subscription\"\n\n\
+         [profiles.falls-back]\naccount = \"another\"\nmodel = \"claude-model\"\nfallbacks = \
+         [\"on-it\"]\n"
+    ));
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let tokens = runtime.store_for_test().token_store();
+    let rename = |name: &str, to: &str| InstallationEdit::RenameAccount {
+        name: name.to_string(),
+        to: to.to_string(),
+    };
+
+    tokens
+        .save_account_credential("test", &AuthCredential::ApiKey("sk-test".to_string()))
+        .await
+        .expect("a key");
+    let _on_the_key = resident_on(&install, &runtime, "test-profile", WriteRow::AtFirstTurn).await;
+    applied(&runtime, rename("test", "keyed")).await;
+
+    let unstored = resident_on(&install, &runtime, "on-it", WriteRow::AtFirstTurn).await;
+    applied(&runtime, rename("subscribed", "unstored")).await;
+
+    tokens
+        .save_account_credential("unstored", &a_grant())
+        .await
+        .expect("a credential");
+    within(unstored.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    within(unstored.closed()).await;
+    let _falling_back = resident_on(&install, &runtime, "falls-back", WriteRow::AtFirstTurn).await;
+    let in_use = refused(&runtime, rename("unstored", "moved")).await;
+    assert!(
+        matches!(&in_use, MekaError::AccountInUse { sessions: 1, .. }),
+        "{in_use:?}"
+    );
+}
+
+/// A sub-agent running here counts by its row toward the sessions that may bill an account.
+#[tokio::test(start_paused = true)]
+async fn a_running_sub_agent_counts_toward_an_account_in_use_by_its_row() {
+    let install = Install::with(SUBSCRIBED);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    store
+        .token_store()
+        .save_account_credential("subscribed", &AuthCredential::ApiKey("rt".to_string()))
+        .await
+        .expect("a credential");
+    let parent = stored(&install, &runtime).await;
+    let (child, lock) = store
+        .create_child_session_for_test(
+            parent,
+            None,
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "on-it".to_string(),
+        )
+        .await
+        .expect("a sub-agent's row");
+    drop(lock);
+    let cell = meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
+        provider: Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new())),
+        profile: "on-it".to_string(),
+        context_window: 0,
+        vision: false,
+        max_output_tokens: None,
+    });
+    let _running = runtime.assembly().running_subagents.run(
+        child,
+        meka_tools::session::SubagentRun::Spawned,
+        &cell,
+    );
+
+    let in_use = refused(&runtime, InstallationEdit::RenameAccount {
+        name: "subscribed".to_string(),
+        to: "moved".to_string(),
+    })
+    .await;
+    assert!(
+        matches!(&in_use, MekaError::AccountInUse { sessions: 1, .. }),
+        "{in_use:?}"
+    );
+}
+
+/// The profile the process started on with `--profile` is neither renamed nor removed, and no
+/// profile is made the default under it; nothing is written.
+#[tokio::test(start_paused = true)]
+async fn the_profile_the_process_started_on_is_not_renamed_removed_or_defaulted_under() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_started(
+            &scripts,
+            CliOverrides {
+                profile: Some("test-profile".to_string()),
+                ..CliOverrides::default()
+            },
+            None,
+        )
+        .await;
+    let before = file_of(&install);
+    for edit in [
+        renamed("test-profile", "other"),
+        InstallationEdit::RemoveProfile {
+            name: "test-profile".to_string(),
+        },
+        a_profile("third", true),
+        InstallationEdit::EditProfile {
+            name: "other-profile".to_string(),
+            changes: ProfileChanges::default(),
+            default: true,
+        },
+    ] {
+        let edited = edit.edited();
+        let refusal = refused(&runtime, edit).await;
+        assert!(
+            matches!(&refusal, MekaError::ProfileSelectedAtStart { profile } if profile == "test-profile"),
+            "{edited:?}: {refusal:?}"
+        );
+    }
+    assert_eq!(file_of(&install), before);
+}
+
+/// An edit of a file that cannot be served as it stands writes nothing.
+#[tokio::test(start_paused = true)]
+async fn an_edit_of_a_file_that_cannot_be_served_writes_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let broken = format!("{}\n[profiles.\n", file_of(&install));
+    std::fs::write(install.config_file(), &broken).expect("broken");
+    let refusal = refused(&runtime, a_profile("third", false)).await;
+    assert!(refusal.to_string().contains("fails to parse"), "{refusal}");
+    assert_eq!(file_of(&install), broken);
+}
+
+/// An edit whose file turns unservable between its write and its serving, as an edit from outside
+/// leaves it, is answered as written and not served, and the file holds it.
+#[tokio::test(start_paused = true)]
+async fn an_edit_whose_file_turns_unservable_before_its_serving_is_answered_written_and_unserved() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let broken = Arc::new(AtomicBool::new(false));
+    let runtime = install
+        .runtime_started(
+            &scripts,
+            CliOverrides::default(),
+            Some(Box::new(RefusesOnceTold(Arc::clone(&broken)))),
+        )
+        .await;
+    // Unchanged since it was read whole, the file is asked of the hook only as it is served.
+    broken.store(true, Ordering::SeqCst);
+    let refusal = refused(&runtime, a_profile("third", false)).await;
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("the change is written, but config.toml as it now stands"),
+        "{refusal}"
+    );
+    assert!(file_of(&install).contains("[profiles.third]"));
+}
+
+/// A profile rename written and then not served, the file turned unservable between the two, is
+/// answered so and nothing applied is told, and it reaches the resident sessions all the same, an
+/// unwritten one included: the rows and the file hold the new name.
+#[tokio::test(start_paused = true)]
+async fn a_rename_written_and_not_served_reaches_the_resident_sessions_all_the_same() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let broken = Arc::new(AtomicBool::new(false));
+    let runtime = install
+        .runtime_started(
+            &scripts,
+            CliOverrides::default(),
+            Some(Box::new(RefusesOnceTold(Arc::clone(&broken)))),
+        )
+        .await;
+    let written = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
+    let unwritten = resident_on(&install, &runtime, "other-profile", WriteRow::AtFirstTurn).await;
+    let mut process = runtime.subscribe(None);
+    broken.store(true, Ordering::SeqCst);
+
+    let refusal = refused(&runtime, renamed("other-profile", "renamed")).await;
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("the change is written, but"),
+        "{refusal}"
+    );
+    assert_eq!(profile_held(&written).await, "renamed");
+    assert_eq!(profile_held(&unwritten).await, "renamed");
+    assert!(
+        !held(&mut process)
+            .iter()
+            .any(|event| matches!(&**event, ProcessEvent::Applied(_))),
+        "nothing applied is told"
+    );
+}
+
+// The queue.
+
+/// An edit runs to its end whoever stops waiting for it, and the edits run in the order asked:
+/// the second needs what the first wrote, and each is told in that order.
+#[tokio::test(start_paused = true)]
+async fn an_edit_runs_to_its_end_unwaited_and_the_edits_run_in_the_order_asked() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let mut process = runtime.subscribe(None);
+    drop(runtime.apply(a_profile("third", false)));
+    let second = runtime.apply(its_model("third", "edited-model"));
+    within(second).await.expect("the profile the first added");
+    assert!(file_of(&install).contains("edited-model"));
+    let told: Vec<Edited> = held(&mut process)
+        .iter()
+        .filter_map(|event| match &**event {
+            ProcessEvent::Applied(applied) => Some(applied.edit.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [
+        Edited::ProfileAdded {
+            name: "third".to_string()
+        },
+        Edited::ProfileChanged {
+            name: "third".to_string()
+        }
+    ]);
+}
+
+/// The revocation an edit owes is sent once the edit is served and told, and the edit is answered
+/// after it: a logout's, held at the authorization server.
+#[tokio::test]
+async fn a_revocation_is_sent_once_the_edit_is_told_and_the_edit_answered_after_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = soon(install.runtime(&scripts)).await;
+    let issuer = soon(Issuer::start()).await;
+    soon(issuer.grant(&runtime, "docs")).await;
+    let mut process = runtime.subscribe(None);
+    let mut logout = runtime.apply(InstallationEdit::LogoutServer {
+        name: "docs".to_string(),
+    });
+
+    soon(issuer.reached.notified()).await;
+    assert!(
+        held(&mut process)
+            .iter()
+            .any(|event| matches!(&**event, ProcessEvent::Applied(applied) if applied.edit == Edited::ServerLoggedOut { name: "docs".to_string() })),
+        "told before the revocation is sent"
+    );
+    assert!(
+        (&mut logout).now_or_never().is_none(),
+        "answered after the revocation"
+    );
+    issuer.release.notify_one();
+    soon(logout).await.expect("logged out");
+    assert_eq!(issuer.revoked.load(Ordering::SeqCst), 1);
+}
+
+/// No edit starts once leaving has begun: one that waited behind the edit running is answered
+/// as leaving and writes nothing, and the one running ends.
+#[tokio::test]
+async fn no_edit_starts_once_leaving_has_begun() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = soon(install.runtime(&scripts)).await;
+    let issuer = soon(Issuer::start()).await;
+    soon(issuer.grant(&runtime, "docs")).await;
+    let running = runtime.apply(InstallationEdit::LogoutServer {
+        name: "docs".to_string(),
+    });
+    soon(issuer.reached.notified()).await;
+    let waiting = runtime.apply(a_profile("third", false));
+    runtime.begin_leaving();
+    issuer.release.notify_one();
+    soon(running).await.expect("the edit running ends");
+    let refusal = soon(waiting).await.expect_err("refused");
+    assert!(matches!(refusal, MekaError::Leaving), "{refusal:?}");
+    assert!(!file_of(&install).contains("third"));
+    let after = soon(runtime.apply(a_profile("fourth", false))).await;
+    assert!(matches!(after, Err(MekaError::Leaving)), "{after:?}");
+}
+
+/// A host's part of serving that panics the first time it is handed a file to serve: a bug in
+/// serving.
+#[derive(Default)]
+struct PanicsOnce(AtomicBool);
+
+impl HostServing for PanicsOnce {
+    fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
+        Ok(())
+    }
+
+    fn serve(&self, _file: &ConfigFile) {
+        if !self.0.swap(true, Ordering::SeqCst) {
+            panic!("a bug in serving");
+        }
+    }
+}
+
+/// An edit that panics is answered as failed, and the queue goes on: the edit asked behind it is
+/// applied, and so is one asked after.
+#[tokio::test(start_paused = true)]
+async fn an_edit_that_panics_is_answered_failed_and_the_edits_behind_it_are_applied() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_started(
+            &scripts,
+            CliOverrides::default(),
+            Some(Box::new(PanicsOnce::default())),
+        )
+        .await;
+    let panicked = runtime.apply(a_profile("third", false));
+    let behind = runtime.apply(a_profile("fourth", false));
+    let failure = within(panicked).await.expect_err("failed");
+    assert!(
+        matches!(&failure, MekaError::Internal(message) if message.contains("ended before")),
+        "{failure:?}"
+    );
+    within(behind).await.expect("the edit behind it");
+    applied(&runtime, a_profile("fifth", false)).await;
+    assert!(file_of(&install).contains("[profiles.fifth]"));
+}
+
+/// A host's part of serving that says each time it is asked to hold the file.
+struct Says(Arc<Notify>);
+
+impl HostServing for Says {
+    fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
+        self.0.notify_one();
+        Ok(())
+    }
+
+    fn serve(&self, _file: &ConfigFile) {}
+}
+
+/// A runtime over `install`, which configures [`DOCS`], whose next edit's reading of the file
+/// `checked` says, and the server's entry: a removal of the server is held where the client waits
+/// for the entry's state while the test holds it.
+async fn a_server_to_hold(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+) -> (Runtime, Arc<meka_mcp::ServerEntry>, Arc<Notify>) {
+    let checked = Arc::new(Notify::new());
+    let runtime = install
+        .runtime_started(
+            scripts,
+            CliOverrides::default(),
+            Some(Box::new(Says(Arc::clone(&checked)))),
+        )
+        .await;
+    let entry = runtime
+        .assembly()
+        .mcp_manager
+        .as_ref()
+        .and_then(|manager| manager.server_entry("docs"))
+        .expect("the server's entry");
+    // Changed since it was read whole, the file is held to everything as the edit reads it: the
+    // hook says the edit is running.
+    std::fs::write(install.config_file(), file_of(install)).expect("touched");
+    (runtime, entry, checked)
+}
+
+/// One edit at a time, in the order asked: a project asked behind a server's removal, held where
+/// the client waits for the entry's state, is neither answered nor stored until the removal is
+/// let go, though nothing the removal holds is in its way.
+#[tokio::test(start_paused = true)]
+async fn an_edit_asked_behind_another_is_neither_answered_nor_stored_until_that_one_ends() {
+    let install = Install::with(DOCS);
+    let scripts = Scripts::new();
+    let (runtime, entry, checked) = a_server_to_hold(&install, &scripts).await;
+    let store = runtime.store_for_test();
+    let held = entry.state.read().await;
+    let removal = runtime.apply(InstallationEdit::RemoveServer {
+        name: "docs".to_string(),
+    });
+    within(checked.notified()).await;
+    let mut project = runtime.apply(InstallationEdit::AddProject {
+        name: "alpha".to_string(),
+    });
+    assert!(
+        still_waits(&mut project).await,
+        "answered while the removal runs"
+    );
+    assert!(
+        store.project_names().await.expect("reads").is_empty(),
+        "stored while the removal runs"
+    );
+    drop(held);
+    within(removal).await.expect("removed");
+    within(project).await.expect("added");
+    assert_eq!(store.project_names().await.expect("reads"), ["alpha"]);
+}
+
+/// A shutdown waits for the edit running to end, and tells it before the stream ends: a server's
+/// removal, held where the client waits for the entry's state.
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_waits_for_the_edit_running_and_tells_it_before_the_stream_ends() {
+    let install = Install::with(DOCS);
+    let scripts = Scripts::new();
+    let (runtime, entry, checked) = a_server_to_hold(&install, &scripts).await;
+    let held = entry.state.read().await;
+    let mut process = runtime.subscribe(None);
+    let running = runtime.apply(InstallationEdit::RemoveServer {
+        name: "docs".to_string(),
+    });
+    within(checked.notified()).await;
+    let shutdown = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.shutdown().await }
+    });
+    // Let go once the shutdown waits for the edit: the queue's drain is where it does.
+    within(async {
+        let (_, edits) = runtime.installation_edits();
+        edits.draining.notified().await;
+    })
+    .await;
+    drop(held);
+    within(running).await.expect("the edit running ends");
+    within(shutdown).await.expect("the shutdown ends");
+    let mut told = Vec::new();
+    while let Some(published) = within(process.next()).await {
+        told.push(published.event);
+    }
+    assert!(
+        matches!(told.last().map(|event| &**event), Some(ProcessEvent::Applied(applied)) if applied.edit == Edited::ServerRemoved { name: "docs".to_string() }),
+        "{told:?}"
+    );
+}
+
+// Renames.
+
+/// A renamed profile reaches every session resident here, its row written or not, through its own
+/// task, and the rows of the ones that are not; each row nobody here holds is told by its record
+/// ahead of the edit, and a resident session runs its next turn on the new name.
+#[tokio::test(start_paused = true)]
+async fn a_renamed_profile_reaches_the_resident_sessions_and_the_rows_and_dormant_rows_are_told_first()
+ {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let written = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
+    let unwritten = resident_on(&install, &runtime, "other-profile", WriteRow::AtFirstTurn).await;
+    let dormant = {
+        let handle = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
+        let id = handle.id().expect("its row");
+        within(handle.release(Undelivered::Stay))
+            .await
+            .expect("released");
+        within(handle.closed()).await;
+        id
+    };
+    let mut process = runtime.subscribe(None);
+
+    applied(&runtime, renamed("other-profile", "renamed")).await;
+    let told = held(&mut process);
+    let dormant_told = told.iter().position(|event| {
+        matches!(&**event, ProcessEvent::Session(record) if record.id() == Some(dormant) && record.settings.profile == "renamed")
+    });
+    let applied_told = told
+        .iter()
+        .position(|event| matches!(&**event, ProcessEvent::Applied(_)));
+    assert!(
+        matches!((dormant_told, applied_told), (Some(record), Some(edit)) if record < edit),
+        "{told:?}"
+    );
+    assert_eq!(profile_held(&written).await, "renamed");
+    assert_eq!(profile_held(&unwritten).await, "renamed");
+    let id = written.id().expect("its row");
+    for row in [id, dormant] {
+        assert_eq!(
+            store.recorded_profile(row).await.expect("reads").as_deref(),
+            Some("renamed")
+        );
+    }
+    scripts.give(id, vec![text_round("hello")]);
+    within(written.start(says("hi"))).await.expect("admitted");
+}
+
+/// A renamed project reaches a session resident here through its own task.
+#[tokio::test(start_paused = true)]
+async fn a_renamed_project_reaches_a_resident_session() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    applied(&runtime, InstallationEdit::AddProject {
+        name: "alpha".to_string(),
+    })
+    .await;
+    let session = within(runtime.create(NewSession {
+        project: Some("alpha".to_string()),
+        ..install.session()
+    }))
+    .await
+    .expect("created");
+    applied(&runtime, InstallationEdit::RenameProject {
+        name: "alpha".to_string(),
+        to: "beta".to_string(),
+    })
+    .await;
+    let record = within(session.status()).await.expect("status").record;
+    assert_eq!(record.settings.project.as_deref(), Some("beta"));
+}
+
+/// An edit is answered while a session resident here serves nothing: it waits for no session,
+/// which takes the rename once it serves again.
+#[tokio::test(start_paused = true)]
+async fn an_edit_is_answered_while_a_resident_session_serves_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let session = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
+    let stalled = session.stall_for_test();
+    applied(&runtime, renamed("other-profile", "renamed")).await;
+    drop(stalled);
+    assert_eq!(profile_held(&session).await, "renamed");
+}
+
+/// A sub-agent running here takes a renamed profile in its cell.
+#[tokio::test(start_paused = true)]
+async fn a_running_sub_agent_takes_a_renamed_profile_in_its_cell() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let cell = meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
+        provider: Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new())),
+        profile: "other-profile".to_string(),
+        context_window: 0,
+        vision: false,
+        max_output_tokens: None,
+    });
+    let _running = runtime.assembly().running_subagents.run(
+        Uuid::new_v4(),
+        meka_tools::session::SubagentRun::Spawned,
+        &cell,
+    );
+    applied(&runtime, renamed("other-profile", "renamed")).await;
+    assert_eq!(cell.named().profile, "renamed");
+}
+
+/// A session that takes a renamed profile mid-turn renames its engine's cell, which names the
+/// profile the turn's reply records, and tells its record.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_takes_a_rename_mid_turn_records_its_reply_on_the_new_name_and_tells_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    let provider = scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(says("hi"))).await.expect("admitted");
+    within(provider.streams_reach(1)).await;
+    let mut process = runtime.subscribe(None);
+
+    applied(&runtime, renamed("test-profile", "renamed")).await;
+    // Told on the session's own task, in no order against the edit.
+    while !within(process.next()).await.is_some_and(|published| {
+        matches!(&*published.event, ProcessEvent::Session(record) if record.id() == Some(id) && record.settings.profile == "renamed")
+    }) {}
+    gate.cancel();
+    next_end(&mut events).await;
+    let recorded = runtime
+        .store_for_test()
+        .last_context_reply_profile(id)
+        .await
+        .expect("reads");
+    assert_eq!(recorded.as_deref(), Some("renamed"));
+}
+
+/// A row a session resident here took the rename for is told once, by the session's own record,
+/// and not by the process's too.
+#[tokio::test(start_paused = true)]
+async fn a_moved_row_a_resident_session_took_is_told_by_its_own_record_alone() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let session = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
+    let id = session.id().expect("its row");
+    let mut process = runtime.subscribe(None);
+    applied(&runtime, renamed("other-profile", "renamed")).await;
+    // Taken by now, as the session serves its commands in the order they were sent.
+    assert_eq!(profile_held(&session).await, "renamed");
+    let told = held(&mut process)
+        .iter()
+        .filter(
+            |event| matches!(&***event, ProcessEvent::Session(record) if record.id() == Some(id)),
+        )
+        .count();
+    assert_eq!(told, 1);
+}
+
+// What is told.
+
+/// What an edit that served the file applied says: when the file served was read, and the
+/// sections read at startup alone that it states otherwise than the file the process started on.
+/// An edit that failed is told nothing.
+#[tokio::test(start_paused = true)]
+async fn what_an_edit_applied_says_of_the_file_it_served_and_a_failed_one_is_not_told() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let mut process = runtime.subscribe(None);
+    let edited = file_of(&install).replace("default = \"read\"", "default = \"workspace\"");
+    std::fs::write(install.config_file(), edited).expect("[permissions] edited by hand");
+    drop(runtime.apply(renamed("missing", "found")));
+    let before = Utc::now();
+    let reload = applied(&runtime, InstallationEdit::Reload).await;
+    let after = Utc::now();
+    assert!(
+        reload
+            .read_at
+            .is_some_and(|read| before <= read && read <= after),
+        "{reload:?}"
+    );
+    assert_eq!(reload.restart_required, ["permissions"]);
+    let told: Vec<Edited> = held(&mut process)
+        .iter()
+        .filter_map(|event| match &**event {
+            ProcessEvent::Applied(applied) => Some(applied.edit.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [Edited::Reload]);
+}
+
+/// Nothing secret is in what an edit applied: not the key an account was added with, not a
+/// server's secret, as the event and the answer carry it.
+#[tokio::test(start_paused = true)]
+async fn nothing_secret_is_in_what_an_edit_applied_tells() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let mut process = runtime.subscribe(None);
+    let mut answers = vec![applied(&runtime, an_api_key_account("added", "sk-secret-key")).await];
+    applied(&runtime, InstallationEdit::AddServer {
+        server: a_disabled_server("docs"),
+        secrets: ServerSecrets::default(),
+    })
+    .await;
+    answers.push(
+        applied(&runtime, InstallationEdit::StoreServerSecret {
+            name: "docs".to_string(),
+            kind: McpCredentialKind::Bearer,
+            secret: "bearer-secret-value".to_string(),
+        })
+        .await,
+    );
+    let said = format!("{answers:?} {:?}", held(&mut process));
+    for secret in ["sk-secret-key", "bearer-secret-value"] {
+        assert!(!said.contains(secret), "{secret} in {said}");
+    }
+}
+
+/// An edited profile reaches a session resident here at its next turn: a profile edited to read
+/// no images refuses the next prompt with one.
+#[tokio::test(start_paused = true)]
+async fn an_edited_profile_reaches_a_resident_session_at_its_next_turn() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("seen")]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(showing("look")))
+        .await
+        .expect("the profile reads images");
+    next_end(&mut events).await;
+    applied(&runtime, InstallationEdit::EditProfile {
+        name: "test-profile".to_string(),
+        changes: ProfileChanges {
+            vision: installation::Patch::Set(false),
+            ..ProfileChanges::default()
+        },
+        default: false,
+    })
+    .await;
+    let refusal = within(handle.start(showing("again"))).await;
+    assert!(
+        matches!(&refusal, Err(MekaError::Config(message)) if message.contains("does not read images")),
+        "{refusal:?}"
+    );
+}

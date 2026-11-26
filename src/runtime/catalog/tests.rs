@@ -3099,3 +3099,69 @@ async fn an_import_answers_its_root_first_whatever_the_archive_s_order() {
         .collect();
     assert_eq!(created, ids);
 }
+
+/// A dormant session's rewind tells the process the session's record after the items it offers
+/// again, its row as the rewind left it.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_rewind_tells_the_process_the_session_s_record_after_its_items() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let (id, ..) = with_an_item_taken(&install, &runtime, &scripts, false).await;
+    within(runtime.session(id).release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let mut process = runtime.subscribe(None);
+    within(runtime.catalog().rewind(id, turns(1), None))
+        .await
+        .expect("rewound");
+    let mut told = Vec::new();
+    while let Some(Some(published)) = process.next().now_or_never() {
+        told.push(published.event);
+    }
+    assert!(
+        matches!(
+            told.as_slice(),
+            [.., item, record]
+                if matches!(&**item, ProcessEvent::Inbox { .. })
+                    && matches!(&**record, ProcessEvent::Session(record) if record.id() == Some(id))
+        ),
+        "{told:?}"
+    );
+}
+
+/// A fork's copy is told as created, once, whether the source is resident here or dormant.
+#[tokio::test(start_paused = true)]
+async fn a_fork_s_copy_is_told_created_once_from_a_resident_source_and_a_dormant_one() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    for resident in [true, false] {
+        if resident {
+            within(runtime.session(id).status())
+                .await
+                .expect("resident");
+        } else {
+            let handle = runtime.session(id);
+            within(handle.release(Undelivered::Stay))
+                .await
+                .expect("released");
+            within(handle.closed()).await;
+        }
+        let mut process = runtime.subscribe(None);
+        let copy = within(runtime.catalog().fork(id, Fork::default()))
+            .await
+            .expect("forked")
+            .id()
+            .expect("the copy's row");
+        let mut created = 0;
+        while let Some(Some(published)) = process.next().now_or_never() {
+            if matches!(&*published.event, ProcessEvent::SessionCreated(record) if record.id() == Some(copy))
+            {
+                created += 1;
+            }
+        }
+        assert_eq!(created, 1, "resident: {resident}");
+    }
+}

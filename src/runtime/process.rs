@@ -40,12 +40,13 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
+    apply::EditQueue,
     arrivals::{SessionArrivals, read_for_turns_in_flight},
     assembly::{
-        Assembly, RetentionWindows, SessionSpec, build_session_agent_with, claim_session,
-        migration_context, prepare_mcp_client, refuse_a_spawned_session, resolve_profile_switch,
-        resume_working_directory, shutdown_mcp_manager, spawn_expiry_sweeper, spawned_refusal,
-        store_path, sweep_expired,
+        Assembly, HostServing, RetentionWindows, SessionSpec, SharedDeps, build_session_agent_with,
+        claim_session, migration_context, prepare_mcp_client, refuse_a_spawned_session,
+        resolve_profile_switch, resume_working_directory, shutdown_mcp_manager,
+        spawn_expiry_sweeper, spawned_refusal, store_path, sweep_expired,
     },
     catalog::profile_fit,
     event::{HighWaterMark, ProfileFit, SessionRecord, SessionSettings},
@@ -73,6 +74,9 @@ pub(crate) struct RuntimeSetup {
     pub(crate) clock: Clock,
     pub(crate) serves: Serves,
     pub(crate) settings: RuntimeSettings,
+    /// A host's own part of serving `config.toml`, which every edit of it asks and applies: none,
+    /// what every host serves alone.
+    pub(crate) serving: Option<Box<dyn HostServing>>,
     /// Scripted providers, one script a session.
     #[cfg(test)]
     pub(crate) providers: Option<meka_provider::ProviderFactory>,
@@ -201,6 +205,10 @@ struct Process {
     /// children.
     itself: WeakRuntime,
     assembly: Assembly,
+    /// The serving of the installation, over the same assembly: what every edit runs through.
+    installation: SharedDeps,
+    /// The edits of the installation waiting, and the task that runs them one at a time.
+    edits: EditQueue,
     doors: super::doors::Doors,
     settings: RuntimeSettings,
     serves: Serves,
@@ -264,6 +272,7 @@ impl Runtime {
             clock,
             serves,
             settings,
+            serving,
             #[cfg(test)]
             providers,
             #[cfg(test)]
@@ -282,7 +291,7 @@ impl Runtime {
         let observer: Weak<ProcessStream> = Arc::downgrade(&stream);
         mcp.observe_statuses(observer);
         let mut warnings = Vec::new();
-        let (assembly, _) =
+        let (assembly, wrote_device_ids) =
             Assembly::build(Arc::new(config), store, Some(mcp), Some(&mut warnings)).await?;
         let sweeper = spawn_expiry_sweeper(
             RetentionWindows::from_config(&assembly.config),
@@ -296,6 +305,8 @@ impl Runtime {
                         process: itself.clone(),
                     },
                     doors: super::doors::Doors::new(&assembly),
+                    installation: SharedDeps::over(assembly.clone(), wrote_device_ids, serving),
+                    edits: EditQueue::default(),
                     assembly,
                     settings,
                     serves,
@@ -319,6 +330,7 @@ impl Runtime {
             warnings,
         };
         opened.runtime.start_watching();
+        opened.runtime.start_applying();
         Ok(opened)
     }
 
@@ -369,7 +381,8 @@ impl Runtime {
         tasks.push(spawned.abort_handle());
     }
 
-    /// Refuse every turn from now on as [`MekaError::Leaving`]; what runs goes on.
+    /// Refuse every turn, and every edit of the installation, from now on as
+    /// [`MekaError::Leaving`]; what runs goes on.
     pub(crate) fn begin_leaving(&self) {
         self.process.slots.leaving.store(true, Ordering::SeqCst);
     }
@@ -385,7 +398,9 @@ impl Runtime {
     /// settled as a dead one, the outcomes left for its next turn; each answer and each session's
     /// end is waited for, and what had not ended is aborted where it stands; the catalog's edits in
     /// flight are waited for and aborted alike; the leases of the gates the sweep was running are
-    /// handed back; the hourly sweeper stops; the MCP client is shut down; what the sandbox granted
+    /// handed back; the edit of the installation running is waited for to its end, none starting
+    /// once leaving began; the process stream closes; the hourly sweeper stops; the MCP client is
+    /// shut down; what the sandbox granted
     /// is released; the store is closed and waited for. No session opens here once its sessions are
     /// released.
     pub(crate) async fn shutdown(self) -> ShutdownReport {
@@ -468,7 +483,8 @@ impl Runtime {
         if let Some(watcher) = self.process.watcher.get() {
             watcher.give_back_leases().await;
         }
-        // The logins are ended and the queue of installation edits drained here (step 3.9).
+        // The logins are ended here (step 3.9e).
+        self.drain_edits().await;
         self.process.stream.close();
         self.process.sweeper.abort();
         if let Some(manager) = self.process.assembly.mcp_manager.clone() {
@@ -494,6 +510,17 @@ impl Runtime {
     /// The process stream, which `stream.rs` serves.
     pub(super) fn stream(&self) -> &Arc<ProcessStream> {
         &self.process.stream
+    }
+
+    /// The serving of the installation and the queue of its edits, which `apply.rs` runs.
+    pub(super) fn installation_edits(&self) -> (&SharedDeps, &EditQueue) {
+        (&self.process.installation, &self.process.edits)
+    }
+
+    /// Every session resident here, leaving ones included, but a claim: what an edit asks of
+    /// what runs.
+    pub(super) fn residents(&self) -> Vec<SessionHandle> {
+        self.process.registry.residents()
     }
 
     /// The retention sweep, once. Not part of [`Self::open`]: a session is spared by its lock
@@ -763,6 +790,20 @@ impl Registry {
             .chain(&residents.superseded)
             .filter(|resident| resident.parent.is_some() && !resident.handle.is_gone())
             .map(|resident| (resident.handle.id(), resident.task.clone()))
+            .collect()
+    }
+
+    /// Every session resident, leaving ones and ones a successor replaced included, but a claim.
+    fn residents(&self) -> Vec<SessionHandle> {
+        let mut residents = self.lock();
+        residents.index_written();
+        residents
+            .by_id
+            .values()
+            .chain(&residents.unwritten)
+            .chain(&residents.superseded)
+            .filter(|resident| resident.phase != Phase::Editing && !resident.handle.is_gone())
+            .map(|resident| resident.handle.clone())
             .collect()
     }
 

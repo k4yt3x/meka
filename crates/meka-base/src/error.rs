@@ -461,6 +461,34 @@ pub enum MekaError {
     #[error("account '{account}' is refreshing its credential in another Meka; retry shortly")]
     AccountRefreshing { account: String },
 
+    /// An account name `config.toml` does not have, with the names it does and, from a door that
+    /// takes their names too, the stored credentials no account claims.
+    #[error("{}", crate::text::unknown_account(name, known, orphaned))]
+    UnknownAccount {
+        name: String,
+        known: Vec<String>,
+        orphaned: Vec<String>,
+    },
+
+    /// Sessions running in this process may bill the account through a credential it refreshes,
+    /// which a rename would move from under them: how many.
+    #[error(
+        "{sessions} session(s) running in this process may bill account '{account}'; rename it once they have closed"
+    )]
+    AccountInUse { account: String, sessions: usize },
+
+    /// The profile this process was started on with `--profile`, which selects the default for as
+    /// long as it runs: renamed, removed, or a default set under it.
+    #[error(
+        "this process runs with `--profile {profile}`, which selects the default profile; start it again without `--profile` first"
+    )]
+    ProfileSelectedAtStart { profile: String },
+
+    /// The standing instructions come from a source a write of `instructions.md` does not change,
+    /// and why.
+    #[error("{reason}")]
+    InstructionsOverridden { reason: String },
+
     /// A profile a door would write, or a run would use, names no model. The display is the
     /// shell's sentence; a door with a remedy of its own words it from the field.
     #[error(
@@ -1096,10 +1124,13 @@ impl MekaError {
             | Self::ProfileRecordedBySessions { .. }
             | Self::ProfilePinnedBySubagents { .. }
             | Self::ProfileUnselected(_)
+            | Self::ProfileSelectedAtStart { .. }
             | Self::McpCredentialInTheWay { .. } => ErrorKind::InvalidBody,
             // Its own type, as a resident session's use of the account is: the request is right
             // and the remedy is to wait, not to change it.
-            Self::AccountRefreshing { .. } => ErrorKind::AccountInUse,
+            Self::AccountRefreshing { .. } | Self::AccountInUse { .. } => ErrorKind::AccountInUse,
+            Self::InstructionsOverridden { .. } => ErrorKind::InstructionsOverridden,
+            Self::UnknownAccount { .. } => ErrorKind::NotFound,
             // Same status as the three above, different `type`, because the remedies do not
             // overlap: Meka's own ceiling, refused before anything was sent, and a permanent
             // property of the id itself.
@@ -1199,6 +1230,10 @@ impl MekaError {
             | Self::AccountCredentialKind { .. }
             | Self::AccountCredentialLeftOver { .. }
             | Self::AccountRefreshing { .. }
+            | Self::UnknownAccount { .. }
+            | Self::AccountInUse { .. }
+            | Self::ProfileSelectedAtStart { .. }
+            | Self::InstructionsOverridden { .. }
             | Self::ProfileNamesNoModel { .. }
             | Self::ProfileRecordedBySessions { .. }
             | Self::ProfilePinnedBySubagents { .. }

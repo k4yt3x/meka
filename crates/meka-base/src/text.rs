@@ -1225,6 +1225,20 @@ pub fn unknown_name(
     }
 }
 
+/// The sentence for a name that is neither an account nor a stored credential, from a door that
+/// takes either: the accounts configured, then the credentials no account claims, each as what it
+/// is.
+pub fn unknown_account(name: &str, configured: &[String], orphaned: &[String]) -> String {
+    let mut sentence = unknown_name("account", name, configured);
+    if !orphaned.is_empty() {
+        sentence.push_str(&format!(
+            "; stored credentials with no account: {}",
+            orphaned.join(", ")
+        ));
+    }
+    sentence
+}
+
 /// `count` of a noun, in its singular or its plural as the count asks.
 pub fn counted(count: u64, singular: &str, plural: &str) -> String {
     let noun = if count == 1 { singular } else { plural };

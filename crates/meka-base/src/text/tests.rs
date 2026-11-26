@@ -1,7 +1,7 @@
 use super::{
     Column, Precision, TABLE_WIDTH, TOOL_SUMMARY_MAX_CHARS, clip_at_word_boundary, elide_to_width,
     format_fields, format_size, format_table, format_timestamp, id_prefix_for_matching, prose_cell,
-    quote_lines, short_description, take_columns, unknown_name, wrap_to_width,
+    quote_lines, short_description, take_columns, unknown_account, unknown_name, wrap_to_width,
 };
 
 /// Every line a reader may break at is quoted, so a payload cannot start one of its own
@@ -209,6 +209,21 @@ fn an_unknown_name_is_refused_beside_the_names_that_exist() {
     assert_eq!(
         unknown_name("account", "ghost", Vec::<String>::new()),
         "no account named 'ghost' (none configured)"
+    );
+}
+
+/// The hint tells the accounts configured from the credentials no account claims, since the
+/// door takes a name of either kind.
+#[test]
+fn an_unknown_account_hint_tells_configured_from_orphaned() {
+    let configured = vec!["work".to_string()];
+    assert_eq!(
+        unknown_account("x", &configured, &[]),
+        "no account named 'x' (configured: work)"
+    );
+    assert_eq!(
+        unknown_account("x", &configured, &["old".to_string()]),
+        "no account named 'x' (configured: work); stored credentials with no account: old"
     );
 }
 

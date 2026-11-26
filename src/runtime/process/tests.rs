@@ -114,12 +114,43 @@ impl Install {
         settings: RuntimeSettings,
         tools: Vec<Arc<dyn meka_tools::Tool>>,
     ) -> Opened {
-        let config = ResolvedConfig::resolve(
+        self.open_as(
+            scripts,
+            (serves, settings, tools),
             CliOverrides::default(),
-            &Environment::default(),
-            &self.directories,
-        );
+            None,
+        )
+        .await
+    }
+
+    /// A runtime that serves nothing on its own, started on the command line `overrides`, with
+    /// `serving`, a host's own part of serving the file.
+    pub(in crate::runtime) async fn runtime_started(
+        &self,
+        scripts: &Arc<Scripts>,
+        overrides: CliOverrides,
+        serving: Option<Box<dyn HostServing>>,
+    ) -> Runtime {
+        self.open_as(
+            scripts,
+            (Serves::Nothing, settings(), Vec::new()),
+            overrides,
+            serving,
+        )
+        .await
+        .runtime
+    }
+
+    async fn open_as(
+        &self,
+        scripts: &Arc<Scripts>,
+        (serves, settings, tools): (Serves, RuntimeSettings, Vec<Arc<dyn meka_tools::Tool>>),
+        overrides: CliOverrides,
+        serving: Option<Box<dyn HostServing>>,
+    ) -> Opened {
+        let config = ResolvedConfig::resolve(overrides, &Environment::default(), &self.directories);
         Runtime::open(RuntimeSetup {
+            serving,
             config,
             clock: Clock::following_tokio_for_test(start_of_the_tests()),
             serves,
@@ -141,6 +172,11 @@ impl Install {
         )
         .await
         .expect("the store opens again")
+    }
+
+    /// The installation's `config.toml`.
+    pub(in crate::runtime) fn config_file(&self) -> PathBuf {
+        self.directories.config_file().expect("a config file")
     }
 
     pub(in crate::runtime) fn work(&self) -> PathBuf {
@@ -1931,7 +1967,7 @@ async fn a_resident_session_follows_its_row_onto_another_profile_at_its_next_tur
 }
 
 /// A prompt with an image.
-fn showing(words: &str) -> NewTurn {
+pub(in crate::runtime) fn showing(words: &str) -> NewTurn {
     NewTurn {
         input: TurnInput::words(words.to_string(), vec![
             meka_base::image::ImageSource::Base64 {

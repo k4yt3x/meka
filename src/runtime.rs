@@ -6,6 +6,11 @@
     dead_code,
     reason = "no host calls the runtime; its tests are its only callers"
 )]
+pub(crate) mod apply;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
 pub(crate) mod arrivals;
 pub(crate) mod assembly;
 #[allow(

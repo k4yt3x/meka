@@ -114,6 +114,7 @@ impl Install {
             &self.directories,
         );
         Runtime::open(RuntimeSetup {
+            serving: None,
             config,
             clock: self.clock.clone(),
             serves,

@@ -622,7 +622,7 @@ pub(crate) async fn delete_account(
                 return Err(ProblemDetail::new(
                     ErrorKind::NotFound,
                     StatusCode::NOT_FOUND,
-                    account::unknown_account(&name, &configured, &orphaned),
+                    meka_base::text::unknown_account(&name, &configured, &orphaned),
                 ));
             }
         }

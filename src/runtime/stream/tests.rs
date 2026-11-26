@@ -100,6 +100,7 @@ fn said(event: &ProcessEvent) -> String {
         ProcessEvent::Child { event, .. } => format!("child {event:?}"),
         ProcessEvent::McpServer { name, status } => format!("server {name} {status:?}"),
         ProcessEvent::McpServerRemoved { name } => format!("removed {name}"),
+        ProcessEvent::Applied(applied) => format!("applied {:?}", applied.edit),
         ProcessEvent::Gap { missed } => format!("gap {missed:?}"),
     }
 }
@@ -825,74 +826,4 @@ async fn a_shutdown_closes_the_stream_after_telling_each_session_released() {
     expected.sort();
     assert_eq!(released, expected);
     assert!(answered(later.subscribe(None).next()).await.is_none());
-}
-
-/// A task's announcement is won by one claimer: each answered with the ids it won, and a claimed
-/// task is no longer unannounced.
-#[tokio::test(start_paused = true)]
-async fn a_task_s_announcement_is_won_by_one_claimer_and_is_no_longer_unannounced() {
-    let install = Install::new();
-    let scripts = Scripts::new();
-    let runtime = install.runtime(&scripts).await;
-    let store = runtime.store_for_test();
-    let handle = answered(runtime.create(install.session()))
-        .await
-        .expect("created");
-    let id = handle.id().expect("its row is written");
-    let first = finished(&store, id).await;
-    let second = finished(&store, id).await;
-    let mut unannounced: Vec<String> = answered(runtime.unannounced())
-        .await
-        .expect("listed")
-        .into_iter()
-        .map(|task| task.id)
-        .collect();
-    unannounced.sort();
-    let mut both = vec![first.clone(), second.clone()];
-    both.sort();
-    assert_eq!(unannounced, both);
-
-    let one = runtime.claim_announcement(vec![first.clone()]);
-    let other = runtime.claim_announcement(vec![first.clone(), second.clone()]);
-    assert_eq!(answered(one).await.expect("claimed"), [first]);
-    assert_eq!(answered(other).await.expect("claimed"), [second]);
-    assert!(
-        answered(runtime.unannounced())
-            .await
-            .expect("listed")
-            .is_empty()
-    );
-}
-
-/// A background task of session `id` that ran and finished, whose outcome nobody has announced.
-async fn finished(store: &Store, id: Uuid) -> String {
-    let task = BackgroundTask {
-        id: Uuid::new_v4().to_string(),
-        session_id: id,
-        tool: "shell_execute".to_string(),
-        label: "a long build".to_string(),
-        status: TaskStatus::Running,
-        outcome: None,
-        scratchpad_entry: None,
-        started_at: start_of_the_tests(),
-        finished_at: None,
-        announced_at: None,
-        delivered_at: None,
-        subagent_id: None,
-    };
-    let background = store.background_store();
-    background
-        .start_background_task(&task)
-        .await
-        .expect("started");
-    background
-        .finish_background_task(
-            &task.id,
-            TaskStatus::Completed,
-            Some("it built".to_string()),
-            None,
-        )
-        .await
-        .expect("finished");
-    task.id
 }
