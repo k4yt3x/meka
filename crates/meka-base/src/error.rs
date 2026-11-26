@@ -280,6 +280,28 @@ pub enum MekaError {
         remedy: &'static str,
     },
 
+    /// An MCP server name the running client has no entry for, with the names it has.
+    #[error("{}", crate::text::unknown_name("MCP server", name, known))]
+    UnknownMcpServer { name: String, known: Vec<String> },
+
+    /// A reconnect of a server `config.toml` disables: nothing was attempted.
+    #[error("MCP server '{name}' is disabled in config; run `meka mcp enable {name}`")]
+    McpServerDisabled { name: String },
+
+    /// A reconnect that was attempted and did not connect: `was` is the server's state before it,
+    /// `reason` the client's account of the attempt, which is the operator's to read.
+    #[error("MCP server '{name}' did not reconnect: {reason}")]
+    McpReconnectFailed {
+        name: String,
+        was: &'static str,
+        reason: String,
+    },
+
+    /// A listing of a server's tools that failed: the server pending, failed or disabled, a
+    /// timeout, or its `tools/list` refused. `reason` is the client's, the operator's to read.
+    #[error("MCP server '{name}' could not list its tools: {reason}")]
+    McpToolsFailed { name: String, reason: String },
+
     #[error("agent interrupted by user")]
     Interrupted,
 
@@ -1080,6 +1102,11 @@ impl MekaError {
             Self::MemoryExists { .. } | Self::SkillExists { .. } => ErrorKind::InvalidBody,
             Self::MemoryNotFound { .. } | Self::SkillNotFound { .. } => ErrorKind::NotFound,
             Self::SkillInReadOnlyRoot { .. } => ErrorKind::StoreReadOnly,
+            // The MCP door's: a name the client lacks is a resource missing, a disabled server is
+            // the caller asking what the config forbids, and an attempt that failed is upstream.
+            Self::UnknownMcpServer { .. } => ErrorKind::NotFound,
+            Self::McpServerDisabled { .. } => ErrorKind::InvalidBody,
+            Self::McpReconnectFailed { .. } | Self::McpToolsFailed { .. } => ErrorKind::Provider,
             Self::Interrupted => ErrorKind::TurnCanceled,
             Self::SessionLocked(_) => ErrorKind::SessionLocked,
             Self::SessionNotFound(_) => ErrorKind::SessionNotFound,
@@ -1164,6 +1191,19 @@ impl MekaError {
             Self::SkillInReadOnlyRoot { name, remedy, .. } => {
                 read_only_skill_sentence(name, remedy)
             }
+            Self::UnknownMcpServer { .. } => self.to_string(),
+            // A connector's reason has carried a spawn command line and a URL with its key, which
+            // are for the operator's terminal: the name travels and the reason stays in the log.
+            Self::McpServerDisabled { name } => format!(
+                "MCP server '{name}' did not reconnect; it is disabled; the reason is in the Meka \
+                 log"
+            ),
+            Self::McpReconnectFailed { name, was, .. } => format!(
+                "MCP server '{name}' did not reconnect; it is {was}; the reason is in the Meka log"
+            ),
+            Self::McpToolsFailed { name, .. } => format!(
+                "MCP server '{name}' could not list its tools; the reason is in the Meka log"
+            ),
             Self::AccountLoginSpent { account, .. } => format!(
                 "account '{account}' must sign in again; run `meka account login {account}`"
             ),

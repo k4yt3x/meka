@@ -9,7 +9,7 @@ use meka_base::{
 };
 use meka_store::memory::{IfExists, MemoryFilter, MemoryView, MemoryWrite};
 
-use super::{Memories, Skills};
+use super::{Doors, Memories, Skills};
 use crate::runtime::assembly::Assembly;
 
 /// An installation in a temporary directory: `config.toml` with one profile and a read-only skills
@@ -26,6 +26,16 @@ impl Installation {
 
     /// With `[skills].enabled` as `enabled` says.
     async fn with_skills(enabled: bool) -> Self {
+        Self::with(enabled, "").await
+    }
+
+    /// With `[skills].enabled` as `enabled` says and `extra` at the end of `config.toml`.
+    async fn with(enabled: bool, extra: &str) -> Self {
+        Self::at(enabled, extra, "2030-01-01T00:00:00Z").await
+    }
+
+    /// As [`Self::with`], over a store whose clock starts at `now`.
+    async fn at(enabled: bool, extra: &str, now: &str) -> Self {
         let directory = tempfile::tempdir().expect("a directory");
         let config = directory.path().join("config");
         let data = directory.path().join("data");
@@ -38,7 +48,7 @@ impl Installation {
             format!(
                 "[accounts.a]\nbackend = \"openai-chat-completions\"\nbase_url = \
                  \"http://127.0.0.1:9/\"\n[profiles.p]\naccount = \"a\"\nmodel = \"m\"\n\
-                 [skills]\nenabled = {enabled}\nadditional_directories = ['{}']\n",
+                 [skills]\nenabled = {enabled}\nadditional_directories = ['{}']\n{extra}",
                 read_only.display()
             ),
         )
@@ -52,7 +62,7 @@ impl Installation {
         let store = meka_store::Store::open(
             &data.join("meka.db"),
             &meka_store::migrations::Context::adopting(None),
-            Clock::following_tokio_for_test("2030-01-01T00:00:00Z".parse().expect("a time")),
+            Clock::following_tokio_for_test(now.parse().expect("a time")),
         )
         .await
         .expect("the store");
@@ -67,6 +77,63 @@ impl Installation {
 
     fn memories(&self) -> Memories {
         Memories::new(&self.assembly)
+    }
+
+    fn directories(&self) -> Directories {
+        self.assembly.config.directories.clone()
+    }
+
+    /// Append `toml` to `config.toml`, as an edit made in a shell would, served by nothing.
+    fn edit_the_file(&self, toml: &str) {
+        let path = self.directory.path().join("config").join("config.toml");
+        let mut text = std::fs::read_to_string(&path).expect("the config");
+        text.push_str(toml);
+        std::fs::write(&path, text).expect("the config");
+    }
+
+    /// Make `config.toml` hold `text` alone, served by nothing.
+    fn write_the_file(&self, text: &str) {
+        let path = self.directory.path().join("config").join("config.toml");
+        std::fs::write(&path, text).expect("the config");
+    }
+
+    /// Credentials stored for account `a` and an MCP server named `served`, and for a name of
+    /// each that nothing claims, `stray`.
+    async fn store_credentials(&self) {
+        let token_store = self.assembly.store.token_store();
+        for account in ["a", "stray"] {
+            token_store
+                .save_account_credential(account, &meka_store::AuthCredential::ApiKey("k".into()))
+                .await
+                .expect("a credential");
+        }
+        for server in ["served", "stray"] {
+            token_store
+                .save_mcp_credentials(
+                    server,
+                    meka_store::McpCredentialKind::Bearer,
+                    "secret",
+                    "https://example.invalid",
+                )
+                .await
+                .expect("a credential");
+        }
+    }
+
+    /// The doors over this installation's assembly with an MCP client over its `config.toml`'s
+    /// servers whose connector never starts: an enabled server stays pending, a disabled one
+    /// disabled.
+    async fn doors_with_an_idle_client(&self) -> Doors {
+        let manager = crate::runtime::assembly::prepare_mcp_client(
+            &self.assembly.config,
+            self.assembly.store.token_store(),
+        )
+        .await
+        .expect("a client");
+        Doors::new(&Assembly {
+            mcp_manager: Some(manager),
+            ..self.assembly.clone()
+        })
     }
 
     fn skills(&self) -> Skills {
@@ -1100,4 +1167,801 @@ async fn a_skill_is_read_as_stored_and_as_the_agent_receives_it() {
         skills.body("absent").await,
         Err(MekaError::SkillNotFound { .. })
     ));
+}
+
+#[test]
+fn auth_status_from_credential() {
+    let now: chrono::DateTime<chrono::Utc> = "2030-01-01T00:00:00Z".parse().expect("a time");
+    let future = meka_store::AuthCredential::OAuthToken {
+        access_token: "t".into(),
+        refresh_token: None,
+        // 1 hour out, in epoch millis.
+        expires_at: Some((now.timestamp() + 3600) * 1000),
+        account_id: None,
+    };
+    let status = super::AuthStatus::from_credential(&future, now);
+    assert!(status.valid);
+    assert!(status.expires_in_seconds.unwrap() > 3000);
+
+    let expired = meka_store::AuthCredential::OAuthToken {
+        access_token: "t".into(),
+        refresh_token: None,
+        expires_at: Some((now.timestamp() - 60) * 1000),
+        account_id: None,
+    };
+    assert!(!super::AuthStatus::from_credential(&expired, now).valid);
+
+    // API keys never expire.
+    let api = meka_store::AuthCredential::ApiKey("k".into());
+    let status = super::AuthStatus::from_credential(&api, now);
+    assert!(status.valid);
+    assert_eq!(status.expires_at, None);
+}
+
+/// Each read of what the process serves is made at its call, so it follows an edit served since
+/// the door was made.
+#[tokio::test(start_paused = true)]
+async fn the_installation_s_reads_follow_an_edit_served_since_the_door_was_made() {
+    let installation = Installation::new().await;
+    let doors = Doors::new(&installation.assembly);
+    installation.edit_the_file(
+        "[accounts.b]\nbackend = \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\
+         [profiles.q]\naccount = \"b\"\nmodel = \"n\"\n",
+    );
+    let (file, _) = meka_base::config::load_config_file(&installation.directories());
+    installation.assembly.providers.replace_catalog(&file);
+    let catalog = doors.installation.profiles();
+    assert!(
+        catalog.profiles.contains_key("q"),
+        "{:?}",
+        catalog.profiles.keys()
+    );
+    assert_eq!(
+        doors
+            .installation
+            .profile_settings("q")
+            .expect("the served profile")
+            .account,
+        "b"
+    );
+    let names: Vec<String> = doors
+        .installation
+        .accounts()
+        .await
+        .expect("the accounts")
+        .accounts
+        .into_iter()
+        .map(|account| account.name)
+        .collect();
+    assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
+}
+
+/// A credential is an orphan only when neither what is served nor the file claims it: an account
+/// added in a shell and not served yet is a configured account.
+#[tokio::test(start_paused = true)]
+async fn a_credential_the_file_claims_is_no_orphan_though_it_is_not_served() {
+    let installation = Installation::new().await;
+    let token_store = installation.assembly.store.token_store();
+    for account in ["a", "c", "stray"] {
+        token_store
+            .save_account_credential(account, &meka_store::AuthCredential::ApiKey("k".into()))
+            .await
+            .expect("a credential");
+    }
+    installation.edit_the_file(
+        "[accounts.c]\nbackend = \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n",
+    );
+    let listed = Doors::new(&installation.assembly)
+        .installation
+        .accounts()
+        .await
+        .expect("the accounts");
+    assert_eq!(listed.orphaned_credentials, vec!["stray".to_string()]);
+    assert_eq!(listed.accounts.len(), 1, "only what is served is listed");
+    assert_eq!(listed.accounts[0].authenticated, "yes");
+}
+
+/// Each MCP entry is answered as today's views: the listing's as it runs, under the `[mcp]`
+/// defaults, and one entry's detail with the keys of its environment and headers, the kinds of
+/// credential stored for it and what it inherits, never a value of either. The file claims a
+/// credential as the client does, for the reason the accounts give.
+#[tokio::test(start_paused = true)]
+async fn an_mcp_entry_is_answered_as_its_view_and_its_detail_and_never_with_its_values() {
+    let installation = Installation::with(
+        true,
+        "[mcp]\ndefault_required = true\n[[mcp.servers]]\nname = \"local\"\ntransport = \
+         \"stdio\"\ncommand = \"/nonexistent/meka-test-server\"\nenv = { MEKA_TEST_TOKEN = \
+         \"env-secret-value\" }\n[[mcp.servers]]\nname = \"remote\"\ntransport = \"http\"\nurl = \
+         \"https://example.invalid/mcp\"\nheaders = { Authorization = \"header-secret-value\" }\n",
+    )
+    .await;
+    let token_store = installation.assembly.store.token_store();
+    for server in ["remote", "late", "stray"] {
+        token_store
+            .save_mcp_credentials(
+                server,
+                meka_store::McpCredentialKind::Bearer,
+                "secret",
+                "https://example.invalid/mcp",
+            )
+            .await
+            .expect("a credential");
+    }
+    let doors = installation.doors_with_an_idle_client().await;
+    installation.edit_the_file(
+        "[[mcp.servers]]\nname = \"late\"\ntransport = \"stdio\"\ncommand = \
+         \"/nonexistent/meka-late-server\"\n",
+    );
+    let listed = doors.installation.mcp_servers().await.expect("the entries");
+    assert_eq!(listed.orphaned_credentials, ["stray"]);
+    let names: Vec<&str> = listed
+        .servers
+        .iter()
+        .map(|view| view.name.as_str())
+        .collect();
+    assert_eq!(names, ["local", "remote"]);
+    assert!(
+        listed.servers.iter().all(|view| view.required),
+        "the `[mcp]` default settles what the entry leaves unsaid: {listed:?}"
+    );
+    let local = doors
+        .installation
+        .mcp_server("local")
+        .await
+        .expect("its detail");
+    assert_eq!(local.env_keys, ["MEKA_TEST_TOKEN"]);
+    assert_eq!(local.inherited, ["required", "deferral"]);
+    assert!(local.server.required, "{local:?}");
+    let remote = doors
+        .installation
+        .mcp_server("remote")
+        .await
+        .expect("its detail");
+    assert_eq!(remote.header_keys, ["Authorization"]);
+    assert_eq!(remote.credentials, ["bearer token"]);
+    for answer in [
+        format!("{listed:?}"),
+        format!("{local:?}"),
+        format!("{remote:?}"),
+    ] {
+        for value in ["env-secret-value", "header-secret-value"] {
+            assert!(!answer.contains(value), "{value} in {answer}");
+        }
+    }
+    // The client's entries alone: one in the file and not served is unknown, and with no client,
+    // every name is.
+    let unknown = [
+        doors.installation.mcp_server("late").await,
+        Doors::new(&installation.assembly)
+            .installation
+            .mcp_server("local")
+            .await,
+    ];
+    let known: [&[&str]; 2] = [&["local", "remote"], &[]];
+    for ((answer, name), known) in unknown.into_iter().zip(["late", "local"]).zip(known) {
+        match answer {
+            Err(error @ MekaError::UnknownMcpServer { .. }) => assert_eq!(
+                error.to_string(),
+                meka_base::text::unknown_name("MCP server", name, known.iter().copied())
+            ),
+            other => panic!("{name} is unknown: {other:?}"),
+        }
+    }
+}
+
+/// A reconnect of a server the connector still owns attempts nothing: a second attempt would race
+/// the connector's.
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_of_a_pending_mcp_server_answers_its_state_and_attempts_nothing() {
+    let installation = Installation::with(
+        true,
+        "[[mcp.servers]]\nname = \"slow\"\ntransport = \"stdio\"\ncommand = \
+         \"/nonexistent/meka-test-server\"\n",
+    )
+    .await;
+    let doors = installation.doors_with_an_idle_client().await;
+    let state = doors
+        .mcp
+        .reconnect("slow")
+        .await
+        .expect("answered as it is");
+    assert_eq!(state.label(), "pending");
+    let servers = doors.mcp.servers().await;
+    assert_eq!(servers.len(), 1);
+    assert_eq!(
+        servers[0].state.as_ref().map(meka_mcp::ServerState::label),
+        Some("pending")
+    );
+}
+
+/// A disabled server's reconnect is refused as such, in words a host can tell apart.
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_of_a_disabled_mcp_server_is_refused_as_disabled() {
+    let installation = Installation::with(
+        true,
+        "[[mcp.servers]]\nname = \"off\"\ntransport = \"stdio\"\ncommand = \
+         \"/nonexistent/meka-test-server\"\ndisabled = true\n",
+    )
+    .await;
+    let doors = installation.doors_with_an_idle_client().await;
+    match doors.mcp.reconnect("off").await {
+        Err(error @ MekaError::McpServerDisabled { .. }) => {
+            assert_eq!(
+                error.to_string(),
+                "MCP server 'off' is disabled in config; run `meka mcp enable off`"
+            );
+            assert_eq!(error.kind(), meka_base::error::ErrorKind::InvalidBody);
+            assert_eq!(
+                error.sentence(),
+                "MCP server 'off' did not reconnect; it is disabled; the reason is in the Meka log"
+            );
+        }
+        Err(other) => panic!("refused as disabled: {other:?}"),
+        Ok(state) => panic!("refused as disabled, not {}", state.label()),
+    }
+}
+
+/// An attempt that failed carries the state it was tried from and the client's reason, which the
+/// shell shows and a caller's sentence leaves in the log.
+#[test]
+fn a_failed_reconnect_carries_its_state_and_its_reason() {
+    let failed = meka_mcp::ServerState::Failed {
+        error: "connection refused".to_string(),
+        at: std::time::Instant::now(),
+        needs: None,
+    };
+    let refusal = super::reconnect_refusal(
+        "remote",
+        &failed,
+        &MekaError::Internal("connection refused".to_string()),
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "MCP server 'remote' did not reconnect: internal error: connection refused"
+    );
+    assert_eq!(
+        refusal.sentence(),
+        "MCP server 'remote' did not reconnect; it is failed; the reason is in the Meka log"
+    );
+    assert_eq!(refusal.kind(), meka_base::error::ErrorKind::Provider);
+}
+
+/// A name the client has no entry for is refused by name, with the ones it has.
+#[tokio::test(start_paused = true)]
+async fn an_mcp_server_the_client_lacks_is_unknown_to_its_tools_and_its_reconnect() {
+    let installation = Installation::with(
+        true,
+        "[[mcp.servers]]\nname = \"known\"\ntransport = \"stdio\"\ncommand = \
+         \"/nonexistent/meka-test-server\"\n",
+    )
+    .await;
+    let doors = installation.doors_with_an_idle_client().await;
+    let expected = meka_base::text::unknown_name("MCP server", "absent", ["known"]);
+    match doors.mcp.tools("absent").await {
+        Err(error @ MekaError::UnknownMcpServer { .. }) => {
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(error.kind(), meka_base::error::ErrorKind::NotFound);
+        }
+        other => panic!("refused as unknown: {:?}", other.map(|tools| tools.len())),
+    }
+    match doors.mcp.reconnect("absent").await {
+        Err(error @ MekaError::UnknownMcpServer { .. }) => assert_eq!(error.to_string(), expected),
+        other => panic!("refused as unknown: {:?}", other.map(|state| state.label())),
+    }
+}
+
+/// An account's credential is judged at the store's time, as every other decision is.
+#[tokio::test(start_paused = true)]
+async fn an_account_s_credential_is_judged_by_the_store_s_clock() {
+    let installation = Installation::at(true, "", "2020-01-01T00:00:00Z").await;
+    installation.assembly.providers.install_scripted(Arc::new(
+        meka_provider::mock::MockProvider::from_rounds(Vec::new()),
+    ));
+    let accounts = Doors::new(&installation.assembly).accounts;
+    match accounts.identity("a").await {
+        Err(error @ MekaError::AccountLoginRequired { .. }) => assert_eq!(
+            error.to_string(),
+            "account 'a' has no stored credential; run `meka account login a`"
+        ),
+        other => panic!("refused as logged out: {other:?}"),
+    }
+    // Valid by the store's clock, long expired by any real one.
+    let expiry = "2021-01-01T00:00:00Z"
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .expect("a time");
+    installation
+        .assembly
+        .store
+        .token_store()
+        .save_account_credential("a", &meka_store::AuthCredential::OAuthToken {
+            access_token: "t".into(),
+            refresh_token: None,
+            expires_at: Some(expiry.timestamp_millis()),
+            account_id: None,
+        })
+        .await
+        .expect("a credential");
+    let whoami = accounts.identity("a").await.expect("an identity");
+    assert!(whoami.auth.valid, "{whoami:?}");
+}
+
+/// The lines typed on the screen, kept, listed oldest first and searched newest first.
+#[tokio::test(start_paused = true)]
+async fn recall_keeps_the_lines_typed_and_answers_them() {
+    let installation = Installation::new().await;
+    let recall = Doors::new(&installation.assembly)
+        .recall()
+        .expect("the recall");
+    for line in ["build it", "test it"] {
+        recall.append(line).expect("kept");
+    }
+    assert_eq!(recall.latest().expect("read").as_deref(), Some("test it"));
+    assert_eq!(recall.recent(0).expect("read"), vec![
+        "build it".to_string(),
+        "test it".to_string()
+    ]);
+    assert_eq!(recall.search("build", 10).expect("read"), vec![
+        "build it".to_string()
+    ]);
+    assert_eq!(recall.search("", 10).expect("read"), vec![
+        "test it".to_string(),
+        "build it".to_string()
+    ]);
+    assert_eq!(recall.clear().expect("cleared"), 2);
+}
+
+/// The doors are made once, as the process opens: a runtime hands out the same skill cache at
+/// every ask, which with skills off is one it walked the roots to build, and the same recall.
+#[tokio::test(start_paused = true)]
+async fn a_runtime_hands_out_the_doors_it_made_as_it_opened() {
+    let installation = Installation::with_skills(false).await;
+    let config = ResolvedConfig::resolve(
+        CliOverrides::default(),
+        &Environment::default(),
+        &installation.directories(),
+    );
+    let opened = crate::runtime::process::Runtime::open(crate::runtime::process::RuntimeSetup {
+        config,
+        clock: Clock::following_tokio_for_test("2030-01-01T00:00:00Z".parse().expect("a time")),
+        serves: crate::runtime::process::Serves::Nothing,
+        settings: crate::runtime::process::RuntimeSettings {
+            idle_release: None,
+            delete_when_idle: false,
+            max_concurrent_turns: None,
+            inbox_retry_ceiling: std::time::Duration::from_secs(3600),
+            reattach_grace: std::time::Duration::from_secs(60),
+            shutdown_grace: std::time::Duration::from_secs(5),
+            replay_events: 64,
+        },
+        providers: None,
+    })
+    .await
+    .expect("a runtime");
+    let runtime = opened.runtime;
+    assert!(Arc::ptr_eq(
+        &runtime.skills().cache,
+        &runtime.skills().cache
+    ));
+    assert!(Arc::ptr_eq(
+        &runtime.recall().expect("the recall").store,
+        &runtime.recall().expect("the recall").store
+    ));
+}
+
+/// What `tracing` logs on this thread while the guard [`logged`] gives is held.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        meka_base::sync::lock(&self.0).extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn logged() -> (Logged, tracing::subscriber::DefaultGuard) {
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    (logged, tracing::subscriber::set_default(subscriber))
+}
+
+fn text(logged: &Logged) -> String {
+    String::from_utf8_lossy(&meka_base::sync::lock(&logged.0)).into_owned()
+}
+
+/// A listing of tools that fails is refused as upstream and by the server's name: the shell reads
+/// the client's reason, and a caller's sentence leaves it in the log, where the door puts it.
+#[tokio::test(start_paused = true)]
+async fn a_listing_of_a_pending_server_s_tools_is_refused_as_one_that_failed() {
+    let installation = Installation::with(
+        true,
+        "[[mcp.servers]]\nname = \"slow\"\ntransport = \"stdio\"\ncommand = \
+         \"/nonexistent/meka-test-server\"\n",
+    )
+    .await;
+    let doors = installation.doors_with_an_idle_client().await;
+    let (logged, _guard) = logged();
+    let error = doors
+        .mcp
+        .tools("slow")
+        .await
+        .map(|tools| tools.len())
+        .expect_err("a pending server lists nothing");
+    let MekaError::McpToolsFailed { name, reason } = &error else {
+        panic!("refused as a listing that failed: {error:?}");
+    };
+    assert_eq!(name, "slow");
+    assert!(reason.contains("slow"), "{reason}");
+    assert_eq!(
+        error.to_string(),
+        format!("MCP server 'slow' could not list its tools: {reason}")
+    );
+    assert_eq!(
+        error.sentence(),
+        "MCP server 'slow' could not list its tools; the reason is in the Meka log"
+    );
+    assert_eq!(error.kind(), meka_base::error::ErrorKind::Provider);
+    assert!(
+        text(&logged).contains(&format!(
+            "failed to list the tools of MCP server 'slow': {reason}"
+        )),
+        "{}",
+        text(&logged)
+    );
+}
+
+/// The recall's connection is opened at the first ask, not as the doors are made, and kept: two
+/// asks answer the same recall.
+#[tokio::test(start_paused = true)]
+async fn the_recall_is_opened_at_the_first_ask_and_kept() {
+    let installation = Installation::new().await;
+    let data = installation.directory.path().join("data");
+    let away = installation.directory.path().join("away");
+    // The store keeps the connections it holds; a new one to its file cannot be opened.
+    std::fs::rename(&data, &away).expect("moved away");
+    let doors = Doors::new(&installation.assembly);
+    std::fs::rename(&away, &data).expect("moved back");
+    let first = doors.recall().expect("opened at the first ask");
+    let second = doors.clone().recall().expect("kept");
+    assert!(Arc::ptr_eq(&first.store, &second.store));
+}
+
+/// Doors made where the recall cannot be opened are made all the same: the other doors answer, and
+/// the recall answers why, kept as it was first given.
+#[tokio::test(start_paused = true)]
+async fn doors_whose_recall_cannot_be_opened_answer_all_the_same() {
+    let installation = Installation::new().await;
+    let data = installation.directory.path().join("data");
+    let away = installation.directory.path().join("away");
+    std::fs::rename(&data, &away).expect("moved away");
+    let doors = Doors::new(&installation.assembly);
+    assert!(doors.recall().is_err(), "the store's file is not there");
+    std::fs::rename(&away, &data).expect("moved back");
+    assert!(doors.recall().is_err(), "the first answer is kept");
+    assert_eq!(
+        doors.installation.levels().default,
+        installation.assembly.config.permission
+    );
+    assert!(doors.installation.profiles().profiles.contains_key("p"));
+}
+
+/// The recall answers no more than it is asked for: the newest `n` lines, oldest first, and at
+/// most `n` found.
+#[tokio::test(start_paused = true)]
+async fn the_recall_answers_no_more_than_it_is_asked_for() {
+    let installation = Installation::new().await;
+    let recall = Doors::new(&installation.assembly)
+        .recall()
+        .expect("the recall");
+    for line in ["build it", "test it", "ship it"] {
+        recall.append(line).expect("kept");
+    }
+    assert_eq!(recall.recent(2).expect("read"), ["test it", "ship it"]);
+    assert_eq!(recall.search("it", 2).expect("read"), [
+        "ship it", "test it"
+    ]);
+}
+
+/// What is served claims its credential too: an account and an MCP server served and since gone
+/// from the file are no orphans.
+#[tokio::test(start_paused = true)]
+async fn a_credential_what_is_served_claims_is_no_orphan_though_the_file_dropped_it() {
+    let installation = Installation::with(
+        true,
+        "[[mcp.servers]]\nname = \"served\"\ntransport = \"stdio\"\ncommand = \
+         \"/nonexistent/meka-test-server\"\n",
+    )
+    .await;
+    installation.store_credentials().await;
+    let doors = installation.doors_with_an_idle_client().await;
+    installation.write_the_file("");
+    let accounts = doors.installation.accounts().await.expect("the accounts");
+    assert_eq!(accounts.orphaned_credentials, ["stray"]);
+    let servers = doors.installation.mcp_servers().await.expect("the entries");
+    assert_eq!(servers.orphaned_credentials, ["stray"]);
+}
+
+/// A file that fails to parse leaves both listings standing: it claims nothing, and what is served
+/// is listed, with its orphans judged by what is served alone.
+#[tokio::test(start_paused = true)]
+async fn a_file_that_fails_to_parse_leaves_the_listings_standing() {
+    let installation = Installation::with(
+        true,
+        "[[mcp.servers]]\nname = \"served\"\ntransport = \"stdio\"\ncommand = \
+         \"/nonexistent/meka-test-server\"\n",
+    )
+    .await;
+    installation.store_credentials().await;
+    let doors = installation.doors_with_an_idle_client().await;
+    installation.write_the_file("[accounts.a\n");
+    let accounts = doors
+        .installation
+        .accounts()
+        .await
+        .expect("listed though the file fails to parse");
+    let names: Vec<&str> = accounts
+        .accounts
+        .iter()
+        .map(|account| account.name.as_str())
+        .collect();
+    assert_eq!(names, ["a"]);
+    assert_eq!(accounts.orphaned_credentials, ["stray"]);
+    let servers = doors
+        .installation
+        .mcp_servers()
+        .await
+        .expect("listed though the file fails to parse");
+    let names: Vec<&str> = servers
+        .servers
+        .iter()
+        .map(|view| view.name.as_str())
+        .collect();
+    assert_eq!(names, ["served"]);
+    assert_eq!(servers.orphaned_credentials, ["stray"]);
+}
+
+/// With no MCP client no entry is listed, and the file judges which credentials are orphans.
+#[tokio::test(start_paused = true)]
+async fn with_no_mcp_client_no_entry_is_listed_and_the_file_judges_the_orphans() {
+    let installation = Installation::with(
+        true,
+        "[[mcp.servers]]\nname = \"served\"\ntransport = \"stdio\"\ncommand = \
+         \"/nonexistent/meka-test-server\"\n",
+    )
+    .await;
+    installation.store_credentials().await;
+    let listed = Doors::new(&installation.assembly)
+        .installation
+        .mcp_servers()
+        .await
+        .expect("the entries");
+    assert!(listed.servers.is_empty(), "{listed:?}");
+    assert_eq!(listed.orphaned_credentials, ["stray"]);
+}
+
+/// A provider that reports on its account: a usage, a history, and an identity, whose call saves
+/// `rotated` over account `a`'s credential first, as a refresh does, and fails when
+/// `identity_fails` says.
+struct Reporting {
+    scripted: meka_provider::mock::MockProvider,
+    token_store: meka_store::TokenStore,
+    rotated: Option<meka_store::AuthCredential>,
+    identity_fails: bool,
+}
+
+impl Reporting {
+    fn installed(
+        installation: &Installation,
+        rotated: Option<meka_store::AuthCredential>,
+        identity_fails: bool,
+    ) {
+        installation
+            .assembly
+            .providers
+            .install_scripted(Arc::new(Self {
+                scripted: meka_provider::mock::MockProvider::from_rounds(Vec::new()),
+                token_store: installation.assembly.store.token_store(),
+                rotated,
+                identity_fails,
+            }));
+    }
+}
+
+fn reported_usage() -> meka_provider::AccountUsage {
+    meka_provider::AccountUsage {
+        windows: vec![meka_provider::UsageWindow {
+            label: "Weekly".to_string(),
+            used_percent: 40.0,
+            resets_at: None,
+        }],
+        extra_usage: None,
+        note: None,
+    }
+}
+
+fn reported_stats() -> meka_provider::UsageStats {
+    meka_provider::UsageStats {
+        lifetime_tokens: Some(42),
+        peak_daily_tokens: None,
+        current_streak_days: None,
+        longest_streak_days: None,
+        first_used: Some("2029-06-01".to_string()),
+        daily: Vec::new(),
+    }
+}
+
+fn reported_identity() -> meka_provider::AccountIdentity {
+    meka_provider::AccountIdentity {
+        display_name: Some("Ada".to_string()),
+        email: None,
+        plan: Some("max".to_string()),
+        tier: None,
+        subscription_status: None,
+        organization: None,
+        role: None,
+    }
+}
+
+#[async_trait::async_trait]
+impl meka_provider::Provider for Reporting {
+    async fn complete(
+        &self,
+        request: meka_provider::CompletionRequest<'_>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> meka_base::error::Result<meka_provider::Completion> {
+        self.scripted.complete(request, cancellation).await
+    }
+
+    async fn stream(
+        &self,
+        request: meka_provider::CompletionRequest<'_>,
+        event_sender: tokio::sync::mpsc::Sender<meka_provider::StreamEvent>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> meka_base::error::Result<()> {
+        self.scripted
+            .stream(request, event_sender, cancellation)
+            .await
+    }
+
+    async fn fetch_usage(&self) -> meka_base::error::Result<Option<meka_provider::AccountUsage>> {
+        Ok(Some(reported_usage()))
+    }
+
+    async fn fetch_usage_stats(
+        &self,
+    ) -> meka_base::error::Result<Option<meka_provider::UsageStats>> {
+        Ok(Some(reported_stats()))
+    }
+
+    async fn fetch_identity(
+        &self,
+    ) -> meka_base::error::Result<Option<meka_provider::AccountIdentity>> {
+        if let Some(rotated) = &self.rotated {
+            self.token_store
+                .save_account_credential("a", rotated)
+                .await?;
+        }
+        if self.identity_fails {
+            return Err(MekaError::Internal(
+                "the profile endpoint failed".to_string(),
+            ));
+        }
+        Ok(Some(reported_identity()))
+    }
+}
+
+/// An OAuth credential that expires at `expiry`.
+fn token(expiry: &str) -> meka_store::AuthCredential {
+    meka_store::AuthCredential::OAuthToken {
+        access_token: "t".into(),
+        refresh_token: None,
+        expires_at: Some(
+            expiry
+                .parse::<chrono::DateTime<chrono::Utc>>()
+                .expect("a time")
+                .timestamp_millis(),
+        ),
+        account_id: None,
+    }
+}
+
+/// Each account door asks the account it is given: one the catalog lacks is refused by name.
+#[tokio::test(start_paused = true)]
+async fn an_account_the_catalog_lacks_is_refused_by_name_at_each_door() {
+    let installation = Installation::new().await;
+    Reporting::installed(&installation, None, false);
+    let accounts = Doors::new(&installation.assembly).accounts;
+    let expected = format!(
+        "configuration error: {}",
+        meka_base::text::unknown_name("account", "absent", ["a"])
+    );
+    let answers = [
+        accounts.usage("absent").await.map(|_| ()),
+        accounts.identity("absent").await.map(|_| ()),
+        accounts.stats("absent").await.map(|_| ()),
+    ];
+    for answer in answers {
+        assert_eq!(answer.expect_err("refused").to_string(), expected);
+    }
+}
+
+/// An account's usage and history are what its provider reports.
+#[tokio::test(start_paused = true)]
+async fn an_account_s_usage_and_history_are_what_its_provider_reports() {
+    let installation = Installation::new().await;
+    Reporting::installed(&installation, None, false);
+    let accounts = Doors::new(&installation.assembly).accounts;
+    assert_eq!(
+        accounts.usage("a").await.expect("the usage"),
+        Some(reported_usage())
+    );
+    assert_eq!(
+        accounts.stats("a").await.expect("the history"),
+        Some(reported_stats())
+    );
+}
+
+/// The credential is read after the identity call, which may rotate it, and an identity the
+/// provider cannot give still answers the credential's state.
+#[tokio::test(start_paused = true)]
+async fn an_account_s_credential_is_read_after_its_identity_whether_or_not_one_is_given() {
+    let installation = Installation::new().await;
+    let token_store = installation.assembly.store.token_store();
+    let accounts = Doors::new(&installation.assembly).accounts;
+    for identity_fails in [false, true] {
+        // Expired by the store's clock; the call rotates it for one that is valid.
+        token_store
+            .save_account_credential("a", &token("2029-01-01T00:00:00Z"))
+            .await
+            .expect("a credential");
+        Reporting::installed(
+            &installation,
+            Some(token("2031-01-01T00:00:00Z")),
+            identity_fails,
+        );
+        let whoami = accounts.identity("a").await.expect("an identity");
+        assert!(whoami.auth.valid, "the rotated credential: {whoami:?}");
+        let expected = (!identity_fails).then(reported_identity);
+        assert_eq!(whoami.identity, expected);
+    }
+}
+
+/// A logged-out account is told once, by the refusal that names its remedy: an identity call that
+/// failed is not logged ahead of it. One that is logged in is told of the failure.
+#[tokio::test(start_paused = true)]
+async fn a_logged_out_account_is_told_once() {
+    let installation = Installation::new().await;
+    Reporting::installed(&installation, None, true);
+    let accounts = Doors::new(&installation.assembly).accounts;
+    let (logged, _guard) = logged();
+    match accounts.identity("a").await {
+        Err(MekaError::AccountLoginRequired { .. }) => {}
+        other => panic!("refused as logged out: {other:?}"),
+    }
+    assert!(
+        !text(&logged).contains("failed to fetch identity"),
+        "{}",
+        text(&logged)
+    );
+    installation
+        .assembly
+        .store
+        .token_store()
+        .save_account_credential("a", &token("2031-01-01T00:00:00Z"))
+        .await
+        .expect("a credential");
+    accounts.identity("a").await.expect("an identity");
+    assert!(
+        text(&logged).contains("failed to fetch identity"),
+        "{}",
+        text(&logged)
+    );
 }

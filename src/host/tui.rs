@@ -16,12 +16,10 @@ pub(crate) mod view;
 
 use self::frontend::{HostEvent, Ui, UiEvent};
 use super::{terminal::*, *};
+use crate::runtime::doors::RECALL_CAPACITY;
 
 /// Lines `tracing` can queue for the screen before the oldest falls through to stderr.
 const LOG_QUEUE_LINES: usize = 512;
-
-/// Entries the recall keeps.
-const RECALL_CAPACITY: usize = 5000;
 
 /// Run the interactive host: resume or create the session, open the screen, and answer what it
 /// sends until the user leaves.

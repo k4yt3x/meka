@@ -97,34 +97,6 @@ fn a_view_asks_the_named_account_else_the_default_profiles_else_the_only_one() {
     );
 }
 
-#[test]
-fn auth_status_from_credential() {
-    let future = meka_store::AuthCredential::OAuthToken {
-        access_token: "t".into(),
-        refresh_token: None,
-        // 1 hour out, in epoch millis.
-        expires_at: Some((chrono::Utc::now().timestamp() + 3600) * 1000),
-        account_id: None,
-    };
-    let status = AuthStatus::from_credential(&future);
-    assert!(status.valid);
-    assert!(status.expires_in_seconds.unwrap() > 3000);
-
-    let expired = meka_store::AuthCredential::OAuthToken {
-        access_token: "t".into(),
-        refresh_token: None,
-        expires_at: Some((chrono::Utc::now().timestamp() - 60) * 1000),
-        account_id: None,
-    };
-    assert!(!AuthStatus::from_credential(&expired).valid);
-
-    // API keys never expire.
-    let api = meka_store::AuthCredential::ApiKey("k".into());
-    let status = AuthStatus::from_credential(&api);
-    assert!(status.valid);
-    assert_eq!(status.expires_at, None);
-}
-
 /// A setting the backend never reads, `--interleaved-thinking` on any backend but
 /// `anthropic-messages` and an OAuth override on an API-key backend, would be written and
 /// never read, so `add` refuses it ahead of the key prompt, in the words the door refuses it

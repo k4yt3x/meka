@@ -13,6 +13,7 @@ use crate::{
         add_account, browser_login, commit_login, credential_kind, orphaned_accounts,
         remove_account, rename_account, validate_backend,
     },
+    runtime::doors::AuthStatus,
 };
 
 /// How long `meka account add` and `meka account login` wait at the terminal for the browser to
@@ -599,43 +600,6 @@ fn prompt_backend() -> anyhow::Result<config::Backend> {
     }
 }
 
-/// Local (no-network) auth status for a stored credential: is the token valid, and when does it
-/// expire. Serialized as the `auth` block of `meka account whoami --format json`.
-#[derive(serde::Serialize)]
-struct AuthStatus {
-    valid: bool,
-    /// Token expiry as RFC 3339, the form every wire carries a time in (`None` for API keys and
-    /// for a token with no expiry).
-    expires_at: Option<String>,
-    /// Seconds until expiry (negative if already expired).
-    expires_in_seconds: Option<i64>,
-}
-
-impl AuthStatus {
-    fn from_credential(credential: &AuthCredential) -> Self {
-        match credential {
-            AuthCredential::OAuthToken { expires_at, .. } => {
-                // `expires_at` is stored as epoch milliseconds.
-                let expires_in_seconds =
-                    expires_at.map(|millis| millis / 1000 - chrono::Utc::now().timestamp());
-                let expires_at = expires_at
-                    .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-                    .map(|expiry| expiry.to_rfc3339());
-                AuthStatus {
-                    valid: expires_in_seconds.is_none_or(|remaining| remaining > 0),
-                    expires_at,
-                    expires_in_seconds,
-                }
-            }
-            AuthCredential::ApiKey(_) => AuthStatus {
-                valid: true,
-                expires_at: None,
-                expires_in_seconds: None,
-            },
-        }
-    }
-}
-
 #[derive(serde::Serialize)]
 struct UsageOutput<'a> {
     account: &'a str,
@@ -740,7 +704,7 @@ async fn run_introspection(
                          login {account}`"
                     )
                 })?;
-            let auth = AuthStatus::from_credential(&fresh);
+            let auth = AuthStatus::from_credential(&fresh, chrono::Utc::now());
             let identity = match identity {
                 Ok(identity) => identity,
                 Err(error) => {

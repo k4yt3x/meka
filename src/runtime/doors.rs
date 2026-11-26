@@ -1,10 +1,14 @@
-//! The doors a host reaches memories and skills through, so it names neither store. Each operation
-//! is the function below the runtime that today's doors call, and a write is the one every door of
-//! its store converges on: [`MemoryStore::put`], [`SkillCache::write`] and [`SkillCache::delete`].
+//! The doors a host reaches what a process serves through, so it names nothing below the runtime:
+//! the installation, the MCP client, memories, skills, accounts and the screen's recall. Each
+//! operation is the function below the runtime that today's doors call, called at each call so it
+//! follows an edit applied since, and a write is the one every door of its store converges on:
+//! [`MemoryStore::put`], [`SkillCache::write`] and [`SkillCache::delete`]. The doors are made once,
+//! as the process is opened, and handed out as clones.
 
 use std::sync::Arc;
 
 use meka_base::{
+    config::ResolvedConfig,
     error::{MekaError, Result},
     memory::{ImportedMemory, Memory},
     skills::{DeletedSkill, SavedSkill, Skill, SkillCache, SkillIndex, SkillWrite},
@@ -246,6 +250,512 @@ impl Skills {
                 name: name.to_string(),
             },
         })
+    }
+}
+
+/// The doors of one process, made once from its [`Assembly`] as it is opened.
+#[derive(Clone)]
+pub(crate) struct Doors {
+    installation: Installation,
+    mcp: Mcp,
+    memories: Memories,
+    skills: Skills,
+    accounts: Accounts,
+    /// Opened at the first ask and kept, answer and all: only the screen and `meka recall` read
+    /// it, and a host that cannot have it goes on without it, as the screen does.
+    recall: Arc<std::sync::OnceLock<Result<Recall>>>,
+    store: meka_store::Store,
+}
+
+impl Doors {
+    /// Every door over `assembly`.
+    pub(crate) fn new(assembly: &Assembly) -> Self {
+        Self {
+            installation: Installation {
+                config: Arc::clone(&assembly.config),
+                store: assembly.store.clone(),
+                providers: Arc::clone(&assembly.providers),
+                mcp: assembly.mcp_manager.clone(),
+            },
+            mcp: Mcp {
+                manager: assembly.mcp_manager.clone(),
+                connect_timeout: assembly.config.mcp_connect_timeout,
+            },
+            memories: Memories::new(assembly),
+            skills: Skills::new(assembly),
+            accounts: Accounts {
+                providers: Arc::clone(&assembly.providers),
+                store: assembly.store.clone(),
+            },
+            recall: Arc::default(),
+            store: assembly.store.clone(),
+        }
+    }
+}
+
+impl Doors {
+    /// The recall, opened at the first ask.
+    fn recall(&self) -> Result<Recall> {
+        self.recall
+            .get_or_init(|| Recall::open(&self.store))
+            .clone()
+    }
+}
+
+impl super::process::Runtime {
+    /// What this process serves of the installation.
+    pub(crate) fn installation(&self) -> Installation {
+        self.doors().installation.clone()
+    }
+
+    /// The process's MCP client: its servers' states, their tools, a reconnect.
+    pub(crate) fn mcp(&self) -> Mcp {
+        self.doors().mcp.clone()
+    }
+
+    /// The memories every session of this process keeps, as the operator reads and writes them.
+    pub(crate) fn memories(&self) -> Memories {
+        self.doors().memories.clone()
+    }
+
+    /// The skills every session of this process reads, as the operator lists and writes them.
+    pub(crate) fn skills(&self) -> Skills {
+        self.doors().skills.clone()
+    }
+
+    /// An account's usage and identity as its provider reports them.
+    pub(crate) fn accounts(&self) -> Accounts {
+        self.doors().accounts.clone()
+    }
+
+    /// The lines typed on the screen, or why the process could not open them.
+    pub(crate) fn recall(&self) -> Result<Recall> {
+        self.doors().recall()
+    }
+}
+
+/// What this process serves of the installation: its accounts, profiles, levels, projects and MCP
+/// server entries, read where the serving of an edit writes them, so a read follows an edit applied
+/// since the door was made.
+#[derive(Clone)]
+pub(crate) struct Installation {
+    config: Arc<ResolvedConfig>,
+    store: meka_store::Store,
+    providers: Arc<meka_provider::ProviderRegistry>,
+    mcp: Option<Arc<meka_mcp::McpClientManager>>,
+}
+
+/// The accounts this process serves, and the names a credential is stored under that no account
+/// claims.
+#[derive(Debug, Clone)]
+pub(crate) struct AccountList {
+    pub(crate) accounts: Vec<crate::view::AccountView>,
+    pub(crate) orphaned_credentials: Vec<String>,
+}
+
+/// The permission levels a session may take, and the one it starts at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Levels {
+    pub(crate) default: meka_base::permission::Permission,
+    pub(crate) enabled: meka_base::permission::EnabledPermissions,
+}
+
+/// The MCP server entries this process serves, each as it runs under the `[mcp]` defaults, and the
+/// names a credential is stored under that no entry claims.
+#[derive(Debug, Clone)]
+pub(crate) struct McpServerList {
+    pub(crate) servers: Vec<crate::view::McpServerView>,
+    pub(crate) orphaned_credentials: Vec<String>,
+}
+
+impl Installation {
+    /// The accounts as served, each with whether a credential is stored for it, and the credentials
+    /// no account claims. Claimed by the file as well as by the catalog: an account added in a
+    /// shell and not served yet is a configured account, not a stray secret.
+    pub(crate) async fn accounts(&self) -> Result<AccountList> {
+        let catalog = self.providers.catalog();
+        let token_store = self.store.token_store();
+        let accounts =
+            crate::installation::account::account_views(&token_store, &catalog.accounts).await?;
+        let mut claimed = catalog.accounts.clone();
+        if let Ok(config_file) =
+            meka_base::config::load_config_file_or_err(&self.config.directories)
+        {
+            claimed.extend(config_file.accounts);
+        }
+        let orphaned_credentials =
+            crate::installation::account::orphaned_accounts(&token_store, &claimed).await?;
+        Ok(AccountList {
+            accounts,
+            orphaned_credentials,
+        })
+    }
+
+    /// The accounts, profiles and default profile as served.
+    pub(crate) fn profiles(&self) -> Arc<meka_base::config::ProfileCatalog> {
+        self.providers.catalog()
+    }
+
+    /// What `profile` runs on as served: its account, backend, model and model-tied settings.
+    pub(crate) fn profile_settings(
+        &self,
+        profile: &str,
+    ) -> Result<meka_base::config::ProfileSettings> {
+        self.providers.settings(profile)
+    }
+
+    /// The levels `[permissions]` enables and starts a session at, read at startup alone.
+    pub(crate) fn levels(&self) -> Levels {
+        Levels {
+            default: self.config.permission,
+            enabled: self.config.enabled_permissions,
+        }
+    }
+
+    /// Every project, with what is on each.
+    pub(crate) async fn projects(&self) -> Result<Vec<meka_store::projects::ProjectRecord>> {
+        self.store.list_projects().await
+    }
+
+    /// The MCP server entries as the client serves them, and the credentials no entry claims,
+    /// claimed by the file's entries as well as the client's, for the reason [`Self::accounts`]
+    /// gives. A file that fails to parse claims nothing, which leaves the client's word.
+    pub(crate) async fn mcp_servers(&self) -> Result<McpServerList> {
+        let configured = self
+            .mcp
+            .as_ref()
+            .map(|manager| manager.server_configs())
+            .unwrap_or_default();
+        let mut claimed = configured.clone();
+        let (config_file, _) = meka_base::config::load_config_file(&self.config.directories);
+        claimed.extend(
+            config_file
+                .mcp
+                .and_then(|mcp| mcp.servers)
+                .unwrap_or_default(),
+        );
+        let orphaned_credentials =
+            crate::installation::mcp::orphaned_credentials(&claimed, &self.store.token_store())
+                .await?;
+        let servers = match &self.mcp {
+            Some(manager) => configured
+                .iter()
+                .map(|configured| {
+                    crate::view::McpServerView::from(&manager.overlay().settled(configured))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok(McpServerList {
+            servers,
+            orphaned_credentials,
+        })
+    }
+
+    /// One MCP server entry as the client serves it, what it inherits from `[mcp]`, and the kinds
+    /// of credential stored for it; the keys of its environment and headers, never their values. A
+    /// name the client lacks is [`MekaError::UnknownMcpServer`].
+    pub(crate) async fn mcp_server(&self, name: &str) -> Result<crate::view::McpServerDetail> {
+        let configured = self
+            .mcp
+            .as_ref()
+            .map(|manager| manager.server_configs())
+            .unwrap_or_default();
+        let (Some(manager), Some(config)) = (
+            self.mcp.as_ref(),
+            configured.iter().find(|config| config.name == name),
+        ) else {
+            return Err(MekaError::UnknownMcpServer {
+                name: name.to_string(),
+                known: configured.into_iter().map(|config| config.name).collect(),
+            });
+        };
+        crate::installation::mcp::server_detail(
+            config,
+            manager.overlay(),
+            &self.store.token_store(),
+        )
+        .await
+    }
+}
+
+/// The process's MCP client, as hosts show its servers and act on them. A server's prompts and
+/// resources are not here: only a turn's input and the tools read them.
+#[derive(Clone)]
+pub(crate) struct Mcp {
+    manager: Option<Arc<meka_mcp::McpClientManager>>,
+    connect_timeout: std::time::Duration,
+}
+
+/// One server of the client and where its connection stands.
+#[derive(Clone)]
+pub(crate) struct McpServer {
+    pub(crate) name: String,
+    /// `None` for a name whose entry went between the listing and the read.
+    pub(crate) state: Option<meka_mcp::ServerState>,
+    /// The MCP version a connected server's connection speaks.
+    pub(crate) protocol_version: Option<String>,
+}
+
+impl Mcp {
+    /// Every server the client has, in its order, with its state now.
+    pub(crate) async fn servers(&self) -> Vec<McpServer> {
+        let Some(manager) = &self.manager else {
+            return Vec::new();
+        };
+        let mut servers = Vec::new();
+        for name in manager.server_names() {
+            let (state, protocol_version) = match manager.server_entry(&name) {
+                Some(entry) => (
+                    Some(entry.state().await),
+                    entry
+                        .protocol_version()
+                        .await
+                        .map(|version| version.to_string()),
+                ),
+                None => (None, None),
+            };
+            servers.push(McpServer {
+                name,
+                state,
+                protocol_version,
+            });
+        }
+        servers
+    }
+
+    /// What one server advertises, asked of it live, with each tool's resolved permission and
+    /// whether the configuration lets it through.
+    ///
+    /// A listing that fails is [`MekaError::McpToolsFailed`]: a server pending, failed or
+    /// disabled, a timeout or a `tools/list` error is upstream, not a fault of Meka's own.
+    pub(crate) async fn tools(&self, name: &str) -> Result<Vec<meka_mcp::AdvertisedTool>> {
+        let manager = self.known(name)?;
+        manager.list_advertised_tools(name).await.map_err(|error| {
+            tracing::warn!("failed to list the tools of MCP server '{name}': {error}");
+            MekaError::McpToolsFailed {
+                name: name.to_string(),
+                reason: error.to_string(),
+            }
+        })
+    }
+
+    /// Replace one server's connection now, and answer where it stands. A server still pending is
+    /// answered as it is with nothing attempted: the connector owns it and is connecting it, and a
+    /// second attempt would race it. A disabled one is [`MekaError::McpServerDisabled`], and an
+    /// attempt that failed [`MekaError::McpReconnectFailed`].
+    pub(crate) async fn reconnect(&self, name: &str) -> Result<meka_mcp::ServerState> {
+        let manager = self.known(name)?;
+        let Some(entry) = manager.server_entry(name) else {
+            return Err(self.unknown(name));
+        };
+        // Read once, before the attempt, and the outcome told by it rather than by the wording
+        // of the client's refusal, which an upstream server could also produce.
+        let before = entry.state().await;
+        if matches!(before, meka_mcp::ServerState::Pending) {
+            return Ok(before);
+        }
+        manager
+            .reconnect_server(name, self.connect_timeout)
+            .await
+            .map_err(|error| reconnect_refusal(name, &before, &error))
+    }
+
+    /// The client, when it has an entry for `name`.
+    fn known(&self, name: &str) -> Result<&Arc<meka_mcp::McpClientManager>> {
+        match &self.manager {
+            Some(manager) if manager.server_entry(name).is_some() => Ok(manager),
+            _ => Err(self.unknown(name)),
+        }
+    }
+
+    fn unknown(&self, name: &str) -> MekaError {
+        MekaError::UnknownMcpServer {
+            name: name.to_string(),
+            known: self
+                .manager
+                .as_ref()
+                .map(|manager| manager.server_names())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// What a reconnect that did not connect is answered with, by the state it was attempted from.
+fn reconnect_refusal(name: &str, before: &meka_mcp::ServerState, error: &MekaError) -> MekaError {
+    tracing::warn!("failed to reconnect MCP server '{name}': {error}");
+    match before {
+        meka_mcp::ServerState::Disabled => MekaError::McpServerDisabled {
+            name: name.to_string(),
+        },
+        before => MekaError::McpReconnectFailed {
+            name: name.to_string(),
+            was: before.label(),
+            reason: error.to_string(),
+        },
+    }
+}
+
+/// An account's usage, identity and statistics, as its provider reports them: asked of the
+/// account's own provider, never a model, so no profile is needed.
+#[derive(Clone)]
+pub(crate) struct Accounts {
+    providers: Arc<meka_provider::ProviderRegistry>,
+    store: meka_store::Store,
+}
+
+/// Who an account is, as its provider says, and the state of the credential stored for it.
+#[derive(Debug, Clone)]
+pub(crate) struct Whoami {
+    pub(crate) backend: meka_base::config::Backend,
+    /// `None` when the backend reports none, or the provider could not be asked: that is logged,
+    /// and the credential's own state is still the answer.
+    pub(crate) identity: Option<meka_provider::AccountIdentity>,
+    pub(crate) auth: AuthStatus,
+}
+
+impl Accounts {
+    /// The account's usage, `None` when its backend reports none.
+    pub(crate) async fn usage(&self, account: &str) -> Result<Option<meka_provider::AccountUsage>> {
+        let (provider, _) = self.providers.resolve_account(account).await?;
+        provider.fetch_usage().await
+    }
+
+    /// The account's identity and its credential's state, read after the identity call, which may
+    /// refresh and rotate the token. An account with no stored credential is
+    /// [`MekaError::AccountLoginRequired`].
+    pub(crate) async fn identity(&self, account: &str) -> Result<Whoami> {
+        let (provider, backend) = self.providers.resolve_account(account).await?;
+        let identity = provider.fetch_identity().await;
+        let credential = self
+            .store
+            .token_store()
+            .load_account_credential(account)
+            .await?
+            .ok_or_else(|| MekaError::AccountLoginRequired {
+                account: account.to_string(),
+            })?;
+        // Judged once the credential is known to be there: a logged-out account is told so once,
+        // by the refusal that names its remedy.
+        let identity = match identity {
+            Ok(identity) => identity,
+            Err(error) => {
+                tracing::warn!("failed to fetch identity: {error}");
+                None
+            }
+        };
+        Ok(Whoami {
+            backend,
+            identity,
+            auth: AuthStatus::from_credential(&credential, self.store.clock().now()),
+        })
+    }
+
+    /// The account's usage statistics, `None` when its backend reports none.
+    pub(crate) async fn stats(&self, account: &str) -> Result<Option<meka_provider::UsageStats>> {
+        let (provider, _) = self.providers.resolve_account(account).await?;
+        provider.fetch_usage_stats().await
+    }
+}
+
+/// Local (no-network) auth status for a stored credential: is the token valid, and when does it
+/// expire. Serialized as the `auth` block of `meka account whoami --format json`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct AuthStatus {
+    pub(crate) valid: bool,
+    /// Token expiry as RFC 3339, the form every wire carries a time in (`None` for API keys and
+    /// for a token with no expiry).
+    pub(crate) expires_at: Option<String>,
+    /// Seconds until expiry (negative if already expired).
+    pub(crate) expires_in_seconds: Option<i64>,
+}
+
+impl AuthStatus {
+    /// `credential`'s state at `now`.
+    pub(crate) fn from_credential(
+        credential: &meka_store::AuthCredential,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        match credential {
+            meka_store::AuthCredential::OAuthToken { expires_at, .. } => {
+                // `expires_at` is stored as epoch milliseconds.
+                let expires_in_seconds = expires_at.map(|millis| millis / 1000 - now.timestamp());
+                let expires_at = expires_at
+                    .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+                    .map(|expiry| expiry.to_rfc3339());
+                AuthStatus {
+                    valid: expires_in_seconds.is_none_or(|remaining| remaining > 0),
+                    expires_at,
+                    expires_in_seconds,
+                }
+            }
+            meka_store::AuthCredential::ApiKey(_) => AuthStatus {
+                valid: true,
+                expires_at: None,
+                expires_in_seconds: None,
+            },
+        }
+    }
+}
+
+/// Entries the recall keeps.
+pub(crate) const RECALL_CAPACITY: usize = 5000;
+
+/// The lines typed on the screen, across every session and run, that Up and Ctrl+R bring back. On
+/// a connection of its own and synchronous, since a key press walks them and cannot await.
+#[derive(Clone)]
+pub(crate) struct Recall {
+    store: Arc<std::sync::Mutex<meka_store::recall::RecallStore>>,
+}
+
+impl Recall {
+    fn open(store: &meka_store::Store) -> Result<Self> {
+        let recall = meka_store::recall::RecallStore::open(
+            store.database_path(),
+            RECALL_CAPACITY,
+            store.clock().clone(),
+        )?;
+        Ok(Self {
+            store: Arc::new(std::sync::Mutex::new(recall)),
+        })
+    }
+
+    /// The newest entry, which a new one is compared against before it is kept.
+    pub(crate) fn latest(&self) -> Result<Option<String>> {
+        meka_base::sync::lock(&self.store).latest()
+    }
+
+    /// Keep `line`, newest, dropping the oldest past [`RECALL_CAPACITY`].
+    pub(crate) fn append(&self, line: &str) -> Result<()> {
+        meka_base::sync::lock(&self.store).append(line).map(|_| ())
+    }
+
+    /// The newest `limit` entries, oldest first as they are shown; `0` for every one.
+    pub(crate) fn recent(&self, limit: usize) -> Result<Vec<String>> {
+        meka_base::sync::lock(&self.store).recent(limit)
+    }
+
+    /// The newest `limit` entries holding `words`, newest first; every entry for no words.
+    pub(crate) fn search(&self, words: &str, limit: i64) -> Result<Vec<String>> {
+        let filter = meka_store::recall::RecallFilter {
+            command_line: (!words.is_empty())
+                .then(|| meka_store::recall::CommandLineMatch::Substring(words.to_string())),
+            ..meka_store::recall::RecallFilter::default()
+        };
+        Ok(meka_base::sync::lock(&self.store)
+            .search(
+                &filter,
+                meka_store::recall::RecallOrder::NewestFirst,
+                Some(limit),
+            )?
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect())
+    }
+
+    /// Forget every entry; answers how many there were.
+    pub(crate) fn clear(&self) -> Result<usize> {
+        meka_base::sync::lock(&self.store).clear_all()
     }
 }
 

@@ -189,6 +189,7 @@ pub(crate) struct Runtime {
 
 struct Process {
     assembly: Assembly,
+    doors: super::doors::Doors,
     settings: RuntimeSettings,
     serves: Serves,
     /// The highest event id issued, which every session's publisher numbers on from.
@@ -260,6 +261,7 @@ impl Runtime {
         Ok(Opened {
             runtime: Self {
                 process: Arc::new(Process {
+                    doors: super::doors::Doors::new(&assembly),
                     assembly,
                     settings,
                     serves,
@@ -374,6 +376,11 @@ impl Runtime {
         }
         store.close().await;
         report
+    }
+
+    /// The doors made as the process was opened, which `doors.rs` hands out.
+    pub(super) fn doors(&self) -> &super::doors::Doors {
+        &self.process.doors
     }
 
     /// The retention sweep, once. Not part of [`Self::open`]: a session is spared by its lock
