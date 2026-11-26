@@ -13,9 +13,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use meka_base::{error::Result, permission::Permission, task::TaskStatus};
+use meka_base::{
+    error::Result,
+    permission::Permission,
+    task::{BackgroundTask, Canceled, TaskStatus},
+};
 use meka_provider::ToolDefinition;
 use meka_store::Store;
+use uuid::Uuid;
 
 use super::{
     Tool, ToolOutput,
@@ -34,7 +39,72 @@ const LABEL_EXCERPT_CHARS: usize = 48;
 struct TaskContext {
     store: Store,
     site: crate::session::ToolSite,
+}
+
+/// What `task_cancel` asks of whatever runs the session's background work: the one thing a session
+/// of the runtime does itself, since it holds its runs. Listing and resolving a task are reads of
+/// the store, which the tools make.
+#[async_trait]
+pub trait Tasks: Send + Sync {
+    /// Cancel `task`, the session's, which its row showed running: recorded canceled, then its run
+    /// told to stop where it runs here.
+    async fn cancel(&self, task: &BackgroundTask) -> Result<Canceled>;
+
+    /// Cancel every running task of `session`, as [`Self::cancel`] cancels one: answered with how
+    /// many were recorded canceled.
+    async fn cancel_every(&self, session: Uuid) -> Result<usize>;
+}
+
+/// [`Tasks`] over the store and the handles of the tasks this process started, for every agent the
+/// old hosts build. Recorded before signaling: the record writes only over a `running` row, so a
+/// task that finishes in the same instant keeps its outcome and is not signaled, and the work
+/// reacting to its token reports an interruption, which would otherwise land as `failed`.
+pub struct StoreTasks {
+    store: Store,
     tasks: BackgroundTasks,
+}
+
+impl StoreTasks {
+    pub fn new(store: Store, tasks: BackgroundTasks) -> Self {
+        Self { store, tasks }
+    }
+}
+
+#[async_trait]
+impl Tasks for StoreTasks {
+    async fn cancel(&self, task: &BackgroundTask) -> Result<Canceled> {
+        let stopped = self
+            .store
+            .background_store()
+            .stop_background_tasks(vec![task.id.clone()], TaskStatus::Canceled)
+            .await?;
+        if stopped.is_empty() {
+            return Ok(Canceled::Finished(task.clone()));
+        }
+        Ok(match self.tasks.cancel(&task.id).await {
+            true => Canceled::Stopping(task.clone()),
+            false => Canceled::Recorded(task.clone()),
+        })
+    }
+
+    /// Read from the store, so a row whose process is gone is retired as a single cancel retires
+    /// it, and only what was recorded is signaled.
+    async fn cancel_every(&self, session: Uuid) -> Result<usize> {
+        let store = self.store.background_store();
+        let running = store
+            .list_running_background_tasks(session)
+            .await?
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        let canceled = store
+            .stop_background_tasks(running, TaskStatus::Canceled)
+            .await?;
+        for id in &canceled {
+            self.tasks.cancel(id).await;
+        }
+        Ok(canceled.len())
+    }
 }
 
 pub(super) struct TaskListTool {
@@ -147,6 +217,7 @@ impl Tool for TaskListTool {
 
 pub(super) struct TaskCancelTool {
     context: TaskContext,
+    tasks: Arc<dyn Tasks>,
 }
 
 #[async_trait]
@@ -189,27 +260,7 @@ impl Tool for TaskCancelTool {
         let session_id = resolve_session_id(&self.context.site.session_id, "task_cancel")?;
 
         if super::util::optional_bool(&input, "all", "task_cancel")?.unwrap_or(false) {
-            // Recorded before signaling, exactly as the single-id path below does and for the same
-            // reason: the work reacting to its token reports an interruption, which would otherwise
-            // land as `failed` and tell the agent its build broke rather than that it was stopped.
-            // Read from the store, so a row whose process is gone is retired as the single-id path
-            // retires it, and only what was recorded is signaled.
-            let store = self.context.store.background_store();
-            let running = store
-                .list_running_background_tasks(session_id)
-                .await?
-                .into_iter()
-                .map(|task| task.id)
-                .collect();
-            let canceled = store
-                .stop_background_tasks(running, TaskStatus::Canceled)
-                .await?;
-            // A session of the runtime holds its runs itself, so nothing is registered here to
-            // signal: step 3.10 sends this through the runtime's `Tasks` door.
-            for id in &canceled {
-                self.context.tasks.cancel(id).await;
-            }
-            let signaled = canceled.len();
+            let signaled = self.tasks.cancel_every(session_id).await?;
             return Ok(ToolOutput::text(
                 if signaled == 0 {
                     "No running background tasks to cancel.".to_string()
@@ -250,35 +301,26 @@ impl Tool for TaskCancelTool {
             ));
         }
 
-        // Record the cancellation before signaling: the record writes only over a `running` row, so
-        // a task that finishes in the same instant keeps its outcome and is not signaled, and one
-        // stopped is never told it succeeded.
-        let stopped = self
-            .context
-            .store
-            .background_store()
-            .stop_background_tasks(vec![task.id.clone()], TaskStatus::Canceled)
-            .await?;
-        if stopped.is_empty() {
-            return Ok(ToolOutput::text(
-                format!(
-                    "Task {} already finished and is not running.",
-                    task.short_id()
-                ),
-                false,
-            ));
-        }
-        // Nothing is registered here for a session of the runtime, which holds its runs itself:
-        // step 3.10 sends this through the runtime's `Tasks` door.
-        let signaled = self.context.tasks.cancel(&task.id).await;
-        if !signaled {
-            // The row was ours to retire but the handle was not: the task belonged to a process
+        match self.tasks.cancel(&task).await? {
+            Canceled::Finished(_) => {
+                return Ok(ToolOutput::text(
+                    format!(
+                        "Task {} already finished and is not running.",
+                        task.short_id()
+                    ),
+                    false,
+                ));
+            }
+            // The row was ours to retire but the run was not: the task belonged to a process
             // that is gone. Recording it is still the right move, and is what stops the agent
             // waiting forever.
-            let short_id = task.short_id();
-            tracing::debug!(
-                "task {short_id} had no live handle in this process; recorded as canceled"
-            );
+            Canceled::Recorded(_) => {
+                let short_id = task.short_id();
+                tracing::debug!(
+                    "task {short_id} had no live handle in this process; recorded as canceled"
+                );
+            }
+            Canceled::Stopping(_) => {}
         }
         Ok(ToolOutput::text(
             format!(
@@ -291,21 +333,22 @@ impl Tool for TaskCancelTool {
     }
 }
 
-pub(crate) fn build(
+/// The two tools, `task_cancel` canceling through `tasks`.
+pub fn build(
     store: Store,
     site: crate::session::ToolSite,
-    tasks: BackgroundTasks,
+    tasks: Arc<dyn Tasks>,
 ) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(TaskListTool {
             context: TaskContext {
                 store: store.clone(),
-                tasks: tasks.clone(),
                 site: site.clone(),
             },
         }),
         Arc::new(TaskCancelTool {
-            context: TaskContext { store, tasks, site },
+            context: TaskContext { store, site },
+            tasks,
         }),
     ]
 }

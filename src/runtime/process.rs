@@ -56,6 +56,7 @@ use super::{
     },
     observer::{Observer, Subscription},
     prompt::{Asking, Asks, ClientAnswers, Desk},
+    schedules::SessionSchedules,
     session::{self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots},
     sink::{Intake, Report, Sink},
     stream::{Entering, ProcessStream, Sharing, Tee},
@@ -258,6 +259,14 @@ impl WeakRuntime {
     /// The process, while a [`Runtime`] still holds it.
     pub(crate) fn upgrade(&self) -> Option<Runtime> {
         self.process.upgrade().map(|process| Runtime { process })
+    }
+
+    /// A process that is gone: what a test's session holds when it is built without one.
+    #[cfg(test)]
+    pub(crate) fn gone_for_test() -> Self {
+        Self {
+            process: Weak::new(),
+        }
     }
 }
 
@@ -1743,10 +1752,19 @@ impl Opening {
             news,
         ));
         let asks: Arc<dyn Asks> = asking;
-        let runs = Arc::new(SessionRuns::new(sender.clone(), store.clone()));
+        let runs = Arc::new(SessionRuns::new(
+            sender.clone(),
+            store.clone(),
+            self.runtime.clone(),
+        ));
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
         let write_order = sink.write_order();
-        let agent = build_session_agent_with(&self.assembly, children, SessionSpec {
+        let ports = meka_tools::Ports {
+            children,
+            tasks: Arc::clone(&runs) as Arc<dyn meka_tools::task_tools::Tasks>,
+            schedules: Arc::new(SessionSchedules::new(Arc::clone(&sink), store.clone())),
+        };
+        let agent = build_session_agent_with(&self.assembly, ports, SessionSpec {
             session_id,
             permission: SharedPermission::new(level, self.assembly.config.enabled_permissions)
                 .with_approvals(approvals),

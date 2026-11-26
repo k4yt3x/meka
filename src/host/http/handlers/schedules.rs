@@ -622,10 +622,10 @@ pub(crate) async fn cancel(
         && let Some(session_id) = canceled.session_id
         && let Some(entry) = state.sessions.read().await.get(&session_id).cloned()
     {
-        for item_id in &canceled.withdrawn {
+        for changed in &canceled.withdrawn {
             entry.frontend.push_sse(
                 crate::host::http::sse::SseEventType::InboxWithdrawn,
-                serde_json::json!({ "item_id": item_id.to_string() }),
+                serde_json::json!({ "item_id": changed.item.id.to_string() }),
             );
         }
     }

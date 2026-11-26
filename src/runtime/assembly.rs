@@ -315,20 +315,37 @@ pub(crate) async fn assemble_agent(
     cells: SessionCells,
     agent_options: AgentOptions,
 ) -> Result<Agent> {
-    assemble_agent_with(
-        materials,
-        cells,
-        agent_options,
+    assemble_agent_over_the_store(materials, cells, agent_options).await
+}
+
+/// What a session's tools reach above the tools through: the store, as every host not moved has
+/// it, its workers built by `ChildAgents`; or the runtime's ports.
+enum SessionPorts {
+    OfTheStore,
+    OfTheRuntime(meka_tools::Ports),
+}
+
+/// [`assemble_agent_with`] over the ports the registry makes for the store and the session's own
+/// cells, its workers built by `ChildAgents`.
+async fn assemble_agent_over_the_store(
+    materials: SessionMaterials,
+    cells: SessionCells,
+    agent_options: AgentOptions,
+) -> Result<Agent> {
+    let tool_registry = ToolRegistry::build_default(
+        &materials,
+        &cells,
+        &agent_options,
         Arc::new(crate::runtime::children::ChildAgents),
-    )
-    .await
+    )?;
+    attached(materials, cells, agent_options, tool_registry).await
 }
 
 /// Per-session agent assembly behind [`build_session_agent_with`]. Builds the tool registry (with
 /// the session's cwd / permission / frontend baked into the builtins, and `agent_spawn` and the
-/// `context_*` tools registered by the builder itself, starting their workers through `children`),
-/// adds the MCP resource meta-tools, attaches the registry to the MCP manager, and finally
-/// constructs the `Agent` itself.
+/// `context_*` tools registered by the builder itself, its tools reaching what sits above them
+/// through `ports`), adds the MCP resource meta-tools, attaches the registry to the MCP manager,
+/// and finally constructs the `Agent` itself.
 ///
 /// The order this runs in relative to `start_connector` does not matter. `build_shared_deps` runs
 /// the connector once for ACP and `serve`, before any session exists; the screen runs it after this
@@ -341,9 +358,20 @@ pub(crate) async fn assemble_agent_with(
     materials: SessionMaterials,
     cells: SessionCells,
     agent_options: AgentOptions,
-    children: Arc<dyn meka_tools::subagent::ChildSessions>,
+    ports: meka_tools::Ports,
 ) -> Result<Agent> {
-    let tool_registry = ToolRegistry::build_default(&materials, &cells, &agent_options, children)?;
+    let tool_registry =
+        ToolRegistry::build_default_with(&materials, &cells, &agent_options, ports)?;
+    attached(materials, cells, agent_options, tool_registry).await
+}
+
+/// The agent over `tool_registry`, the registry attached to the MCP client first.
+async fn attached(
+    materials: SessionMaterials,
+    cells: SessionCells,
+    agent_options: AgentOptions,
+    tool_registry: ToolRegistry,
+) -> Result<Agent> {
     // Attached so the MCP connector and tools/list_changed handler propagate updates into this
     // session's registry, and so it picks up whatever has already been discovered.
     let subscription = match materials
@@ -416,19 +444,23 @@ pub(crate) async fn session_stats_for(
 /// are reachable from the agent; the registry is already attached to the MCP manager, and a host
 /// detaches it again on the way out.
 pub(crate) async fn build_session_agent(shared: &Assembly, spec: SessionSpec) -> Result<Agent> {
-    build_session_agent_with(
-        shared,
-        Arc::new(crate::runtime::children::ChildAgents),
-        spec,
-    )
-    .await
+    build_session_agent_on(shared, SessionPorts::OfTheStore, spec).await
 }
 
-/// [`build_session_agent`], its `agent_spawn` and `agent_followup` starting their workers through
-/// `children`: the runtime's sessions run theirs as sessions of their own.
+/// [`build_session_agent`], its tools reaching what sits above them through `ports`: the runtime's
+/// sessions run their workers as sessions of their own, and stop their runs and cancel their
+/// schedules themselves.
 pub(crate) async fn build_session_agent_with(
     shared: &Assembly,
-    children: Arc<dyn meka_tools::subagent::ChildSessions>,
+    ports: meka_tools::Ports,
+    spec: SessionSpec,
+) -> Result<Agent> {
+    build_session_agent_on(shared, SessionPorts::OfTheRuntime(ports), spec).await
+}
+
+async fn build_session_agent_on(
+    shared: &Assembly,
+    ports: SessionPorts,
     spec: SessionSpec,
 ) -> Result<Agent> {
     let SessionSpec {
@@ -498,7 +530,14 @@ pub(crate) async fn build_session_agent_with(
     };
     let session_stats = session_stats_for(&shared.store, session_id).await?;
     let materials = shared.materials(session_stats);
-    assemble_agent_with(materials, cells, agent_options, children).await
+    match ports {
+        SessionPorts::OfTheStore => {
+            assemble_agent_over_the_store(materials, cells, agent_options).await
+        }
+        SessionPorts::OfTheRuntime(ports) => {
+            assemble_agent_with(materials, cells, agent_options, ports).await
+        }
+    }
 }
 /// This session's copy of the process-wide options: the standing text, with the files
 /// `[instructions].files` names read against `directory` and appended, the whole of it measured

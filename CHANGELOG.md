@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log targets name their crate: `meka_base::sandbox`, where it was `meka::sandbox`.
 - A turn whose inbox items are all withdrawn while it starts is recorded as a canceled turn.
 - `inbox.delivered` can be followed by `inbox.withdrawn`, `inbox.deferred` or `inbox.failed`.
+- A schedule id that matches several schedules is refused naming two of them in full.
 
 ### Fixed
 

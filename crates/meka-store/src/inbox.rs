@@ -958,7 +958,7 @@ pub(super) fn queue_fire_in(
 }
 
 /// Withdraw every fire of `schedule_id` that no request has delivered, inside the transaction that
-/// deletes the schedule, and answer the ids of the items withdrawn as the rows hold them. A fire
+/// deletes the schedule, and answer each item withdrawn, as it was and as the write left it. A fire
 /// the model has not read is the canceled schedule's, its text in the conversation or not, and
 /// withdrawn it is one no failed turn or rewind offers again. One whose text is in the conversation
 /// cannot be unsaid: a request that carries it and is accepted all the same delivers it
@@ -967,15 +967,23 @@ pub(super) fn withdraw_fires_in(
     transaction: &rusqlite::Transaction<'_>,
     schedule_id: &str,
     now: &str,
-) -> rusqlite::Result<Vec<String>> {
-    transaction
+) -> rusqlite::Result<Vec<ChangedItem>> {
+    let waiting: Vec<String> = transaction
         .prepare(
+            "SELECT id FROM inbox_items \
+             WHERE schedule_id = ?1 AND delivered_at IS NULL AND withdrawn_at IS NULL",
+        )?
+        .query_map([schedule_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (_, withdrawn) = changing(transaction, &waiting, || {
+        transaction.execute(
             "UPDATE inbox_items SET withdrawn_at = ?2, failure = 'its schedule was canceled', \
              last_error = NULL, not_before = NULL \
-             WHERE schedule_id = ?1 AND delivered_at IS NULL AND withdrawn_at IS NULL RETURNING id",
-        )?
-        .query_map(rusqlite::params![schedule_id, now], |row| row.get(0))?
-        .collect()
+             WHERE schedule_id = ?1 AND delivered_at IS NULL AND withdrawn_at IS NULL",
+            rusqlite::params![schedule_id, now],
+        )
+    })?;
+    Ok(withdrawn)
 }
 
 /// A raw row, decoded outside the connection call so a bad row names itself.

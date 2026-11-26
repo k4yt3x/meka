@@ -362,7 +362,10 @@ async fn registry_with_every_builtin() -> ToolRegistry {
     for tool in task_tools::build(
         store.clone(),
         crate::session::ToolSite::for_test(),
-        crate::background::BackgroundTasks::default(),
+        Arc::new(task_tools::StoreTasks::new(
+            store.clone(),
+            crate::background::BackgroundTasks::default(),
+        )),
     ) {
         registry.register(tool).expect("register task tool");
     }

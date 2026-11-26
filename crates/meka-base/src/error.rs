@@ -339,6 +339,42 @@ pub enum MekaError {
     #[error("MCP server '{name}' could not list its tools: {reason}")]
     McpToolsFailed { name: String, reason: String },
 
+    /// A schedule asked for where `[schedule].enabled` is off: no sweep runs here, so it would
+    /// never fire.
+    #[error("scheduling is disabled (`[schedule] enabled = false`)")]
+    SchedulingDisabled,
+
+    /// A schedule for a session whose level runs no tool, so nothing it fires could run. A string,
+    /// as [`Self::DisabledLevel`]'s are: this module may not name `crate::permission`.
+    #[error("this session is at {level}, where no tool runs")]
+    UnattendedWorkRefused { level: String },
+
+    /// A gate the session's level, or the tools this process can reach, do not let run: `detail`
+    /// is the refusal explained, `the_level_lifts_it` whether raising the session's level would (a
+    /// shell gate, or a tool the session is below), and `still_connecting` that the server that may
+    /// serve its tool has yet to finish connecting. Its kind follows what would lift it.
+    #[error("{}", gate_refused_sentence(.detail, *.still_connecting))]
+    GateNotAuthorized {
+        detail: String,
+        the_level_lifts_it: bool,
+        still_connecting: bool,
+    },
+
+    /// A session that holds as many schedules as `[schedule].max_schedules` allows.
+    #[error("the session already has {existing} schedules, the configured limit")]
+    ScheduleLimitReached { existing: usize },
+
+    /// No schedule has this id, or none of those looked among begins with this prefix.
+    #[error("no schedule matching '{id}'")]
+    ScheduleNotFound { id: String },
+
+    /// A prefix that begins more than one schedule's id: `matches` names two of them in full.
+    #[error("ambiguous schedule id '{prefix}' matches at least: {}", .matches.join(", "))]
+    AmbiguousScheduleId {
+        prefix: String,
+        matches: Vec<String>,
+    },
+
     #[error("agent interrupted by user")]
     Interrupted,
 
@@ -549,6 +585,14 @@ fn memory_exists_shell_sentence(name: &str, held_in: &str, moving_into: Option<&
             tier(target)
         ),
         None => format!("memory '{name}' already exists; pass `--force` to overwrite"),
+    }
+}
+
+/// A gate refused, as [`MekaError::GateNotAuthorized`] says it.
+fn gate_refused_sentence(detail: &str, still_connecting: bool) -> String {
+    match still_connecting {
+        true => format!("{detail}; its MCP server has not finished connecting"),
+        false => detail.to_string(),
     }
 }
 
@@ -1175,6 +1219,20 @@ impl MekaError {
             Self::UnknownMcpServer { .. } => ErrorKind::NotFound,
             Self::McpServerDisabled { .. } => ErrorKind::InvalidBody,
             Self::McpReconnectFailed { .. } | Self::McpToolsFailed { .. } => ErrorKind::Provider,
+            // The schedule door's, as `POST` and `DELETE /v1/schedules` answer them: nowhere for a
+            // schedule to go and none by that id are resources missing; a level is the session's
+            // to raise; a gate is either, by what would lift it.
+            Self::SchedulingDisabled | Self::ScheduleNotFound { .. } => ErrorKind::NotFound,
+            Self::UnattendedWorkRefused { .. } => ErrorKind::SessionPermission,
+            Self::GateNotAuthorized {
+                the_level_lifts_it, ..
+            } => match the_level_lifts_it {
+                true => ErrorKind::SessionPermission,
+                false => ErrorKind::InvalidBody,
+            },
+            Self::ScheduleLimitReached { .. } | Self::AmbiguousScheduleId { .. } => {
+                ErrorKind::InvalidBody
+            }
             Self::Interrupted => ErrorKind::TurnCanceled,
             Self::SessionLocked(_) => ErrorKind::SessionLocked,
             Self::SessionNotFound(_) => ErrorKind::SessionNotFound,
@@ -1272,7 +1330,13 @@ impl MekaError {
             | Self::FileServiceTaken
             | Self::MemoryExists { .. }
             | Self::MemoryNotFound { .. }
-            | Self::SkillNotFound { .. } => self.to_string(),
+            | Self::SkillNotFound { .. }
+            | Self::SchedulingDisabled
+            | Self::UnattendedWorkRefused { .. }
+            | Self::GateNotAuthorized { .. }
+            | Self::ScheduleLimitReached { .. }
+            | Self::ScheduleNotFound { .. }
+            | Self::AmbiguousScheduleId { .. } => self.to_string(),
             // The shell's sentences name where the store is, which is the operator's to read.
             Self::SkillExists { name, .. } => format!("skill '{name}' already exists"),
             Self::SkillInReadOnlyRoot { name, remedy, .. } => {

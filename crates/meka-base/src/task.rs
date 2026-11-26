@@ -133,6 +133,19 @@ pub struct BackgroundTask {
     /// start step has made or found it.
     pub subagent_id: Option<Uuid>,
 }
+
+/// A cancel of a task, answered.
+#[derive(Debug, Clone)]
+pub enum Canceled {
+    /// Recorded canceled, and its run, which runs here, told to stop: it reports once it has.
+    Stopping(BackgroundTask),
+    /// Recorded canceled, with nothing here to tell: its session is not resident here, or runs
+    /// nothing by that id.
+    Recorded(BackgroundTask),
+    /// It had finished, as its record says.
+    Finished(BackgroundTask),
+}
+
 impl BackgroundTask {
     /// Short id for display, matching the width `task_cancel` accepts. Same convention as
     /// [`crate::schedule::Schedule::short_id`].

@@ -2278,13 +2278,17 @@ pub mod testing {
         FollowupGuard::claim(in_flight, agent_id)
     }
 
-    /// The `task_*` tools of the session `site` names.
+    /// The `task_*` tools of the session `site` names, `task_cancel` reaching the store.
     pub fn task_tools_for_test(
         store: Store,
         site: crate::session::ToolSite,
         tasks: crate::background::BackgroundTasks,
     ) -> Vec<Arc<dyn Tool>> {
-        crate::task_tools::build(store, site, tasks)
+        crate::task_tools::build(
+            store.clone(),
+            site,
+            Arc::new(crate::task_tools::StoreTasks::new(store, tasks)),
+        )
     }
 
     /// A spec of a worker that stated no scope, denies and inherits nothing and may not spawn,

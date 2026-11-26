@@ -343,7 +343,7 @@ impl Catalog {
 
     // What the reads share.
 
-    fn store(&self) -> &Store {
+    pub(super) fn store(&self) -> &Store {
         &self.assembly().store
     }
 
@@ -773,7 +773,7 @@ impl Catalog {
     /// under a claim when nothing here holds the session; and one that finds the session leaving
     /// or claimed, or whose session closed without serving it, is routed again once that is gone.
     /// Never answered [`MekaError::SessionClosed`]: the caller named a stored session.
-    fn edit<T, Dormant>(
+    pub(super) fn edit<T, Dormant>(
         &self,
         id: Uuid,
         send: impl Fn(&SessionHandle) -> Pending<T> + Send + Sync + 'static,
@@ -919,7 +919,7 @@ impl Catalog {
     }
 
     /// Wait where a test holds a dormant edit of session `id`, once.
-    async fn held_dormant(&self, id: Uuid) {
+    pub(super) async fn held_dormant(&self, id: Uuid) {
         let held = {
             let mut held = self.runtime.dormant_holds_for_test();
             let at = held.iter().position(|(session, ..)| *session == id);

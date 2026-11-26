@@ -31,13 +31,13 @@ pub mod mcp_adapter;
 pub(crate) mod mcp_resources;
 mod memory;
 mod render_image;
-mod schedule;
+pub mod schedule;
 pub mod scratchpad;
 pub mod session;
 pub mod shell;
 mod skill;
 pub mod subagent;
-pub(crate) mod task_tools;
+pub mod task_tools;
 pub(crate) mod util;
 pub mod web;
 use std::{

@@ -1381,7 +1381,6 @@ impl ToolRegistry {
         let checklist = cells.checklist.clone();
         let skills = materials.skills.clone();
         let memories = materials.memories.clone();
-        let background = background.then(|| cells.background_tasks.clone());
         *meka_base::sync::write(&self.inherited_scratchpad_names) =
             inherited_scratchpad_names.clone();
         // The two registry meta-tools, root and sub-agent alike: the same door for both is what
@@ -1456,10 +1455,16 @@ impl ToolRegistry {
             store: store.clone(),
             site: site.clone(),
         }));
-        if let Some(schedule_config) = schedule
+        if let Some((schedule_config, schedules)) = schedule
             && schedule_config.enabled
         {
-            for tool in schedule::build(store.clone(), site.clone(), schedule_config, gate_tools) {
+            for tool in schedule::build(
+                store.clone(),
+                site.clone(),
+                schedule_config,
+                gate_tools,
+                schedules,
+            ) {
                 self.register_builtin(tool);
             }
         }
@@ -1625,14 +1630,38 @@ impl ToolRegistry {
         self.checkpoint.arm()
     }
 
-    /// The root agent's registry: the core tools and the session-scoped set, with the
-    /// `background` parameter offered when `[background]` is on.
+    /// [`Self::build_default_with`], the agent's `task_cancel` and `schedule_cancel` reaching the
+    /// store for the session's own cells: the ports of every agent the old hosts build.
     pub fn build_default(
         materials: &SessionMaterials,
         cells: &SessionCells,
         options: &crate::session::AgentOptions,
         children: Arc<dyn super::subagent::ChildSessions>,
     ) -> Result<Self> {
+        Self::build_default_with(materials, cells, options, Ports {
+            children,
+            tasks: Arc::new(task_tools::StoreTasks::new(
+                materials.store.clone(),
+                cells.background_tasks.clone(),
+            )),
+            schedules: Arc::new(schedule::StoreSchedules::new(materials.store.clone())),
+        })
+    }
+
+    /// The root agent's registry: the core tools and the session-scoped set, with the
+    /// `background` parameter offered when `[background]` is on, its tools reaching what sits
+    /// above them through `ports`.
+    pub fn build_default_with(
+        materials: &SessionMaterials,
+        cells: &SessionCells,
+        options: &crate::session::AgentOptions,
+        ports: Ports,
+    ) -> Result<Self> {
+        let Ports {
+            children,
+            tasks,
+            schedules,
+        } = ports;
         let registry = Self::new_with_filter(materials.core.builtin_filter.clone());
         registry.publish_profile(&cells.profile);
         // Before the tools are registered, because both the `task_*` registration and the schema
@@ -1646,9 +1675,9 @@ impl ToolRegistry {
             memory_access: meka_base::config::MemoryAccess::Write,
             parent_session_id: None,
             inherited_scratchpad_names: Vec::new(),
-            schedule: Some(materials.schedule.clone()),
+            schedule: Some((materials.schedule.clone(), schedules)),
             gate_tools: options.gate_tools.clone(),
-            background: true,
+            background: Some(tasks),
             context_ceiling_percent: options.context_ceiling_percent,
             auto_compact: options.auto_compact,
         });
@@ -1755,7 +1784,7 @@ impl ToolRegistry {
             inherited_scratchpad_names: scope.inherited_scratchpad_names,
             schedule: None,
             gate_tools: None,
-            background: false,
+            background: None,
             context_ceiling_percent: scope.context_ceiling_percent,
             auto_compact: scope.auto_compact,
         });
@@ -1785,18 +1814,32 @@ pub struct RegistryScope {
     pub auto_compact: bool,
 }
 
+/// What a root agent's tools reach above the tools through, one port each: `agent_spawn` and
+/// `agent_followup` start children through `children`, `task_cancel` cancels through `tasks`, and
+/// `schedule_cancel` through `schedules`.
+pub struct Ports {
+    pub children: Arc<dyn super::subagent::ChildSessions>,
+    pub tasks: Arc<dyn task_tools::Tasks>,
+    pub schedules: Arc<dyn schedule::Schedules>,
+}
+
 /// Which of the session-scoped tools a registry gets, and at what level.
 pub(super) struct SessionScope {
     pub(super) skills_managed: bool,
     pub(super) memory_access: meka_base::config::MemoryAccess,
     pub(super) parent_session_id: Option<Uuid>,
     pub(super) inherited_scratchpad_names: Vec<String>,
-    /// The `schedule_*` tools and their ceilings; `None` leaves them out.
-    pub(super) schedule: Option<meka_base::config::ResolvedScheduleConfig>,
+    /// The `schedule_*` tools, their ceilings and the port `schedule_cancel` cancels through;
+    /// `None` leaves them out.
+    pub(super) schedule: Option<(
+        meka_base::config::ResolvedScheduleConfig,
+        Arc<dyn schedule::Schedules>,
+    )>,
     /// The dispatcher the `schedule_*` tools report gates against.
     pub(super) gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
-    /// The `task_*` tools, when the registry offers `background` at all.
-    pub(super) background: bool,
+    /// The `task_*` tools and the port `task_cancel` cancels through, when the registry offers
+    /// `background` at all.
+    pub(super) background: Option<Arc<dyn task_tools::Tasks>>,
     /// `AgentOptions::context_ceiling_percent` and `auto_compact` of the agent the registry
     /// serves, for the context gauge `scratchpad_read` sizes a whole read against.
     pub(super) context_ceiling_percent: u64,

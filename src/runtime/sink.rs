@@ -23,6 +23,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use futures::TryFutureExt;
 use meka_agent::{Journal, NewSessionRow, StoreJournal};
 use meka_base::{
     conversation::{ContentBlock, Event as LogEvent, Message, Role},
@@ -32,7 +33,6 @@ use meka_base::{
         PermissionOutcome, PermissionRequest,
     },
     fs::FileLock,
-    inbox::InboxState,
     permission::Permission,
     stats::TokenUsage,
     task::BackgroundTask,
@@ -73,11 +73,6 @@ pub(crate) enum Report {
     /// What the engine says of the session and its turn, for the session to fold into its own
     /// events.
     Fact(EngineFact),
-    /// Inbox items a tool withdrew, read back, from `was` when that is known (step 3.10c).
-    Inbox {
-        items: Vec<Uuid>,
-        was: Option<InboxState>,
-    },
     /// Inbox items a write changed without a row of the conversation, each as the write answered
     /// it.
     Items { items: Vec<ChangedItem> },
@@ -243,17 +238,13 @@ impl Sink {
     }
 
     /// Make `write`, which changes inbox items and writes no row of the conversation, and send
-    /// what it changed, in the order of every such write: the sink's ordered write. Answers the ids
-    /// of the items it changed.
-    pub(crate) async fn ordered_write(
+    /// what it changed, in the order of every such write: the sink's ordered write. Answers what
+    /// the write answers beside the items it changed.
+    pub(crate) async fn ordered_write<Written>(
         &self,
-        write: impl Future<Output = Result<Vec<ChangedItem>>>,
-    ) -> Result<Vec<Uuid>> {
-        let changed = async {
-            let items = write.await?;
-            Ok((items.iter().map(|changed| changed.item.id).collect(), items))
-        };
-        self.in_order(changed, |_, _, items| {
+        write: impl Future<Output = Result<(Written, Vec<ChangedItem>)>>,
+    ) -> Result<Written> {
+        self.in_order(write, |_, _, items| {
             (!items.is_empty()).then_some(Report::Items { items })
         })
         .await
@@ -484,21 +475,31 @@ impl Journal for Sink {
 
     async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<Uuid>> {
         let inbox = self.store.inbox_store();
-        self.ordered_write(inbox.mark_delivered(session_id)).await
+        self.ordered_write(inbox.mark_delivered(session_id).map_ok(|items| {
+            let ids = items.iter().map(|changed| changed.item.id).collect();
+            (ids, items)
+        }))
+        .await
     }
 
     async fn stamp_appended_after_rewrite(&self, ids: &[Uuid]) -> Result<()> {
         let inbox = self.store.inbox_store();
-        self.ordered_write(inbox.stamp_appended_after_rewrite(ids))
-            .await
-            .map(drop)
+        self.ordered_write(
+            inbox
+                .stamp_appended_after_rewrite(ids)
+                .map_ok(|items| ((), items)),
+        )
+        .await
     }
 
     async fn reset_pending(&self, ids: &[Uuid], not_before: DateTime<Utc>) -> Result<()> {
         let inbox = self.store.inbox_store();
-        self.ordered_write(inbox.reset_pending(ids, not_before))
-            .await
-            .map(drop)
+        self.ordered_write(
+            inbox
+                .reset_pending(ids, not_before)
+                .map_ok(|items| ((), items)),
+        )
+        .await
     }
 
     async fn sweep_expired_turns(
@@ -678,14 +679,9 @@ impl Drafts {
             | FrontendEvent::InboxAppended { .. }
             | FrontendEvent::BackgroundReported { .. }
             | FrontendEvent::Nudged { .. } => {}
-            // The journal's write of it reported what it changed.
-            FrontendEvent::InboxDelivered { .. } => {}
-            // Withdrawn from pending or from appended: the event does not say which, and its
-            // writer, a tool's, is not the journal's (step 3.10c).
-            FrontendEvent::InboxWithdrawn { item_id } => out.push(Report::Inbox {
-                items: vec![item_id],
-                was: None,
-            }),
+            // The write that made it reported what it changed: the journal's of a delivery, the
+            // schedules port's of a withdrawal.
+            FrontendEvent::InboxDelivered { .. } | FrontendEvent::InboxWithdrawn { .. } => {}
             FrontendEvent::AssistantTextDelta(text) => {
                 let part = self.streaming_part(Streaming::Text, &mut out);
                 out.push(part_event(PartEvent::Delta {
@@ -1103,7 +1099,6 @@ impl Intake {
                 out.push(Taken::Publish(event));
             }
             Report::Fact(fact) => out.push(Taken::Fact(fact)),
-            Report::Inbox { items, was } => self.inbox(&items, was, &mut out).await,
             Report::Items { items } => changed(items, &mut out),
             // The session's record is the session's to publish: it holds the settings, and the
             // title and the pin it writes to the row first.
@@ -1196,24 +1191,6 @@ impl Intake {
         };
         let drawn = self.drawn.entry(part.message).or_default();
         drawn.parts.entry(part.index).or_insert((part, false)).1 |= dropped;
-    }
-
-    async fn inbox(&mut self, items: &[Uuid], was: Option<InboxState>, out: &mut Vec<Taken>) {
-        let inbox = self.store.inbox_store();
-        for id in items {
-            match inbox.get(*id).await {
-                Ok(Some(item)) => {
-                    out.push(Taken::publish(Event::Inbox(InboxChange {
-                        item,
-                        was,
-                        replaces: None,
-                        failure: None,
-                    })));
-                }
-                Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),
-                Err(error) => tracing::warn!("failed to read inbox item {id}: {error}"),
-            }
-        }
     }
 
     async fn wrote(&mut self, written: Written, out: &mut Vec<Taken>) {

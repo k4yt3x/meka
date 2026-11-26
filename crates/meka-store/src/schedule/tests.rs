@@ -959,7 +959,11 @@ async fn canceling_a_schedule_withdraws_its_waiting_fire_and_leaves_one_already_
         (canceled.id.as_str(), canceled.session_id),
         (schedule.id.as_str(), Some(session_id))
     );
-    let mut withdrawn = canceled.withdrawn;
+    let mut withdrawn: Vec<Uuid> = canceled
+        .withdrawn
+        .iter()
+        .map(|changed| changed.item.id)
+        .collect();
     withdrawn.sort();
     let mut unread = vec![appended.item_id, waiting.item_id];
     unread.sort();
@@ -1158,6 +1162,129 @@ async fn a_one_shot_retired_by_its_fire_leaves_the_fire_to_be_delivered() {
             .expect("its fire")
             .state(),
         meka_base::inbox::InboxState::Pending
+    );
+}
+
+/// A cancel answers each fire it withdrew as it stood before the cancel and as the cancel left
+/// it: one appended to a turn that no provider accepted, and one still waiting.
+#[tokio::test]
+async fn a_cancel_answers_each_fire_it_withdrew_as_it_was_and_as_it_left_it() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let schedule = schedule_fixture(
+        &store,
+        session_id,
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
+        None,
+    )
+    .await;
+    let appended = fire_next(&store, session_id).await;
+    append_fire(&store, session_id, appended.item_id).await;
+    let waiting = fire_next(&store, session_id).await;
+
+    let canceled = store
+        .schedule_store()
+        .delete_schedule(&schedule.id)
+        .await
+        .expect("cancel")
+        .expect("the schedule was there");
+
+    let mut told: Vec<(
+        Uuid,
+        Option<meka_base::inbox::InboxState>,
+        meka_base::inbox::InboxState,
+    )> = canceled
+        .withdrawn
+        .iter()
+        .map(|changed| (changed.item.id, changed.was, changed.item.state()))
+        .collect();
+    told.sort_by_key(|(id, ..)| *id);
+    let mut expected = vec![
+        (
+            appended.item_id,
+            Some(meka_base::inbox::InboxState::Appended),
+            meka_base::inbox::InboxState::Withdrawn,
+        ),
+        (
+            waiting.item_id,
+            Some(meka_base::inbox::InboxState::Pending),
+            meka_base::inbox::InboxState::Withdrawn,
+        ),
+    ];
+    expected.sort_by_key(|(id, ..)| *id);
+    assert_eq!(told, expected);
+}
+
+/// A prefix resolves to the one schedule it begins, in a session's or in every session's; one that
+/// begins several is refused naming two of them in full, and one that begins none names nothing.
+#[tokio::test]
+async fn a_prefix_resolves_to_one_schedule_or_is_refused_as_ambiguous_naming_two() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let other = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let mut ids = Vec::new();
+    for (session, tail) in [
+        (session_id, "000000000001"),
+        (other, "000000000002"),
+        (other, "000000000003"),
+    ] {
+        let mut schedule = schedule_fixture(
+            &store,
+            session,
+            meka_base::schedule::Timing::parse_every("1h").expect("parses"),
+            None,
+        )
+        .await;
+        store
+            .schedule_store()
+            .delete_schedule(&schedule.id)
+            .await
+            .expect("cleared");
+        schedule.id = format!("abcdef01-0000-4000-8000-{tail}");
+        store
+            .schedule_store()
+            .create_schedule(&schedule, usize::MAX)
+            .await
+            .expect("created");
+        ids.push(schedule.id);
+    }
+    let schedules = store.schedule_store();
+
+    match schedules.resolve_schedule_id("abcdef01", None).await {
+        Err(error @ MekaError::AmbiguousScheduleId { .. }) => {
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "ambiguous schedule id 'abcdef01' matches at least: {}, {}",
+                    ids[0], ids[1]
+                )
+            );
+            assert_eq!(error.kind(), meka_base::error::ErrorKind::InvalidBody);
+        }
+        other => panic!("refused as ambiguous: {other:?}"),
+    }
+    assert_eq!(
+        schedules
+            .resolve_schedule_id("abcdef01", Some(session_id))
+            .await
+            .expect("resolved"),
+        Some(ids[0].clone())
+    );
+    assert_eq!(
+        schedules
+            .resolve_schedule_id("ffffffff", None)
+            .await
+            .expect("resolved"),
+        None
     );
 }
 

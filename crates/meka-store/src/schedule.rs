@@ -21,8 +21,9 @@ pub struct CanceledSchedule {
     /// The session the schedule was on, or `None` when the row named it by something that is no
     /// id, which only a hand edit or damage leaves.
     pub session_id: Option<uuid::Uuid>,
-    /// The inbox items withdrawn with it; one whose row holds no id is withdrawn and not named.
-    pub withdrawn: Vec<uuid::Uuid>,
+    /// The inbox items withdrawn with it, each as it was and as the cancel left it; one whose row
+    /// does not read is withdrawn and not named.
+    pub withdrawn: Vec<super::inbox::ChangedItem>,
 }
 
 /// Scheduling's slice of the session database, handed out by
@@ -268,34 +269,59 @@ impl ScheduleStore {
         Ok(ids)
     }
 
-    /// Delete a schedule by full or unique-prefix id. Returns what was actually removed, or `None`
-    /// when nothing matched *or* when the row was gone by the time the delete ran.
-    ///
-    /// An ambiguous prefix is an error rather than an arbitrary pick, and a `Config` rather than a
-    /// `Database` one. Nothing went wrong with the database; the caller's prefix is
-    /// under-specified, and `Config` is the variant that carries that to HTTP as a 422 rather than
-    /// a 500. `BackgroundStore::resolve_background_task` says the same thing about the same
-    /// condition and already used `Config`, so the two `serve` endpoints answered different
-    /// statuses for one mistake. The variant name fits neither of them well; its mapping does, and
-    /// a new variant for one condition is not worth the churn through every match.
+    /// The one schedule whose id `id_prefix` begins, in `session`'s schedules or in every
+    /// session's, as [`Self::schedule_ids_matching`] reads them; `None` when it begins none. A
+    /// prefix that begins several is [`MekaError::AmbiguousScheduleId`], naming two, rather than an
+    /// arbitrary pick.
+    pub async fn resolve_schedule_id(
+        &self,
+        id_prefix: &str,
+        session: Option<uuid::Uuid>,
+    ) -> meka_base::error::Result<Option<String>> {
+        match self
+            .schedule_ids_matching(id_prefix, session)
+            .await?
+            .as_slice()
+        {
+            [] => Ok(None),
+            [id] => Ok(Some(id.clone())),
+            [first, second, ..] => Err(MekaError::AmbiguousScheduleId {
+                prefix: id_prefix.to_string(),
+                matches: vec![first.clone(), second.clone()],
+            }),
+        }
+    }
+
+    /// The session schedule `id`'s row names, as the row holds it; `None` when no row has the id.
+    pub async fn schedule_session(&self, id: &str) -> meka_base::error::Result<Option<String>> {
+        let id = id.to_string();
+        self.connection
+            .call(move |connection| -> rusqlite::Result<_> {
+                connection
+                    .query_row(
+                        "SELECT session_id FROM schedules WHERE id = ?1",
+                        [id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()
+            })
+            .await
+            .map_err(|error| MekaError::Database(format!("failed to read a schedule: {error}")))
+    }
+
+    /// Delete a schedule by full or unique-prefix id within `session_id`'s schedules. Returns what
+    /// was actually removed, or `None` when nothing matched *or* when the row was gone by the time
+    /// the delete ran. An ambiguous prefix is refused ([`Self::resolve_schedule_id`]).
     pub async fn cancel_schedule(
         &self,
         session_id: uuid::Uuid,
         id_prefix: &str,
     ) -> meka_base::error::Result<Option<CanceledSchedule>> {
-        let matches = self
-            .schedule_ids_matching(id_prefix, Some(session_id))
-            .await?;
-        let id = match matches.as_slice() {
-            [] => return Ok(None),
-            [id] => id.clone(),
-            several => {
-                return Err(MekaError::Usage(format!(
-                    "'{}' matches {} schedules; use a longer id",
-                    id_prefix,
-                    several.len()
-                )));
-            }
+        let Some(id) = self
+            .resolve_schedule_id(id_prefix, Some(session_id))
+            .await?
+        else {
+            return Ok(None);
         };
 
         // `None` when the row was already gone, not `Some(id)`.
@@ -357,10 +383,7 @@ impl ScheduleStore {
         Ok(removed.map(|(id, session_id, withdrawn)| CanceledSchedule {
             id,
             session_id: uuid::Uuid::parse_str(&session_id).ok(),
-            withdrawn: withdrawn
-                .iter()
-                .filter_map(|item_id| uuid::Uuid::parse_str(item_id).ok())
-                .collect(),
+            withdrawn,
         }))
     }
 

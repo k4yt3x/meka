@@ -63,6 +63,11 @@ pub(crate) mod prompt;
     dead_code,
     reason = "no host calls the runtime; its tests are its only callers"
 )]
+pub(crate) mod schedules;
+#[allow(
+    dead_code,
+    reason = "no host calls the runtime; its tests are its only callers"
+)]
 pub(crate) mod session;
 #[allow(
     dead_code,

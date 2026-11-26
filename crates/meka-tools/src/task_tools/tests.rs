@@ -13,12 +13,16 @@ async fn context() -> (TaskContext, Uuid) {
     (
         TaskContext {
             store,
-            tasks: BackgroundTasks::default(),
             site: crate::session::ToolSite::for_test()
                 .with_session_id(crate::session::SharedSessionId::new(Some(session_id))),
         },
         session_id,
     )
+}
+
+/// The store-backed port over `context`'s store and `tasks`.
+fn store_tasks(context: &TaskContext, tasks: BackgroundTasks) -> Arc<dyn Tasks> {
+    Arc::new(StoreTasks::new(context.store.clone(), tasks))
 }
 
 async fn seed(context: &TaskContext, session_id: Uuid, label: &str) -> BackgroundTask {
@@ -118,7 +122,10 @@ async fn task_cancel_records_a_terminal_outcome() {
     let (context, session_id) = context().await;
     let task = seed(&context, session_id, "sleep 600").await;
     let store = context.store.clone();
-    let tool = TaskCancelTool { context };
+    let tool = TaskCancelTool {
+        tasks: store_tasks(&context, BackgroundTasks::default()),
+        context,
+    };
 
     let result = tool
         .execute(
@@ -141,7 +148,10 @@ async fn task_cancel_records_a_terminal_outcome() {
 #[tokio::test]
 async fn task_cancel_rejects_an_unknown_id() {
     let (context, _) = context().await;
-    let tool = TaskCancelTool { context };
+    let tool = TaskCancelTool {
+        tasks: store_tasks(&context, BackgroundTasks::default()),
+        context,
+    };
     let result = tool
         .execute(
             serde_json::json!({"id": "deadbeef"}),
@@ -215,12 +225,15 @@ async fn task_cancel_all_records_canceled_not_failed() {
     let (context, session_id) = context().await;
     let task = seed(&context, session_id, "sleep 600").await;
     // A live handle, so the bulk path has something to enumerate.
-    context
-        .tasks
+    let tasks = BackgroundTasks::default();
+    tasks
         .try_reserve(task.id.clone(), session_id, CancellationToken::new(), 10)
         .await;
     let store = context.store.clone();
-    let tool = TaskCancelTool { context };
+    let tool = TaskCancelTool {
+        tasks: store_tasks(&context, tasks),
+        context,
+    };
 
     let result = tool
         .execute(
@@ -249,9 +262,9 @@ async fn task_cancel_all_signals_only_what_it_recorded() {
     let finishing = seed(&context, session_id, "cargo test").await;
     let running_token = CancellationToken::new();
     let finishing_token = CancellationToken::new();
+    let tasks = BackgroundTasks::default();
     for (task, token) in [(&running, &running_token), (&finishing, &finishing_token)] {
-        context
-            .tasks
+        tasks
             .try_reserve(task.id.clone(), session_id, token.clone(), 10)
             .await;
     }
@@ -266,7 +279,10 @@ async fn task_cancel_all_signals_only_what_it_recorded() {
         )
         .await
         .expect("finish");
-    let tool = TaskCancelTool { context };
+    let tool = TaskCancelTool {
+        tasks: store_tasks(&context, tasks),
+        context,
+    };
 
     let result = tool
         .execute(
@@ -291,7 +307,10 @@ async fn task_cancel_all_signals_only_what_it_recorded() {
 #[tokio::test]
 async fn task_cancel_all_is_a_no_op_when_nothing_runs() {
     let (context, _) = context().await;
-    let tool = TaskCancelTool { context };
+    let tool = TaskCancelTool {
+        tasks: store_tasks(&context, BackgroundTasks::default()),
+        context,
+    };
     let result = tool
         .execute(
             serde_json::json!({"all": true}),

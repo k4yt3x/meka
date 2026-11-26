@@ -32,7 +32,7 @@ use meka_base::{
         Delegation, ElicitationPrompt, ElicitationResponse, Frontend, FrontendEvent,
         PermissionOutcome, PermissionRequest,
     },
-    task::{BackgroundTask, TaskStatus},
+    task::{BackgroundTask, Canceled, TaskStatus},
     turn::CancelReason,
 };
 use meka_store::Store;
@@ -84,6 +84,16 @@ pub(crate) enum RunRequest {
     Withdraw { task: String },
     /// A call its start step started, the session's to run from here on.
     Detach(Box<Run>),
+    /// Cancel the session's task `task` as a tool asked: recorded canceled, then its run told to
+    /// stop.
+    Cancel {
+        task: String,
+        answer: oneshot::Sender<Result<Canceled>>,
+    },
+    /// Cancel every task of the session as a tool asked: answered with how many were recorded.
+    CancelEvery {
+        answer: oneshot::Sender<Result<usize>>,
+    },
     /// Hold each run detached from here on once its outcome is recorded, until `held` lets it go.
     #[cfg(test)]
     HoldEndsForTest(Arc<HeldEnds>),
@@ -114,6 +124,11 @@ impl std::fmt::Debug for RunRequest {
                 .field("task", task)
                 .finish(),
             Self::Detach(run) => formatter.debug_tuple("Detach").field(run).finish(),
+            Self::Cancel { task, .. } => formatter
+                .debug_struct("Cancel")
+                .field("task", task)
+                .finish_non_exhaustive(),
+            Self::CancelEvery { .. } => formatter.write_str("CancelEvery"),
         }
     }
 }
@@ -124,12 +139,22 @@ impl std::fmt::Debug for RunRequest {
 pub(crate) struct SessionRuns {
     reports: mpsc::Sender<Report>,
     store: Store,
+    runtime: WeakRuntime,
 }
 
 impl SessionRuns {
-    /// The runs of the session whose channel `reports` sends on.
-    pub(crate) fn new(reports: mpsc::Sender<Report>, store: Store) -> Self {
-        Self { reports, store }
+    /// The runs of the session whose channel `reports` sends on, in the process `runtime`.
+    pub(crate) fn new(reports: mpsc::Sender<Report>, store: Store, runtime: WeakRuntime) -> Self {
+        Self {
+            reports,
+            store,
+            runtime,
+        }
+    }
+
+    /// The process a cancel made by the rows is told on: [`MekaError::Leaving`] once it is gone.
+    fn process(&self) -> Result<Runtime> {
+        self.runtime.upgrade().ok_or(MekaError::Leaving)
     }
 
     /// Send the request `make` builds, and wait for its answer.
@@ -209,6 +234,30 @@ impl Runs for SessionRuns {
             .await
         {
             tracing::warn!("failed to record background task {task} as interrupted: {error}");
+        }
+    }
+}
+
+/// `task_cancel` in a session of the runtime: each cancel sent to the session's task, which holds
+/// the runs, behind what the engine said before it. One the session is gone before it answers is
+/// made by the row, as a host's cancel of a task dormant here is.
+#[async_trait]
+impl meka_tools::task_tools::Tasks for SessionRuns {
+    async fn cancel(&self, task: &BackgroundTask) -> Result<Canceled> {
+        let id = task.id.clone();
+        match self
+            .ask(|answer| RunRequest::Cancel { task: id, answer })
+            .await
+        {
+            Ok(canceled) => canceled,
+            Err(_closed) => cancel_by_the_row(&self.process()?, &self.store, &task.id).await,
+        }
+    }
+
+    async fn cancel_every(&self, session: Uuid) -> Result<usize> {
+        match self.ask(|answer| RunRequest::CancelEvery { answer }).await {
+            Ok(recorded) => recorded,
+            Err(_closed) => cancel_every_by_the_rows(&self.process()?, &self.store, session).await,
         }
     }
 }
@@ -345,12 +394,11 @@ impl RunTable {
         }
     }
 
-    /// [`Self::stop`] for every call: how many it reached.
-    pub(crate) fn stop_all(&mut self, status: TaskStatus) -> usize {
+    /// [`Self::stop`] for every call.
+    pub(crate) fn stop_all(&mut self, status: TaskStatus) {
         for call in self.calls.values() {
             stop_call(call, status);
         }
-        self.calls.len()
     }
 
     /// Note `record` as what was last told of its call: whether it is told. A call still starting
@@ -455,18 +503,6 @@ pub(crate) async fn record_stopped(
 
 // The door.
 
-/// A cancel of a task, answered.
-#[derive(Debug, Clone)]
-pub(crate) enum Canceled {
-    /// Recorded canceled, and its run, which runs here, told to stop: it reports once it has.
-    Stopping(BackgroundTask),
-    /// Recorded canceled, with nothing here to tell: its session is not resident here, or runs
-    /// nothing by that id.
-    Recorded(BackgroundTask),
-    /// It had finished, as its record says.
-    Finished(BackgroundTask),
-}
-
 /// What a stop of a session's runs reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RunsStopped {
@@ -493,8 +529,9 @@ impl Runtime {
         }
     }
 
-    /// Stop the runs of every session resident here, each recorded canceled and then told to
-    /// stop: answered with how many runs were told.
+    /// Cancel every task of each session resident here, as [`Tasks::cancel_every`] cancels one
+    /// session's: answered with how many runs were told to stop, or, once every session has
+    /// answered, with the first failure one of them answered.
     pub(crate) fn stop_every_background_task(&self) -> Pending<usize> {
         // A sub-agent runs nothing in the background.
         let sent: Vec<_> = self
@@ -503,14 +540,15 @@ impl Runtime {
             .map(super::handle::SessionHandle::stop_runs)
             .collect();
         answered(async move {
-            let mut signaled = 0;
+            let mut signaled = Ok(0);
             for stopped in sent {
                 match stopped.await {
-                    Ok(stopped) => signaled += stopped.signaled,
+                    Ok(Ok(stopped)) => signaled = signaled.map(|told| told + stopped.signaled),
+                    Ok(Err(error)) => signaled = signaled.and(Err(error)),
                     Err(error) => tracing::debug!("a session closed under the stop: {error}"),
                 }
             }
-            Ok(signaled)
+            signaled
         })
     }
 }
@@ -604,30 +642,13 @@ impl Tasks {
         answered(async move {
             if let Some(sent) = sent {
                 match sent.await {
-                    Ok(stopped) => return Ok(stopped.recorded),
+                    Ok(stopped) => return stopped.map(|stopped| stopped.recorded),
                     Err(error) => {
                         tracing::debug!("session {session} closed under the cancel: {error}");
                     }
                 }
             }
-            let background = store.background_store();
-            let running = background
-                .list_running_background_tasks(session)
-                .await?
-                .into_iter()
-                .map(|task| task.id)
-                .collect();
-            let moved = background
-                .stop_background_tasks(running, TaskStatus::Canceled)
-                .await?;
-            for task in &moved {
-                match background.background_task_by_id(task).await {
-                    Ok(Some(found)) => runtime.announce(ProcessEvent::Task(found)),
-                    Ok(None) => tracing::debug!("task {task} is gone by the time it is announced"),
-                    Err(error) => tracing::warn!("failed to read task {task}: {error}"),
-                }
-            }
-            Ok(moved.len())
+            cancel_every_by_the_rows(&runtime, &store, session).await
         })
     }
 
@@ -671,6 +692,33 @@ impl Tasks {
             Ok(unannounced)
         })
     }
+}
+
+/// Cancel every running task of session `session` by its rows alone: nothing here runs them. Each
+/// record that moved is told on the process stream.
+async fn cancel_every_by_the_rows(
+    runtime: &Runtime,
+    store: &Store,
+    session: Uuid,
+) -> Result<usize> {
+    let background = store.background_store();
+    let running = background
+        .list_running_background_tasks(session)
+        .await?
+        .into_iter()
+        .map(|task| task.id)
+        .collect();
+    let moved = background
+        .stop_background_tasks(running, TaskStatus::Canceled)
+        .await?;
+    for task in &moved {
+        match background.background_task_by_id(task).await {
+            Ok(Some(found)) => runtime.announce(ProcessEvent::Task(found)),
+            Ok(None) => tracing::debug!("task {task} is gone by the time it is announced"),
+            Err(error) => tracing::warn!("failed to read task {task}: {error}"),
+        }
+    }
+    Ok(moved.len())
 }
 
 /// The task `task` as its row has it now.

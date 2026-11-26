@@ -62,13 +62,18 @@ impl Install {
 
     /// An installation whose `config.toml` adds `more` to [`CONFIG`].
     pub(in crate::runtime) fn with(more: &str) -> Self {
+        Self::configured(&format!("{CONFIG}{more}"))
+    }
+
+    /// An installation whose `config.toml` is `config`.
+    pub(in crate::runtime) fn configured(config_toml: &str) -> Self {
         let root = tempfile::tempdir().expect("a temporary directory");
         let config = root.path().join("config");
         let data = root.path().join("data");
         std::fs::create_dir_all(&config).expect("the config directory");
         std::fs::create_dir_all(&data).expect("the data directory");
         std::fs::create_dir_all(root.path().join("work")).expect("the working directory");
-        std::fs::write(config.join("config.toml"), format!("{CONFIG}{more}")).expect("config.toml");
+        std::fs::write(config.join("config.toml"), config_toml).expect("config.toml");
         Self {
             directories: Directories::new(Some(config), Some(data)),
             root,
@@ -2978,8 +2983,8 @@ async fn holds_it_loaded(command: impl AsyncFnOnce(&Runtime, &SessionHandle, Uui
 }
 
 /// A command served is activity for a session's idle clock, but for a read: a stop, an answer, an
-/// attach that does not keep it loaded, an enqueue and a withdrawal hold it, and a status, the
-/// tools and the attach the process makes for itself do not.
+/// attach that does not keep it loaded, an enqueue, a withdrawal and a schedule's cancel hold it,
+/// and a status, the tools and the attach the process makes for itself do not.
 #[tokio::test(start_paused = true)]
 async fn a_command_served_is_activity_but_for_a_read() {
     assert!(
@@ -3031,6 +3036,15 @@ async fn a_command_served_is_activity_but_for_a_read() {
         })
         .await,
         "a withdrawal"
+    );
+    assert!(
+        holds_it_loaded(async |_, handle, _| {
+            within(handle.cancel_schedule(Uuid::new_v4().to_string()))
+                .await
+                .expect_err("no such schedule");
+        })
+        .await,
+        "a schedule's cancel"
     );
     assert!(
         !holds_it_loaded(async |_, handle, _| {

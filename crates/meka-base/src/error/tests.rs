@@ -1207,3 +1207,50 @@ fn parse_retry_after_ignores_malformed_value() {
     );
     assert_eq!(parse_retry_after(&headers), None);
 }
+
+/// The schedule door's refusals are classed as `POST` and `DELETE /v1/schedules` answer them
+/// today, and say what happened without naming a host, a command or a route.
+#[test]
+fn the_schedule_door_s_refusals_are_classed_as_http_answers_them() {
+    let gate = |the_level_lifts_it| MekaError::GateNotAuthorized {
+        detail: "a gate's refusal".to_string(),
+        the_level_lifts_it,
+        still_connecting: false,
+    };
+    let refusals = [
+        (MekaError::SchedulingDisabled, ErrorKind::NotFound),
+        (
+            MekaError::UnattendedWorkRefused {
+                level: "none".to_string(),
+            },
+            ErrorKind::SessionPermission,
+        ),
+        (gate(true), ErrorKind::SessionPermission),
+        (gate(false), ErrorKind::InvalidBody),
+        (
+            MekaError::ScheduleLimitReached { existing: 50 },
+            ErrorKind::InvalidBody,
+        ),
+        (
+            MekaError::ScheduleNotFound {
+                id: "abcdef01".to_string(),
+            },
+            ErrorKind::NotFound,
+        ),
+        (
+            MekaError::AmbiguousScheduleId {
+                prefix: "abcdef01".to_string(),
+                matches: vec!["abcdef01-1".to_string(), "abcdef01-2".to_string()],
+            },
+            ErrorKind::InvalidBody,
+        ),
+    ];
+    for (refusal, kind) in refusals {
+        assert_eq!(refusal.kind(), kind, "{refusal}");
+        let said = refusal.to_string();
+        for named in ["meka ", "/v1/", "PATCH", "POST", "DELETE"] {
+            assert!(!said.contains(named), "{said}");
+        }
+        assert_eq!(refusal.sentence(), said);
+    }
+}

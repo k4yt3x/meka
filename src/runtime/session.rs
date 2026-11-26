@@ -32,7 +32,7 @@ use meka_base::{
     error::{MekaError, Result},
     inbox::{InboxItem, InboxState},
     permission::{EnabledPermissions, Permission},
-    task::{BackgroundTask, TaskStatus},
+    task::{BackgroundTask, Canceled, TaskStatus},
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus, TurnUsage},
 };
 use meka_provider::ResolvedProfile;
@@ -69,8 +69,8 @@ use super::{
     sink::{EngineFact, Intake, Report, Taken},
     stream::Tee,
     tree::{
-        Canceled, ChildNews, ChildTurn, Children, RUNNING_ITS_TURN, RunRequest, RunTable,
-        RunsStopped, record_stopped, says_the_same,
+        ChildNews, ChildTurn, Children, RUNNING_ITS_TURN, RunRequest, RunTable, RunsStopped,
+        record_stopped, says_the_same,
     },
 };
 
@@ -419,6 +419,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
             Command::CancelRun { answer, .. } => reply(answer, Err(failure.clone())),
             Command::StopRuns { answer } => reply(answer, Err(failure.clone())),
+            Command::CancelSchedule { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Wake
             | Command::Arrived { .. }
             | Command::ToolsChanged
@@ -605,6 +606,8 @@ pub(crate) enum HeldAt {
     ItemsReport,
     /// As a withdrawal finds the write order held, before it waits for it.
     OrderHeld,
+    /// As a tool's cancel of a run is taken, before it is served.
+    CancelTaken,
 }
 
 /// The engine's work on a task of its own.
@@ -1058,12 +1061,13 @@ impl Session {
                 self.release(leave, undelivered, Some(answer));
                 // What runs in the background is stopped with the turn, and waited for as the turn
                 // is, so a shutdown's sessions end within its one grace.
-                self.stop_runs(TaskStatus::Interrupted, false).await;
+                self.stop_runs(TaskStatus::Interrupted).await;
             }
             Command::CancelRun { task, answer } => reply(answer, self.cancel_run(task).await),
-            Command::StopRuns { answer } => {
-                reply(answer, Ok(self.stop_runs(TaskStatus::Canceled, true).await));
+            Command::CancelSchedule { id, answer } => {
+                reply(answer, self.cancel_schedule(id).await);
             }
+            Command::StopRuns { answer } => reply(answer, Ok(self.cancel_every_run().await)),
             #[cfg(test)]
             Command::AbortTurn => match self.flight() {
                 Some(Flight::Turn(TurnFlight {
@@ -1508,19 +1512,7 @@ impl Session {
         // A turn's write of the item holds the order across its write and its report, so the
         // withdrawal is told after what that write did and never between the two; what the
         // channel holds is taken meanwhile, since the turn's side may be waiting to send it.
-        let order = Arc::clone(&self.write_order);
-        #[cfg(test)]
-        if order.try_lock().is_err() {
-            self.held_at(HeldAt::OrderHeld).await;
-        }
-        let _order = loop {
-            tokio::select! {
-                biased;
-                held = order.lock() => break held,
-                Some(report) = self.reports.recv() => self.take(report).await,
-            }
-        };
-        self.drain().await;
+        let _order = self.in_the_write_order().await;
         let after = take_back_item(&self.store, item).await?;
         self.publish(Event::Inbox(InboxChange {
             item: after.clone(),
@@ -1529,6 +1521,51 @@ impl Session {
             failure: None,
         }));
         Ok(after)
+    }
+
+    /// Take the sink's write order, reading the channel while waiting for it, since the turn's side
+    /// may be waiting to send what it holds it for; then take what the channel holds, so a change
+    /// the session makes now is told after every write the order was held for.
+    async fn in_the_write_order(&mut self) -> tokio::sync::OwnedMutexGuard<()> {
+        let order = Arc::clone(&self.write_order);
+        #[cfg(test)]
+        if order.try_lock().is_err() {
+            self.held_at(HeldAt::OrderHeld).await;
+        }
+        let order = loop {
+            tokio::select! {
+                biased;
+                held = Arc::clone(&order).lock_owned() => break held,
+                Some(report) = self.reports.recv() => self.take(report).await,
+            }
+        };
+        self.drain().await;
+        order
+    }
+
+    /// Cancel schedule `id`, one of this session's, with the fires it had waiting: in the write
+    /// order, so each fire is told after any change a turn's write made to it, and told once, as
+    /// the cancel left it. A schedule gone by then is [`MekaError::ScheduleNotFound`].
+    async fn cancel_schedule(
+        &mut self,
+        id: String,
+    ) -> Result<meka_store::schedule::CanceledSchedule> {
+        if matches!(self.state, State::Closing { .. }) {
+            return Err(MekaError::SessionClosed);
+        }
+        let _order = self.in_the_write_order().await;
+        let canceled = self
+            .store
+            .schedule_store()
+            .delete_schedule(&id)
+            .await?
+            .ok_or(MekaError::ScheduleNotFound { id })?;
+        for changed in canceled.withdrawn.iter().cloned() {
+            if let Some(change) = InboxChange::when_its_state_changed(changed) {
+                self.publish(Event::Inbox(change));
+            }
+        }
+        Ok(canceled)
     }
 
     // The edits, and a compaction.
@@ -1637,7 +1674,7 @@ impl Session {
         if let State::Closing { release, .. } = &mut self.state {
             release.deletes = Some(answer);
         }
-        self.stop_runs(TaskStatus::Interrupted, false).await;
+        self.stop_runs(TaskStatus::Interrupted).await;
     }
 
     /// Lend the conversation to the task `work` makes of it, the session busy with an edit until
@@ -2492,6 +2529,15 @@ impl Session {
                     }
                 }
             }
+            RunRequest::Cancel { task, answer } => {
+                #[cfg(test)]
+                self.held_at(HeldAt::CancelTaken).await;
+                send_back(answer, self.cancel_run(task).await);
+            }
+            RunRequest::CancelEvery { answer } => {
+                let canceled = self.cancel_every_run().await;
+                send_back(answer, canceled.map(|stopped| stopped.recorded));
+            }
             #[cfg(test)]
             RunRequest::HoldEndsForTest(held) => self.runs.hold_ends(held),
         }
@@ -2545,38 +2591,45 @@ impl Session {
         })
     }
 
-    /// Stop every run: each call recorded as `status` first, and with `rows` every row of the
-    /// session's still running too, then every run told to stop, and each record that moved told.
-    async fn stop_runs(&mut self, status: TaskStatus, rows: bool) -> RunsStopped {
+    /// Stop every run, as a release stops them: each call recorded as `status` first, a record
+    /// the store refuses said and the run stopped all the same, then every run told to stop, and
+    /// each record that moved told.
+    async fn stop_runs(&mut self, status: TaskStatus) {
+        let recorded = record_stopped(&self.store, self.runs.ids(), status).await;
+        self.runs.stop_all(status);
+        self.tell_rows(recorded).await;
+        self.show_tasks();
+    }
+
+    /// Cancel every task of the session, as [`Self::cancel_run`] cancels one: its calls and its
+    /// rows still running recorded canceled first, a listing or a record the store refuses
+    /// answered with nothing told to stop, then each run whose row moved told to stop, and each
+    /// record told.
+    async fn cancel_every_run(&mut self) -> Result<RunsStopped> {
         let mut ids = self.runs.ids();
-        if rows && let Some(session) = self.id.get().copied() {
-            match self
-                .store
-                .background_store()
-                .list_running_background_tasks(session)
-                .await
-            {
-                Ok(running) => {
-                    for task in running {
-                        if !ids.contains(&task.id) {
-                            ids.push(task.id);
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!("failed to list the running tasks of {session}: {error}")
+        if let Some(session) = self.id.get().copied() {
+            let background = self.store.background_store();
+            for task in background.list_running_background_tasks(session).await? {
+                if !ids.contains(&task.id) {
+                    ids.push(task.id);
                 }
             }
         }
-        let recorded = record_stopped(&self.store, ids, status).await;
-        let signaled = self.runs.stop_all(status);
+        let recorded = self
+            .store
+            .background_store()
+            .stop_background_tasks(ids, TaskStatus::Canceled)
+            .await?;
         let stopped = RunsStopped {
             recorded: recorded.len(),
-            signaled,
+            signaled: recorded
+                .iter()
+                .filter(|task| self.runs.stop(task, TaskStatus::Canceled))
+                .count(),
         };
         self.tell_rows(recorded).await;
         self.show_tasks();
-        stopped
+        Ok(stopped)
     }
 
     /// [`Self::stop_runs`] for the calls `ids` alone.
@@ -3847,6 +3900,7 @@ fn is_activity(command: &Command) -> bool {
         | Command::Withdraw { .. }
         | Command::CancelRun { .. }
         | Command::StopRuns { .. }
+        | Command::CancelSchedule { .. }
         | Command::Compact { .. }
         | Command::Rewind { .. }
         | Command::Fork { .. }

@@ -24,7 +24,7 @@ use meka_base::{
     },
     frontend::{NoticeLevel, ProgressUpdate, ToolOutputMetadata},
     image::ImageSource,
-    inbox::InboxOrigin,
+    inbox::{InboxOrigin, InboxState},
     task::{BackgroundTask, TaskStatus},
     turn::TurnStatus,
 };
@@ -2253,7 +2253,6 @@ fn reported(reports: &[Report]) -> Vec<String> {
                     .next()
                     .unwrap_or_default()
             ),
-            Report::Inbox { items, was } => format!("inbox {} was {was:?}", items.len()),
             Report::Items { items } => format!("items {}", items.len()),
             Report::Wrote(written) => format!("wrote {}", written.rows.len()),
             Report::SessionCreated { .. } => "session created".to_string(),
@@ -2653,25 +2652,6 @@ async fn the_sink_tells_the_engine_whether_reasoning_is_shown() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_inbox_item_that_changed_without_a_row_is_reported_with_the_state_it_left() {
-    let reports = emitted(vec![
-        FrontendEvent::InboxDelivered {
-            item_ids: vec![Uuid::new_v4(), Uuid::new_v4()],
-        },
-        FrontendEvent::InboxWithdrawn {
-            item_id: Uuid::new_v4(),
-        },
-    ])
-    .await;
-    assert_eq!(
-        reported(&reports),
-        vec!["inbox 1 was None"],
-        "a delivery is told by the journal's write of it, and a withdrawn item was pending or \
-         appended, which the event does not say"
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn what_says_something_of_the_session_is_published_as_it_is() {
     let reports = emitted(vec![
         FrontendEvent::ChecklistUpdated { items: Vec::new() },
@@ -2884,7 +2864,7 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             FrontendEvent::InboxWithdrawn {
                 item_id: Uuid::new_v4(),
             },
-            vec!["inbox 1 was None"],
+            Vec::new(),
         ),
         (
             FrontendEvent::Nudged {

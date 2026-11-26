@@ -40,6 +40,46 @@ pub(super) struct ScheduleContext {
     site: crate::session::ToolSite,
 }
 
+/// What `schedule_cancel` asks of whatever holds the session: the cancel, whose withdrawn fires a
+/// session of the runtime tells in the order of its own writes. Creating and listing are the
+/// store's, which the tools call.
+#[async_trait]
+pub trait Schedules: Send + Sync {
+    /// Cancel the schedule of `session` whose id `prefix` begins, with the fires it had waiting:
+    /// what was removed, or `None` when the prefix begins none, or the row was gone by the time
+    /// the delete ran.
+    async fn cancel(
+        &self,
+        session: Uuid,
+        prefix: &str,
+    ) -> Result<Option<meka_store::schedule::CanceledSchedule>>;
+}
+
+/// [`Schedules`] over the store, for every agent the old hosts build.
+pub struct StoreSchedules {
+    store: Store,
+}
+
+impl StoreSchedules {
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
+#[async_trait]
+impl Schedules for StoreSchedules {
+    async fn cancel(
+        &self,
+        session: Uuid,
+        prefix: &str,
+    ) -> Result<Option<meka_store::schedule::CanceledSchedule>> {
+        self.store
+            .schedule_store()
+            .cancel_schedule(session, prefix)
+            .await
+    }
+}
+
 /// Absolute local time plus a relative offset, e.g. `Wed 2026-08-12 08:57 +02:00 (in 17h 35m)`.
 ///
 /// Both halves earn their place: the absolute form is what the user can check against a calendar,
@@ -393,6 +433,7 @@ impl Tool for ScheduleListTool {
 
 pub(super) struct ScheduleCancelTool {
     pub(crate) context: ScheduleContext,
+    pub(crate) schedules: Arc<dyn Schedules>,
 }
 
 #[async_trait]
@@ -430,22 +471,18 @@ impl Tool for ScheduleCancelTool {
         let session_id = resolve_session_id(&self.context.site.session_id, tool_name)?;
         let id = require_str(&input, "id", tool_name)?;
 
-        match self
-            .context
-            .store
-            .schedule_store()
-            .cancel_schedule(session_id, &id)
-            .await?
-        {
+        match self.schedules.cancel(session_id, &id).await? {
             Some(canceled) => {
                 let canceled_id = &canceled.id;
                 tracing::info!("canceled schedule {canceled_id}");
                 // The fire the schedule had waiting went with it, and whoever follows the session
                 // was told an item was queued.
-                for item_id in canceled.withdrawn {
+                for changed in canceled.withdrawn {
                     context
                         .frontend
-                        .emit(meka_base::frontend::FrontendEvent::InboxWithdrawn { item_id })
+                        .emit(meka_base::frontend::FrontendEvent::InboxWithdrawn {
+                            item_id: changed.item.id,
+                        })
                         .await;
                 }
                 Ok(ToolOutput::text(
@@ -467,12 +504,14 @@ impl Tool for ScheduleCancelTool {
     }
 }
 
-/// Build the three tools. Kept here so the crate's root does not need to know their field shapes.
+/// Build the three tools, `schedule_cancel` canceling through `schedules`. Kept here so the crate's
+/// root does not need to know their field shapes.
 pub(super) fn build(
     store: Store,
     site: crate::session::ToolSite,
     config: ResolvedScheduleConfig,
     gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
+    schedules: Arc<dyn Schedules>,
 ) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ScheduleCreateTool {
@@ -490,6 +529,7 @@ pub(super) fn build(
         }),
         Arc::new(ScheduleCancelTool {
             context: ScheduleContext { store, site },
+            schedules,
         }),
     ]
 }

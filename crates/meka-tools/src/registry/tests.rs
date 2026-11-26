@@ -2243,3 +2243,72 @@ fn builtin_tool_names_covers_canonical_set() {
         );
     }
 }
+
+/// The registry the old hosts build hands `task_cancel` the store-backed port over the session's
+/// own handles, so a cancel signals the work this process started for the session.
+#[tokio::test]
+async fn the_store_backed_ports_reach_their_tools_over_the_session_s_own_cells() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let cells = crate::session::SessionCells {
+        session_id: crate::session::SharedSessionId::new(Some(session_id)),
+        ..crate::session::SessionCells::for_test(
+            shared_permission_for_test(),
+            meka_base::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
+            meka_base::workspace::SharedRoots::default(),
+            Arc::new(meka_base::frontend::SilentFrontend),
+        )
+    };
+    let registry = ToolRegistry::build_default(
+        &crate::session::SessionMaterials {
+            background: meka_base::config::ResolvedBackgroundConfig {
+                enabled: true,
+                max_tasks: 4,
+            },
+            ..crate::session::SessionMaterials::for_test(store.clone())
+        },
+        &cells,
+        &crate::session::AgentOptions::for_test(),
+        crate::subagent::no_children_for_test(),
+    )
+    .expect("registry builds");
+    let task = meka_base::task::BackgroundTask {
+        id: Uuid::new_v4().to_string(),
+        session_id,
+        tool: "shell_execute".to_string(),
+        label: "sleep 600".to_string(),
+        status: meka_base::task::TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    store
+        .background_store()
+        .start_background_task(&task)
+        .await
+        .expect("start task");
+    let token = tokio_util::sync::CancellationToken::new();
+    cells
+        .background_tasks
+        .try_reserve(task.id.clone(), session_id, token.clone(), 4)
+        .await;
+
+    registry
+        .get("task_cancel")
+        .expect("task_cancel is registered")
+        .execute(
+            serde_json::json!({"all": true}),
+            crate::ToolContext::for_test(tokio_util::sync::CancellationToken::new()),
+        )
+        .await
+        .expect("answered");
+
+    assert!(token.is_cancelled(), "the session's own handle is signaled");
+}

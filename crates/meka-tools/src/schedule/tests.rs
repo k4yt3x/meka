@@ -317,6 +317,7 @@ async fn list_and_cancel_round_trip() {
         .expect("id is the first token")
         .to_string();
     let cancel = ScheduleCancelTool {
+        schedules: Arc::new(StoreSchedules::new(manager.clone())),
         context: ScheduleContext {
             store: manager,
             site: crate::session::ToolSite::for_test().with_session_id(session_id),
@@ -347,6 +348,7 @@ async fn list_and_cancel_round_trip() {
 async fn cancel_reports_a_miss_rather_than_failing() {
     let (_tool, session_id, manager) = harness().await;
     let cancel = ScheduleCancelTool {
+        schedules: Arc::new(StoreSchedules::new(manager.clone())),
         context: ScheduleContext {
             store: manager,
             site: crate::session::ToolSite::for_test().with_session_id(session_id),
@@ -422,6 +424,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
 
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let cancel = ScheduleCancelTool {
+        schedules: Arc::new(StoreSchedules::new(manager.clone())),
         context: ScheduleContext {
             store: manager,
             site: crate::session::ToolSite::for_test().with_session_id(session_id),

@@ -40,6 +40,7 @@ use super::*;
 use crate::runtime::{
     event::{PartKind, Published},
     handle::TurnInput,
+    process::WeakRuntime,
     prompt::{AllowingAsks, Asking, Asks},
     sink::Sink,
     stream::{Entering, ProcessStream, Sharing},
@@ -583,7 +584,11 @@ impl Setup {
             Some(answers) => Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk))),
             None => Arc::new(AllowingAsks),
         };
-        let runs = Arc::new(SessionRuns::new(sender.clone(), store.clone()));
+        let runs = Arc::new(SessionRuns::new(
+            sender.clone(),
+            store.clone(),
+            WeakRuntime::gone_for_test(),
+        ));
         let reports_sender = sender.clone();
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
         let write_order = sink.write_order();
@@ -3685,6 +3690,11 @@ async fn a_set_and_the_tools_asked_while_the_session_closes_are_answered_that_it
     assert!(
         matches!(withdrawn, Err(MekaError::SessionClosed)),
         "{withdrawn:?}"
+    );
+    let canceled = within(session.handle.cancel_schedule(Uuid::new_v4().to_string())).await;
+    assert!(
+        matches!(canceled, Err(MekaError::SessionClosed)),
+        "{canceled:?}"
     );
     closing.open.notify_one();
     within(released).await.expect("released");
@@ -7186,6 +7196,74 @@ async fn a_withdrawal_during_a_take_back_is_told_last() {
     assert!(
         !answered_early,
         "the withdrawal waited for the take-back's report"
+    );
+}
+
+/// A cancel of a schedule through its session while the sink holds a take-back's report of the
+/// schedule's fire waits for that report: what is told last of the fire is that it was withdrawn.
+#[tokio::test(start_paused = true)]
+async fn a_schedule_cancel_during_a_take_back_is_told_last() {
+    let gate = CancellationToken::new();
+    let trap = Trap::at(Spot::ResetsSave, Act::HoldBeforeItsReport);
+    let session = Setup::new(vec![vec![
+        MockEvent::ThinkingProgress {
+            estimated_tokens: Some(2),
+        },
+        MockEvent::Hold { gate: gate.clone() },
+    ]])
+    .trapped(Arc::clone(&trap))
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let fire = fire_next(&session.store, row).await.item_id;
+    let schedule = session
+        .store
+        .schedule_store()
+        .list_schedules(row)
+        .await
+        .expect("listed")
+        .remove(0);
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let mut seen = seen_until(&mut events, |event| matches!(event, Event::Part(_))).await;
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    within(trap.reached.notified()).await;
+    let (waits, go_on) = session.handle.hold_at_for_test(HeldAt::OrderHeld);
+    drop(go_on);
+    let canceled = session.handle.cancel_schedule(schedule.id.clone());
+    tokio::pin!(canceled);
+    let early = within(async {
+        tokio::select! {
+            answered = &mut canceled => Some(answered),
+            _ = waits => None,
+        }
+    })
+    .await;
+    let answered_early = early.is_some();
+    trap.open.notify_one();
+    let answered = match early {
+        Some(answered) => answered,
+        None => within(canceled).await,
+    };
+    assert_eq!(answered.expect("canceled").id, schedule.id);
+    let (rest, _) = until_ended(&mut events).await;
+    seen.extend(rest);
+    let changes = changes_of(&seen, fire);
+    assert_eq!(
+        changes.get(changes.len().saturating_sub(2)..),
+        Some(
+            &[
+                (Some(InboxState::Delivered), InboxState::Pending),
+                (Some(InboxState::Pending), InboxState::Withdrawn),
+            ][..]
+        ),
+        "{changes:?}"
+    );
+    assert!(
+        !answered_early,
+        "the cancel waited for the take-back's report"
     );
 }
 

@@ -20,7 +20,7 @@ use meka_base::{
     image::ImageSource,
     inbox::InboxItem,
     permission::Permission,
-    task::BackgroundTask,
+    task::{BackgroundTask, Canceled},
     turn::CancelReason,
 };
 use tokio::sync::{mpsc, oneshot, watch};
@@ -33,7 +33,7 @@ use super::{
         SessionRecord, SessionSettings, SessionState, TurnOpening,
     },
     observer::{Observer, Subscription},
-    tree::{Canceled, RunsStopped},
+    tree::RunsStopped,
 };
 
 /// Where the session's task sends a command's answer.
@@ -143,10 +143,16 @@ pub(super) enum Command {
         task: String,
         answer: Answer<Canceled>,
     },
-    /// Cancel every background task of the session: recorded canceled, then every run told to
-    /// stop.
+    /// Cancel every background task of the session: recorded canceled, then each run whose row
+    /// moved told to stop. A failure of the cancel is answered inside, the session's own outside.
     StopRuns {
-        answer: Answer<RunsStopped>,
+        answer: Answer<Result<RunsStopped>>,
+    },
+    /// Cancel the session's schedule `id` with the fires it had waiting, each told as the cancel
+    /// left it.
+    CancelSchedule {
+        id: String,
+        answer: Answer<meka_store::schedule::CanceledSchedule>,
     },
     /// Abort the running turn's task, as a task that is dropped or panics ends.
     #[cfg(test)]
@@ -523,8 +529,17 @@ impl SessionHandle {
     }
 
     /// Cancel every background task of the session.
-    pub(super) fn stop_runs(&self) -> Pending<RunsStopped> {
+    pub(super) fn stop_runs(&self) -> Pending<Result<RunsStopped>> {
         self.send(|answer| Command::StopRuns { answer })
+    }
+
+    /// Cancel schedule `id`, one of this session's: what [`super::schedules::Schedules`] sends a
+    /// session resident here.
+    pub(super) fn cancel_schedule(
+        &self,
+        id: String,
+    ) -> Pending<meka_store::schedule::CanceledSchedule> {
+        self.send(|answer| Command::CancelSchedule { id, answer })
     }
 
     /// Abort the running turn's task from outside, as a task that is dropped or panics ends.
