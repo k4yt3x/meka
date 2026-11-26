@@ -411,3 +411,41 @@ fn write_file_atomic_sets_unix_permissions() {
         "config dir should be 0700, got {dir_mode:o}"
     );
 }
+
+/// A lock let go is free for whoever asks next, while other threads start processes: a child
+/// holds a copy of every open descriptor from its fork until its `exec`, so a lock released only
+/// by closing its file would stay held through that copy, and the next taker would be refused a
+/// lock nobody holds. Paced on the spawning threads: the lock is taken and let go for as long as
+/// they run.
+#[cfg(unix)]
+#[test]
+fn a_file_lock_let_go_is_free_at_once_while_processes_are_spawned() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("session.lock");
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            std::thread::spawn(|| {
+                for _ in 0..64 {
+                    let status = std::process::Command::new("/bin/sh")
+                        .args(["-c", ":"])
+                        .status()
+                        .expect("spawn a shell");
+                    assert!(status.success(), "{status}");
+                }
+            })
+        })
+        .collect();
+
+    let mut taken = 0_u64;
+    while spawners.iter().any(|spawner| !spawner.is_finished()) {
+        let lock = try_lock_file(&path).expect("ask for the lock");
+        assert!(
+            lock.is_some(),
+            "refused a lock nobody holds, after it was taken and let go {taken} times"
+        );
+        taken += 1;
+    }
+    for spawner in spawners {
+        spawner.join().expect("the spawning thread ends");
+    }
+}

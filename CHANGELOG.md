@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.
+- A session reopened right after its release is not refused as attached by another process.
 
 ## [0.96.2] - 2026-11-22
 

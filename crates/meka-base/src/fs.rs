@@ -509,16 +509,27 @@ pub fn reject_symlinked_path(path: &Path, noun: &str) -> std::result::Result<(),
     }
 }
 /// RAII handle for an exclusive OS file lock in the store's lock directory. Holding this value
-/// keeps the underlying descriptor open; dropping it (including when the process exits or panics)
-/// closes the FD, which causes the kernel to release the `flock`/`LockFileEx` lock automatically.
-/// There is no "stale lock" failure mode; even `SIGKILL` is safe.
+/// keeps the underlying descriptor open; dropping it unlocks the file and closes the FD, and the
+/// kernel releases the `flock`/`LockFileEx` lock of a process that exits or panics. There is no
+/// "stale lock" failure mode; even `SIGKILL` is safe.
 ///
 /// Two things are locked this way: a session, so only one Meka is ever attached to a conversation,
 /// and an account's credential, so only one Meka at a time is rotating its refresh token.
 ///
-/// Closing the descriptor is what releases the lock, so holding the file is holding the claim.
+/// Holding the file is holding the claim, and the claim ends where the value is dropped.
 pub struct FileLock {
-    pub(super) _file: File,
+    pub(super) file: File,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // Unlocked, not only closed: a child process holds a copy of the descriptor from its fork
+        // until its `exec`, and a close releases the lock only once every copy is closed, so
+        // whoever asks in that instant would be refused a lock nobody holds.
+        if let Err(error) = self.file.unlock() {
+            tracing::debug!("failed to unlock a lock file ahead of its close: {error}");
+        }
+    }
 }
 /// Open `path` (creating it) and take its exclusive `flock`.
 ///
@@ -545,7 +556,7 @@ pub fn try_lock_file(path: &std::path::Path) -> Result<Option<FileLock>> {
         })?;
 
     match file.try_lock() {
-        Ok(()) => Ok(Some(FileLock { _file: file })),
+        Ok(()) => Ok(Some(FileLock { file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(MekaError::Database(format!(
             "failed to acquire lock '{}': {}",
