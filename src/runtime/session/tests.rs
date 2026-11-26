@@ -585,6 +585,12 @@ impl Setup {
                 Sharing::Root,
                 row.map_or(Entering::Unwritten, Entering::Stored),
             ),
+            config: Arc::new(meka_base::config::ResolvedConfig::resolve(
+                meka_base::config::CliOverrides::default(),
+                &meka_base::config::Environment::default(),
+                &meka_base::paths::Directories::new(None, None),
+            )),
+            subagents: meka_tools::session::RunningSubagents::default(),
         };
         (parts, store, provider, row, mcp, reports_sender)
     }
@@ -685,6 +691,8 @@ pub(in crate::runtime) enum Spot {
     RowsClose,
     /// A round's save.
     RoundsSave,
+    /// A rewind's save.
+    RewindsSave,
 }
 
 /// What a [`Trap`] does where it is set.
@@ -863,6 +871,13 @@ impl Journal for Trapped {
     }
 
     async fn save_rewind(&self, session_id: Uuid, event: &LogEvent) -> Result<i64> {
+        if self.trap.sprung(Spot::RewindsSave) == Some(Act::WriteThenDie) {
+            self.store
+                .save_rewind(session_id, event)
+                .await
+                .expect("the store takes the rewind");
+            die();
+        }
         self.sink.save_rewind(session_id, event).await
     }
 
@@ -5469,4 +5484,682 @@ async fn a_session_idle_past_its_time_is_let_go_although_listings_kept_arriving(
         0,
         "nothing follows the client for it now"
     );
+}
+
+// An edit in flight, and a compaction between turns.
+
+/// One round's reply, saying `words`.
+fn replies(words: &[&str]) -> Vec<Vec<MockEvent>> {
+    words.iter().map(|words| text_round(words)).collect()
+}
+
+/// Run a turn saying `words` on `session`, and wait for its end.
+async fn a_turn(session: &Opened, events: &mut Subscription, words: &str) -> TurnClosing {
+    within(session.handle.start(says(words)))
+        .await
+        .expect("admitted");
+    until_ended(events).await.1
+}
+
+/// Whether the `request`-th request carried a message holding `words`.
+fn carried_words(session: &Opened, request: usize, words: &str) -> bool {
+    session.provider.streams()[request]
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::Text { text, .. } if text.contains(words)))
+}
+
+fn one_turn() -> RewindTo {
+    RewindTo::Turns(std::num::NonZeroUsize::MIN)
+}
+
+/// An edit in flight shows the session busy with an edit and never with a turn: a start is
+/// refused as one in flight, a stop finds no turn, a setting that waits for idle is refused and
+/// one that does not is made; once it has ended the session is idle.
+#[tokio::test(start_paused = true)]
+async fn an_edit_in_flight_is_shown_busy_with_an_edit_and_never_as_a_turn() {
+    let session = Setup::new(replies(&["one"])).open().await;
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "hello").await;
+    let (there, go_on) = session.handle.hold_the_next_flight_for_test();
+    let exported = session.handle.export();
+    within(there).await.expect("the export's task holds");
+
+    let live = session.handle.live();
+    assert_eq!(
+        (live.state, live.turn),
+        (SessionState::Busy(Work::Edit), None)
+    );
+    let refused = within(session.handle.start(says("again"))).await;
+    assert!(
+        matches!(refused, Err(MekaError::TurnInFlight { .. })),
+        "{refused:?}"
+    );
+    let stopped = within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("answered");
+    assert_eq!(stopped.turn, None);
+    within(session.handle.set(SettingChange::Approvals(true)))
+        .await
+        .expect("made while the edit runs");
+    let refused = within(
+        session
+            .handle
+            .set(SettingChange::Profile("other-profile".to_string())),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::TurnInFlight { .. })),
+        "{refused:?}"
+    );
+    drop(go_on);
+    within(exported).await.expect("exported");
+    assert_eq!(session.handle.live().state, SessionState::Idle);
+}
+
+/// A release during an edit lets the edit run to its end and answers it before the session
+/// closes.
+#[tokio::test(start_paused = true)]
+async fn a_release_during_an_edit_answers_the_edit_before_the_session_closes() {
+    let session = Setup::new(replies(&["one", "two"])).open().await;
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    a_turn(&session, &mut events, "second").await;
+    let (there, go_on) = session.handle.hold_the_next_flight_for_test();
+    let rewinding = session.handle.rewind(one_turn(), None);
+    within(there).await.expect("the rewind's task holds");
+
+    let released = session.handle.release(Undelivered::Stay);
+    drop(go_on);
+    let released = within(released).await.expect("released");
+    assert_eq!(released.stopped, None, "an edit is no turn to stop");
+    let rewound = rewinding
+        .now_or_never()
+        .expect("answered before the session closed");
+    assert!(rewound.is_ok(), "{rewound:?}");
+}
+
+/// An item left for the session while an edit runs opens its turn as the edit ends.
+#[tokio::test(start_paused = true)]
+async fn an_item_left_during_an_edit_opens_its_turn_as_the_edit_ends() {
+    let session = Setup::new(replies(&["read"])).open().await;
+    let mut events = watch(&session.handle).await;
+    let (there, go_on) = session.handle.hold_the_next_flight_for_test();
+    let exported = session.handle.export();
+    within(there).await.expect("the export's task holds");
+    let left = within(session.handle.enqueue(followup("look at this")))
+        .await
+        .expect("left");
+    assert!(session.provider.streams().is_empty(), "nothing opens yet");
+
+    drop(go_on);
+    within(exported).await.expect("exported");
+    let (seen, ended) = until_ended(&mut events).await;
+    let opened = seen.iter().find_map(|event| match &**event {
+        Event::Turn(TurnEvent::Started(opening)) => Some(opening.opened_on.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        opened,
+        Some(OpenedOn::Inbox {
+            items: vec![left.item.id]
+        })
+    );
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+}
+
+/// A listing staged while an edit runs is the registry's once the edit ends, and not before.
+#[tokio::test(start_paused = true)]
+async fn a_tool_listing_staged_during_an_edit_is_the_registry_s_at_its_end() {
+    let session = Setup::new(Vec::new()).following(&["srv"]).open().await;
+    let manager = session.mcp.clone().expect("the client");
+    within(session.handle.status()).await.expect("status");
+    let (there, go_on) = session.handle.hold_the_next_flight_for_test();
+    let exported = session.handle.export();
+    within(there).await.expect("the export's task holds");
+    publish(&manager, "srv", &["mcp__srv__a"], &[]).await;
+    assert!(
+        !registered(&session)
+            .await
+            .contains(&"mcp__srv__a".to_string()),
+        "staged while the edit runs"
+    );
+
+    drop(go_on);
+    within(exported).await.expect("exported");
+    assert!(
+        session.agent.tool_registry().get("mcp__srv__a").is_some(),
+        "the registry's as the edit ended"
+    );
+}
+
+/// An edit whose task dies is answered as work that did not end, and the next turn runs on the
+/// conversation read again from the rows, which hold what the edit made.
+#[tokio::test(start_paused = true)]
+async fn an_edit_whose_task_dies_is_answered_unsettled_and_the_next_turn_reads_the_rows() {
+    let session = Setup::new(replies(&["one", "two", "three"])).open().await;
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    a_turn(&session, &mut events, "second").await;
+    let (there, go_on) = session.handle.hold_the_next_flight_for_test();
+    let rewinding = session.handle.rewind(one_turn(), None);
+    within(there).await.expect("held once it has cut");
+
+    session.handle.abort_turn_for_test();
+    let refused = within(rewinding).await;
+    assert_eq!(
+        refused.map(|_| ()).map_err(|error| error.to_string()),
+        Err(edit_died("rewind the conversation").to_string())
+    );
+    drop(go_on);
+    a_turn(&session, &mut events, "third").await;
+    assert!(carried_words(&session, 2, "first"));
+    assert!(
+        !carried_words(&session, 2, "second"),
+        "the rows' rewind is in what the next turn sends"
+    );
+}
+
+/// A rewind whose task dies once the store has taken its write, before its report, has its row
+/// read back and published before it is answered, and the session's record, which the rewind moved,
+/// behind it.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_whose_task_dies_after_its_write_is_published_before_it_is_answered() {
+    let session = Setup::new(replies(&["one", "two"]))
+        .trapped(Trap::at(Spot::RewindsSave, Act::WriteThenDie))
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    a_turn(&session, &mut events, "second").await;
+
+    let refused = within(session.handle.rewind(one_turn(), None)).await;
+    assert!(
+        matches!(refused, Err(MekaError::Internal(_))),
+        "{refused:?}"
+    );
+    let told: Vec<&'static str> = waiting(&mut events)
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Recorded(Recorded {
+                row: Row::Rewind { .. },
+                ..
+            }) => Some("rewind"),
+            Event::Session(_) => Some("record"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        ["rewind", "record"],
+        "the rewind the store took, then the row it moved"
+    );
+}
+
+/// A rewind of a session resident here cuts what its next turn sends, and by the time it is
+/// answered an observer holds its row, the history's change and the session's record, in that
+/// order.
+#[tokio::test(start_paused = true)]
+async fn a_resident_rewind_cuts_what_the_next_turn_sends() {
+    let session = Setup::new(replies(&["one", "two", "three"])).open().await;
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    a_turn(&session, &mut events, "second").await;
+
+    let rewound = within(session.handle.rewind(one_turn(), None))
+        .await
+        .expect("rewound");
+    assert!(matches!(rewound.rewind.row, Row::Rewind { .. }));
+    let held: Vec<&'static str> = waiting(&mut events)
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Recorded(recorded) if recorded.position == rewound.position => Some("rewind"),
+            Event::HistoryChanged { position } if *position == rewound.position => Some("history"),
+            Event::Session(_) => Some("record"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, ["rewind", "history", "record"]);
+    a_turn(&session, &mut events, "third").await;
+    assert!(carried_words(&session, 2, "first"));
+    assert!(!carried_words(&session, 2, "second"));
+}
+
+/// Two turns behind it, one for a summary to come: a conversation to compact.
+async fn compactable(setup: Setup) -> (Opened, Subscription) {
+    let session = setup.open().await;
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    (session, events)
+}
+
+/// A compaction at the turn cap is refused as too many turns: it takes a turn's slot.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_at_the_turn_cap_is_refused_too_many_turns() {
+    let session = Setup::new(replies(&["a summary"]))
+        .seeded(vec![Message::user("hello"), Message::assistant_text("hi")])
+        .slots(Capped::at(0))
+        .open()
+        .await;
+    let refused = within(session.handle.compact(Compact::default())).await;
+    assert!(
+        matches!(refused, Err(MekaError::TooManyTurns { .. })),
+        "{refused:?}"
+    );
+    assert!(session.provider.streams().is_empty());
+}
+
+/// A compaction refused before its row, with nothing to compact, is told to its caller and
+/// nobody else.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_with_nothing_to_compact_is_refused_and_announced_to_nobody() {
+    let session = Setup::new(Vec::new()).open().await;
+    let mut events = watch(&session.handle).await;
+    let refused = within(session.handle.compact(Compact::default())).await;
+    assert!(matches!(refused, Err(MekaError::Config(_))), "{refused:?}");
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle);
+    assert!(
+        !waiting(&mut events).iter().any(|event| of_a_turn(event)),
+        "nobody is told of it"
+    );
+    assert_eq!(rows(&session).await, 0);
+}
+
+/// A compaction between turns is a turn: shown busy with a compaction and with its opening while
+/// it runs, framed by both turn events, and answered with its boundary once it has ended.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_between_turns_is_a_turn_with_both_events() {
+    let (session, mut events) = compactable(Setup::new(replies(&["one", "a summary"]))).await;
+    let (there, go_on) = session.handle.hold_the_next_flight_for_test();
+    let compacting = session.handle.compact(Compact::default());
+    within(there).await.expect("the compaction's task holds");
+
+    let live = session.handle.live();
+    assert_eq!(live.state, SessionState::Busy(Work::Compaction));
+    assert_eq!(
+        live.turn.map(|opening| opening.source),
+        Some(TurnSource::Compaction)
+    );
+    drop(go_on);
+    let (seen, ended) = until_ended(&mut events).await;
+    let told: Vec<&'static str> = seen
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Turn(TurnEvent::Started(_)) => Some("started"),
+            Event::Compaction(CompactionEvent::Started { .. }) => Some("compaction"),
+            Event::Recorded(Recorded {
+                row: Row::Compaction { .. },
+                ..
+            }) => Some("boundary"),
+            Event::HistoryChanged { .. } => Some("history"),
+            Event::Turn(TurnEvent::Ended(_)) => Some("ended"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [
+        "started",
+        "compaction",
+        "boundary",
+        "history",
+        "ended"
+    ]);
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let compacted = within(compacting).await.expect("compacted");
+    assert!(matches!(compacted.compaction.row, Row::Compaction { .. }));
+    let row = row_of(&session, ended.turn_id).await.expect("its row");
+    assert_eq!(row.source, TurnSource::Compaction);
+}
+
+/// A compaction whose task dies after its close ends on the ending its close recorded, which its
+/// row keeps, and its caller is told it did not end.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_whose_task_dies_after_its_close_keeps_the_ending_it_recorded() {
+    let (session, mut events) = compactable(Setup::new(replies(&["one", "a summary"]))).await;
+    let (there, _go_on) = session.handle.hold_the_next_flight_for_test();
+    let compacting = session.handle.compact(Compact::default());
+    within(there).await.expect("held once it has closed");
+
+    session.handle.abort_turn_for_test();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let row = row_of(&session, ended.turn_id).await.expect("its row");
+    assert_eq!(row.status, Some(TurnStatus::Succeeded));
+    let refused = within(compacting).await;
+    assert!(
+        matches!(&refused, Err(MekaError::Internal(said)) if said == TASK_DIED),
+        "{refused:?}"
+    );
+}
+
+/// A listing staged while a compaction runs is the registry's once it has ended, and not before.
+#[tokio::test(start_paused = true)]
+async fn a_tool_listing_staged_during_a_compaction_is_taken_as_it_ends_and_not_before() {
+    let (session, mut events) =
+        compactable(Setup::new(replies(&["one", "a summary"])).following(&["srv"])).await;
+    let manager = session.mcp.clone().expect("the client");
+    let (there, go_on) = session.handle.hold_the_next_flight_for_test();
+    let compacting = session.handle.compact(Compact::default());
+    within(there).await.expect("the compaction's task holds");
+    publish(&manager, "srv", &["mcp__srv__a"], &[]).await;
+    assert!(
+        !registered(&session)
+            .await
+            .contains(&"mcp__srv__a".to_string()),
+        "staged while the compaction runs"
+    );
+
+    drop(go_on);
+    until_ended(&mut events).await;
+    within(compacting).await.expect("compacted");
+    assert!(session.agent.tool_registry().get("mcp__srv__a").is_some());
+}
+
+/// A rewind is activity for the idle clock and an export, a read of the rows, is not: a session
+/// rewound and then exported is let go its idle time after the rewind.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_is_activity_for_the_idle_clock_and_an_export_is_not() {
+    let idle = Duration::from_secs(60);
+    let session = Setup::new(replies(&["one", "two"]))
+        .idle_after(idle)
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    a_turn(&session, &mut events, "second").await;
+    tokio::time::advance(idle / 2).await;
+    let rewound_at = tokio::time::Instant::now();
+    within(session.handle.rewind(one_turn(), None))
+        .await
+        .expect("rewound");
+    // Past an idle time from the turns' end, short of one from the rewind.
+    tokio::time::advance(idle * 3 / 4).await;
+    within(session.handle.export())
+        .await
+        .map(drop)
+        .expect("exported");
+    loop {
+        if matches!(*next(&mut events).await.event, Event::Closed(_)) {
+            break;
+        }
+    }
+    assert_eq!(rewound_at.elapsed(), idle);
+}
+
+/// An export of a session whose turn is in flight is refused as such: it is made while the
+/// session stands still.
+#[tokio::test(start_paused = true)]
+async fn an_export_while_a_turn_runs_is_refused_as_in_flight() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate)]).open().await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("hold")))
+        .await
+        .expect("admitted");
+    let refused = within(session.handle.export()).await.map(drop);
+    assert!(
+        matches!(refused, Err(MekaError::TurnInFlight { doing }) if doing == "export the session"),
+        "{refused:?}"
+    );
+    gate.cancel();
+    until_ended(&mut events).await;
+}
+
+/// A compaction unless the conversation has changed is refused once it has moved past the
+/// position named, with where it is now, and nothing of it is told: no turn, no compaction, no
+/// row, no request.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_unless_changed_is_refused_once_the_conversation_has_moved() {
+    let session = Setup::new(replies(&["one", "two", "a summary"]))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    let position = async || {
+        session
+            .store
+            .last_log_row(row)
+            .await
+            .expect("the log")
+            .expect("a row")
+    };
+    let read = position().await;
+    a_turn(&session, &mut events, "second").await;
+    let now = position().await;
+    let turns = rows(&session).await;
+
+    let refused = within(session.handle.compact(Compact {
+        unless_changed: Some(RowPosition(read)),
+        ..Compact::default()
+    }))
+    .await
+    .map(drop);
+    assert!(
+        matches!(refused, Err(MekaError::Precondition { position }) if position == now),
+        "{refused:?}"
+    );
+    assert!(waiting(&mut events).is_empty(), "nobody is told of it");
+    assert_eq!(rows(&session).await, turns, "no row");
+    assert!(
+        session.provider.completions().is_empty(),
+        "no summary asked for"
+    );
+}
+
+/// A compaction between turns stopped while it waits to ask its provider again ends as a stopped
+/// turn does: its row and its end say why the stop came, its caller is told it was stopped, and
+/// the conversation is as it was.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_stopped_while_it_waits_to_ask_again_ends_as_a_stopped_turn() {
+    let overloaded = vec![MockEvent::FailRetryable {
+        message: "overloaded".to_string(),
+        retry_after_secs: Some(5),
+    }];
+    let (session, mut events) = compactable(Setup::new(vec![
+        text_round("one"),
+        overloaded,
+        text_round("a summary"),
+    ]))
+    .await;
+    let row = session.row.expect("the row");
+    let before = session
+        .store
+        .load_conversation(row)
+        .await
+        .expect("the conversation");
+
+    let compacting = session.handle.compact(Compact::default());
+    loop {
+        if is_started(&next(&mut events).await.event) {
+            break;
+        }
+    }
+    within(session.handle.stop(None, CancelReason::ServerShutdown))
+        .await
+        .expect("stopped");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        (ended.ending.status, ended.ending.reason),
+        (TurnStatus::Canceled, Some(CancelReason::ServerShutdown))
+    );
+    let row_of_it = row_of(&session, ended.turn_id).await.expect("its row");
+    assert_eq!(
+        (row_of_it.status, row_of_it.reason),
+        (
+            Some(TurnStatus::Canceled),
+            Some(CancelReason::ServerShutdown)
+        )
+    );
+    let refused = within(compacting).await.map(drop);
+    assert!(
+        matches!(refused, Err(MekaError::Interrupted)),
+        "{refused:?}"
+    );
+    let after = session
+        .store
+        .load_conversation(row)
+        .await
+        .expect("the conversation");
+    assert_eq!(after.as_slice(), before.as_slice(), "as it was");
+    assert_eq!(
+        session.store.count_compactions(row).await.expect("counted"),
+        0
+    );
+}
+
+/// A compaction between turns stopped before its summary comes back is not cut: a caller asks for
+/// it as a person does, so it runs to its end and is answered with its boundary.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_stopped_before_its_summary_comes_back_is_made_all_the_same() {
+    let gate = CancellationToken::new();
+    let mut summary = holding(&gate);
+    summary.extend(text_round("a summary"));
+    let (session, mut events) = compactable(Setup::new(vec![text_round("one"), summary])).await;
+
+    let compacting = session.handle.compact(Compact::default());
+    loop {
+        if is_started(&next(&mut events).await.event) {
+            break;
+        }
+    }
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    gate.cancel();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let compacted = within(compacting).await.expect("compacted");
+    assert!(matches!(compacted.compaction.row, Row::Compaction { .. }));
+}
+
+/// A session whose row is not written yet has nothing to edit or compact: each is refused as not
+/// stored, and nothing is told. The compaction asks for no slot first: none is free here.
+#[tokio::test(start_paused = true)]
+async fn an_edit_or_a_compaction_of_a_session_with_no_row_is_refused_as_not_stored() {
+    let session = Setup::new(Vec::new())
+        .unwritten()
+        .slots(Capped::at(0))
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+
+    let refusals = [
+        (
+            "compact",
+            within(session.handle.compact(Compact::default()))
+                .await
+                .map(drop),
+        ),
+        (
+            "rewind",
+            within(session.handle.rewind(one_turn(), None))
+                .await
+                .map(drop),
+        ),
+        (
+            "fork",
+            within(session.handle.fork(Fork::default())).await.map(drop),
+        ),
+        ("export", within(session.handle.export()).await.map(drop)),
+    ];
+    for (command, refused) in refusals {
+        assert!(
+            matches!(refused, Err(MekaError::SessionNotStored)),
+            "{command}: {refused:?}"
+        );
+    }
+    assert!(waiting(&mut events).is_empty(), "nothing is told");
+    assert_eq!(session.handle.live().state, SessionState::Idle);
+}
+
+/// A rewind of more turns than a resident session's conversation holds is refused, naming how
+/// many it holds, and nothing is cut or told.
+#[tokio::test(start_paused = true)]
+async fn a_resident_rewind_of_more_turns_than_it_holds_is_refused_and_tells_nothing() {
+    let session = Setup::new(replies(&["one", "two"])).open().await;
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    a_turn(&session, &mut events, "second").await;
+
+    let too_many = RewindTo::Turns(std::num::NonZeroUsize::new(5).expect("five"));
+    let refused = within(session.handle.rewind(too_many, None))
+        .await
+        .map(drop);
+    assert!(
+        matches!(refused, Err(MekaError::TooFewTurns { turns: 2 })),
+        "{refused:?}"
+    );
+    assert!(waiting(&mut events).is_empty(), "nothing is told");
+}
+
+/// A fork and a compaction are activity for the idle clock, as what is asked and whatever it is
+/// answered: a session asked for either is let go its idle time after it. No slot is free, so the
+/// compaction is refused at the cap, which leaves what it asked as all that can count.
+#[tokio::test(start_paused = true)]
+async fn a_fork_and_a_compaction_are_activity_for_the_idle_clock() {
+    let idle = Duration::from_secs(60);
+    for command in ["fork", "compact"] {
+        let session = Setup::new(Vec::new())
+            .idle_after(idle)
+            .slots(Capped::at(0))
+            .open()
+            .await;
+        let mut events = watch(&session.handle).await;
+        tokio::time::advance(idle / 2).await;
+        let asked_at = tokio::time::Instant::now();
+        if command == "fork" {
+            within(session.handle.fork(Fork::default()))
+                .await
+                .expect("forked");
+        } else {
+            let refused = within(session.handle.compact(Compact::default()))
+                .await
+                .map(drop);
+            assert!(
+                matches!(refused, Err(MekaError::TooManyTurns { .. })),
+                "{refused:?}"
+            );
+        }
+        loop {
+            if matches!(*next(&mut events).await.event, Event::Closed(_)) {
+                break;
+            }
+        }
+        assert_eq!(asked_at.elapsed(), idle, "{command}");
+    }
+}
+
+/// What waits for the session opens its turn behind an edit that was refused, as behind one that
+/// was made.
+#[tokio::test(start_paused = true)]
+async fn an_item_waiting_opens_its_turn_behind_an_edit_that_was_refused() {
+    let session = Setup::new(replies(&["one", "read"])).open().await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    a_turn(&session, &mut events, "first").await;
+    // Left in the store with no word to the session, as another process leaves one.
+    let left = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+
+    let too_many = RewindTo::Turns(std::num::NonZeroUsize::new(5).expect("five"));
+    let refused = within(session.handle.rewind(too_many, None))
+        .await
+        .map(drop);
+    assert!(
+        matches!(refused, Err(MekaError::TooFewTurns { .. })),
+        "{refused:?}"
+    );
+    let (seen, ended) = until_ended(&mut events).await;
+    let opened = seen.iter().find_map(|event| match &**event {
+        Event::Turn(TurnEvent::Started(opening)) => Some(opening.opened_on.clone()),
+        _ => None,
+    });
+    assert_eq!(opened, Some(OpenedOn::Inbox { items: vec![left] }));
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
 }

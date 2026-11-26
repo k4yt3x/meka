@@ -27,8 +27,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use super::{
+    edits::{Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
-        Answer as PromptAnswer, ClosedBecause, ObserverId, PromptId, SessionRecord,
+        Answer as PromptAnswer, ClosedBecause, ObserverId, PromptId, RowPosition, SessionRecord,
         SessionSettings, SessionState, TurnOpening,
     },
     observer::{Observer, Subscription},
@@ -89,6 +90,22 @@ pub(super) enum Command {
         item: Uuid,
         answer: Answer<InboxItem>,
     },
+    Compact {
+        compact: Compact,
+        answer: Answer<Compacted>,
+    },
+    Rewind {
+        to: RewindTo,
+        unless_changed: Option<RowPosition>,
+        answer: Answer<Rewound>,
+    },
+    Fork {
+        fork: Fork,
+        answer: Answer<SessionRecord>,
+    },
+    Export {
+        answer: Answer<meka_store::export::SessionExport>,
+    },
     /// Work may wait for the session: open a turn for it if it may.
     Wake,
     /// The process queued the fire `item` for the session, which took the place of the waiting
@@ -132,6 +149,13 @@ pub(super) enum Command {
     /// Serve nothing until `until` answers or is dropped, as a session stuck in a call does.
     #[cfg(test)]
     StallForTest {
+        until: oneshot::Receiver<()>,
+    },
+    /// Hold the task of the next edit or compaction once its work is done, before it returns:
+    /// `reached` is told it got there, and it goes on once `until` answers or is dropped.
+    #[cfg(test)]
+    HoldFlightForTest {
+        reached: oneshot::Sender<()>,
         until: oneshot::Receiver<()>,
     },
 }
@@ -359,6 +383,38 @@ impl SessionHandle {
         self.send(|answer| Command::Withdraw { item, answer })
     }
 
+    /// Compact the conversation between turns, answered once the compaction has ended: a turn of
+    /// its own, with a slot and both turn events, refused as a turn's start is and, unless
+    /// `compact` says otherwise, once the conversation has moved past where it was read.
+    pub(crate) fn compact(&self, compact: Compact) -> Pending<Compacted> {
+        self.send(|answer| Command::Compact { compact, answer })
+    }
+
+    /// Take the conversation back to `to`, in memory and in its rows, unless it has moved past
+    /// `unless_changed`: refused while anything is in flight.
+    pub(crate) fn rewind(
+        &self,
+        to: RewindTo,
+        unless_changed: Option<RowPosition>,
+    ) -> Pending<Rewound> {
+        self.send(|answer| Command::Rewind {
+            to,
+            unless_changed,
+            answer,
+        })
+    }
+
+    /// Copy the session as `fork` asks, answered with the copy's record: refused while anything is
+    /// in flight, or while its sub-agents are at work.
+    pub(crate) fn fork(&self, fork: Fork) -> Pending<SessionRecord> {
+        self.send(|answer| Command::Fork { fork, answer })
+    }
+
+    /// The session's archive, made while it stands still: refused while anything is in flight.
+    pub(crate) fn export(&self) -> Pending<meka_store::export::SessionExport> {
+        self.send(|answer| Command::Export { answer })
+    }
+
     /// Say that work may wait for the session, which opens a turn for it if the session is idle
     /// and may: what the watcher sends.
     pub(crate) fn wake(&self) {
@@ -448,6 +504,24 @@ impl SessionHandle {
             tracing::debug!("a stall reached a session that is gone");
         }
         go_on
+    }
+
+    /// Hold the task of the session's next edit or compaction once its work is done: answers where
+    /// it is told it got there, and what lets it go on, by answering or by being dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_the_next_flight_for_test(
+        &self,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, there) = oneshot::channel();
+        let (go_on, until) = oneshot::channel();
+        if self
+            .mailbox
+            .send(Command::HoldFlightForTest { reached, until })
+            .is_err()
+        {
+            tracing::debug!("a hold reached a session that is gone");
+        }
+        (there, go_on)
     }
 
     /// Put the command `make` builds in the mailbox now, and answer with where its answer comes.

@@ -160,11 +160,6 @@ impl TurnLedger {
         self.entries().compactions.add(usage);
     }
 
-    /// What the compactions the turn ran have spent: all a compaction run as its own turn spends.
-    pub(crate) fn compaction_spend(&self) -> TokenUsage {
-        self.entries().compactions.clone()
-    }
-
     /// The turn claimed `outcomes`, once each: whoever claimed them for the turn may say so too.
     pub fn claim(&self, outcomes: &[BackgroundTask]) {
         let mut entries = self.entries();
@@ -316,12 +311,12 @@ impl Agent {
     /// through: the counters, the row with what the turn spent and the profile that served it,
     /// and the ending in the ledger. A completed turn counts as one; one that failed or was
     /// canceled still spent what its finished rounds reported, which is kept the way compaction's
-    /// is, without counting a turn. A worker shares its root's counters, so its turns are the
-    /// root's spend and not the root's turns, and only the root writes them to its row, where the
-    /// parent-inclusive totals belong. A turn whose opening found nothing left to open on
-    /// ([`MekaError::EmptyPrompt`]) failed at nothing: its driver closes it as a turn somebody
-    /// stopped, and the row says the same. Answers the ending and the turn's whole spend, its
-    /// rounds' and its compactions'.
+    /// is, without counting a turn, and a compaction run between turns counts none. A worker shares
+    /// its root's counters, so its turns are the root's spend and not the root's turns, and only
+    /// the root writes them to its row, where the parent-inclusive totals belong. A turn whose
+    /// opening found nothing left to open on ([`MekaError::EmptyPrompt`]) failed at nothing: its
+    /// driver closes it as a turn somebody stopped, and the row says the same. Answers the ending
+    /// and the turn's whole spend, its rounds' and its compactions'.
     ///
     /// The ending is decided, and the counters taken, before the first write: a ledger that holds
     /// an ending already, from a close a dead task never finished, has that same ending written
@@ -383,7 +378,10 @@ impl Agent {
         served_by: Option<String>,
     ) -> Closing {
         let rounds = &entries.rounds;
-        if ended.is_ok() && self.role.is_root() {
+        // A compaction run between turns is work Meka did on its own, not a turn anybody asked for.
+        let completes_a_turn =
+            ended.is_ok() && !matches!(entries.opening, Some((TurnSource::Compaction, _)));
+        if completes_a_turn && self.role.is_root() {
             self.session_stats.record_turn(rounds);
         } else {
             self.session_stats.record_untracked_tokens(rounds);
@@ -403,7 +401,7 @@ impl Agent {
         }
         .served_by(served_by);
         Closing {
-            saves_stats: (ended.is_ok() || !spent.is_empty()) && self.role.is_root(),
+            saves_stats: (completes_a_turn || !spent.is_empty()) && self.role.is_root(),
             ending,
             spent,
         }

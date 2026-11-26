@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use super::{
     assembly::Assembly,
+    edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
     event::{ProfileFit, Recorded, RowPosition, SessionRecord, SessionSettings, SessionState},
     handle::{
         ContextGauge, Live, Pending, SessionHandle, SettingChange, Stopped, answer_later, reply,
@@ -245,67 +246,12 @@ impl Catalog {
         answered(async move {
             catalog.require(id).await?;
             let store = catalog.store();
-            let events = store.load_view_events_with_stamps(id).await?;
-            // The view's rows run to the end of the log, so the last is the conversation's
-            // position.
-            let position = events.last().map_or(0, |(stamp, _)| stamp.id);
-            let AnnotatedView {
-                messages,
-                stamps,
-                markers,
-                ..
-            } = materialize_annotated(&events);
-            // A copy a compaction kept stands in history for the row it copies, and says itself
-            // when and in which turn it was said.
-            let originals = store
-                .original_positions(
-                    id,
-                    stamps.iter().filter_map(|stamp| stamp.copy_of).collect(),
-                )
-                .await?;
-            // Counted below the summary's own boundary, as the history numbers it, so a
-            // compaction landing while this is read cannot move the number.
-            let summarized_at = stamps
-                .iter()
-                .zip(&markers)
-                .find_map(|(stamp, marker)| marker.as_ref().map(|_| stamp.id));
-            let compactions_before = match summarized_at {
-                Some(boundary) => store.compactions_before(id, boundary).await?,
-                None => 0,
-            };
-            let messages = messages
-                .into_iter()
-                .zip(stamps)
-                .zip(markers)
-                .map(|((message, stamp), marker)| {
-                    let position = stamp
-                        .copy_of
-                        .and_then(|original| originals.get(&original).copied())
-                        .unwrap_or(stamp.id);
-                    let (turn_id, said_at) = match stamp.said {
-                        Some(said) => (said.turn_id, said.created_at),
-                        None => (stamp.turn_id, stamp.created_at),
-                    };
-                    ContextEntry {
-                        position: RowPosition(position),
-                        at: written_at(&said_at, position),
-                        // A summary stands for the turns before it, not for the turn whose
-                        // compaction wrote it, which a rewind to that turn would otherwise take the
-                        // summary with.
-                        turn_id: turn_id.filter(|_| marker.is_none()),
-                        message: Arc::new(message),
-                        summary: marker.map(|marker| Summary {
-                            record: marker.record,
-                            generation: compactions_before.saturating_add(1),
-                        }),
-                    }
-                })
-                .collect();
+            let (position, messages) = context_messages(store, id).await?;
             let generation = store.count_compactions(id).await?;
             let gauge = catalog.gauge(id).await?;
             let options = &catalog.assembly().agent_options;
             Ok(ContextView {
-                position: RowPosition(position),
+                position,
                 messages,
                 gauge,
                 compact_at_percent: options
@@ -511,6 +457,85 @@ impl Catalog {
         })
     }
 
+    /// Take session `id`'s conversation back to `to`, unless it has moved past `unless_changed`:
+    /// by the session's own command, which publishes it, when it is resident here; on its rows
+    /// under its lock otherwise, a sub-agent's too.
+    pub(crate) fn rewind(
+        &self,
+        id: Uuid,
+        to: RewindTo,
+        unless_changed: Option<RowPosition>,
+    ) -> Pending<Rewound> {
+        self.edit(
+            id,
+            move |handle| handle.rewind(to, unless_changed),
+            move |catalog, mut claim| async move {
+                catalog.require(id).await?;
+                claim.hold(catalog.store().lock_session(id)?);
+                let rewound = edits::rewind_rows(catalog.store(), id, to, unless_changed).await?;
+                // The process stream announces the session's record here (step 3.9).
+                Ok(rewound)
+            },
+        )
+    }
+
+    /// Copy session `id` as `fork` asks, answered with the copy's record, the copy let go: by the
+    /// session's own command when it is resident here; held still by its lock otherwise, a
+    /// sub-agent's too, whose copy is one.
+    pub(crate) fn fork(&self, id: Uuid, fork: Fork) -> Pending<SessionRecord> {
+        let sent = fork.clone();
+        let forked = self.edit(
+            id,
+            move |handle| handle.fork(sent.clone()),
+            move |catalog, mut claim| async move {
+                catalog.require(id).await?;
+                let store = catalog.store();
+                claim.hold(store.lock_session(id)?);
+                let row =
+                    edits::fork(store, id, fork, meka_store::SourceLock::HeldByCaller).await?;
+                let settings = settings_of(&row, &catalog.assembly().config);
+                Ok(catalog.record(settings, Some(row)))
+            },
+        );
+        answered(async move {
+            let copy = forked.await?;
+            // The process stream announces the copy as created here, once (step 3.9).
+            Ok(copy)
+        })
+    }
+
+    /// Session `id`'s archive: made while the session stands still, by its own command when it
+    /// is resident here, under its lock otherwise.
+    pub(crate) fn export(&self, id: Uuid) -> Pending<meka_store::export::SessionExport> {
+        self.edit(
+            id,
+            SessionHandle::export,
+            move |catalog, mut claim| async move {
+                catalog.require(id).await?;
+                claim.hold(catalog.store().lock_session(id)?);
+                meka_store::export::build_session_export(catalog.store(), id).await
+            },
+        )
+    }
+
+    /// Compact session `id`'s conversation between turns, which needs the engine, so the session
+    /// is made resident for it: a turn of its own, sent as this is called and answered once it has
+    /// ended. One sent to a session that closed without beginning it is sent to the session again.
+    pub(crate) fn compact(&self, id: Uuid, compact: Compact) -> Pending<Compacted> {
+        let runtime = self.runtime.clone();
+        let mut sent = runtime.session(id).compact(compact.clone());
+        answered(async move {
+            loop {
+                match sent.await {
+                    Err(MekaError::SessionClosed) => {
+                        sent = runtime.session(id).compact(compact.clone());
+                    }
+                    compacted => return compacted,
+                }
+            }
+        })
+    }
+
     /// The change of a dormant session's setting, under `claim`: checked before its lock is taken,
     /// so a sub-agent's is refused as that and a refused change touches nothing; then, for all but
     /// a label, its lock, held to the end, refused as [`MekaError::SessionLocked`] while another
@@ -607,6 +632,72 @@ impl Catalog {
         }
         pending
     }
+}
+
+/// What the model sees of session `id` now, from its rows, by the rules and in the order of the
+/// store's calls HTTP's `context_view` reads it in, and the conversation's position as it was read:
+/// what the context read answers, and where a rewind to a turn cuts.
+pub(super) async fn context_messages(
+    store: &Store,
+    id: Uuid,
+) -> Result<(RowPosition, Vec<ContextEntry>)> {
+    let events = store.load_view_events_with_stamps(id).await?;
+    // The view's rows run to the end of the log, so the last is the conversation's
+    // position.
+    let position = events.last().map_or(0, |(stamp, _)| stamp.id);
+    let AnnotatedView {
+        messages,
+        stamps,
+        markers,
+        ..
+    } = materialize_annotated(&events);
+    // A copy a compaction kept stands in history for the row it copies, and says itself
+    // when and in which turn it was said.
+    let originals = store
+        .original_positions(
+            id,
+            stamps.iter().filter_map(|stamp| stamp.copy_of).collect(),
+        )
+        .await?;
+    // Counted below the summary's own boundary, as the history numbers it, so a
+    // compaction landing while this is read cannot move the number.
+    let summarized_at = stamps
+        .iter()
+        .zip(&markers)
+        .find_map(|(stamp, marker)| marker.as_ref().map(|_| stamp.id));
+    let compactions_before = match summarized_at {
+        Some(boundary) => store.compactions_before(id, boundary).await?,
+        None => 0,
+    };
+    let messages = messages
+        .into_iter()
+        .zip(stamps)
+        .zip(markers)
+        .map(|((message, stamp), marker)| {
+            let position = stamp
+                .copy_of
+                .and_then(|original| originals.get(&original).copied())
+                .unwrap_or(stamp.id);
+            let (turn_id, said_at) = match stamp.said {
+                Some(said) => (said.turn_id, said.created_at),
+                None => (stamp.turn_id, stamp.created_at),
+            };
+            ContextEntry {
+                position: RowPosition(position),
+                at: written_at(&said_at, position),
+                // A summary stands for the turns before it, not for the turn whose
+                // compaction wrote it, which a rewind to that turn would otherwise take the
+                // summary with.
+                turn_id: turn_id.filter(|_| marker.is_none()),
+                message: Arc::new(message),
+                summary: marker.map(|marker| Summary {
+                    record: marker.record,
+                    generation: compactions_before.saturating_add(1),
+                }),
+            }
+        })
+        .collect();
+    Ok((RowPosition(position), messages))
 }
 
 /// `filter` with its working directory in the canonical spelling every session records it by.

@@ -1441,3 +1441,153 @@ async fn a_turn_whose_task_dies_after_a_failed_compaction_takes_back_the_prompt_
         "its item is offered again"
     );
 }
+
+// A compaction between turns, in a ledger its caller keeps.
+
+/// The summarizer's round, spending `input_tokens`.
+fn a_summary_spending(input_tokens: u64) -> Vec<MockEvent> {
+    let mut round = vec![MockEvent::Usage { input_tokens }];
+    round.extend(text_round("a summary"));
+    round
+}
+
+fn manual() -> meka_tools::session::CompactRequest {
+    meka_tools::session::CompactRequest::new(meka_base::conversation::CompactionTrigger::Manual)
+}
+
+/// An agent on a session with one turn behind it, the conversation that turn left, and a summary
+/// to come that spends 700.
+async fn one_turn_to_compact() -> (Agent, Store, Uuid, Arc<RecordingFrontend>, Conversation) {
+    let (agent, _provider, store, session_id, frontend) =
+        agent_with_session(vec![text_round("answered"), a_summary_spending(700)]).await;
+    let mut conversation = Conversation::new();
+    agent
+        .run_turn(&mut conversation, prompt("hello"), TurnCancellation::new())
+        .await
+        .expect("the turn runs");
+    (agent, store, session_id, frontend, conversation)
+}
+
+/// A compaction between turns run in a ledger its caller keeps is recorded there, its opening and
+/// the ending its row records, and says what it spent as a turn that finished says its own.
+#[tokio::test]
+async fn compact_between_turns_records_in_the_caller_s_ledger() {
+    let (agent, store, session_id, frontend, mut conversation) = one_turn_to_compact().await;
+    let (ledger, id) = (TurnLedger::default(), Uuid::new_v4());
+
+    agent
+        .compact_between_turns(
+            &mut conversation,
+            manual(),
+            &TurnCancellation::new(),
+            id,
+            ledger.clone(),
+        )
+        .await
+        .expect("compacted");
+    assert_eq!(
+        ledger.opening().map(|(source, _)| source),
+        Some(TurnSource::Compaction)
+    );
+    let ending = ledger.ending().expect("its ending, in the caller's ledger");
+    assert_eq!(
+        (ending.status, ending.usage.input_tokens),
+        (TurnStatus::Succeeded, 700)
+    );
+    let row = store
+        .turn_store()
+        .get_turn(session_id, id)
+        .await
+        .expect("read")
+        .expect("its row");
+    assert_eq!(
+        (row.status, row.usage.input_tokens),
+        (Some(TurnStatus::Succeeded), 700)
+    );
+    assert!(
+        frontend.events().iter().any(
+            |event| matches!(event, FrontendEvent::TokenUsage(usage) if usage.input_tokens == 700)
+        ),
+        "its spend is said"
+    );
+    assert!(
+        agent.settle_dead_turn(&ledger, &died()).await.is_none(),
+        "a compaction that returned leaves nothing to settle"
+    );
+}
+
+/// A frontend that, told what a turn spent, never returns: a task saying so dies there.
+struct StallsOnTheSpend {
+    said: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl Frontend for StallsOnTheSpend {
+    async fn emit(&self, event: FrontendEvent) {
+        if matches!(event, FrontendEvent::TokenUsage(_)) {
+            self.said.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn request_permission(&self, _request: PermissionRequest) -> PermissionOutcome {
+        PermissionOutcome::Allow
+    }
+}
+
+/// A compaction between turns whose task dies after its close has its ending in the ledger and
+/// its row closed: settling it answers that ending, writes the row no second time and counts
+/// nothing twice.
+#[tokio::test]
+async fn a_compaction_whose_task_dies_after_its_close_settles_to_the_ending_it_recorded() {
+    let (mut agent, store, session_id, _frontend, mut conversation) = one_turn_to_compact().await;
+    let said = Arc::new(Notify::new());
+    agent.cells.frontend = Arc::new(StallsOnTheSpend {
+        said: Arc::clone(&said),
+    });
+    let agent = Arc::new(agent);
+    let (ledger, id) = (TurnLedger::default(), Uuid::new_v4());
+    let compaction = tokio::spawn({
+        let (agent, ledger) = (Arc::clone(&agent), ledger.clone());
+        async move {
+            agent
+                .compact_between_turns(
+                    &mut conversation,
+                    manual(),
+                    &TurnCancellation::new(),
+                    id,
+                    ledger,
+                )
+                .await
+        }
+    });
+    said.notified().await;
+    compaction.abort();
+    assert!(
+        compaction.await.is_err_and(|ended| ended.is_cancelled()),
+        "the task was killed, not finished"
+    );
+    let counted = format!("{:?}", agent.session_stats_snapshot());
+
+    let settled = agent
+        .settle_dead_turn(&ledger, &died())
+        .await
+        .expect("a compaction whose row was written is settled");
+    assert_eq!(
+        settled.ending.status,
+        TurnStatus::Succeeded,
+        "the ending its close recorded"
+    );
+    let row = store
+        .turn_store()
+        .get_turn(session_id, id)
+        .await
+        .expect("read")
+        .expect("its row");
+    assert_eq!(row.status, Some(TurnStatus::Succeeded), "{row:?}");
+    assert_eq!(
+        format!("{:?}", agent.session_stats_snapshot()),
+        counted,
+        "the counters are as the close left them"
+    );
+}

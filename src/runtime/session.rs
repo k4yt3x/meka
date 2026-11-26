@@ -27,7 +27,8 @@ use meka_agent::{
 };
 use meka_base::{
     checklist::ChecklistItem,
-    conversation::{Conversation, InboxClass, PromptRetention, Role},
+    config::ResolvedConfig,
+    conversation::{CompactionTrigger, Conversation, InboxClass, PromptRetention, Role},
     error::{MekaError, Result},
     inbox::{InboxItem, InboxState},
     permission::{EnabledPermissions, Permission},
@@ -35,7 +36,9 @@ use meka_base::{
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus, TurnUsage},
 };
 use meka_provider::ResolvedProfile;
-use meka_store::{SessionPatch, SessionSummary, Store, inbox::Withdrawal};
+use meka_store::{
+    SessionPatch, SessionSummary, SourceLock, Store, export::SessionExport, inbox::Withdrawal,
+};
 use tokio::{
     sync::{mpsc, watch},
     task::{JoinError, JoinHandle},
@@ -46,11 +49,12 @@ use uuid::Uuid;
 use super::{
     arrivals::Take,
     assembly::refuse_a_spawned_session,
+    edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
-        Answer as PromptAnswer, ClosedBecause, Event, EventId, HighWaterMark, InboxChange,
-        ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview, ProfileFit, PromptId,
-        Publisher, Recorded, Row, RowPosition, SessionRecord, SessionSettings, SessionState,
-        Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
+        Answer as PromptAnswer, ClosedBecause, CompactionEvent, Event, EventId, HighWaterMark,
+        InboxChange, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview, ProfileFit,
+        PromptId, Publisher, Recorded, Row, RowPosition, SessionRecord, SessionSettings,
+        SessionState, Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
     },
     handle::{
         Answer, Command, ContextGauge, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released,
@@ -58,6 +62,7 @@ use super::{
         Undelivered, reply,
     },
     observer::{Observer, Subscription},
+    process::settings_of,
     prompt::{self, Ask, ClientAnswers, CurrentTurn, Desk, Due, Prompts},
     sink::{EngineFact, Intake, Report, Taken},
     stream::Tee,
@@ -216,6 +221,11 @@ pub(crate) struct SessionParts {
     pub(crate) interrupts: watch::Sender<Vec<Uuid>>,
     /// What the session shares with the process stream of what it publishes.
     pub(crate) tee: Tee,
+    /// The configuration the process runs on, by which a record read from a row is judged.
+    pub(crate) config: Arc<ResolvedConfig>,
+    /// The sub-agents the process runs, among which a fork counts the session's at work, until
+    /// the session holds its children itself (step 3.8c).
+    pub(crate) subagents: meka_tools::session::RunningSubagents,
 }
 
 /// Start a session's task on what `opening` yields, and answer with its handle at once, and the
@@ -286,6 +296,10 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Tools { answer } => reply(answer, Err(failure.clone())),
             Command::Enqueue { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Withdraw { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Compact { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Rewind { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Fork { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Export { answer } => reply(answer, Err(failure.clone())),
             Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
             Command::CancelRun { answer, .. } => reply(answer, Err(failure.clone())),
             Command::StopRuns { answer } => reply(answer, Err(failure.clone())),
@@ -296,7 +310,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             #[cfg(test)]
             Command::AbortTurn | Command::AbortAfterTheTake => {}
             #[cfg(test)]
-            Command::StallForTest { .. } => {}
+            Command::StallForTest { .. } | Command::HoldFlightForTest { .. } => {}
         }
     }
 }
@@ -305,13 +319,13 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
 
 /// What the session is doing: the only answer to whether it is busy.
 enum State {
-    /// The conversation is here. None when it died with a turn and could not be read again: the
-    /// next turn's task reads it first.
+    /// The conversation is here. None when the task it was lent to died with it, a turn's or an
+    /// edit's, and it could not be read again: the next turn's task reads it first.
     Idle { conversation: Option<Conversation> },
     /// The conversation is lent to the flight's task.
     Busy { flight: Box<Flight> },
-    /// A release was asked: the flight, when one runs, is stopped and seen to its end, and then the
-    /// session is let go.
+    /// A release was asked: the flight, when one runs, is seen to its end, a turn stopped first and
+    /// an edit left to run, and then the session is let go.
     Closing {
         flight: Option<Box<Flight>>,
         release: Release,
@@ -331,10 +345,129 @@ struct Release {
     undelivered: Undelivered,
 }
 
+/// What is in flight: a turn, a compaction between turns among them, or an edit of the session's
+/// rows.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "it lives boxed in the session's state, where an edit's is the rare flight"
+)]
+enum Flight {
+    Turn(TurnFlight),
+    Edit(EditFlight),
+}
+
+impl Flight {
+    /// Whether it is shown: a turn once it is announced, since the engine may refuse it until then;
+    /// an edit at once, since only its own checks can refuse it and they publish nothing.
+    fn shown(&self) -> bool {
+        match self {
+            Self::Turn(flight) => flight.turn.announced,
+            Self::Edit(_) => true,
+        }
+    }
+}
+
 /// A turn in flight, and the task the session waits for.
-struct Flight {
+struct TurnFlight {
     turn: Turn,
     task: Task,
+}
+
+/// An edit in flight: what its caller is owed, and the task the conversation is lent to.
+struct EditFlight {
+    owing: Owing,
+    task: EditTask,
+    /// The highest row published as it began: a rewind's rows lie above it.
+    from: RowPosition,
+}
+
+/// An edit's task, which does not outlive the session it is in flight on, as a turn's does not.
+struct EditTask(JoinHandle<Edited>);
+
+impl Drop for EditTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// What an edit's task answers: the conversation handed back, and what the edit did.
+type Edited = (Option<Conversation>, Box<Done>);
+
+/// What an edit did.
+enum Done {
+    Rewound(Result<Rewound>),
+    Forked(Result<SessionSummary>),
+    Exported(Result<SessionExport>),
+}
+
+/// Where an edit in flight is answered. An export writes nothing, so one whose session dies under
+/// it is not owed: its caller is told the session closed, and makes it again from the rows.
+enum Owing {
+    Rewind(Owed<Rewound>),
+    Fork(Owed<SessionRecord>),
+    Export(Answer<SessionExport>),
+}
+
+impl Owing {
+    /// The edit's task died: it is told so.
+    fn died(self) {
+        match self {
+            Self::Export(answer) => reply(answer, Err(edit_died("export the session"))),
+            // Answered so as it is let go.
+            owed @ (Self::Rewind(_) | Self::Fork(_)) => drop(owed),
+        }
+    }
+}
+
+/// The answer to work the session began, given on every path: with its outcome, or, when it is
+/// dropped unanswered as the session's task dies with it, as work that did not end. Nothing is
+/// awaited between taking the command and holding this.
+struct Owed<T> {
+    answer: Option<Answer<T>>,
+    /// What the work does, as its caller is told it did not end.
+    doing: &'static str,
+}
+
+impl<T> Owed<T> {
+    fn new(answer: Answer<T>, doing: &'static str) -> Self {
+        Self {
+            answer: Some(answer),
+            doing,
+        }
+    }
+
+    fn answer(mut self, result: Result<T>) {
+        if let Some(answer) = self.answer.take() {
+            reply(answer, result);
+        }
+    }
+}
+
+impl<T> Drop for Owed<T> {
+    fn drop(&mut self) {
+        if let Some(answer) = self.answer.take() {
+            reply(answer, Err(edit_died(self.doing)));
+        }
+    }
+}
+
+/// Where the task of the next edit or compaction waits once its work is done, for a test.
+#[cfg(test)]
+struct Hold {
+    reached: tokio::sync::oneshot::Sender<()>,
+    until: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+impl Hold {
+    async fn here(self) {
+        if self.reached.send(()).is_err() {
+            tracing::debug!("nobody waits for a held task to get there");
+        }
+        if self.until.await.is_err() {
+            tracing::debug!("a test let a held task go by dropping its hold");
+        }
+    }
 }
 
 /// The engine's work on a task of its own.
@@ -378,6 +511,8 @@ enum Origin {
     },
     /// Outcomes that were ready, which its task claims: the engine puts back what it did not read.
     Outcomes,
+    /// A compaction its caller asked for between turns, answered as it ends: nothing waits on it.
+    Compaction,
 }
 
 /// What a turn's task opens the turn on.
@@ -386,6 +521,8 @@ enum Prepared {
     Input(meka_agent::TurnInput),
     /// The outcomes ready, claimed on the task, as a turn of their own.
     Outcomes,
+    /// A compaction between turns, as a turn of its own.
+    Compaction(Compact),
 }
 
 /// What a wake may open a turn on.
@@ -424,6 +561,8 @@ struct Turn {
     slot: TurnSlot,
     /// Where `start` is answered, until the engine's admission has answered.
     admitted: Option<Answer<TurnAdmitted>>,
+    /// Where a compaction between turns is answered, once it has ended.
+    compacted: Option<Owed<Compacted>>,
     /// The row's facts, once the engine has written it.
     row: Option<RowOpened>,
     /// Whether `Turn(Started)` has been published.
@@ -457,6 +596,7 @@ enum Outcome {
 enum Landed {
     Ran(std::result::Result<Ran, JoinError>),
     Settled(std::result::Result<Settled, JoinError>),
+    Edited(std::result::Result<Edited, JoinError>),
 }
 
 // The session.
@@ -526,9 +666,13 @@ struct Session {
     /// back: every one the cell held at a boundary's take, whatever the read then answered, every
     /// one a take answered, which the cell may never have held, and every one withdrawn.
     dropped_interrupts: Vec<Uuid>,
+    config: Arc<ResolvedConfig>,
+    subagents: meka_tools::session::RunningSubagents,
     /// Abort the running turn's task once the next take is answered.
     #[cfg(test)]
     abort_after_the_take: bool,
+    #[cfg(test)]
+    hold: Option<Hold>,
 }
 
 impl Session {
@@ -562,6 +706,8 @@ impl Session {
             follows_the_client,
             interrupts,
             tee,
+            config,
+            subagents,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let mut session = Self {
@@ -607,8 +753,12 @@ impl Session {
             following: None,
             interrupts,
             dropped_interrupts: Vec::new(),
+            config,
+            subagents,
             #[cfg(test)]
             abort_after_the_take: false,
+            #[cfg(test)]
+            hold: None,
         };
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
@@ -688,6 +838,33 @@ impl Session {
                 }
             }
             Command::Withdraw { item, answer } => reply(answer, self.withdraw(item).await),
+            Command::Compact { compact, answer } => {
+                let doing = "compact the conversation";
+                if let Some(answer) = self.idle_for(answer, doing) {
+                    self.compact(compact, Owed::new(answer, doing)).await;
+                }
+            }
+            Command::Rewind {
+                to,
+                unless_changed,
+                answer,
+            } => {
+                let doing = "rewind the conversation";
+                if let Some(answer) = self.idle_for(answer, doing) {
+                    self.rewind(Owed::new(answer, doing), to, unless_changed);
+                }
+            }
+            Command::Fork { fork, answer } => {
+                let doing = "fork the session";
+                if let Some(answer) = self.idle_for(answer, doing) {
+                    self.fork(Owed::new(answer, doing), fork).await;
+                }
+            }
+            Command::Export { answer } => {
+                if let Some(answer) = self.idle_for(answer, "export the session") {
+                    self.export(answer);
+                }
+            }
             Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
             Command::Arrived { item, replaces } => self.arrived(item, replaces).await,
             Command::ToolsChanged => self.tools_changed(),
@@ -707,15 +884,14 @@ impl Session {
                 reply(answer, Ok(self.stop_runs(TaskStatus::Canceled, true).await));
             }
             #[cfg(test)]
-            Command::AbortTurn => {
-                if let Some(Flight {
+            Command::AbortTurn => match self.flight() {
+                Some(Flight::Turn(TurnFlight {
                     task: Task::Running(task),
                     ..
-                }) = self.flight()
-                {
-                    task.abort();
-                }
-            }
+                })) => task.abort(),
+                Some(Flight::Edit(edit)) => edit.task.0.abort(),
+                _ => {}
+            },
             #[cfg(test)]
             Command::AbortAfterTheTake => self.abort_after_the_take = true,
             #[cfg(test)]
@@ -723,6 +899,10 @@ impl Session {
                 if until.await.is_err() {
                     tracing::debug!("a test let a stalled session go by dropping its stall");
                 }
+            }
+            #[cfg(test)]
+            Command::HoldFlightForTest { reached, until } => {
+                self.hold = Some(Hold { reached, until });
             }
         }
     }
@@ -766,7 +946,7 @@ impl Session {
         // A person's turn refused at the cap waits for nothing: the person is told.
         match self.admit(opening, None).await {
             Ok(()) => {
-                if let Some(flight) = self.flight() {
+                if let Some(flight) = self.turn_flight() {
                     flight.turn.admitted = Some(answer);
                 }
             }
@@ -799,6 +979,11 @@ impl Session {
             origin,
             held,
         } = opening;
+        #[cfg(test)]
+        let hold = match prepared {
+            Prepared::Compaction(_) => self.hold.take(),
+            Prepared::Input(_) | Prepared::Outcomes => None,
+        };
         let id = Uuid::new_v4();
         let ledger = TurnLedger::default();
         let cancellation = TurnCancellation::new();
@@ -811,11 +996,13 @@ impl Session {
                 id,
                 held,
                 ledger: ledger.clone(),
+                #[cfg(test)]
+                hold,
             },
             cancellation.clone(),
         ));
         self.state = State::Busy {
-            flight: Box::new(Flight {
+            flight: Box::new(Flight::Turn(TurnFlight {
                 turn: Turn {
                     id,
                     source,
@@ -826,13 +1013,14 @@ impl Session {
                     ledger,
                     slot,
                     admitted: None,
+                    compacted: None,
                     row: None,
                     announced: false,
                     ended: None,
                     given_up: false,
                 },
                 task: Task::Running(task),
-            }),
+            })),
         };
         // Shown busy once it is announced: the engine may still refuse it.
         self.active();
@@ -878,7 +1066,7 @@ impl Session {
     /// Stop the turn in flight for `reason`: a dead one being settled has nothing left to stop,
     /// and is the turn that was running all the same.
     fn stop(&mut self, named: Option<Uuid>, reason: CancelReason) -> Result<Stopped> {
-        let Some(flight) = self.flight() else {
+        let Some(flight) = self.turn_flight() else {
             return Ok(Stopped { turn: None });
         };
         let running = flight.turn.id;
@@ -935,7 +1123,7 @@ impl Session {
     /// the question cannot be its own, and the engine may yet refuse it.
     fn asked(&mut self, ask: Ask) {
         let current = self
-            .flight()
+            .turn_flight()
             .filter(|flight| flight.turn.announced)
             .map(|flight| CurrentTurn {
                 turn: flight.turn.id,
@@ -1110,13 +1298,161 @@ impl Session {
         Ok(after)
     }
 
+    // The edits, and a compaction.
+
+    /// `answer`, when the session may begin an edit or a compaction now: refused at once as closed
+    /// while it closes, which its caller routes again behind the session's end, and as `doing`
+    /// in flight while anything runs.
+    fn idle_for<T>(&self, answer: Answer<T>, doing: &'static str) -> Option<Answer<T>> {
+        let refused = match &self.state {
+            State::Idle { .. } => return Some(answer),
+            State::Busy { .. } => MekaError::TurnInFlight { doing },
+            State::Closing { .. } => MekaError::SessionClosed,
+        };
+        reply(answer, Err(refused));
+        None
+    }
+
+    /// Compact the conversation between turns: a turn of its own, on a session whose row is
+    /// written, admitted as a turn is, told only to its caller when it is refused before its row,
+    /// and answered once it has ended.
+    async fn compact(&mut self, compact: Compact, owed: Owed<Compacted>) {
+        if self.id.get().is_none() {
+            return owed.answer(Err(MekaError::SessionNotStored));
+        }
+        let opening = Opening {
+            prepared: Prepared::Compaction(compact),
+            source: TurnSource::Compaction,
+            opened_on: OpenedOn::Nothing,
+            origin: Origin::Compaction,
+            held: false,
+        };
+        // Refused at the cap as a person's turn is: it waits for nothing.
+        match self.admit(opening, None).await {
+            Ok(()) => {
+                if let Some(flight) = self.turn_flight() {
+                    flight.turn.compacted = Some(owed);
+                }
+            }
+            Err(refused) => owed.answer(Err(refused)),
+        }
+    }
+
+    /// Rewind the conversation to `to`, unless it has moved past `unless_changed`, in memory and
+    /// in its rows, on a task the conversation is lent to.
+    fn rewind(&mut self, owed: Owed<Rewound>, to: RewindTo, unless_changed: Option<RowPosition>) {
+        let Some(id) = self.id.get().copied() else {
+            return owed.answer(Err(MekaError::SessionNotStored));
+        };
+        let (agent, store) = (Arc::clone(&self.agent), self.store.clone());
+        self.begin_edit(Owing::Rewind(owed), move |conversation| async move {
+            let mut conversation = match conversation {
+                Some(conversation) => conversation,
+                None => match read_again(&agent, &store).await {
+                    Ok(conversation) => conversation,
+                    Err(error) => return (None, Box::new(Done::Rewound(Err(error)))),
+                },
+            };
+            let rewound =
+                edits::rewind_held(&agent, &store, id, &mut conversation, to, unless_changed).await;
+            (Some(conversation), Box::new(Done::Rewound(rewound)))
+        });
+    }
+
+    /// Copy the session as `fork` asks, on a task the conversation is lent to, unless its
+    /// sub-agents are at work. Its lock is the session's own, so the store is told it holds the
+    /// source.
+    async fn fork(&mut self, owed: Owed<SessionRecord>, fork: Fork) {
+        let Some(id) = self.id.get().copied() else {
+            return owed.answer(Err(MekaError::SessionNotStored));
+        };
+        match self.children_at_work(id).await {
+            Ok(0) => {}
+            Ok(children) => return owed.answer(Err(MekaError::ChildrenAtWork { children })),
+            Err(error) => return owed.answer(Err(error)),
+        }
+        let store = self.store.clone();
+        self.begin_edit(Owing::Fork(owed), move |conversation| async move {
+            let forked = edits::fork(&store, id, fork, SourceLock::HeldByCaller).await;
+            (conversation, Box::new(Done::Forked(forked)))
+        });
+    }
+
+    /// How many of the sub-agents of session `id`'s tree the process runs now, by its registry of
+    /// running sub-agents (step 3.8c counts the session's own children).
+    async fn children_at_work(&self, id: Uuid) -> Result<usize> {
+        let running = self.subagents.running_ids();
+        if running.is_empty() {
+            return Ok(0);
+        }
+        let tree = self.store.load_session_tree(id).await?;
+        Ok(tree
+            .iter()
+            .filter(|row| row.id != id && running.contains(&row.id))
+            .count())
+    }
+
+    /// The session's archive, made from its rows on a task the conversation is lent to, so the
+    /// session stands still for it.
+    fn export(&mut self, answer: Answer<SessionExport>) {
+        let Some(id) = self.id.get().copied() else {
+            return reply(answer, Err(MekaError::SessionNotStored));
+        };
+        let store = self.store.clone();
+        self.begin_edit(Owing::Export(answer), move |conversation| async move {
+            let exported = meka_store::export::build_session_export(&store, id).await;
+            (conversation, Box::new(Done::Exported(exported)))
+        });
+    }
+
+    /// Lend the conversation to the task `work` makes of it, the session busy with an edit until
+    /// the task hands it back and `owing` is answered. Begun on an idle session only.
+    fn begin_edit<Work>(&mut self, owing: Owing, work: impl FnOnce(Option<Conversation>) -> Work)
+    where
+        Work: Future<Output = Edited> + Send + 'static,
+    {
+        let State::Idle { conversation } = &mut self.state else {
+            tracing::warn!("an edit was begun on a session that is not idle");
+            return owing.died();
+        };
+        let work = work(conversation.take());
+        #[cfg(test)]
+        let hold = self.hold.take();
+        let task = tokio::spawn(async move {
+            let edited = work.await;
+            #[cfg(test)]
+            if let Some(hold) = hold {
+                hold.here().await;
+            }
+            edited
+        });
+        self.state = State::Busy {
+            flight: Box::new(Flight::Edit(EditFlight {
+                owing,
+                task: EditTask(task),
+                from: self.intake.published_through(),
+            })),
+        };
+        self.show();
+    }
+
+    /// A record of the session `row` is, as the catalog reads one from a row.
+    fn record_of(&self, row: SessionSummary) -> SessionRecord {
+        let settings = settings_of(&row, &self.config);
+        SessionRecord {
+            profile: self.profiles.fit(&settings.profile),
+            settings,
+            row: Some(row),
+        }
+    }
+
     // What arrives while a turn runs.
 
     /// The interrupts `items` wait for the session: its turn's request in flight is cut for them.
     /// None while no turn is in flight, since a turn's opening takes what waits, and none the cell
     /// let go of in this flight, which a report read before that would put back.
     fn interrupts_wait(&mut self, items: &[Uuid]) {
-        if self.flight().is_none() {
+        if self.turn_flight().is_none() {
             return;
         }
         let dropped = &self.dropped_interrupts;
@@ -1198,7 +1534,7 @@ impl Session {
             if outcomes {
                 arrived.outcomes =
                     meka_tools::background::claim_outcomes_now(&self.store, session).await;
-                if let Some(flight) = self.flight() {
+                if let Some(flight) = self.turn_flight() {
                     flight.turn.ledger.claim(&arrived.outcomes);
                 }
             }
@@ -1208,10 +1544,10 @@ impl Session {
         }
         #[cfg(test)]
         if std::mem::take(&mut self.abort_after_the_take)
-            && let Some(Flight {
+            && let Some(TurnFlight {
                 task: Task::Running(task),
                 ..
-            }) = self.flight()
+            }) = self.turn_flight()
         {
             task.abort();
         }
@@ -1293,7 +1629,7 @@ impl Session {
         };
         let offered = match &opening.origin {
             Origin::Inbox { offered, .. } => offered.clone(),
-            Origin::Person | Origin::Outcomes => Vec::new(),
+            Origin::Person | Origin::Outcomes | Origin::Compaction => Vec::new(),
         };
         let itself = self.itself();
         match self.admit(opening, itself.as_ref()).await {
@@ -1664,7 +2000,7 @@ impl Session {
             return;
         }
         if self
-            .flight()
+            .turn_flight()
             .is_some_and(|flight| flight.turn.held && flight.turn.announced)
         {
             self.abandon_at = Some(Instant::now() + grace);
@@ -1674,7 +2010,7 @@ impl Session {
     /// Nobody attached for the whole grace: the held turn is stopped as abandoned.
     fn abandon(&mut self) {
         self.abandon_at = None;
-        if let Some(flight) = self.flight() {
+        if let Some(flight) = self.turn_flight() {
             flight.turn.cancellation.cancel(CancelReason::Abandoned);
         }
     }
@@ -1686,7 +2022,7 @@ impl Session {
         if self.publisher.attached() != 1 {
             return;
         }
-        if let Some(flight) = self.flight()
+        if let Some(flight) = self.turn_flight()
             && flight.turn.held
         {
             flight.turn.cancellation.cancel(CancelReason::SseLag);
@@ -1732,9 +2068,16 @@ impl Session {
                 },
             },
             State::Busy { flight } => {
-                flight.turn.cancellation.cancel(leave.reason);
-                let stopped = Some(flight.turn.id);
-                self.give_up_at = give_up;
+                // An edit is store work, which no stop reaches: it runs to its end and is
+                // answered, and the session closes then.
+                let stopped = match &*flight {
+                    Flight::Turn(TurnFlight { turn, .. }) => {
+                        turn.cancellation.cancel(leave.reason);
+                        self.give_up_at = give_up;
+                        Some(turn.id)
+                    }
+                    Flight::Edit(_) => None,
+                };
                 State::Closing {
                     flight: Some(flight),
                     release: Release {
@@ -1775,9 +2118,13 @@ impl Session {
         else {
             return;
         };
-        if let Task::Running(task) = &flight.task {
+        if let Flight::Turn(TurnFlight {
+            turn,
+            task: Task::Running(task),
+        }) = &mut **flight
+        {
             task.abort();
-            flight.turn.given_up = true;
+            turn.given_up = true;
         }
     }
 
@@ -1792,7 +2139,10 @@ impl Session {
         else {
             return;
         };
-        if flight.turn.given_up && died.is_cancelled() {
+        if let Flight::Turn(flight) = &**flight
+            && flight.turn.given_up
+            && died.is_cancelled()
+        {
             release.abandoned = true;
         }
     }
@@ -2054,7 +2404,7 @@ impl Session {
     /// session shows what it showed before it.
     fn show(&self) {
         let state = match &self.state {
-            State::Busy { flight } if !flight.turn.announced => SessionState::Idle,
+            State::Busy { flight } if !flight.shown() => SessionState::Idle,
             _ => self.state(),
         };
         // Told with the state, in the one change, so nothing reads a turn beside a state that
@@ -2064,7 +2414,7 @@ impl Session {
             | State::Closing {
                 flight: Some(flight),
                 ..
-            } if flight.turn.announced => self
+            } if flight.shown() => self
                 .in_flight
                 .as_ref()
                 .map(|in_flight| in_flight.opening.clone()),
@@ -2185,7 +2535,19 @@ impl Session {
     async fn take(&mut self, report: Report) {
         for taken in self.intake.take(report).await {
             match taken {
-                Taken::Publish(event) => self.publish(*event),
+                Taken::Publish(event) => {
+                    // A compaction between turns is announced as its start is said, which the
+                    // engine says once it has written its row or been refused it, ahead of any
+                    // request: nobody is shown one the engine may still refuse.
+                    if matches!(&*event, Event::Compaction(CompactionEvent::Started { .. }))
+                        && self
+                            .turn_flight()
+                            .is_some_and(|flight| flight.turn.source == TurnSource::Compaction)
+                    {
+                        self.announce();
+                    }
+                    self.publish(*event);
+                }
                 Taken::Fact(fact) => self.fold(fact).await,
                 Taken::Ask(ask) => self.asked(*ask),
                 Taken::Take(take) => self.answer_take(*take).await,
@@ -2251,7 +2613,7 @@ impl Session {
     fn announce(&mut self) {
         let now = self.store.clock().now();
         let level = self.agent.cells().permission.get();
-        let Some(flight) = self.flight() else {
+        let Some(flight) = self.turn_flight() else {
             return;
         };
         let turn = &mut flight.turn;
@@ -2285,6 +2647,59 @@ impl Session {
         if let Some(answer) = admitted {
             reply(answer, Ok(TurnAdmitted { turn_id }));
         }
+    }
+
+    // An edit's end.
+
+    /// An edit's task has ended, and what it said is taken. It ends as a turn does, in this order:
+    /// a dead one's rows are owed, what it wrote is published, the record behind the rows of a
+    /// rewind that wrote any, its task alive or dead, the session is idle again with the
+    /// conversation, the edit is answered, and what waits for the session opens its turn, whatever
+    /// the edit answered.
+    async fn edit_landed(&mut self, landed: std::result::Result<Edited, JoinError>) {
+        let (conversation, done) = match landed {
+            Ok((conversation, done)) => (conversation, Some(*done)),
+            Err(died) => {
+                tracing::warn!("an edit's task died: {died}; the next turn reads the conversation");
+                // The store finishes a write whose caller stopped waiting.
+                let position = self.log_end().await;
+                self.intake.owed_through(position);
+                (None, None)
+            }
+        };
+        for event in self.intake.finish_turn().await {
+            self.publish(event);
+        }
+        // A rewind that wrote moved the session's row too, as a change of a setting does.
+        let rewound_from = match self.flight() {
+            Some(Flight::Edit(EditFlight {
+                owing: Owing::Rewind(_),
+                from,
+                ..
+            })) => Some(*from),
+            _ => None,
+        };
+        if rewound_from.is_some_and(|from| self.intake.published_through() > from) {
+            match self.record().await {
+                Ok(record) => self.publish(Event::Session(Box::new(record))),
+                Err(error) => {
+                    tracing::warn!("failed to read the session's row after a rewind: {error}")
+                }
+            }
+        }
+        if let Some(flight) = self.take_flight(conversation)
+            && let Flight::Edit(edit) = *flight
+        {
+            match (edit.owing, done) {
+                (Owing::Rewind(owed), Some(Done::Rewound(rewound))) => owed.answer(rewound),
+                (Owing::Fork(owed), Some(Done::Forked(forked))) => {
+                    owed.answer(forked.map(|row| self.record_of(row)));
+                }
+                (Owing::Export(answer), Some(Done::Exported(exported))) => reply(answer, exported),
+                (owing, _) => owing.died(),
+            }
+        }
+        self.wake(WakeOn::ItemsOrOutcomes).await;
     }
 
     // A turn's end.
@@ -2330,6 +2745,7 @@ impl Session {
                 };
                 self.end(conversation, outcome).await;
             }
+            Landed::Edited(edited) => self.edit_landed(edited).await,
         }
     }
 
@@ -2339,7 +2755,7 @@ impl Session {
         tracing::warn!("the turn's task died: {died}; the turn is settled from its ledger");
         let agent = Arc::clone(&self.agent);
         let store = self.store.clone();
-        let Some(flight) = self.flight() else {
+        let Some(flight) = self.turn_flight() else {
             return;
         };
         let task = tokio::spawn(settle_dead(
@@ -2360,13 +2776,14 @@ impl Session {
     /// or opened on nothing; the items only after one that failed or died; nothing after a stop.
     async fn end(&mut self, conversation: Option<Conversation>, outcome: Outcome) {
         self.active();
-        let Some(flight) = self.flight() else {
+        let Some(flight) = self.turn_flight() else {
             return;
         };
         let origin = std::mem::replace(&mut flight.turn.origin, Origin::Person);
+        let compacted = flight.turn.compacted.take();
         let reason = flight.turn.cancellation.reason();
         let abandoned = self.abandoned();
-        let Some(flight) = self.flight() else {
+        let Some(flight) = self.turn_flight() else {
             return;
         };
         // A turn whose task died after its row was begun has a row, so it has both events.
@@ -2391,17 +2808,22 @@ impl Session {
             // still waits is opened by a later wake, so a refusal cannot spin on it.
             self.settle_work(origin, Err(&refusal), reason, abandoned)
                 .await;
-            if let Some(answer) = self
+            let admitted = self
                 .take_flight(conversation)
-                .and_then(|flight| flight.turn.admitted)
-            {
-                reply(answer, Err(refusal));
+                .and_then(|flight| match *flight {
+                    Flight::Turn(flight) => flight.turn.admitted,
+                    Flight::Edit(_) => None,
+                });
+            match (admitted, compacted) {
+                (Some(answer), _) => reply(answer, Err(refusal)),
+                (None, Some(owed)) => owed.answer(Err(refusal)),
+                (None, None) => {}
             }
             return;
         }
         self.announce();
         // The work that asked them is over: a prompt still open closes ahead of the turn's end.
-        if let Some(turn) = self.flight().map(|flight| flight.turn.id) {
+        if let Some(turn) = self.turn_flight().map(|flight| flight.turn.id) {
             for event in self.prompts.close_turn(turn) {
                 self.publish(event);
             }
@@ -2431,7 +2853,13 @@ impl Session {
             Outcome::Returned(Err(_)) | Outcome::Died { .. } => Some(WakeOn::Items),
         };
         let ended_at = self.store.clock().now();
-        let Some(flight) = self.flight() else {
+        // A compaction's caller is told what it failed on, the death of its task as its end says.
+        let compacted = compacted.map(|owed| match &outcome {
+            Outcome::Returned(Ok(_)) => (owed, Ok(())),
+            Outcome::Returned(Err(error)) => (owed, Err(error.clone())),
+            Outcome::Died { .. } => (owed, Err(task_died())),
+        });
+        let Some(flight) = self.turn_flight() else {
             return;
         };
         let closing = closing_of(&flight.turn, outcome, position, ended_at);
@@ -2439,6 +2867,14 @@ impl Session {
         // dead turn did.
         drop(self.take_flight(conversation));
         self.publish(Event::Turn(TurnEvent::Ended(closing)));
+        if let Some((owed, compacted)) = compacted {
+            let answer = match (compacted, self.id.get().copied()) {
+                (Ok(()), Some(id)) => edits::compacted(&self.store, id).await,
+                (Ok(()), None) => Err(MekaError::SessionNotStored),
+                (Err(error), _) => Err(error),
+            };
+            owed.answer(answer);
+        }
         if let Some(on) = wakes {
             self.wake(on).await;
         }
@@ -2554,14 +2990,21 @@ impl Session {
     fn state(&self) -> SessionState {
         match &self.state {
             State::Idle { .. } => SessionState::Idle,
-            State::Busy { flight } => SessionState::Busy(Work::Turn {
-                turn_id: flight.turn.id,
-                source: flight.turn.source,
+            State::Busy { flight } => SessionState::Busy(match &**flight {
+                Flight::Turn(flight) if flight.turn.source == TurnSource::Compaction => {
+                    Work::Compaction
+                }
+                Flight::Turn(flight) => Work::Turn {
+                    turn_id: flight.turn.id,
+                    source: flight.turn.source,
+                },
+                Flight::Edit(_) => Work::Edit,
             }),
             State::Closing { .. } => SessionState::Closing,
         }
     }
 
+    /// Whatever is in flight.
     fn flight(&mut self) -> Option<&mut Flight> {
         match &mut self.state {
             State::Busy { flight }
@@ -2573,9 +3016,17 @@ impl Session {
         }
     }
 
+    /// The turn in flight, a compaction between turns included: none while an edit is.
+    fn turn_flight(&mut self) -> Option<&mut TurnFlight> {
+        match self.flight()? {
+            Flight::Turn(flight) => Some(flight),
+            Flight::Edit(_) => None,
+        }
+    }
+
     /// The turn in flight, when it is `turn_id`.
     fn turn(&mut self, turn_id: Uuid) -> Option<&mut Turn> {
-        self.flight()
+        self.turn_flight()
             .map(|flight| &mut flight.turn)
             .filter(|turn| turn.id == turn_id)
     }
@@ -2583,7 +3034,7 @@ impl Session {
     /// Whether a turn waits for the engine's admission: in flight and not announced, whoever
     /// opened it.
     fn awaits_the_engine(&self) -> bool {
-        matches!(&self.state, State::Busy { flight } if !flight.turn.announced)
+        matches!(&self.state, State::Busy { flight } if !flight.shown())
     }
 
     /// Take the flight out, the session idle again with `conversation`, or closing with nothing
@@ -2790,7 +3241,12 @@ fn is_activity(command: &Command) -> bool {
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,
         #[cfg(test)]
-        Command::AbortTurn | Command::AbortAfterTheTake | Command::StallForTest { .. } => false,
+        Command::AbortTurn
+        | Command::AbortAfterTheTake
+        | Command::StallForTest { .. }
+        | Command::HoldFlightForTest { .. } => false,
+        // An export is a read of the rows, made while the session stands still.
+        Command::Export { .. } => false,
         Command::Start { .. }
         | Command::Stop { .. }
         | Command::Answer { .. }
@@ -2799,7 +3255,10 @@ fn is_activity(command: &Command) -> bool {
         | Command::Enqueue { .. }
         | Command::Withdraw { .. }
         | Command::CancelRun { .. }
-        | Command::StopRuns { .. } => true,
+        | Command::StopRuns { .. }
+        | Command::Compact { .. }
+        | Command::Rewind { .. }
+        | Command::Fork { .. } => true,
     }
 }
 
@@ -2971,9 +3430,16 @@ async fn landing(state: &mut State) -> Landed {
             return std::future::pending().await;
         }
     };
-    match &mut flight.task {
-        Task::Running(task) => Landed::Ran(task.await),
-        Task::Settling(task) => Landed::Settled(task.await),
+    match &mut **flight {
+        Flight::Turn(TurnFlight {
+            task: Task::Running(task),
+            ..
+        }) => Landed::Ran(task.await),
+        Flight::Turn(TurnFlight {
+            task: Task::Settling(task),
+            ..
+        }) => Landed::Settled(task.await),
+        Flight::Edit(edit) => Landed::Edited((&mut edit.task.0).await),
     }
 }
 
@@ -2984,6 +3450,8 @@ struct Begun {
     /// Whether its caller holds it, which the prompts its work asks follow.
     held: bool,
     ledger: TurnLedger,
+    #[cfg(test)]
+    hold: Option<Hold>,
 }
 
 /// A turn's task: the conversation read first when the last turn's death left it unread, the
@@ -3002,11 +3470,14 @@ async fn run_turn(
             Err(error) => return (None, Err(error)),
         },
     };
+    #[cfg(test)]
+    let hold = begun.hold;
     let Begun {
         prepared,
         id,
         held,
         ledger,
+        ..
     } = begun;
     let input = match prepared {
         Prepared::Input(input) => input.riding(claim_outcomes(&agent, &store).await),
@@ -3018,6 +3489,23 @@ async fn run_turn(
                 return (Some(conversation), Err(MekaError::EmptyPrompt));
             }
             meka_agent::TurnInput::outcomes(outcomes)
+        }
+        Prepared::Compaction(compact) => {
+            let compacted = compact_between_turns(
+                &agent,
+                &store,
+                &mut conversation,
+                compact,
+                id,
+                ledger,
+                &cancellation,
+            )
+            .await;
+            #[cfg(test)]
+            if let Some(hold) = hold {
+                hold.here().await;
+            }
+            return (Some(conversation), compacted);
         }
     };
     // In the ledger before the first await after the claim, so a turn whose task dies from here
@@ -3032,6 +3520,34 @@ async fn run_turn(
     )
     .await;
     (Some(conversation), result)
+}
+
+/// A compaction's task past reading the conversation: refused once the conversation has moved
+/// past where its caller read it, then the engine's compaction between turns, a turn of its own
+/// under `id` in `ledger`, which the session holds.
+async fn compact_between_turns(
+    agent: &Agent,
+    store: &Store,
+    conversation: &mut Conversation,
+    compact: Compact,
+    id: Uuid,
+    ledger: TurnLedger,
+    cancellation: &TurnCancellation,
+) -> Result<TurnOutcome> {
+    if let Some(session) = agent.session_id() {
+        edits::precondition(store, session, compact.unless_changed).await?;
+    }
+    // A caller of the runtime stands in for a person, not for the model asking on its own behalf.
+    let request = meka_tools::session::CompactRequest {
+        trigger: CompactionTrigger::Manual,
+        instructions: compact.instructions,
+        keep_recent: compact.keep_recent,
+        request_in_flight: None,
+    };
+    let stop = cancellation.token().clone();
+    let compacting = agent.compact_between_turns(conversation, request, cancellation, id, ledger);
+    let record = prompt::within_turn(id, false, stop, compacting).await?;
+    Ok(TurnOutcome::of(record.last_stop()))
 }
 
 /// The session's outcomes not delivered yet, claimed for a turn to carry when one can: none when
@@ -3081,6 +3597,12 @@ async fn read_again(agent: &Agent, store: &Store) -> Result<Conversation> {
 /// sentence, since how the task died (its id, a panic's own message) is for the log alone.
 fn task_died() -> MekaError {
     MekaError::Internal("the turn's task ended before the turn did".to_string())
+}
+
+/// What the caller of an edit whose task died, or whose session's did, is told: one fixed
+/// sentence for what it was `doing`, as [`task_died`] is for a turn.
+fn edit_died(doing: &str) -> MekaError {
+    MekaError::Internal(format!("the session's task to {doing} ended before it did"))
 }
 
 /// A turn's end, built from its ending (the engine's, or the dead turn's settlement), whether its

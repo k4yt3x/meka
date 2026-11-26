@@ -219,6 +219,25 @@ pub enum MekaError {
     #[error("this session has no image '{hash}'")]
     BlobNotFound { hash: String },
 
+    /// An edit decided on a conversation that has moved since: `position` is where it is now,
+    /// which the edit is decided on again.
+    #[error("the conversation has changed since it was read; it is at position {position} now")]
+    Precondition { position: i64 },
+
+    /// A rewind to a turn the context does not hold: another session's, one a compaction
+    /// summarized, a compaction's own, one that left nothing in it, or none at all.
+    #[error("turn '{turn}' has nothing in the conversation the model sees")]
+    TurnNotInContext { turn: uuid::Uuid },
+
+    /// A rewind of more turns than the context holds, which holds `turns`.
+    #[error("nothing to rewind that far: the conversation holds {turns} turn(s)")]
+    TooFewTurns { turns: usize },
+
+    /// A fork of a session whose sub-agents are at work, which would go on writing into the
+    /// source and not the copy.
+    #[error("cannot fork the session while {children} of its sub-agent(s) are at work")]
+    ChildrenAtWork { children: usize },
+
     /// A prompt that is not open: it was answered or closed, or this session never opened it.
     #[error("prompt {prompt} is not open")]
     PromptGone { prompt: uuid::Uuid },
@@ -1134,6 +1153,9 @@ impl MekaError {
             Self::TurnNotFound { .. } | Self::TaskNotFound { .. } | Self::BlobNotFound { .. } => {
                 ErrorKind::NotFound
             }
+            Self::Precondition { .. } => ErrorKind::PreconditionFailed,
+            Self::TurnNotInContext { .. } | Self::TooFewTurns { .. } => ErrorKind::InvalidBody,
+            Self::ChildrenAtWork { .. } => ErrorKind::TurnInFlight,
             Self::PromptGone { .. } => ErrorKind::RequestNotFound,
             Self::NotAnAnswerer { .. } | Self::AnswerMismatch { .. } => ErrorKind::InvalidBody,
             // Something else holds what was asked for, as another process holds a locked session.
@@ -1198,6 +1220,10 @@ impl MekaError {
             | Self::TurnNotFound { .. }
             | Self::TaskNotFound { .. }
             | Self::BlobNotFound { .. }
+            | Self::Precondition { .. }
+            | Self::TurnNotInContext { .. }
+            | Self::TooFewTurns { .. }
+            | Self::ChildrenAtWork { .. }
             | Self::PromptGone { .. }
             | Self::NotAnAnswerer { .. }
             | Self::AnswerMismatch { .. }

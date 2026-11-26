@@ -631,6 +631,14 @@ impl Runtime {
         residents.by_id.len() + residents.unwritten.len() + residents.superseded.len()
     }
 
+    /// Abort the task of session `id`, resident here, as a process's task dies where it stands.
+    #[cfg(test)]
+    pub(crate) fn abort_for_test(&self, id: Uuid) {
+        if let Some(resident) = self.process.registry.lock().by_id.get(&id) {
+            resident.task.abort();
+        }
+    }
+
     /// The store, for a test that reads what the runtime wrote.
     #[cfg(test)]
     pub(crate) fn store_for_test(&self) -> Store {
@@ -1479,6 +1487,8 @@ impl Opening {
             follows_the_client: true,
             interrupts,
             tee: Tee::new(&self.stream, Sharing::Root, entering),
+            config: Arc::clone(&self.assembly.config),
+            subagents: self.assembly.running_subagents.clone(),
         }
     }
 }

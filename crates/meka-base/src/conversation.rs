@@ -1072,19 +1072,27 @@ impl Conversation {
         if turns == 0 {
             return None;
         }
+        let cut = self.turn_starts().nth_back(turns - 1)?;
+        let replaced_count = self.materialized.len() - cut;
+        Some(self.replace_tail(replaced_count, Vec::new()))
+    }
+
+    /// How many turns the view holds, as [`Self::rewind`] counts them: the most it takes back.
+    pub fn turns(&self) -> usize {
+        self.turn_starts().count()
+    }
+
+    /// Where each turn of the view starts, in the view, as [`Self::rewind`] counts them.
+    fn turn_starts(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         let first = usize::from(self.summary_heads);
-        let cut = self
-            .materialized
+        self.materialized
             .iter()
             .enumerate()
             .skip(first)
-            .filter(|(index, message)| {
+            .filter(move |(index, message)| {
                 (self.summary_heads && *index == first) || opens_turn(message)
             })
             .map(|(index, _)| index)
-            .nth_back(turns - 1)?;
-        let replaced_count = self.materialized.len() - cut;
-        Some(self.replace_tail(replaced_count, Vec::new()))
     }
 
     /// Drop the last `count` messages, as one [`Event::Repair`] that puts nothing back: a rewind

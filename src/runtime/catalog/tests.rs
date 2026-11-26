@@ -1712,3 +1712,525 @@ async fn a_move_the_row_carries_shows_the_new_profile_s_window_as_the_next_turn_
     gate.cancel();
     next_end(&mut events).await;
 }
+
+// Rewind, fork, export and compact.
+
+/// A stored session with a turn behind it for each of `prompts`, its script holding `more` rounds
+/// after them, let go again: dormant.
+async fn with_turns(
+    install: &Install,
+    runtime: &Runtime,
+    scripts: &Scripts,
+    prompts: &[&str],
+    more: Vec<Vec<MockEvent>>,
+) -> Uuid {
+    let id = stored(install, runtime).await;
+    let mut rounds: Vec<Vec<MockEvent>> = prompts
+        .iter()
+        .map(|prompt| text_round(&format!("answered {prompt}")))
+        .collect();
+    rounds.extend(more);
+    scripts.give(id, rounds);
+    let handle = runtime.session(id);
+    for prompt in prompts {
+        run_a_turn(&handle, prompt).await;
+    }
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    id
+}
+
+/// How many rewinds session `id`'s log holds.
+async fn rewinds(store: &meka_store::Store, id: Uuid) -> usize {
+    store
+        .load_events(id)
+        .await
+        .expect("the log")
+        .iter()
+        .filter(|event| matches!(event, LogEvent::Repair { messages, .. } if messages.is_empty()))
+        .count()
+}
+
+/// The messages of session `id`'s conversation.
+async fn messages(store: &meka_store::Store, id: Uuid) -> usize {
+    store
+        .load_conversation(id)
+        .await
+        .expect("the conversation")
+        .len()
+}
+
+/// The conversation's position, as a reader of its history is told it.
+async fn position(catalog: &Catalog, id: Uuid) -> RowPosition {
+    within(catalog.history(id, HistoryEdge::Before(None), 1))
+        .await
+        .expect("its history")
+        .position
+}
+
+fn turns(count: usize) -> RewindTo {
+    RewindTo::Turns(std::num::NonZeroUsize::new(count).expect("a count"))
+}
+
+/// What a caller is told of an edit whose session's task died under it.
+fn died_while(doing: &str) -> String {
+    format!("the session's task to {doing} ended before it did")
+}
+
+/// A rewind whose session's task dies once it has cut is answered as work that did not end, and
+/// is not made again: the rows hold one cut.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_whose_session_dies_after_its_cut_is_answered_unsettled_and_cut_once() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(
+        &install,
+        &runtime,
+        &scripts,
+        &["one", "two", "three"],
+        vec![],
+    )
+    .await;
+    let handle = runtime.session(id);
+    let (there, go_on) = handle.hold_the_next_flight_for_test();
+    let rewinding = runtime.catalog().rewind(id, turns(1), None);
+    within(there).await.expect("held once it has cut");
+
+    runtime.abort_for_test(id);
+    let refused = within(rewinding).await;
+    assert_eq!(
+        refused.map(|_| ()).map_err(|error| error.to_string()),
+        Err(MekaError::Internal(died_while("rewind the conversation")).to_string())
+    );
+    drop(go_on);
+    assert_eq!(rewinds(&store, id).await, 1);
+}
+
+/// A rewind sent behind a release, which the session takes while it closes and so never begins,
+/// is cut once, on the rows, once the session is gone.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_sent_behind_a_release_is_cut_once_on_the_rows() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one", "two"], vec![
+        stalled(),
+    ])
+    .await;
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(says("three"))).await.expect("admitted");
+    next_start(&mut events).await;
+
+    // Both sent before the session serves either: the release first.
+    let released = handle.release(Undelivered::Stay);
+    let rewinding = runtime.catalog().rewind(id, turns(1), None);
+    within(rewinding).await.expect("cut on the rows");
+    within(released).await.expect("released");
+    assert_eq!(rewinds(&store, id).await, 1);
+}
+
+/// An export whose session's task dies under it is made again, from the rows.
+#[tokio::test(start_paused = true)]
+async fn an_export_whose_session_dies_under_it_is_made_from_the_rows() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let handle = runtime.session(id);
+    let (there, go_on) = handle.hold_the_next_flight_for_test();
+    let exporting = runtime.catalog().export(id);
+    within(there).await.expect("the export's task holds");
+
+    runtime.abort_for_test(id);
+    let exported = within(exporting).await.expect("made from the rows");
+    drop(go_on);
+    let archive = serde_json::to_string(&exported).expect("an archive");
+    assert!(archive.contains(&id.to_string()));
+}
+
+/// A rewind unless the conversation has changed is refused once it has moved past the position
+/// named, with where it is now, on a session resident here; and made at that position.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_unless_changed_is_refused_once_the_log_has_moved() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![text_round(
+        "answered two",
+    )])
+    .await;
+    let catalog = runtime.catalog();
+    let read = position(&catalog, id).await;
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "two").await;
+    let now = position(&catalog, id).await;
+
+    let refused = within(catalog.rewind(id, turns(1), Some(read))).await;
+    assert!(
+        matches!(refused, Err(MekaError::Precondition { position }) if position == now.0),
+        "{refused:?}"
+    );
+    assert_eq!(rewinds(&store, id).await, 0);
+    within(catalog.rewind(id, turns(1), Some(now)))
+        .await
+        .expect("rewound at the position named");
+}
+
+/// The same, on a dormant session's rows.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_rewind_unless_changed_is_refused_once_the_log_has_moved() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one", "two"], vec![]).await;
+    let catalog = runtime.catalog();
+    let now = position(&catalog, id).await;
+
+    let refused = within(catalog.rewind(id, turns(1), Some(RowPosition(now.0 - 1)))).await;
+    assert!(
+        matches!(refused, Err(MekaError::Precondition { position }) if position == now.0),
+        "{refused:?}"
+    );
+    assert_eq!(rewinds(&store, id).await, 0);
+    within(catalog.rewind(id, turns(1), Some(now)))
+        .await
+        .expect("rewound at the position named");
+    assert!(!registered(&runtime, id), "left dormant");
+}
+
+/// A rewind to a turn the context does not hold is refused as that, and cuts nothing.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_to_a_turn_the_context_lacks_is_refused_and_cuts_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let elsewhere = Uuid::new_v4();
+
+    let refused = within(
+        runtime
+            .catalog()
+            .rewind(id, RewindTo::Turn(elsewhere), None),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::TurnNotInContext { turn }) if turn == elsewhere),
+        "{refused:?}"
+    );
+    assert_eq!(rewinds(&store, id).await, 0);
+}
+
+/// A rewind of more turns than the context holds is refused, naming how many it holds.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_of_more_turns_than_the_context_holds_names_how_many_it_holds() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one", "two"], vec![]).await;
+
+    let refused = within(runtime.catalog().rewind(id, turns(5), None)).await;
+    assert!(
+        matches!(refused, Err(MekaError::TooFewTurns { turns: 2 })),
+        "{refused:?}"
+    );
+    within(runtime.catalog().rewind(id, turns(2), None))
+        .await
+        .expect("as many as it holds");
+}
+
+/// A rewind of a session another process holds is refused as locked, and cuts nothing.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_of_a_session_another_process_holds_is_refused_as_locked() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let holder = install.runtime(&scripts).await;
+    within(holder.session(id).status()).await.expect("held");
+
+    let refused = within(runtime.catalog().rewind(id, turns(1), None)).await;
+    assert!(
+        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == id),
+        "{refused:?}"
+    );
+    assert_eq!(rewinds(&store, id).await, 0);
+}
+
+/// A fork of a session whose sub-agents are at work is refused, naming how many; once they are
+/// not, it is made.
+#[tokio::test(start_paused = true)]
+async fn a_fork_of_a_session_with_sub_agents_at_work_is_refused() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let (child, lock) = store
+        .create_child_session_for_test(
+            id,
+            Some(install.work()),
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    drop(lock);
+    within(runtime.session(id).status())
+        .await
+        .expect("resident");
+    let running = runtime.assembly().running_subagents.run(
+        child,
+        meka_tools::session::SubagentRun::Spawned,
+        &meka_provider::PublishedProfile::unbound(),
+    );
+
+    let refused = within(runtime.catalog().fork(id, Fork::default())).await;
+    assert!(
+        matches!(refused, Err(MekaError::ChildrenAtWork { children: 1 })),
+        "{refused:?}"
+    );
+    drop(running);
+    within(runtime.catalog().fork(id, Fork::default()))
+        .await
+        .expect("forked");
+}
+
+/// A fork at a turn copies the conversation as it stood before that turn, and leaves the source
+/// as it was.
+#[tokio::test(start_paused = true)]
+async fn a_fork_at_a_turn_copies_up_to_that_turn_and_leaves_the_source() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one", "two"], vec![]).await;
+    let catalog = runtime.catalog();
+    let context = within(catalog.context(id)).await.expect("its context");
+    let second = context.messages[2]
+        .turn_id
+        .expect("the second turn's prompt");
+
+    let copy = within(catalog.fork(id, Fork {
+        at_turn: Some(second),
+        ..Fork::default()
+    }))
+    .await
+    .expect("forked");
+    let copy = copy.id().expect("the copy's row");
+    assert_eq!(messages(&store, copy).await, 2, "the first turn alone");
+    assert_eq!(messages(&store, id).await, 4, "the source as it was");
+}
+
+/// A fork unless the source has changed is refused once it has moved past the position named.
+#[tokio::test(start_paused = true)]
+async fn a_fork_unless_changed_is_refused_once_the_source_moved() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one", "two"], vec![]).await;
+    let catalog = runtime.catalog();
+    let now = position(&catalog, id).await;
+
+    let refused = within(catalog.fork(id, Fork {
+        unless_changed: Some(RowPosition(now.0 - 1)),
+        ..Fork::default()
+    }))
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::Precondition { position }) if position == now.0),
+        "{refused:?}"
+    );
+    within(catalog.fork(id, Fork {
+        unless_changed: Some(now),
+        ..Fork::default()
+    }))
+    .await
+    .expect("forked at the position named");
+}
+
+/// A fork lets its copy go: it opens here, from its own rows, once the fork is answered.
+#[tokio::test(start_paused = true)]
+async fn a_fork_s_copy_opens_here_after_the_fork() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    within(runtime.session(id).status())
+        .await
+        .expect("resident");
+
+    let copy = within(runtime.catalog().fork(id, Fork::default()))
+        .await
+        .expect("forked");
+    let copy = copy.id().expect("the copy's row");
+    within(runtime.session(copy).status())
+        .await
+        .expect("the copy opens");
+}
+
+/// A fork of a sub-agent's session is made, and its copy is a sub-agent's too, which nothing here
+/// opens.
+#[tokio::test(start_paused = true)]
+async fn a_fork_of_a_sub_agent_s_session_is_a_sub_agent_s_copy() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let parent = stored(&install, &runtime).await;
+    let (child, lock) = store
+        .create_child_session_for_test(
+            parent,
+            Some(install.work()),
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    drop(lock);
+
+    let copy = within(runtime.catalog().fork(child, Fork::default()))
+        .await
+        .expect("forked");
+    let copy = copy.id().expect("the copy's row");
+    let terms = store
+        .spawn_terms(copy)
+        .await
+        .expect("read")
+        .expect("a sub-agent's terms");
+    assert_eq!(terms.parent, Some(parent));
+    let refused = within(runtime.session(copy).status()).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotDrivable(_))),
+        "{refused:?}"
+    );
+}
+
+/// A fork of a session another process holds is refused as locked, and makes no copy.
+#[tokio::test(start_paused = true)]
+async fn a_fork_of_a_session_another_process_holds_is_refused_as_locked() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let holder = install.runtime(&scripts).await;
+    within(holder.session(id).status()).await.expect("held");
+    let before = within(
+        runtime
+            .catalog()
+            .list(SessionFilter::default(), Page::default()),
+    )
+    .await
+    .expect("listed")
+    .sessions
+    .len();
+
+    let refused = within(runtime.catalog().fork(id, Fork::default())).await;
+    assert!(
+        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == id),
+        "{refused:?}"
+    );
+    let after = within(
+        runtime
+            .catalog()
+            .list(SessionFilter::default(), Page::default()),
+    )
+    .await
+    .expect("listed")
+    .sessions
+    .len();
+    assert_eq!(after, before, "no copy");
+}
+
+/// An export of a session another process holds is refused as locked.
+#[tokio::test(start_paused = true)]
+async fn an_export_of_a_session_another_process_holds_is_refused_as_locked() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let holder = install.runtime(&scripts).await;
+    within(holder.session(id).status()).await.expect("held");
+
+    let refused = within(runtime.catalog().export(id)).await.map(|_| ());
+    assert!(
+        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == id),
+        "{refused:?}"
+    );
+}
+
+/// A compaction of a dormant session makes it resident, and one whose session's task dies once it
+/// has compacted is answered as work that did not end and is not made again.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_whose_session_dies_after_it_is_answered_unsettled_and_made_once() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![
+        text_round("a summary"),
+        text_round("a summary again"),
+    ])
+    .await;
+    let handle = runtime.session(id);
+    let (there, go_on) = handle.hold_the_next_flight_for_test();
+    let compacting = runtime.catalog().compact(id, Compact::default());
+    within(there).await.expect("held once it has compacted");
+
+    runtime.abort_for_test(id);
+    let refused = within(compacting).await;
+    assert_eq!(
+        refused.map(|_| ()).map_err(|error| error.to_string()),
+        Err(MekaError::Internal(died_while("compact the conversation")).to_string())
+    );
+    drop(go_on);
+    assert_eq!(store.count_compactions(id).await.expect("counted"), 1);
+}
+
+/// A compaction sent to a session that then closes without beginning it is sent again, to the
+/// session opened again, and made there once.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_sent_to_a_session_that_closes_unbegun_is_made_once_on_it_opened_again() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    // The checkpoint's turn says something and submits nothing, so the summarizer writes it.
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![
+        text_round("nothing to submit"),
+        text_round("a summary"),
+    ])
+    .await;
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("resident");
+
+    // Both sent while the session serves nothing, the release first.
+    let go_on = handle.stall_for_test();
+    let released = handle.release(Undelivered::Stay);
+    let compacting = runtime.catalog().compact(id, Compact::default());
+    drop(go_on);
+    within(released).await.expect("released");
+    let compacted = within(compacting)
+        .await
+        .expect("compacted on the session opened again");
+    assert!(matches!(
+        compacted.compaction.row,
+        crate::runtime::event::Row::Compaction { .. }
+    ));
+    assert_eq!(store.count_compactions(id).await.expect("counted"), 1);
+    assert!(registered(&runtime, id), "resident again");
+}

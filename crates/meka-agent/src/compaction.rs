@@ -469,6 +469,7 @@ impl Agent {
             None,
             uuid::Uuid::new_v4(),
             None,
+            None,
         )
         .await
     }
@@ -491,6 +492,7 @@ impl Agent {
             None,
             uuid::Uuid::new_v4(),
             Some(permission),
+            None,
         )
         .await
     }
@@ -517,13 +519,47 @@ impl Agent {
             Some(cancellation),
             id,
             None,
+            None,
         )
         .await
     }
 
+    /// [`Self::compact_session_under`] in a ledger the caller keeps: the runtime's session runs a
+    /// compaction between turns as a turn of its own and settles one whose task died from that
+    /// ledger, as it settles a turn ([`Self::settle_dead_turn`]).
+    pub async fn compact_between_turns(
+        &self,
+        messages: &mut Conversation,
+        request: CompactRequest,
+        cancellation: &crate::TurnCancellation,
+        id: uuid::Uuid,
+        ledger: crate::ledger::TurnLedger,
+    ) -> Result<CompactionRecord> {
+        let compacted = self
+            .compact(
+                messages,
+                request,
+                cancellation.token().clone(),
+                Some(cancellation),
+                id,
+                None,
+                Some(ledger.clone()),
+            )
+            .await;
+        // Only once the compaction has returned, as a turn's run marks it: a task aborted or
+        // dropped mid-compaction leaves the ledger saying there is a turn to settle.
+        ledger.mark_settled();
+        compacted
+    }
+
     /// The compaction every door runs; `stopped_by`, when the caller has one, says why a stop
-    /// came, for the row of a compaction that is its own turn, and `permission`, when the caller
-    /// has read the level already, is the one the summary's context states.
+    /// came, for the row of a compaction that is its own turn, `permission`, when the caller
+    /// has read the level already, is the one the summary's context states, and `ledger`, when
+    /// the caller keeps one, is where a compaction that is its own turn is recorded.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the compaction's conversation, request, stop and its reason, id, level and ledger"
+    )]
     async fn compact(
         &self,
         messages: &mut Conversation,
@@ -532,6 +568,7 @@ impl Agent {
         stopped_by: Option<&crate::TurnCancellation>,
         id: uuid::Uuid,
         permission: Option<meka_base::permission::Permission>,
+        ledger: Option<crate::ledger::TurnLedger>,
     ) -> Result<CompactionRecord> {
         let Some(session_id) = self.cells.session_id.get() else {
             return Err(MekaError::Config(
@@ -553,7 +590,7 @@ impl Agent {
         // Ahead of the turn it clears, so a run dropped while the row is written leaves none set.
         let _turn_scope = own_turn.then(|| super::turn::TurnScope { agent: self });
         if own_turn {
-            self.open_compaction_turn(session_id, id).await;
+            self.open_compaction_turn(session_id, id, ledger).await;
         }
         let outcome = self
             .compact_announced(session_id, messages, request, cancellation, id, permission)
@@ -567,18 +604,23 @@ impl Agent {
         }
         if own_turn {
             let reason = stopped_by.and_then(crate::TurnCancellation::reason);
-            self.close_compaction_turn(session_id, id, &outcome, reason)
-                .await;
+            self.close_compaction_turn(&outcome, reason).await;
         }
         outcome
     }
 
     /// Open the row of a compaction run between turns, and make it the turn every row written
     /// until it ends names. Best-effort like every turn's row: one that could not be written costs
-    /// the compaction its bookkeeping, not its run.
-    async fn open_compaction_turn(&self, session_id: Uuid, id: uuid::Uuid) {
+    /// the compaction its bookkeeping, not its run. Recorded in `ledger` when the caller keeps
+    /// one, else in a ledger of its own.
+    async fn open_compaction_turn(
+        &self,
+        session_id: Uuid,
+        id: uuid::Uuid,
+        ledger: Option<crate::ledger::TurnLedger>,
+    ) {
         *meka_base::sync::lock(&self.current_turn) = Some(id);
-        let ledger = crate::ledger::TurnLedger::default();
+        let ledger = ledger.unwrap_or_default();
         ledger.begin(id, Vec::new());
         *meka_base::sync::lock(&self.ledger) = Some(ledger.clone());
         let permission = self.cells.permission.get();
@@ -608,42 +650,21 @@ impl Agent {
     }
 
     /// Close the row [`Self::open_compaction_turn`] opened with how the compaction ended and what
-    /// it spent, and say the spend as a turn that finished says its own.
+    /// it spent, through the door every turn's ending goes through, and say the spend as a turn
+    /// that finished says its own.
     async fn close_compaction_turn(
         &self,
-        session_id: Uuid,
-        id: uuid::Uuid,
         outcome: &Result<CompactionRecord>,
         reason: Option<meka_base::turn::CancelReason>,
     ) {
-        let spent = self
-            .turn_ledger()
-            .map(|ledger| ledger.compaction_spend())
-            .unwrap_or_default();
-        // As a turn's end persists them, so a resume's `/status` still counts what this spent.
-        if !spent.is_empty()
-            && self.role.is_root()
-            && let Err(error) = self
-                .store
-                .save_session_stats(session_id, &self.session_stats.snapshot())
-                .await
-        {
-            tracing::warn!("failed to persist session stats: {error}");
-        }
-        let usage = meka_base::turn::TurnUsage::from(&spent);
-        let ending = match outcome {
-            Ok(record) => meka_base::turn::TurnEnding::succeeded(record.last_stop(), usage),
-            // A stop with no reason given is one asked for, as a turn's is.
-            Err(MekaError::Interrupted) => meka_base::turn::TurnEnding::canceled(
-                usage,
-                reason.unwrap_or(meka_base::turn::CancelReason::Client),
-            ),
-            Err(error) => meka_base::turn::TurnEnding::failed(error, usage),
-        }
-        .served_by(self.serving_fallback());
-        if let Err(error) = self.journal.close_turn(id, &ending).await {
-            tracing::warn!("failed to record the compaction turn's ending: {error}");
-        }
+        let Some(ledger) = self.turn_ledger() else {
+            tracing::warn!("a compaction's turn ended with no ledger to close it from");
+            return;
+        };
+        let ended = outcome.as_ref().map(CompactionRecord::last_stop);
+        let (_, spent) = self
+            .close_from_ledger(&ledger, ended, reason, self.serving_fallback())
+            .await;
         if outcome.is_ok() {
             self.cells
                 .frontend
