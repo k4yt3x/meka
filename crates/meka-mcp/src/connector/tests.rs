@@ -175,6 +175,7 @@ fn bare_entry(name: &str) -> Arc<ServerEntry> {
         subscriptions: crate::subscriptions::Subscriptions::default(),
         legacy_era: std::sync::atomic::AtomicBool::new(false),
         connects: crate::Connects::new(),
+        statuses: Default::default(),
     })
 }
 
@@ -214,6 +215,7 @@ async fn missing_stdio_binary_names_the_command() {
         subscriptions: crate::subscriptions::Subscriptions::default(),
         legacy_era: std::sync::atomic::AtomicBool::new(false),
         connects: crate::Connects::new(),
+        statuses: Default::default(),
     });
     let manager = McpClientManager::prepare(
         &[],
@@ -288,6 +290,7 @@ async fn a_refused_entry_is_never_connected() {
         subscriptions: crate::subscriptions::Subscriptions::default(),
         legacy_era: std::sync::atomic::AtomicBool::new(false),
         connects: crate::Connects::new(),
+        statuses: Default::default(),
     });
     let manager = McpClientManager::prepare(
         &[],
@@ -351,6 +354,7 @@ async fn connect_one_timeout_marks_entry_failed() {
         subscriptions: crate::subscriptions::Subscriptions::default(),
         legacy_era: std::sync::atomic::AtomicBool::new(false),
         connects: crate::Connects::new(),
+        statuses: Default::default(),
     });
 
     // The test never reaches tool discovery (the connect itself times out), so the manager

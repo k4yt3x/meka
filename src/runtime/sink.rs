@@ -1145,6 +1145,7 @@ impl Intake {
                         item,
                         was,
                         replaces: None,
+                        failure: None,
                     })));
                 }
                 Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),

@@ -244,11 +244,14 @@ pub(super) async fn record_connect_failure(
     } else {
         tracing::warn!("failed to connect to MCP server '{server_name}': {cause}");
     }
-    let previous = std::mem::replace(&mut *entry.state.write().await, ServerState::Failed {
+    let mut state = entry.state.write().await;
+    let previous = std::mem::replace(&mut *state, ServerState::Failed {
         error: cause,
         at: std::time::Instant::now(),
         needs,
     });
+    entry.tell_status(&previous, &state);
+    drop(state);
     entry.retire(previous);
 }
 

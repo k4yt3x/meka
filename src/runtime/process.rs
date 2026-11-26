@@ -48,7 +48,7 @@ use super::{
         sweep_expired,
     },
     catalog::profile_fit,
-    event::{HighWaterMark, ProfileFit, SessionSettings},
+    event::{HighWaterMark, ProfileFit, SessionRecord, SessionSettings},
     handle::{
         Answer, Command, Leave, Live, Pending, Released, SessionHandle, Undelivered, answer_later,
         reply,
@@ -57,6 +57,7 @@ use super::{
     prompt::{Asking, Asks, ClientAnswers, Desk},
     session::{self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots},
     sink::{Intake, Report, Sink},
+    stream::{Entering, ProcessStream, Sharing, Tee},
     tree::SessionRuns,
     watcher::{Waiting, Watcher},
 };
@@ -202,6 +203,8 @@ struct Process {
     serves: Serves,
     /// The highest event id issued, which every session's publisher numbers on from.
     mark: HighWaterMark,
+    /// What this process did, which each session's tee and each announcement publish on.
+    stream: Arc<ProcessStream>,
     registry: Arc<Registry>,
     slots: Arc<Slots>,
     /// The hourly retention sweeper.
@@ -261,10 +264,14 @@ impl Runtime {
         // reported as such rather than as a credential error.
         config.validate()?;
         let context = migration_context(&config.directories)?;
+        let stream = Arc::new(ProcessStream::new(&clock, settings.replay_events));
         let store = Store::open(&store_path(&config.directories)?, &context, clock).await?;
         // Always, with no server too: one is added to the running client, which has to exist for
         // that, and an empty client is what every reader of one takes for none.
         let mcp = prepare_mcp_client(&config, store.token_store()).await?;
+        // Before the connector starts, so every status it gives a server is told.
+        let observer: Weak<ProcessStream> = Arc::downgrade(&stream);
+        mcp.observe_statuses(observer);
         let mut warnings = Vec::new();
         let (assembly, _) =
             Assembly::build(Arc::new(config), store, Some(mcp), Some(&mut warnings)).await?;
@@ -281,6 +288,7 @@ impl Runtime {
                     settings,
                     serves,
                     mark: HighWaterMark::default(),
+                    stream,
                     registry: Arc::new(Registry::default()),
                     slots,
                     sweeper,
@@ -438,8 +446,8 @@ impl Runtime {
         if let Some(watcher) = self.process.watcher.get() {
             watcher.give_back_leases().await;
         }
-        // The logins are ended, the queue of installation edits drained and the process stream
-        // closed here (step 3.9).
+        // The logins are ended and the queue of installation edits drained here (step 3.9).
+        self.process.stream.close();
         self.process.sweeper.abort();
         if let Some(manager) = self.process.assembly.mcp_manager.clone() {
             shutdown_mcp_manager(manager).await;
@@ -459,6 +467,11 @@ impl Runtime {
     /// The doors made as the process was opened, which `doors.rs` hands out.
     pub(super) fn doors(&self) -> &super::doors::Doors {
         &self.process.doors
+    }
+
+    /// The process stream, which `stream.rs` serves.
+    pub(super) fn stream(&self) -> &Arc<ProcessStream> {
+        &self.process.stream
     }
 
     /// The retention sweep, once. Not part of [`Self::open`]: a session is spared by its lock
@@ -642,6 +655,7 @@ impl Process {
             settings: self.settings.clone(),
             opens_turns: self.serves != Serves::Nothing,
             mark: self.mark.clone(),
+            stream: Arc::clone(&self.stream),
             slots: Arc::clone(&self.slots),
             #[cfg(test)]
             providers: self.providers.clone(),
@@ -1088,6 +1102,7 @@ struct Opening {
     settings: RuntimeSettings,
     opens_turns: bool,
     mark: HighWaterMark,
+    stream: Arc<ProcessStream>,
     slots: Arc<Slots>,
     #[cfg(test)]
     providers: Option<meka_provider::ProviderFactory>,
@@ -1219,6 +1234,7 @@ impl Opening {
             profiles,
             answers,
             residence,
+            Entering::Stored(id),
         ))
     }
 
@@ -1303,10 +1319,14 @@ impl Opening {
                 })
                 .await?;
             let intake = Intake::open(store.clone(), session_id).await?;
-            Ok::<_, MekaError>((engine, intake))
+            let row = match session_id {
+                Some(id) => Some(session_row(store, id).await?),
+                None => None,
+            };
+            Ok::<_, MekaError>((engine, intake, row))
         }
         .await;
-        let (engine, intake) = match built {
+        let (engine, intake, row) = match built {
             Ok(built) => built,
             Err(refused) => {
                 // The lock first: the store removes a lock file only when it can take it.
@@ -1321,6 +1341,14 @@ impl Opening {
             *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
         }
         let settings = settings_held(&engine.agent);
+        let entering = match row {
+            Some(row) => Entering::Created(Box::new(SessionRecord {
+                profile: profiles.fit(&settings.profile),
+                settings: settings.clone(),
+                row: Some(row),
+            })),
+            None => Entering::Unwritten,
+        };
         Ok(self.parts(
             engine,
             Default::default(),
@@ -1329,6 +1357,7 @@ impl Opening {
             profiles,
             new.answers,
             residence,
+            entering,
         ))
     }
 
@@ -1415,6 +1444,7 @@ impl Opening {
         profiles: SessionProfiles,
         answers: ClientAnswers,
         residence: Residence,
+        entering: Entering,
     ) -> SessionParts {
         let Engine {
             agent,
@@ -1448,6 +1478,7 @@ impl Opening {
             // Every session opened here is a root's, whose registry its build attached.
             follows_the_client: true,
             interrupts,
+            tee: Tee::new(&self.stream, Sharing::Root, entering),
         }
     }
 }

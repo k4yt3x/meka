@@ -42,6 +42,7 @@ use crate::runtime::{
     handle::TurnInput,
     prompt::{AllowingAsks, Asking, Asks},
     sink::Sink,
+    stream::{Entering, ProcessStream, Sharing},
     tree::SessionRuns,
 };
 
@@ -96,6 +97,7 @@ pub(in crate::runtime) struct Setup {
     /// eager tools and its deferred ones, named in full.
     listed: Vec<(String, Vec<String>, Vec<String>)>,
     idle_release: Option<Duration>,
+    stream: Arc<ProcessStream>,
 }
 
 /// A session opened in a test, and what the test reads beside it.
@@ -114,6 +116,8 @@ pub(in crate::runtime) struct Opened {
     pub(in crate::runtime) mcp: Option<Arc<meka_mcp::McpClientManager>>,
     /// The sink's channel, on which a test asks what the engine asks of the session's runs.
     pub(in crate::runtime) reports: tokio::sync::mpsc::Sender<Report>,
+    /// The process stream the session shares with, as a root's.
+    pub(in crate::runtime) stream: Arc<ProcessStream>,
 }
 
 /// How long a held turn runs on with nobody attached, in every test.
@@ -190,6 +194,10 @@ impl Setup {
             following: Vec::new(),
             listed: Vec::new(),
             idle_release: None,
+            stream: Arc::new(ProcessStream::new(
+                &Clock::following_tokio_for_test(start_of_the_tests()),
+                256,
+            )),
         }
     }
 
@@ -572,11 +580,17 @@ impl Setup {
             follows_the_client: true,
             // The engine here reads the store for what arrives: nothing reads the cell.
             interrupts: tokio::sync::watch::channel(Vec::new()).0,
+            tee: Tee::new(
+                &self.stream,
+                Sharing::Root,
+                row.map_or(Entering::Unwritten, Entering::Stored),
+            ),
         };
         (parts, store, provider, row, mcp, reports_sender)
     }
 
     pub(in crate::runtime) async fn open(self) -> Opened {
+        let stream = Arc::clone(&self.stream);
         let (parts, store, provider, row, mcp, reports) = self.parts().await;
         let shows_reasoning = Arc::clone(&parts.shows_reasoning);
         let agent = Arc::clone(&parts.agent);
@@ -589,6 +603,7 @@ impl Setup {
             agent,
             mcp,
             reports,
+            stream,
         }
     }
 }

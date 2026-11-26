@@ -463,3 +463,17 @@ async fn a_ring_that_keeps_nothing_replays_nothing() {
     let mut current = publisher.attach(Some(second));
     assert_eq!(drain(&mut current), Vec::<String>::new());
 }
+
+/// Readers attached and dropped are let go of by one call, its own detaches taken with them, and
+/// a reader still attached is kept: an owner that never waits for a detach holds neither.
+#[tokio::test(start_paused = true)]
+async fn readers_dropped_are_let_go_of_by_one_call_and_their_detaches_with_them() {
+    let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
+    let kept: Reader = publisher.attach(None);
+    let dropped: Vec<Reader> = (0..3).map(|_| publisher.attach(None)).collect();
+    drop(dropped);
+    assert_eq!(publisher.held_for_test(), (4, 3));
+    publisher.forget_detached();
+    assert_eq!(publisher.held_for_test(), (1, 0));
+    assert!(publisher.readers.iter().any(|(id, _)| *id == kept.id()));
+}

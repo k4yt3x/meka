@@ -248,6 +248,7 @@ struct EntryBasis<'a> {
     tool_call_timeout: std::time::Duration,
     directories: &'a meka_base::paths::Directories,
     connects: &'a Arc<Connects>,
+    statuses: &'a Arc<StatusTells>,
 }
 
 /// One server's entry, validated: the name is one a tool prefix can carry and Meka does not
@@ -328,6 +329,7 @@ fn build_entry(
         subscriptions: subscriptions::Subscriptions::default(),
         legacy_era: std::sync::atomic::AtomicBool::new(false),
         connects: Arc::clone(basis.connects),
+        statuses: Arc::clone(basis.statuses),
     }))
 }
 
@@ -375,6 +377,8 @@ pub struct McpClientManager {
     connect_timeout: OnceLock<std::time::Duration>,
     /// The connects in flight on every entry, which [`Self::shutdown`] ends first.
     connects: Arc<Connects>,
+    /// Who every entry tells of its status, from [`Self::observe_statuses`].
+    statuses: Arc<StatusTells>,
     /// What every entry is built with, kept for one added while the process runs.
     token_store: Option<TokenStore>,
     tool_call_timeout: std::time::Duration,
@@ -428,6 +432,57 @@ pub trait ServerToolsObserver: Send + Sync {
     /// [`McpClientManager::subscribe`] made whichever handle to the observer it is given.
     fn identity(&self) -> usize;
     fn server_tools_changed(&self, server_name: &str, tools: &ServerTools);
+}
+
+/// A server's state without its connection ([`ServerState::status`]), as a host is told it as it
+/// changes. What a host is told is kept for one that comes back, and a connection kept there would
+/// stay open for as long as the record of it, so the state itself is never told. A server taken out
+/// of the manager has no status: its removal is told as that
+/// ([`ServerStatusObserver::server_removed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerStatus {
+    Disabled,
+    Pending,
+    Connected,
+    Failed {
+        error: String,
+        needs: Option<CredentialNeed>,
+    },
+}
+
+/// Who is told as a server's status changes, and as a server is removed. Told on whatever task
+/// writes the state, under the server's state lock, so it returns at once and calls nothing of the
+/// manager's.
+pub trait ServerStatusObserver: Send + Sync {
+    fn server_status_changed(&self, server: &str, status: &ServerStatus);
+    fn server_removed(&self, server: &str);
+}
+
+/// The observer a manager's entries tell, shared with every entry it builds, as [`Connects`] is:
+/// none until one observes, and held weakly, so the manager keeps nothing of it alive.
+#[derive(Default)]
+pub(crate) struct StatusTells(std::sync::RwLock<Option<Weak<dyn ServerStatusObserver>>>);
+
+impl StatusTells {
+    fn observer(&self) -> Option<Arc<dyn ServerStatusObserver>> {
+        meka_base::sync::read(&self.0)
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
+    /// Tell the observer that `server`'s status is `status` now.
+    fn changed(&self, server: &str, status: &ServerStatus) {
+        if let Some(observer) = self.observer() {
+            observer.server_status_changed(server, status);
+        }
+    }
+
+    /// Tell the observer that `server` was taken out of the manager.
+    fn removed(&self, server: &str) {
+        if let Some(observer) = self.observer() {
+            observer.server_removed(server);
+        }
+    }
 }
 
 /// Lifecycle state of a single MCP server. Transitions:
@@ -521,6 +576,19 @@ impl CredentialNeed {
 }
 
 impl ServerState {
+    /// The state without its connection: what a host is told of it.
+    pub(crate) fn status(&self) -> ServerStatus {
+        match self {
+            Self::Disabled => ServerStatus::Disabled,
+            Self::Pending => ServerStatus::Pending,
+            Self::Connected { .. } => ServerStatus::Connected,
+            Self::Failed { error, needs, .. } => ServerStatus::Failed {
+                error: error.clone(),
+                needs: needs.clone(),
+            },
+        }
+    }
+
     /// Why this server can't serve a tool call right now, or `None` when it can.
     ///
     /// Deliberately terse and free of instructions: it states the condition and leaves the agent
@@ -740,6 +808,8 @@ pub struct ServerEntry {
     pub(crate) legacy_era: std::sync::atomic::AtomicBool,
     /// The manager's [`Connects`], which every connect of this entry counts itself in and ends on.
     pub(crate) connects: Arc<Connects>,
+    /// Who the manager tells of this entry's status.
+    pub(crate) statuses: Arc<StatusTells>,
 }
 
 /// One entry's two configurations, replaced together.
@@ -1113,12 +1183,25 @@ impl ServerEntry {
         let previous = std::mem::replace(&mut *state, ServerState::Connected {
             service: Arc::new(service),
         });
+        self.tell_status(&previous, &state);
         self.connection
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         drop(state);
         self.retire(previous);
         tokio::spawn(subscriptions::resumption(Arc::clone(self)));
         Ok(())
+    }
+
+    /// Tell the manager's observer of the status of `now`, the state this entry was just given,
+    /// when it is not the status of `was`, the state it left. Each writer of the state calls this
+    /// under the state's lock, so one server's tells come in the order of its writes; a write that
+    /// changes nothing a host is told of tells nothing, and nothing is told once the server is
+    /// removed, which is told as that.
+    pub(crate) fn tell_status(&self, was: &ServerState, now: &ServerState) {
+        let status = now.status();
+        if was.status() != status && !self.removed.is_cancelled() {
+            self.statuses.changed(&self.server_name, &status);
+        }
     }
 
     /// Let go of the connection in `previous`, the state this entry has just left, if it held one;
@@ -1421,6 +1504,7 @@ impl McpClientManager {
         let mut servers = HashMap::new();
         let mut pending: Vec<Arc<ServerEntry>> = Vec::new();
         let connects = Connects::new();
+        let statuses = Arc::<StatusTells>::default();
 
         sanitize::validate_server_entries(configs).map_err(MekaError::Config)?;
         let generations = match &token_store {
@@ -1433,6 +1517,7 @@ impl McpClientManager {
             tool_call_timeout,
             directories,
             connects: &connects,
+            statuses: &statuses,
         };
         for original_config in configs {
             let entry = build_entry(
@@ -1466,6 +1551,7 @@ impl McpClientManager {
             observers: tokio::sync::RwLock::new(Vec::new()),
             connect_timeout: OnceLock::new(),
             connects,
+            statuses,
             token_store,
             tool_call_timeout,
             directories: directories.clone(),
@@ -1773,6 +1859,13 @@ impl McpClientManager {
         }
     }
 
+    /// Tell `observer` of each server's status as it changes from now on, and of each server
+    /// removed. The states the servers are in now are not told: a host that observes reads them
+    /// after.
+    pub fn observe_statuses(&self, observer: Weak<dyn ServerStatusObserver>) {
+        *meka_base::sync::write(&self.statuses.0) = Some(observer);
+    }
+
     /// Add a server to a running manager, as serving the installation does for an entry the file
     /// names and the manager does not run, and connect it in the background: the entry is
     /// answered at once, `pending` (or `disabled`, or `failed` for a secret the environment did
@@ -1790,6 +1883,7 @@ impl McpClientManager {
             tool_call_timeout: self.tool_call_timeout,
             directories: &self.directories,
             connects: &self.connects,
+            statuses: &self.statuses,
         })?;
         let mut servers = meka_base::sync::write(&self.servers);
         if servers.contains_key(&config.name) {
@@ -1799,6 +1893,15 @@ impl McpClientManager {
             });
         }
         servers.insert(config.name.clone(), Arc::clone(&entry));
+        // Told under the lock that makes the entry reachable, where nothing else holds its state,
+        // so nothing written to it after, its removal included, is told ahead of its first status.
+        match entry.state.try_read() {
+            Ok(state) => self.statuses.changed(&config.name, &state.status()),
+            Err(_) => tracing::debug!(
+                "MCP server '{name}' was held as it was added; its first status is not told",
+                name = config.name
+            ),
+        }
         drop(servers);
         let connect_timeout = self.request_timeout();
         self.wire_entry(&entry, connect_timeout);
@@ -1857,10 +1960,14 @@ impl McpClientManager {
         // rather than handed a service that is closing.
         let service = {
             let mut state = entry.state.write().await;
-            match std::mem::replace(&mut *state, ServerState::Disabled) {
+            let service = match std::mem::replace(&mut *state, ServerState::Disabled) {
                 ServerState::Connected { service } => Some(service),
                 _ => None,
-            }
+            };
+            // Under the state's lock, so a write the removal follows is told ahead of it.
+            self.statuses.removed(name);
+            drop(state);
+            service
         };
         if let Some(service) = service {
             match Arc::try_unwrap(service) {
@@ -2587,6 +2694,7 @@ pub mod testing {
             subscriptions: subscriptions::Subscriptions::default(),
             legacy_era: std::sync::atomic::AtomicBool::new(false),
             connects: Connects::new(),
+            statuses: Arc::default(),
         })
     }
 

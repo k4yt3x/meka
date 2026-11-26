@@ -274,6 +274,7 @@ fn watching(store: &Store, serves: Serves) -> Watching {
     Watching {
         serves,
         store: store.clone(),
+        stream: Arc::new(ProcessStream::new(store.clock(), 256)),
         inbox_retry_ceiling: Duration::from_secs(3600),
         outcomes: true,
         poll_interval: POLL,
@@ -1287,4 +1288,39 @@ async fn a_lease_held_at_shutdown_is_handed_back_and_another_runtime_fires_the_s
         .expect("the second runtime fires the schedule");
     let fired = schedule_now(&second.store_for_test(), id, &schedule.id).await;
     assert!(fired.last_fired_at.is_some(), "{fired:?}");
+}
+
+/// The items an opening's refusal puts off are told on the process stream, each with the refusal:
+/// the session they wait for is resident nowhere to tell them.
+#[tokio::test(start_paused = true)]
+async fn the_items_an_opening_s_refusal_puts_off_are_told_with_the_refusal() {
+    let store =
+        Store::with_clock_for_test(Clock::following_tokio_for_test(start_of_the_tests())).await;
+    let id = meka_store::testing::plain_session(&store, "hello").await;
+    let item = left(&store, id, "a message").await;
+    let stream = Arc::new(ProcessStream::new(store.clock(), 256));
+    let mut process = stream.subscribe(None);
+
+    Watching {
+        stream: Arc::clone(&stream),
+        ..watching(&store, Serves::Unheld)
+    }
+    .opened(
+        id,
+        Err(MekaError::Usage("no working directory".to_string())),
+    )
+    .await;
+    let told = futures::FutureExt::now_or_never(process.next())
+        .flatten()
+        .expect("the put-off is told");
+    match &*told.event {
+        ProcessEvent::Inbox { session, change } => {
+            assert_eq!((*session, change.item.id), (id, item.id));
+            assert!(
+                matches!(change.failure.as_deref(), Some(MekaError::Usage(_))),
+                "{change:?}"
+            );
+        }
+        other => panic!("an inbox change is told: {other:?}"),
+    }
 }

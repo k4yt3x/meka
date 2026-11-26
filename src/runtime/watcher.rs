@@ -35,6 +35,7 @@ use super::{
     handle::{SessionHandle, SessionStatus},
     process::{Runtime, Serves, WeakRuntime},
     session::put_off_for_the_longest_wait,
+    stream::{ProcessEvent, ProcessStream},
 };
 use crate::scheduler::{ResidentPermissions, SchedulerScope};
 
@@ -91,6 +92,7 @@ impl Watcher {
         let watching = tokio::spawn(watch(runtime.downgrade(), receiver, Watching {
             serves,
             store: store.clone(),
+            stream: Arc::clone(runtime.stream()),
             inbox_retry_ceiling,
             outcomes: assembly.config.background.enabled,
             poll_interval: assembly.config.schedule.poll_interval,
@@ -166,6 +168,8 @@ impl Drop for Watcher {
 struct Watching {
     serves: Serves,
     store: Store,
+    /// Where what it does to a session nobody holds here is told.
+    stream: Arc<ProcessStream>,
     inbox_retry_ceiling: Duration,
     /// `[background].enabled`: whether outcomes are looked for.
     outcomes: bool,
@@ -374,11 +378,16 @@ impl Watching {
         // an item still due and as it was read is touched.
         let changes =
             put_off_for_the_longest_wait(&self.store, &due, self.inbox_retry_ceiling).await;
-        // The process stream tells each of `changes` here (step 3.9).
         tracing::debug!(
             "{count} inbox item(s) of session {session} put off or given up on",
             count = changes.len()
         );
+        for change in changes {
+            self.stream.publish(ProcessEvent::Inbox {
+                session,
+                change: change.failed(&refused),
+            });
+        }
     }
 }
 

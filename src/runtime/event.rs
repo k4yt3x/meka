@@ -113,18 +113,48 @@ impl Event {
     }
 }
 
+/// What a publisher numbers and hands out: a session's events, or the process's. Each vocabulary
+/// says which of its events are numbered, and what a reader is told of a gap and at its end.
+pub(crate) trait Vocabulary:
+    std::fmt::Debug + Clone + Sized + Send + Sync + 'static
+{
+    /// Whether the event is numbered and kept for a reader that comes back.
+    fn is_numbered(&self) -> bool;
+
+    /// What a reader is told when events it was owed are lost to it, this many when counted.
+    fn gap(missed: Option<u64>) -> Self;
+
+    /// What a reader is told last, once its subscription ends `because`: none, and it ends with
+    /// nothing said.
+    fn closed(because: ClosedBecause) -> Option<Self>;
+}
+
+impl Vocabulary for Event {
+    fn is_numbered(&self) -> bool {
+        Event::is_numbered(self)
+    }
+
+    fn gap(missed: Option<u64>) -> Self {
+        Event::Gap { missed }
+    }
+
+    fn closed(because: ClosedBecause) -> Option<Self> {
+        Some(Event::Closed(because))
+    }
+}
+
 /// An event as an observer is handed it. Shared, never copied: every observer and the replay ring
 /// hold the same value.
 #[derive(Debug, Clone)]
-pub(crate) struct Published {
+pub(crate) struct Published<E = Event> {
     /// `None` for an event that is not part of the session's stream ([`Event::is_numbered`]).
     pub(crate) id: Option<EventId>,
-    pub(crate) event: Arc<Event>,
+    pub(crate) event: Arc<E>,
 }
 
-impl Published {
+impl<E> Published<E> {
     /// An event said to one observer, which no other is handed and no id names.
-    pub(crate) fn to_one(event: Event) -> Self {
+    pub(crate) fn to_one(event: E) -> Self {
         Self {
             id: None,
             event: Arc::new(event),
@@ -372,6 +402,19 @@ pub(crate) struct InboxChange {
     pub(crate) item: InboxItem,
     pub(crate) was: Option<InboxState>,
     pub(crate) replaces: Option<Uuid>,
+    /// Live only: the error of the failed turn or the refused opening that put the item off or
+    /// gave up on it, which the item's row keeps none of.
+    pub(crate) failure: Option<Arc<MekaError>>,
+}
+
+impl InboxChange {
+    /// This change, which `failure` caused.
+    pub(crate) fn failed(self, failure: &MekaError) -> Self {
+        Self {
+            failure: Some(Arc::new(failure.clone())),
+            ..self
+        }
+    }
 }
 
 /// A child session starting and ending its work.
@@ -673,14 +716,14 @@ impl EventIds {
 /// The newest numbered events, oldest first, for an observer that attaches after one of them:
 /// at most `capacity`, and at most `bytes` in their size ([`size_bytes`]).
 #[derive(Debug)]
-struct Ring {
-    events: VecDeque<(Published, usize)>,
+struct Ring<E = Event> {
+    events: VecDeque<(Published<E>, usize)>,
     capacity: usize,
     bytes: usize,
     held: usize,
 }
 
-impl Ring {
+impl<E: Vocabulary> Ring<E> {
     fn new(capacity: usize, bytes: usize) -> Self {
         Self {
             events: VecDeque::new(),
@@ -693,7 +736,7 @@ impl Ring {
     /// Keep `published`, letting the oldest go once the ring is full by count or by size. An
     /// event larger than the whole budget empties the ring rather than leaving a hole in the
     /// middle of what it holds: an observer resuming from before it is then told of the hole.
-    fn keep(&mut self, published: Published) {
+    fn keep(&mut self, published: Published<E>) {
         if self.capacity == 0 {
             return;
         }
@@ -715,7 +758,7 @@ impl Ring {
 
     /// What an observer resuming after `after` is owed: every event since, when the ring still
     /// holds them all, or the gap otherwise, counted when `after` is a position of `ids`.
-    fn after(&self, after: EventId, ids: &EventIds) -> Result<Vec<Published>, Option<u64>> {
+    fn after(&self, after: EventId, ids: &EventIds) -> Result<Vec<Published<E>>, Option<u64>> {
         if !ids.is_position(after) {
             return Err(None);
         }
@@ -739,7 +782,7 @@ impl Ring {
 /// An event's size, for the ring's bound: the length of its `Debug` rendering, counted without
 /// being kept. Every string and value an event carries is in it, and a variant added later is
 /// counted without anyone remembering to, which a size method on each type would leave to them.
-fn size_bytes(event: &Event) -> usize {
+fn size_bytes(event: &impl std::fmt::Debug) -> usize {
     struct Counted(usize);
     impl std::fmt::Write for Counted {
         fn write_str(&mut self, text: &str) -> std::fmt::Result {
@@ -756,8 +799,8 @@ fn size_bytes(event: &Event) -> usize {
 
 /// What one observer has not read yet.
 #[derive(Debug)]
-struct Queue {
-    events: VecDeque<Published>,
+struct Queue<E> {
+    events: VecDeque<Published<E>>,
     /// How many unread events it may hold before it is behind: [`OBSERVER_BUFFER_EVENTS`] beyond
     /// what it was replayed on attaching and has not read.
     allowance: usize,
@@ -769,11 +812,11 @@ struct Queue {
     ended: bool,
 }
 
-impl Queue {
+impl<E: Vocabulary> Queue<E> {
     /// Add `published`, and answer whether the observer fell behind for it. A queue that is full
     /// drops what it holds, counts the numbered events among them into the gap it will say, and
     /// goes on from this one, the newest. Output alone is no gap: it is progress, never kept.
-    fn deliver(&mut self, published: Published) -> bool {
+    fn deliver(&mut self, published: Published<E>) -> bool {
         let mut behind = false;
         if self.events.len() >= self.allowance {
             let dropped = self
@@ -796,9 +839,9 @@ impl Queue {
     }
 
     /// The next event to hand over: the gap, then what is held, then the end.
-    fn take(&mut self) -> Option<Published> {
+    fn take(&mut self) -> Option<Published<E>> {
         if let Some(missed) = self.gap.take() {
-            return Some(Published::to_one(Event::Gap { missed }));
+            return Some(Published::to_one(E::gap(missed)));
         }
         if let Some(published) = self.events.pop_front() {
             if self.allowance > OBSERVER_BUFFER_EVENTS {
@@ -808,21 +851,21 @@ impl Queue {
         }
         let because = self.closed.take()?;
         self.ended = true;
-        Some(Published::to_one(Event::Closed(because)))
+        E::closed(because).map(Published::to_one)
     }
 }
 
 /// What a publisher and one reader share.
 #[derive(Debug)]
-struct Outlet {
-    queue: Mutex<Queue>,
+struct Outlet<E> {
+    queue: Mutex<Queue<E>>,
     ready: Notify,
     detached: AtomicBool,
 }
 
-impl Outlet {
+impl<E: Vocabulary> Outlet<E> {
     /// Hand `published` to the reader, answering whether it fell behind for it.
-    fn deliver(&self, published: Published) -> bool {
+    fn deliver(&self, published: Published<E>) -> bool {
         let behind = meka_base::sync::lock(&self.queue).deliver(published);
         self.ready.notify_one();
         behind
@@ -841,20 +884,20 @@ impl Outlet {
 /// One observer's end of a session's events, as the [`Publisher`] hands it out. Dropping it
 /// detaches, and the publisher's owner is told ([`Publisher::next_detached`]).
 #[derive(Debug)]
-pub(crate) struct Reader {
+pub(crate) struct Reader<E: Vocabulary = Event> {
     id: ObserverId,
-    outlet: Arc<Outlet>,
+    outlet: Arc<Outlet<E>>,
     detaches: mpsc::UnboundedSender<ObserverId>,
 }
 
-impl Reader {
+impl<E: Vocabulary> Reader<E> {
     pub(crate) fn id(&self) -> ObserverId {
         self.id
     }
 
     /// The next event: what this reader was owed on attaching, then live events, then `Closed`,
     /// and nothing after it.
-    pub(crate) async fn next(&mut self) -> Option<Published> {
+    pub(crate) async fn next(&mut self) -> Option<Published<E>> {
         loop {
             {
                 let mut queue = meka_base::sync::lock(&self.outlet.queue);
@@ -870,7 +913,7 @@ impl Reader {
     }
 }
 
-impl Drop for Reader {
+impl<E: Vocabulary> Drop for Reader<E> {
     fn drop(&mut self) {
         self.outlet.detached.store(true, Ordering::SeqCst);
         if self.detaches.send(self.id).is_err() {
@@ -883,10 +926,10 @@ impl Drop for Reader {
 /// Nothing here waits for a reader: each has a bounded queue of its own, and one that falls
 /// behind is told so and goes on from the newest event.
 #[derive(Debug)]
-pub(crate) struct Publisher {
+pub(crate) struct Publisher<E: Vocabulary = Event> {
     ids: EventIds,
-    ring: Ring,
-    readers: Vec<(ObserverId, Arc<Outlet>)>,
+    ring: Ring<E>,
+    readers: Vec<(ObserverId, Arc<Outlet<E>>)>,
     next_reader: u64,
     detaches: mpsc::UnboundedSender<ObserverId>,
     detached: mpsc::UnboundedReceiver<ObserverId>,
@@ -895,7 +938,7 @@ pub(crate) struct Publisher {
     closing: Option<ClosedBecause>,
 }
 
-impl Publisher {
+impl<E: Vocabulary> Publisher<E> {
     /// A publisher whose ids start from `clock` and above `mark`, keeping the newest
     /// `replay_events` events for a reader that attaches after one of them.
     pub(crate) fn new(clock: &Clock, mark: &HighWaterMark, replay_events: usize) -> Self {
@@ -918,7 +961,7 @@ impl Publisher {
     /// to one reader: `Attached` by the subscription that wraps the reader, `Gap` by the reader's
     /// queue when it attached after events it is no longer handed or fell behind, and `Closed` by
     /// its queue once this publisher is closed or dropped.
-    pub(crate) fn publish(&mut self, event: Event) -> Publication {
+    pub(crate) fn publish(&mut self, event: E) -> Publication {
         let id = event.is_numbered().then(|| self.ids.issue());
         let published = Published {
             id,
@@ -948,7 +991,7 @@ impl Publisher {
     /// when `id` is a position of this publisher's, one it issued or the one before its first:
     /// the snapshot it is attached with, and history, say the rest. With `None` it is owed
     /// nothing before now.
-    pub(crate) fn attach(&mut self, after: Option<EventId>) -> Reader {
+    pub(crate) fn attach(&mut self, after: Option<EventId>) -> Reader<E> {
         let id = ObserverId(self.next_reader);
         self.next_reader = self.next_reader.saturating_add(1);
         let (events, gap) = match after.map(|after| self.ring.after(after, &self.ids)) {
@@ -996,13 +1039,28 @@ impl Publisher {
         }
     }
 
+    /// Let go of every detach not taken yet, for an owner that never waits for one
+    /// ([`Self::next_detached`]): the channel would otherwise hold each for as long as the
+    /// publisher lives.
+    pub(crate) fn forget_detached(&mut self) {
+        while let Ok(id) = self.detached.try_recv() {
+            self.readers.retain(|(reader, _)| *reader != id);
+        }
+    }
+
+    /// How many readers it holds, detached ones included, and how many detaches it has not taken.
+    #[cfg(test)]
+    pub(crate) fn held_for_test(&self) -> (usize, usize) {
+        (self.readers.len(), self.detached.len())
+    }
+
     /// End every reader's subscription with `because`, after what it has not read yet.
     pub(crate) fn close(mut self, because: ClosedBecause) {
         self.closing = Some(because);
     }
 }
 
-impl Drop for Publisher {
+impl<E: Vocabulary> Drop for Publisher<E> {
     fn drop(&mut self) {
         let because = self.closing.unwrap_or(ClosedBecause::Released);
         for (_, outlet) in &self.readers {

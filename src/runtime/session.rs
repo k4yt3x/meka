@@ -60,6 +60,7 @@ use super::{
     observer::{Observer, Subscription},
     prompt::{self, Ask, ClientAnswers, CurrentTurn, Desk, Due, Prompts},
     sink::{EngineFact, Intake, Report, Taken},
+    stream::Tee,
     tree::{Canceled, RunRequest, RunTable, RunsStopped, record_stopped, says_the_same},
 };
 
@@ -213,6 +214,8 @@ pub(crate) struct SessionParts {
     /// The interrupts the session knows wait, which its turn's request in flight is cut for: the
     /// cell its engine's arrivals read, which only the session's task writes.
     pub(crate) interrupts: watch::Sender<Vec<Uuid>>,
+    /// What the session shares with the process stream of what it publishes.
+    pub(crate) tee: Tee,
 }
 
 /// Start a session's task on what `opening` yields, and answer with its handle at once, and the
@@ -463,6 +466,7 @@ struct Session {
     store: Store,
     intake: Intake,
     publisher: Publisher,
+    tee: Tee,
     reports: mpsc::Receiver<Report>,
     mailbox: mpsc::UnboundedReceiver<Command>,
     /// The mailbox's sending side, for handing the session out to what wakes it.
@@ -557,6 +561,7 @@ impl Session {
             run_grace,
             follows_the_client,
             interrupts,
+            tee,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let mut session = Self {
@@ -564,6 +569,7 @@ impl Session {
             store,
             intake,
             publisher,
+            tee,
             reports,
             mailbox: mailbox.receiver,
             itself: mailbox.itself,
@@ -1055,6 +1061,7 @@ impl Session {
                 item: item.clone(),
                 was: None,
                 replaces: None,
+                failure: None,
             }));
         }
         // Left through the handle: the turn in flight is cut for it at once.
@@ -1098,6 +1105,7 @@ impl Session {
             item: after.clone(),
             was: Some(InboxState::Pending),
             replaces: None,
+            failure: None,
         }));
         Ok(after)
     }
@@ -1242,7 +1250,7 @@ impl Session {
             .into_iter()
             .partition(|item| item.attempts > 0 && past_ceiling(now, item, ceiling));
         for item in &expired {
-            self.give_up(item, ceiling_reason(item.attempts, ceiling))
+            self.give_up(item, ceiling_reason(item.attempts, ceiling), None)
                 .await;
         }
         let opening = match meka_agent::TurnInput::inbox(pending.clone()) {
@@ -1301,7 +1309,7 @@ impl Session {
                 tracing::debug!("the work waiting for session {session} is put off: {refused}");
                 let ceiling = self.inbox_retry_ceiling;
                 for change in put_off_for_the_longest_wait(&self.store, &offered, ceiling).await {
-                    self.publish(Event::Inbox(change));
+                    self.publish(Event::Inbox(change.failed(&refused)));
                 }
             }
         }
@@ -1321,6 +1329,7 @@ impl Session {
                     item: found,
                     was: None,
                     replaces,
+                    failure: None,
                 }));
             }
             // A turn took it first, and told it as it did.
@@ -1396,6 +1405,7 @@ impl Session {
                     item.id,
                     "the turn opened on it was canceled".to_string(),
                     None,
+                    None,
                 )
                 .await;
             }
@@ -1407,7 +1417,7 @@ impl Session {
                 error.sentence()
             );
             for item in &waiting {
-                self.give_up(item, reason.clone()).await;
+                self.give_up(item, reason.clone(), Some(error)).await;
             }
             return;
         }
@@ -1416,7 +1426,7 @@ impl Session {
         let delay = inbox_retry_delay(attempts, error.resumes_after());
         let not_before = self.store.clock().now() + chrono_duration(delay);
         for change in put_off(&self.store, waiting, not_before, ceiling).await {
-            self.publish(Event::Inbox(change));
+            self.publish(Event::Inbox(change.failed(error)));
         }
     }
 
@@ -1456,37 +1466,44 @@ impl Session {
         }
     }
 
-    /// Give up on `item` for `reason`. What it records of the error is chosen here: the runtime
-    /// words no route, so it keeps what an earlier attempt recorded, and what HTTP's listing
-    /// shows there is phase 4's.
-    async fn give_up(&mut self, item: &InboxItem, reason: String) {
-        self.take_back(item.id, reason, item.last_error.clone())
+    /// Give up on `item` for `reason`, which `failure` caused when one did. What it records of the
+    /// error is chosen here: the runtime words no route, so it keeps what an earlier attempt
+    /// recorded, and what HTTP's listing shows there is phase 4's.
+    async fn give_up(&mut self, item: &InboxItem, reason: String, failure: Option<&MekaError>) {
+        self.take_back(item.id, reason, item.last_error.clone(), failure)
             .await;
     }
 
     /// Withdraw the waiting item `id` for `reason`, recording `error` as why, and publish it when
-    /// it was still waiting.
-    async fn take_back(&mut self, id: Uuid, reason: String, error: Option<String>) {
+    /// it was still waiting, with `failure`, what caused it when something failed.
+    async fn take_back(
+        &mut self,
+        id: Uuid,
+        reason: String,
+        error: Option<String>,
+        failure: Option<&MekaError>,
+    ) {
         match self
             .store
             .inbox_store()
             .withdraw(id, Some(reason), error)
             .await
         {
-            Ok(Withdrawal::Withdrawn) => self.item_changed(id, InboxState::Pending).await,
+            Ok(Withdrawal::Withdrawn) => self.item_changed(id, InboxState::Pending, failure).await,
             Ok(_) => {}
             Err(error) => tracing::warn!("failed to withdraw inbox item {id}: {error}"),
         }
     }
 
     /// Publish the item `id` as the store has it now, which was `was` before the session changed
-    /// it.
-    async fn item_changed(&mut self, id: Uuid, was: InboxState) {
+    /// it, with `failure`, what caused the change when something failed.
+    async fn item_changed(&mut self, id: Uuid, was: InboxState, failure: Option<&MekaError>) {
         match self.store.inbox_store().get(id).await {
             Ok(Some(item)) => self.publish(Event::Inbox(InboxChange {
                 item,
                 was: Some(was),
                 replaces: None,
+                failure: failure.cloned().map(Arc::new),
             })),
             Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),
             Err(error) => tracing::warn!("failed to read inbox item {id}: {error}"),
@@ -2131,7 +2148,7 @@ impl Session {
         }
         if deletes
             && let Some(id) = self.id.get().copied()
-            && delete_if_expirable(&self.store, id).await
+            && delete_if_expirable(&self.store, id, &self.tee).await
         {
             closed = ClosedBecause::Deleted;
         }
@@ -2141,6 +2158,7 @@ impl Session {
         let Self {
             state,
             publisher,
+            tee,
             residency,
             ..
         } = self;
@@ -2148,6 +2166,7 @@ impl Session {
             return;
         };
         publisher.close(closed);
+        drop(tee);
         for answer in release.answers {
             reply(
                 answer,
@@ -2443,6 +2462,7 @@ impl Session {
 
     fn publish(&mut self, event: Event) {
         self.note(&event);
+        self.tee.share(&event);
         if !self.publisher.publish(event).behind.is_empty() {
             self.fell_behind();
         }
@@ -2711,6 +2731,7 @@ async fn put_off(
                 item,
                 was: Some(InboxState::Pending),
                 replaces: None,
+                failure: None,
             }),
             Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),
             Err(error) => tracing::warn!("failed to read inbox item {id}: {error}"),
@@ -2719,9 +2740,9 @@ async fn put_off(
     changes
 }
 
-/// Delete the session `id` let go for idleness, when nothing in its tree is pinned or scheduled:
-/// whether it was.
-async fn delete_if_expirable(store: &Store, id: Uuid) -> bool {
+/// Delete the session `id` let go for idleness, when nothing in its tree is pinned or scheduled,
+/// told on `tee` row by row: whether it was.
+async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) -> bool {
     // Read ahead of the delete, since afterwards nothing can say which rows it took.
     let removed: Vec<Uuid> = match store.load_session_tree(id).await {
         Ok(tree) => tree.into_iter().map(|row| row.id).collect(),
@@ -2733,7 +2754,7 @@ async fn delete_if_expirable(store: &Store, id: Uuid) -> bool {
     match store.delete_session_if_expirable(id).await {
         Ok(deleted) => {
             if deleted {
-                // The process stream announces each of `removed` as deleted here (step 3.9).
+                tee.deleted(&removed);
                 tracing::info!(
                     "deleted session {id}, let go for idleness, with {count} row(s) of its tree",
                     count = removed.len()

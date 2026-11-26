@@ -30,6 +30,7 @@ use super::{
     history::{HistoryEdge, HistoryPage, history, recorded, written_at},
     process::{Claim, Route, Runtime, session_row, settings_of},
     session::{Checking, check_change},
+    stream::ProcessEvent,
 };
 
 impl Runtime {
@@ -537,12 +538,17 @@ impl Catalog {
             claim.hold(store.lock_session(id)?);
         }
         let settings = settings_of(&session_row(store, id).await?, config);
-        if checked.held(&settings) != settings {
+        let changes = checked.held(&settings) != settings;
+        if changes {
             store.update_session(id, checked.patch()).await?;
-            // The process stream announces the record here (step 3.9).
         }
         let row = session_row(store, id).await?;
-        Ok(self.record(settings_of(&row, config), Some(row)))
+        let record = self.record(settings_of(&row, config), Some(row));
+        if changes {
+            self.runtime
+                .announce(ProcessEvent::Session(Box::new(record.clone())));
+        }
+        Ok(record)
     }
 
     /// An edit of session `id`, routed as it is called, in one step under the registry's lock:
