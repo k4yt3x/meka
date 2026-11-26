@@ -366,7 +366,7 @@ pub(crate) async fn withdraw(
         ProblemDetail::internal_sanitized("failed to withdraw inbox item", error)
             .with("session_id", session_id.to_string())
     })? {
-        Withdrawal::Withdrawn => {
+        Withdrawal::Withdrawn(_) => {
             if let Some(entry) = state.sessions.read().await.get(&session_id).cloned() {
                 entry.frontend.push_sse(
                     SseEventType::InboxWithdrawn,

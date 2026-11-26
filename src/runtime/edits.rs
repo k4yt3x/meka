@@ -9,7 +9,7 @@ use meka_base::{
     conversation::Conversation,
     error::{MekaError, Result},
 };
-use meka_store::{ForkOverrides, SessionSummary, SourceLock, Store};
+use meka_store::{ForkOverrides, SessionSummary, SourceLock, Store, inbox::ChangedItem};
 use uuid::Uuid;
 
 use super::{
@@ -129,22 +129,28 @@ pub(super) async fn rewind_held(
 }
 
 /// [`rewind_held`] on the rows of a session nothing holds in memory, whose lock the caller holds:
-/// HTTP's `rewind_dormant_session` and `meka session rewind`.
+/// HTTP's `rewind_dormant_session` and `meka session rewind`. Answers too each inbox item it offers
+/// again.
 pub(super) async fn rewind_rows(
     store: &Store,
     id: Uuid,
     to: RewindTo,
     unless_changed: Option<RowPosition>,
-) -> Result<Rewound> {
+) -> Result<(Rewound, Vec<ChangedItem>)> {
     precondition(store, id, unless_changed).await?;
     let cut = rewind_cut(store, id, to).await?;
-    cut_rows(store, id, to, cut).await?;
-    rewound(store, id).await
+    let offered = cut_rows(store, id, to, cut).await?;
+    Ok((rewound(store, id).await?, offered))
 }
 
 /// Cut session `id`'s rows at `cut`, a rewind to `to`, refused as that rewind is when the
-/// conversation holds nothing there.
-async fn cut_rows(store: &Store, id: Uuid, to: RewindTo, cut: RewindCut) -> Result<()> {
+/// conversation holds nothing there. Answers each inbox item the cut offers again.
+async fn cut_rows(
+    store: &Store,
+    id: Uuid,
+    to: RewindTo,
+    cut: RewindCut,
+) -> Result<Vec<ChangedItem>> {
     let mut conversation = Conversation::from_events(store.load_events(id).await?);
     let rewind = match cut {
         RewindCut::Turns(turns) => conversation.rewind(turns),
@@ -153,8 +159,8 @@ async fn cut_rows(store: &Store, id: Uuid, to: RewindTo, cut: RewindCut) -> Resu
     let Some(rewind) = rewind else {
         return Err(cut_nothing(to, &conversation));
     };
-    store.save_rewind(id, &rewind).await?;
-    Ok(())
+    let (_, offered) = store.save_rewind(id, &rewind).await?;
+    Ok(offered)
 }
 
 /// Why a rewind to `to` found nothing to cut in `conversation`.

@@ -1129,6 +1129,8 @@ struct Engine {
     /// The engine's arrivals, which the session keeps too: a turn's opening asks it for the
     /// outcomes it carries.
     arrivals: Arc<SessionArrivals>,
+    /// The write order its sink holds across a write that answers inbox items and its report.
+    write_order: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// What a session's engine is built for.
@@ -1409,6 +1411,7 @@ impl Opening {
         let asks: Arc<dyn Asks> = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
         let runs = Arc::new(SessionRuns::new(sender.clone(), store.clone()));
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
+        let write_order = sink.write_order();
         let agent = build_session_agent(&self.assembly, SessionSpec {
             session_id,
             permission: SharedPermission::new(level, self.assembly.config.enabled_permissions)
@@ -1440,6 +1443,7 @@ impl Opening {
             desk,
             interrupts,
             arrivals,
+            write_order,
         })
     }
 
@@ -1465,6 +1469,7 @@ impl Opening {
             desk,
             interrupts,
             arrivals,
+            write_order,
         } = engine;
         let slots: Arc<dyn TurnSlots> = self.slots;
         SessionParts {
@@ -1491,6 +1496,7 @@ impl Opening {
             // Every session opened here is a root's, whose registry its build attached.
             follows_the_client: true,
             interrupts,
+            write_order,
             tee: Tee::new(&self.stream, Sharing::Root, entering),
             config: Arc::clone(&self.assembly.config),
             subagents: self.assembly.running_subagents.clone(),

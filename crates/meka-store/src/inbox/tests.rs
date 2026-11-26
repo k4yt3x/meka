@@ -132,6 +132,11 @@ fn item(session_id: Uuid, class: InboxClass, body: &str) -> NewInboxItem {
         .expect("a non-blank body")
 }
 
+/// The ids of the items a write answered.
+fn ids(changed: &[ChangedItem]) -> Vec<Uuid> {
+    changed.iter().map(|changed| changed.item.id).collect()
+}
+
 #[tokio::test]
 async fn a_replayed_key_answers_the_first_row_and_enqueues_nothing() {
     let (store, session_id) = store_with_session().await;
@@ -849,7 +854,7 @@ async fn delivery_stamps_only_what_was_appended_and_withdrawal_only_what_was_not
     );
 
     let delivered = inbox.mark_delivered(session_id).await.expect("deliver");
-    assert_eq!(delivered, vec![appended]);
+    assert_eq!(ids(&delivered), vec![appended]);
     assert!(
         inbox
             .mark_delivered(session_id)
@@ -872,7 +877,9 @@ async fn delivery_stamps_only_what_was_appended_and_withdrawal_only_what_was_not
             .withdraw(waiting, Some("gave up".to_string()), None)
             .await
             .expect("withdraw"),
-        Withdrawal::Withdrawn
+        Withdrawal::Withdrawn(Some(Box::new(
+            inbox.get(waiting).await.expect("get").expect("row")
+        )))
     );
     assert_eq!(
         inbox
@@ -967,7 +974,7 @@ async fn an_item_is_put_off_as_read_only_while_it_is_still_as_it_was_read() {
         .defer_as_read(&read, not_before, None)
         .await
         .expect("put off");
-    assert_eq!(deferred, vec![as_read]);
+    assert_eq!(ids(&deferred), vec![as_read]);
     let again = inbox
         .defer_as_read(&read, not_before, None)
         .await
@@ -1036,4 +1043,171 @@ async fn the_interrupts_waiting_for_the_sessions_named_are_read_at_once() {
         .expect("read");
     assert_eq!(found, vec![(named, waiting), (other, elsewhere)]);
     assert_eq!(inbox.interrupt_reads_for_test(), (0, 1));
+}
+
+// What a write that changes items answers.
+
+/// A write answers each row it changed, as it was before and as the write left it, and nothing
+/// for a row it found already as it would leave it or an id no row has.
+#[tokio::test]
+async fn a_write_answers_only_the_rows_it_changed_as_they_were_and_as_it_left_them() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let waiting = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "waits"))
+        .await
+        .expect("enqueue")
+        .id;
+    let appended = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "already read"))
+        .await
+        .expect("enqueue")
+        .id;
+    let (_, stamped) = store
+        .save_event_marking_inbox(
+            session_id,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "already read",
+            )),
+            &[appended],
+            None,
+        )
+        .await
+        .expect("saved");
+    assert_eq!(ids(&stamped), vec![appended]);
+
+    let answered = inbox
+        .stamp_appended_after_rewrite(&[waiting, appended, Uuid::new_v4()])
+        .await
+        .expect("stamped");
+    let now = inbox.get(waiting).await.expect("get").expect("the row");
+    assert_eq!(now.state(), InboxState::Appended);
+    assert_eq!(
+        answered,
+        vec![ChangedItem {
+            was: Some(InboxState::Pending),
+            item: now,
+        }],
+        "the item that waited, as it was and as it is; nothing of the one already appended or \
+         of an id no row has"
+    );
+}
+
+/// A reset of an item a request delivered says it was delivered.
+#[tokio::test]
+async fn a_reset_of_a_delivered_item_says_it_was_delivered() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let id = inbox
+        .enqueue(item(session_id, InboxClass::Followup, "read it"))
+        .await
+        .expect("enqueue")
+        .id;
+    store
+        .save_event_marking_inbox(
+            session_id,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "read it",
+            )),
+            &[id],
+            None,
+        )
+        .await
+        .expect("saved");
+    assert_eq!(
+        ids(&inbox.mark_delivered(session_id).await.expect("delivered")),
+        vec![id]
+    );
+
+    let reset = inbox.reset_pending(&[id], Utc::now()).await.expect("reset");
+    let states: Vec<(Option<InboxState>, InboxState)> = reset
+        .iter()
+        .map(|changed| (changed.was, changed.item.state()))
+        .collect();
+    assert_eq!(states, vec![(
+        Some(InboxState::Delivered),
+        InboxState::Pending
+    )]);
+}
+
+/// The read on either side of an inbox write runs only under the write lock: a transaction that
+/// does not hold it is refused before anything is read, and one begun immediate holds it at once.
+#[tokio::test]
+async fn an_inbox_write_outside_the_write_lock_is_refused() {
+    let (store, _) = store_with_session().await;
+    let refused = store
+        .connection
+        .call(|connection| -> rusqlite::Result<()> {
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            changing(&transaction, &[], || Ok(()))?;
+            transaction.commit()
+        })
+        .await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("without holding the write lock")),
+        "{refused:?}"
+    );
+    store
+        .connection
+        .call(|connection| -> rusqlite::Result<()> {
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            changing(&transaction, &[], || Ok(()))?;
+            transaction.commit()
+        })
+        .await
+        .expect("an immediate transaction holds the write lock from its start");
+}
+
+/// A row one of whose columns holds another storage class than its own is left out of what a
+/// write answers, and the write stands, for that row and for the rest.
+#[tokio::test]
+async fn a_row_that_cannot_be_read_is_left_out_of_a_writes_answer_and_the_write_stands() {
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let readable = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "reads"))
+        .await
+        .expect("enqueue")
+        .id;
+    let unreadable = inbox
+        .enqueue(item(session_id, InboxClass::Steer, "does not read"))
+        .await
+        .expect("enqueue")
+        .id;
+    let raw = unreadable.to_string();
+    store
+        .connection
+        .call(move |connection| {
+            connection.execute("UPDATE inbox_items SET attempts = 'many' WHERE id = ?1", [
+                raw,
+            ])
+        })
+        .await
+        .expect("a column of another class");
+
+    let stamped = inbox
+        .stamp_appended_after_rewrite(&[readable, unreadable])
+        .await
+        .expect("the stamp stands");
+    assert_eq!(ids(&stamped), vec![readable]);
+    let raw = unreadable.to_string();
+    let appended_at: Option<String> = store
+        .connection
+        .call(move |connection| {
+            connection.query_row(
+                "SELECT appended_at FROM inbox_items WHERE id = ?1",
+                [raw],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .expect("the row");
+    assert!(
+        appended_at.is_some(),
+        "the write stands for the row it could not read"
+    );
 }

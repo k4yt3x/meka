@@ -17,7 +17,7 @@
 use chrono::{DateTime, Utc};
 use meka_base::{
     conversation::InboxClass,
-    inbox::{Fire, InboxItem, InboxOrigin},
+    inbox::{Fire, InboxItem, InboxOrigin, InboxState},
 };
 use rusqlite::OptionalExtension;
 
@@ -91,22 +91,36 @@ impl NewInboxItem {
 }
 
 /// What [`InboxStore::enqueue`] answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Enqueued {
     pub id: Uuid,
     /// The key had been used before on this session, so the row is the earlier one.
     pub replayed: bool,
+    /// The row as it stands after the call, the earlier one for a replayed key; none when it does
+    /// not decode.
+    pub item: Option<InboxItem>,
 }
 
 /// What a client's withdrawal found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Withdrawal {
-    Withdrawn,
+    /// The row as the withdrawal left it; none when it does not decode.
+    Withdrawn(Option<Box<InboxItem>>),
     /// The text is already in the conversation; only a turn can answer it now.
     AlreadyAppended,
     /// Delivered or withdrawn before, which is the same "nothing to take back" from outside.
     Closed,
     Missing,
+}
+
+/// An item a write changed, whatever changed in it: the state it was in before the write, none
+/// for a row the write made, and the row as the write left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedItem {
+    /// Where the item stood before the write.
+    pub was: Option<InboxState>,
+    /// The row as the write left it.
+    pub item: InboxItem,
 }
 
 /// The inbox's slice of the session database, handed out by
@@ -162,6 +176,7 @@ impl InboxStore {
                         )
                         .optional()?;
                     if let Some(earlier) = earlier {
+                        let found = raw_rows(&transaction, std::slice::from_ref(&earlier))?;
                         transaction.commit()?;
                         let id = Uuid::parse_str(&earlier).map_err(|error| {
                             rusqlite::Error::FromSqlConversionFailure(
@@ -170,30 +185,46 @@ impl InboxStore {
                                 Box::new(error),
                             )
                         })?;
-                        return Ok(Enqueued { id, replayed: true });
+                        let item = found.into_iter().next().and_then(|(_, row)| {
+                            row.and_then(InboxRow::decode)
+                                .inspect_err(|reason| {
+                                    tracing::warn!("inbox item {id} does not read: {reason}");
+                                })
+                                .ok()
+                        });
+                        return Ok(Enqueued {
+                            id,
+                            replayed: true,
+                            item,
+                        });
                     }
                 }
-                transaction.execute(
-                    "INSERT INTO inbox_items \
-                     (id, session_id, class, source, body, token_id, idempotency_key, created_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    rusqlite::params![
-                        id.to_string(),
-                        item.session_id.to_string(),
-                        item.class.name(),
-                        // The column was created NOT NULL and only this module reads it, so an
-                        // empty string stands for nobody rather than a rebuild of the table.
-                        item.source.unwrap_or_default(),
-                        item.body,
-                        item.token_id,
-                        item.idempotency_key,
-                        created_at,
-                    ],
-                )?;
+                let ((), mut made) = changing(&transaction, &[id.to_string()], || {
+                    transaction.execute(
+                        "INSERT INTO inbox_items \
+                         (id, session_id, class, source, body, token_id, idempotency_key, \
+                         created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        rusqlite::params![
+                            id.to_string(),
+                            item.session_id.to_string(),
+                            item.class.name(),
+                            // The column was created NOT NULL and only this module reads it, so
+                            // an empty string stands for nobody rather than a rebuild of the
+                            // table.
+                            item.source.unwrap_or_default(),
+                            item.body,
+                            item.token_id,
+                            item.idempotency_key,
+                            created_at,
+                        ],
+                    )?;
+                    Ok(())
+                })?;
                 transaction.commit()?;
                 Ok(Enqueued {
                     id,
                     replayed: false,
+                    item: made.pop().map(|made| made.item),
                 })
             })
             .await
@@ -363,18 +394,17 @@ impl InboxStore {
             .map_err(|error| MekaError::Database(format!("failed to count inbox items: {error}")))
     }
 
-    /// Stamp every appended, undelivered item of a session as delivered, answering their ids.
+    /// Stamp every appended, undelivered item of a session as delivered, answering each.
     ///
     /// Called when the provider accepts a request: one turn runs per session, so everything
     /// appended and not yet delivered is in that request. That holds for an item withdrawn once its
     /// text was in the conversation, a fire whose schedule was canceled: the model reads it all the
     /// same, and the stamp says so beside the withdrawal.
-    pub async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<Uuid>> {
+    pub async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<ChangedItem>> {
         let session_id = session_id.to_string();
         let delivered_at = self.clock.now().to_rfc3339();
-        let ids: Vec<String> = self
-            .connection
-            .call(move |connection| -> rusqlite::Result<Vec<String>> {
+        self.connection
+            .call(move |connection| -> rusqlite::Result<Vec<ChangedItem>> {
                 // `IMMEDIATE`, as every read-then-write transaction in the store is: a deferred
                 // one that read while another process wrote cannot upgrade, and SQLite answers
                 // that with `SQLITE_BUSY` at once, past the busy timeout, so a screen beside
@@ -390,24 +420,21 @@ impl InboxStore {
                     let rows = statement.query_map([&session_id], |row| row.get::<_, String>(0))?;
                     rows.collect::<rusqlite::Result<Vec<String>>>()?
                 };
-                {
+                let ((), delivered) = changing(&transaction, &ids, || {
                     let mut statement = transaction
                         .prepare("UPDATE inbox_items SET delivered_at = ?2 WHERE id = ?1")?;
                     for id in &ids {
                         statement.execute(rusqlite::params![id, delivered_at])?;
                     }
-                }
+                    Ok(())
+                })?;
                 transaction.commit()?;
-                Ok(ids)
+                Ok(delivered)
             })
             .await
             .map_err(|error| {
                 MekaError::Database(format!("failed to mark inbox items delivered: {error}"))
-            })?;
-        Ok(ids
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect())
+            })
     }
 
     /// Stamp items as appended after a conversation rewrite carried their message to disk.
@@ -415,18 +442,19 @@ impl InboxStore {
     /// The one stamp not written with the row: a compaction that runs before the first provider
     /// call persists the prompt inside its own transaction, which knows nothing of the inbox. The
     /// text is already on disk by the time this runs, so the stamp follows it rather than the
-    /// other way round.
-    pub async fn stamp_appended_after_rewrite(&self, ids: &[Uuid]) -> Result<()> {
+    /// other way round. Answers each item it stamped.
+    pub async fn stamp_appended_after_rewrite(&self, ids: &[Uuid]) -> Result<Vec<ChangedItem>> {
         if ids.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
         let now = self.clock.now().to_rfc3339();
         self.connection
-            .call(move |connection| -> rusqlite::Result<()> {
+            .call(move |connection| -> rusqlite::Result<Vec<ChangedItem>> {
                 let transaction = connection.transaction()?;
-                stamp_appended(&transaction, &ids, &now)?;
-                transaction.commit()
+                let stamped = stamp_appended(&transaction, &ids, &now)?;
+                transaction.commit()?;
+                Ok(stamped)
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to stamp inbox items: {error}")))
@@ -436,18 +464,23 @@ impl InboxStore {
     /// store, not before `not_before`. The counterpart of [`stamp_appended`] for a withdrawal the
     /// store never saw; one it did see goes through
     /// [`crate::Store::save_event_resetting_inbox`], which resets inside the same
-    /// transaction as the withdrawal row.
-    pub async fn reset_pending(&self, ids: &[Uuid], not_before: DateTime<Utc>) -> Result<()> {
+    /// transaction as the withdrawal row. Answers each item it changed.
+    pub async fn reset_pending(
+        &self,
+        ids: &[Uuid],
+        not_before: DateTime<Utc>,
+    ) -> Result<Vec<ChangedItem>> {
         if ids.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
         let not_before = not_before.to_rfc3339();
         self.connection
-            .call(move |connection| -> rusqlite::Result<()> {
+            .call(move |connection| -> rusqlite::Result<Vec<ChangedItem>> {
                 let transaction = connection.transaction()?;
-                reset_pending_in(&transaction, &ids, &not_before)?;
-                transaction.commit()
+                let reset = reset_pending_in(&transaction, &ids, &not_before)?;
+                transaction.commit()?;
+                Ok(reset)
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to reset inbox items: {error}")))
@@ -501,43 +534,40 @@ impl InboxStore {
 
     /// [`Self::defer_pending`] for `items` as their caller read them: each is held back only while
     /// it is still due and still counts the attempts it was read with, so callers that read it
-    /// alike (two processes that found it at once) count one attempt between them. Answers the ids
-    /// it held back.
+    /// alike (two processes that found it at once) count one attempt between them. Answers each
+    /// item it held back.
     pub async fn defer_as_read(
         &self,
         items: &[InboxItem],
         not_before: DateTime<Utc>,
         last_error: Option<&str>,
-    ) -> Result<Vec<Uuid>> {
+    ) -> Result<Vec<ChangedItem>> {
         if items.is_empty() {
             return Ok(Vec::new());
         }
-        let read: Vec<(Uuid, u32)> = items.iter().map(|item| (item.id, item.attempts)).collect();
+        let read: Vec<(String, u32)> = items
+            .iter()
+            .map(|item| (item.id.to_string(), item.attempts))
+            .collect();
         let now = self.clock.now().to_rfc3339();
         let not_before = not_before.to_rfc3339();
         let last_error = last_error.map(str::to_string);
         self.connection
-            .call(move |connection| -> rusqlite::Result<Vec<Uuid>> {
+            .call(move |connection| -> rusqlite::Result<Vec<ChangedItem>> {
                 let transaction = connection.transaction()?;
-                let mut deferred = Vec::new();
-                {
+                let ids: Vec<String> = read.iter().map(|(id, _)| id.clone()).collect();
+                let ((), deferred) = changing(&transaction, &ids, || {
                     let mut statement = transaction.prepare(&format!(
                         "UPDATE inbox_items SET not_before = ?3, attempts = attempts + 1, \
                          last_error = ?4 WHERE id = ?1 AND {PENDING} AND attempts = ?5"
                     ))?;
                     for (id, attempts) in &read {
-                        let changed = statement.execute(rusqlite::params![
-                            id.to_string(),
-                            now,
-                            not_before,
-                            last_error,
-                            attempts
+                        statement.execute(rusqlite::params![
+                            id, now, not_before, last_error, attempts
                         ])?;
-                        if changed > 0 {
-                            deferred.push(*id);
-                        }
                     }
-                }
+                    Ok(())
+                })?;
                 transaction.commit()?;
                 Ok(deferred)
             })
@@ -600,12 +630,15 @@ impl InboxStore {
                         // or nothing for a withdrawal no failure decided (a client's `DELETE`, a
                         // canceled turn), so an earlier attempt's error is not read as the
                         // reason. No next attempt remains, so none is scheduled.
-                        transaction.execute(
-                            "UPDATE inbox_items SET withdrawn_at = ?2, failure = ?3, \
-                             last_error = ?4, not_before = NULL WHERE id = ?1",
-                            rusqlite::params![id, withdrawn_at, reason, last_error],
-                        )?;
-                        Withdrawal::Withdrawn
+                        let (_, mut withdrawn) =
+                            changing(&transaction, std::slice::from_ref(&id), || {
+                                transaction.execute(
+                                    "UPDATE inbox_items SET withdrawn_at = ?2, failure = ?3, \
+                                     last_error = ?4, not_before = NULL WHERE id = ?1",
+                                    rusqlite::params![id, withdrawn_at, reason, last_error],
+                                )
+                            })?;
+                        Withdrawal::Withdrawn(withdrawn.pop().map(|changed| Box::new(changed.item)))
                     }
                 };
                 transaction.commit()?;
@@ -653,28 +686,8 @@ impl InboxStore {
             .connection
             .call(move |connection| -> rusqlite::Result<Vec<InboxRow>> {
                 let mut statement = connection.prepare(&sql)?;
-                let rows = statement.query_map(rusqlite::params_from_iter(params), |row| {
-                    Ok(InboxRow {
-                        id: row.get(0)?,
-                        session_id: row.get(1)?,
-                        class: row.get(2)?,
-                        source: row.get(3)?,
-                        body: row.get(4)?,
-                        created_at: row.get(5)?,
-                        attempts: row.get(6)?,
-                        appended_at: row.get(7)?,
-                        delivered_at: row.get(8)?,
-                        withdrawn_at: row.get(9)?,
-                        failure: row.get(10)?,
-                        not_before: row.get(11)?,
-                        last_error: row.get(12)?,
-                        schedule_id: row.get(13)?,
-                        gate_output: row.get(14)?,
-                        occurrences: row.get(15)?,
-                        due_at: row.get(16)?,
-                        fired_at: row.get(17)?,
-                    })
-                })?;
+                let rows =
+                    statement.query_map(rusqlite::params_from_iter(params), InboxRow::read)?;
                 rows.collect()
             })
             .await
@@ -723,23 +736,95 @@ impl InboxStore {
 ///
 /// `pub(super)` rather than a method, because the transaction belongs to the sessions store: the
 /// two writes have to commit together or not at all, and that is only possible from inside its
-/// call.
+/// call. Answers each item it stamped.
 pub(super) fn stamp_appended(
     transaction: &rusqlite::Transaction<'_>,
     ids: &[String],
     now: &str,
-) -> rusqlite::Result<()> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let mut statement = transaction.prepare(
-        "UPDATE inbox_items SET appended_at = ?2, not_before = NULL, last_error = NULL \
+) -> rusqlite::Result<Vec<ChangedItem>> {
+    let ((), stamped) = changing(transaction, ids, || {
+        let mut statement = transaction.prepare(
+            "UPDATE inbox_items SET appended_at = ?2, not_before = NULL, last_error = NULL \
              WHERE id = ?1 AND appended_at IS NULL",
-    )?;
-    for id in ids {
-        statement.execute(rusqlite::params![id, now])?;
+        )?;
+        for id in ids {
+            statement.execute(rusqlite::params![id, now])?;
+        }
+        Ok(())
+    })?;
+    Ok(stamped)
+}
+
+/// Make `write` inside `transaction` and answer, beside what it answers, each row of `ids` it
+/// changed, whatever changed in it, in the order named: the state the row had before, none for a
+/// row it made, and the row as it left it. A row that cannot be read or does not decode is left
+/// out and logged, and the write stands.
+///
+/// The rows are read on either side of the write, so `transaction` must hold the write lock when
+/// it gets here, and one that does not is refused: a deferred transaction that has read cannot
+/// take the lock once another process wrote, and SQLite answers that at once, past the busy
+/// timeout, so the write would fail only when another process is at work.
+pub(super) fn changing<T>(
+    transaction: &rusqlite::Transaction<'_>,
+    ids: &[String],
+    write: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<(T, Vec<ChangedItem>)> {
+    if transaction.transaction_state(Some(rusqlite::MAIN_DB))? != rusqlite::TransactionState::Write
+    {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some("an inbox write read its rows without holding the write lock".to_string()),
+        ));
     }
-    Ok(())
+    let before = raw_rows(transaction, ids)?;
+    let written = write()?;
+    let mut changed = Vec::new();
+    for (id, row) in raw_rows(transaction, ids)? {
+        let was = before
+            .iter()
+            .find(|(read, _)| *read == id)
+            .map(|(_, row)| row);
+        if was == Some(&row) {
+            continue;
+        }
+        let was = was
+            .cloned()
+            .map(|was| was.and_then(InboxRow::decode))
+            .transpose();
+        match (was, row.and_then(InboxRow::decode)) {
+            (Ok(was), Ok(item)) => changed.push(ChangedItem {
+                was: was.map(|was| was.state()),
+                item,
+            }),
+            (Err(reason), _) | (_, Err(reason)) => {
+                tracing::warn!("inbox item {id} changed and does not read: {reason}");
+            }
+        }
+    }
+    Ok((written, changed))
+}
+
+/// The rows of `ids` that exist, each once, in the order named, as they stand in `transaction`,
+/// or why one could not be read. A column of another storage class than its own fails that row
+/// alone: only the statement's own failure fails the write the rows are read for.
+fn raw_rows(
+    transaction: &rusqlite::Transaction<'_>,
+    ids: &[String],
+) -> rusqlite::Result<Vec<(String, std::result::Result<InboxRow, String>)>> {
+    let mut statement =
+        transaction.prepare_cached(&format!("SELECT {COLUMNS} FROM inbox_items WHERE id = ?1"))?;
+    let mut rows: Vec<(String, std::result::Result<InboxRow, String>)> = Vec::new();
+    for id in ids {
+        if rows.iter().any(|(read, _)| read == id) {
+            continue;
+        }
+        let mut found = statement.query([id])?;
+        if let Some(row) = found.next()? {
+            let read = InboxRow::read(row).map_err(|error| format!("unreadable column: {error}"));
+            rows.push((id.clone(), read));
+        }
+    }
+    Ok(rows)
 }
 
 /// Offer `ids` again inside the transaction that takes their message out of the log: the
@@ -749,40 +834,50 @@ pub(super) fn stamp_appended(
 /// words, so a delivery left standing would be of a message nothing holds, which no failed turn
 /// tries again and no stop takes back. One withdrawn while its text was in the conversation leaves
 /// the conversation with the message and stays withdrawn: it is offered to nobody, and no later
-/// request is taken to have delivered it.
+/// request is taken to have delivered it. Answers each item it changed.
 pub(super) fn reset_pending_in(
     transaction: &rusqlite::Transaction<'_>,
     ids: &[String],
     not_before: &str,
-) -> rusqlite::Result<()> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let mut statement = transaction.prepare(
-        "UPDATE inbox_items SET appended_at = NULL, delivered_at = NULL, \
-         not_before = CASE WHEN withdrawn_at IS NULL THEN ?2 END \
-         WHERE id = ?1",
-    )?;
-    for id in ids {
-        statement.execute(rusqlite::params![id, not_before])?;
-    }
-    Ok(())
+) -> rusqlite::Result<Vec<ChangedItem>> {
+    let ((), reset) = changing(transaction, ids, || {
+        let mut statement = transaction.prepare(
+            "UPDATE inbox_items SET appended_at = NULL, delivered_at = NULL, \
+             not_before = CASE WHEN withdrawn_at IS NULL THEN ?2 END \
+             WHERE id = ?1",
+        )?;
+        for id in ids {
+            statement.execute(rusqlite::params![id, not_before])?;
+        }
+        Ok(())
+    })?;
+    Ok(reset)
 }
 
 /// Offer every appended, undelivered item of a session again, inside the transaction that removes
 /// the tail of its log. Those are exactly the items whose text has not yet been in an accepted
 /// request, which is the tail a rewind takes. One withdrawn meanwhile leaves the conversation with
-/// them and stays withdrawn.
+/// them and stays withdrawn. Answers each item it changed.
 pub(super) fn reset_appended_in(
     transaction: &rusqlite::Transaction<'_>,
     session_id: &str,
-) -> rusqlite::Result<()> {
-    transaction.execute(
-        "UPDATE inbox_items SET appended_at = NULL, not_before = NULL WHERE session_id = ?1 \
-         AND appended_at IS NOT NULL AND delivered_at IS NULL",
-        [session_id],
-    )?;
-    Ok(())
+) -> rusqlite::Result<Vec<ChangedItem>> {
+    const APPENDED: &str = "session_id = ?1 AND appended_at IS NOT NULL AND delivered_at IS NULL";
+    let ids = transaction
+        .prepare(&format!(
+            "SELECT id FROM inbox_items WHERE {APPENDED} ORDER BY created_at, rowid"
+        ))?
+        .query_map([session_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let (_, reset) = changing(transaction, &ids, || {
+        transaction.execute(
+            &format!(
+                "UPDATE inbox_items SET appended_at = NULL, not_before = NULL WHERE {APPENDED}"
+            ),
+            [session_id],
+        )
+    })?;
+    Ok(reset)
 }
 
 /// Queue `fire`, of the schedule whose words are `body`, inside the transaction that spends its
@@ -884,6 +979,7 @@ pub(super) fn withdraw_fires_in(
 }
 
 /// A raw row, decoded outside the connection call so a bad row names itself.
+#[derive(Clone, PartialEq)]
 struct InboxRow {
     id: String,
     session_id: String,
@@ -906,6 +1002,30 @@ struct InboxRow {
 }
 
 impl InboxRow {
+    /// The row `row` holds, read as [`COLUMNS`] lists it.
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            class: row.get(2)?,
+            source: row.get(3)?,
+            body: row.get(4)?,
+            created_at: row.get(5)?,
+            attempts: row.get(6)?,
+            appended_at: row.get(7)?,
+            delivered_at: row.get(8)?,
+            withdrawn_at: row.get(9)?,
+            failure: row.get(10)?,
+            not_before: row.get(11)?,
+            last_error: row.get(12)?,
+            schedule_id: row.get(13)?,
+            gate_output: row.get(14)?,
+            occurrences: row.get(15)?,
+            due_at: row.get(16)?,
+            fired_at: row.get(17)?,
+        })
+    }
+
     fn decode(self) -> std::result::Result<InboxItem, String> {
         let stamp = |value: Option<String>| -> std::result::Result<Option<DateTime<Utc>>, String> {
             value

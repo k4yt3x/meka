@@ -82,6 +82,10 @@ pub(in crate::runtime) struct Setup {
     enabled: Option<EnabledPermissions>,
     compacted: bool,
     dies_at_session_started: bool,
+    /// Where the turn's task says it is past announcing its turn, and what lets it go on.
+    held_after_turn_started: Option<(Arc<Notify>, Arc<Notify>)>,
+    /// A context window this small, which the engine compacts itself to stay under.
+    window: Option<u64>,
     opens_turns: bool,
     mcp_down: bool,
     /// The background ceiling, when background work is on.
@@ -189,6 +193,8 @@ impl Setup {
             enabled: None,
             compacted: false,
             dies_at_session_started: false,
+            held_after_turn_started: None,
+            window: None,
             opens_turns: true,
             mcp_down: false,
             background: None,
@@ -302,6 +308,19 @@ impl Setup {
     /// reported the session's row and the engine has set its own cell.
     fn dying_at_session_started(mut self) -> Self {
         self.dies_at_session_started = true;
+        self
+    }
+
+    /// An engine whose turn's task, once it has announced its first turn, says so on `reached` and
+    /// waits for `open`, ahead of its opening's read of the inbox.
+    fn held_after_turn_started(mut self, reached: Arc<Notify>, open: Arc<Notify>) -> Self {
+        self.held_after_turn_started = Some((reached, open));
+        self
+    }
+
+    /// An engine that compacts on its own, on a context window of `window` tokens.
+    fn compacting_on_a_window_of(mut self, window: u64) -> Self {
+        self.window = Some(window);
         self
     }
 
@@ -522,6 +541,16 @@ impl Setup {
             agent = agent.compacting_for_test();
             agent.cells().record_context_tokens(occupancy);
         }
+        if let Some(window) = self.window {
+            agent = agent.compacting_for_test();
+            agent.set_provider(ResolvedProfile {
+                provider: provider.clone(),
+                profile: "test-profile".to_string(),
+                context_window: window,
+                vision: true,
+                max_output_tokens: None,
+            });
+        }
         if let Some(enabled) = self.enabled {
             agent.set_permission_for_test(SharedPermission::new(Permission::Read, enabled));
         }
@@ -557,8 +586,16 @@ impl Setup {
         let runs = Arc::new(SessionRuns::new(sender.clone(), store.clone()));
         let reports_sender = sender.clone();
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
+        let write_order = sink.write_order();
         if self.dies_at_session_started {
             agent.set_frontend_for_test(Arc::new(DiesAtSessionStarted(sink.clone())));
+        } else if let Some((reached, open)) = self.held_after_turn_started {
+            agent.set_frontend_for_test(Arc::new(HeldAfterTurnStarted {
+                sink: sink.clone(),
+                reached,
+                open,
+                held: AtomicBool::new(false),
+            }));
         } else {
             agent.set_frontend_for_test(sink.clone());
         }
@@ -618,6 +655,7 @@ impl Setup {
             // Read by the engine only when it asks the session what arrives: otherwise it reads
             // the store.
             interrupts,
+            write_order,
             tee: Tee::new(
                 &self.stream,
                 Sharing::Root,
@@ -701,6 +739,37 @@ impl meka_base::frontend::Frontend for DiesAtSessionStarted {
     }
 }
 
+/// The sink as a frontend, but for the first turn's start, after which the turn's task says it got
+/// there and waits to be let go.
+struct HeldAfterTurnStarted {
+    sink: Arc<Sink>,
+    reached: Arc<Notify>,
+    open: Arc<Notify>,
+    held: AtomicBool,
+}
+
+#[async_trait]
+impl meka_base::frontend::Frontend for HeldAfterTurnStarted {
+    async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
+        let started = matches!(
+            event,
+            meka_base::frontend::FrontendEvent::TurnStarted { .. }
+        );
+        meka_base::frontend::Frontend::emit(&*self.sink, event).await;
+        if started && !self.held.swap(true, Ordering::SeqCst) {
+            self.reached.notify_one();
+            self.open.notified().await;
+        }
+    }
+
+    async fn request_permission(
+        &self,
+        request: meka_base::frontend::PermissionRequest,
+    ) -> meka_base::frontend::PermissionOutcome {
+        meka_base::frontend::Frontend::request_permission(&*self.sink, request).await
+    }
+}
+
 /// Slots without a limit that say when one is given back: how a test knows that a turn nobody
 /// watches has ended.
 pub(in crate::runtime) struct GivenBack(pub(in crate::runtime) Arc<Notify>);
@@ -757,6 +826,10 @@ pub(in crate::runtime) enum Spot {
     RoundsSave,
     /// A rewind's save.
     RewindsSave,
+    /// A save of one row, the opening's prompt's first.
+    EventSave,
+    /// The save of a prompt's withdrawal, which offers its items again.
+    ResetsSave,
 }
 
 /// What a [`Trap`] does where it is set.
@@ -774,6 +847,14 @@ pub(in crate::runtime) enum Act {
     WriteThenDie,
     /// Say it was reached, wait to be let go, and then refuse the write.
     HoldThenRefuse,
+    /// Say it was reached once its write is made and reported, and go on.
+    Tell,
+    /// Write, and hold the sink between the write and its report: say it was reached, wait to be
+    /// let go, and say it again once the report is sent and the write order let go.
+    HoldBeforeItsReport,
+    /// Write and report, say it was reached, wait to be let go, and then kill the turn's task: the
+    /// store took the write before the engine saw it answered.
+    HoldThenDie,
 }
 
 /// Traps in the engine's journal, each sprung the first time the engine passes its spot: a turn
@@ -884,7 +965,21 @@ impl Journal for Trapped {
         marking: &[Uuid],
         turn: Option<Uuid>,
     ) -> Result<i64> {
-        self.sink.save_event(session_id, event, marking, turn).await
+        let act = self.trap.sprung(Spot::EventSave);
+        if act == Some(Act::Refuse) {
+            return Err(MekaError::Database("the test refuses the row".to_string()));
+        }
+        let saved = self.sink.save_event(session_id, event, marking, turn).await;
+        match act {
+            Some(Act::Tell) => self.trap.reached.notify_one(),
+            Some(Act::HoldThenDie) => {
+                self.trap.reached.notify_one();
+                self.trap.open.notified().await;
+                die();
+            }
+            _ => {}
+        }
+        saved
     }
 
     async fn save_event_resetting_inbox(
@@ -895,9 +990,22 @@ impl Journal for Trapped {
         not_before: DateTime<Utc>,
         turn: Option<Uuid>,
     ) -> Result<i64> {
-        self.sink
+        let act = self.trap.sprung(Spot::ResetsSave);
+        if act == Some(Act::HoldBeforeItsReport) {
+            let trap = Arc::clone(&self.trap);
+            self.sink.wait_before_send_for_test(Box::pin(async move {
+                trap.reached.notify_one();
+                trap.open.notified().await;
+            }));
+        }
+        let saved = self
+            .sink
             .save_event_resetting_inbox(session_id, event, resetting, not_before, turn)
-            .await
+            .await;
+        if matches!(act, Some(Act::Tell | Act::HoldBeforeItsReport)) {
+            self.trap.reached.notify_one();
+        }
+        saved
     }
 
     async fn save_events(
@@ -959,6 +1067,18 @@ impl Journal for Trapped {
             die();
         }
         self.sink.save_rewind(session_id, event).await
+    }
+
+    async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<Uuid>> {
+        self.sink.mark_delivered(session_id).await
+    }
+
+    async fn stamp_appended_after_rewrite(&self, ids: &[Uuid]) -> Result<()> {
+        self.sink.stamp_appended_after_rewrite(ids).await
+    }
+
+    async fn reset_pending(&self, ids: &[Uuid], not_before: DateTime<Utc>) -> Result<()> {
+        self.sink.reset_pending(ids, not_before).await
     }
 
     async fn sweep_expired_turns(
@@ -6672,4 +6792,459 @@ async fn an_item_waiting_opens_its_turn_behind_an_edit_that_was_refused() {
     });
     assert_eq!(opened, Some(OpenedOn::Inbox { items: vec![left] }));
     assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+}
+
+// What an inbox change is told from: the write that made it, in the order the writes were made.
+
+/// The changes to `id` among `seen`, each as the state it left and the state it is in.
+fn changes_of(seen: &[Arc<Event>], id: Uuid) -> Vec<(Option<InboxState>, InboxState)> {
+    inbox_changes(seen)
+        .into_iter()
+        .filter(|(changed, ..)| *changed == id)
+        .map(|(_, was, state)| (was, state))
+        .collect()
+}
+
+/// A delivery is told delivered even when the turn takes its prompt back at once, before the
+/// session has taken the delivery's report: each change is told as its write left the item, and
+/// the take-back says it was delivered. The turn's first request is cut by an interrupt, which the
+/// cut delivers with nothing kept, and its next one fails, so its prompt is taken back.
+#[tokio::test(start_paused = true)]
+async fn a_delivery_is_told_delivered_when_the_turn_takes_its_prompt_back_at_once() {
+    let gate = CancellationToken::new();
+    let trap = Trap::at(Spot::ResetsSave, Act::Tell);
+    let session = Setup::new(vec![
+        vec![
+            MockEvent::ThinkingProgress {
+                estimated_tokens: Some(2),
+            },
+            MockEvent::Hold { gate: gate.clone() },
+        ],
+        vec![MockEvent::FailExhausted {
+            message: "down".to_string(),
+            resets_after_secs: None,
+        }],
+        text_round("read it"),
+    ])
+    .trapped(Arc::clone(&trap))
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let peer = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    let (reached, go_on) = session.handle.hold_at_for_test(HeldAt::ItemsReport);
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    interrupt(&session.store, row).await;
+    within(reached)
+        .await
+        .expect("the session holds at the delivery's report");
+    within(trap.reached.notified()).await;
+    drop(go_on);
+    let (seen, ended) = until_ended(&mut events).await;
+    assert!(ended.prompt_withdrawn, "the prompt was taken back");
+    let changes = changes_of(&seen, peer);
+    assert_eq!(
+        changes.get(..3),
+        Some(
+            &[
+                (Some(InboxState::Pending), InboxState::Appended),
+                (Some(InboxState::Appended), InboxState::Delivered),
+                (Some(InboxState::Delivered), InboxState::Pending),
+            ][..]
+        ),
+        "{changes:?}"
+    );
+}
+
+/// An item left through the handle as a turn opens, which the opening takes before the session
+/// has told it, is told waiting as its enqueue left it, then appended as the opening's save did.
+#[tokio::test(start_paused = true)]
+async fn an_item_left_as_a_turn_opens_is_told_waiting_before_appended() {
+    let (announced, open) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let trap = Trap::at(Spot::EventSave, Act::Tell);
+    let session = Setup::new(vec![text_round("read it")])
+        .held_after_turn_started(Arc::clone(&announced), Arc::clone(&open))
+        .trapped(Arc::clone(&trap))
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    let started = session.handle.start(says("go"));
+    within(announced.notified()).await;
+    let (wrote, go_on) = session.handle.hold_at_for_test(HeldAt::Enqueued);
+    let enqueued = session.handle.enqueue(followup("as the turn opens"));
+    within(wrote).await.expect("the enqueue wrote");
+    open.notify_one();
+    within(trap.reached.notified()).await;
+    drop(go_on);
+    let enqueued = within(enqueued).await.expect("enqueued");
+    within(started).await.expect("started");
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let changes = changes_of(&seen, enqueued.item.id);
+    assert_eq!(
+        changes.get(..2),
+        Some(
+            &[
+                (None, InboxState::Pending),
+                (Some(InboxState::Pending), InboxState::Appended),
+            ][..]
+        ),
+        "{changes:?}"
+    );
+}
+
+/// Queue the next fire of `row`'s schedule, an hourly one made for it the first time, as a sweep
+/// that fired it does: an occurrence joins the fire that waits, under a new id.
+pub(in crate::runtime) async fn fire_next(
+    store: &Store,
+    row: Uuid,
+) -> meka_store::inbox::QueuedFire {
+    let schedules = store.schedule_store();
+    let now = store.clock().now();
+    let listed = schedules.list_schedules(row).await.expect("listed");
+    let schedule = match listed.into_iter().next() {
+        Some(schedule) => schedule,
+        None => {
+            let schedule = meka_base::schedule::Schedule {
+                id: Uuid::new_v4().to_string(),
+                session_id: row,
+                timing: meka_base::schedule::Timing::parse_every("1h").expect("a timing"),
+                prompt: "check the build".to_string(),
+                gate: None,
+                created_at: now,
+                last_fired_at: None,
+                next_fire_at: now,
+                attempts: 0,
+            };
+            schedules
+                .create_schedule(&schedule, usize::MAX)
+                .await
+                .expect("created");
+            schedule
+        }
+    };
+    let hour = chrono::Duration::hours(1);
+    assert!(
+        schedules
+            .claim_occurrence(&schedule.id, schedule.next_fire_at, "test", now, now + hour)
+            .await
+            .expect("claimed"),
+        "the occurrence is takeable"
+    );
+    let fire = meka_base::inbox::Fire {
+        schedule_id: schedule.id.clone(),
+        gate_output: None,
+        occurrences: 1,
+        due_at: schedule.next_fire_at,
+        fired_at: now,
+    };
+    match schedules
+        .queue_fire(
+            &schedule,
+            "test",
+            Some(schedule.next_fire_at + hour),
+            None,
+            fire,
+        )
+        .await
+        .expect("queued")
+    {
+        meka_store::schedule::ClaimClosed::Yes(queued) => queued,
+        closed => panic!("the fire is queued: {closed:?}"),
+    }
+}
+
+/// A fire a failed turn puts off is told put off, as the put-off left it, though an occurrence
+/// joins it under a new id before the session has told it.
+#[tokio::test(start_paused = true)]
+async fn a_put_off_fire_is_told_when_an_occurrence_joins_it() {
+    let session = Setup::new(Vec::new()).gated_by_a_server_down().open().await;
+    let row = session.row.expect("the row");
+    let fire = fire_next(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    let (put_off, go_on) = session.handle.hold_at_for_test(HeldAt::PutOff);
+    session.handle.wake();
+    within(put_off).await.expect("the fire is put off");
+    let joined = fire_next(&session.store, row).await;
+    assert_eq!(
+        joined.replaces,
+        Some(fire.item_id),
+        "the occurrence joined it"
+    );
+    drop(go_on);
+    within(session.handle.status()).await.expect("status");
+    let told: Vec<(Option<InboxState>, InboxState, u32)> = waiting(&mut events)
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Inbox(change) if change.item.id == fire.item_id => {
+                Some((change.was, change.item.state(), change.item.attempts))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [(Some(InboxState::Pending), InboxState::Pending, 1)],
+        "put off, its attempt counted"
+    );
+}
+
+/// An item whose text a compaction carried to disk, its prompt's own save having failed, is told
+/// appended as the stamp that follows the compaction left it.
+#[tokio::test(start_paused = true)]
+async fn an_item_a_compaction_carried_is_told_appended() {
+    let body = "x".repeat(4_000);
+    let session = Setup::new(vec![text_round("summary"), text_round("read it")])
+        .seeded(vec![
+            Message::user(format!("earlier {body}")),
+            Message::assistant_text(format!("earlier answer {body}")),
+        ])
+        .compacting_on_a_window_of(2_000)
+        .trapped(Trap::at(Spot::EventSave, Act::Refuse))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let peer = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert!(
+        seen.iter().any(|event| matches!(
+            &**event,
+            Event::Recorded(Recorded {
+                row: Row::Compaction { .. },
+                ..
+            })
+        )),
+        "the compaction ran: {seen:?}"
+    );
+    assert_eq!(changes_of(&seen, peer), [
+        (Some(InboxState::Pending), InboxState::Appended),
+        (Some(InboxState::Appended), InboxState::Delivered),
+    ]);
+}
+
+/// A turn whose prompt never reached the store and whose request failed offers its item again
+/// without changing its state, which is told to nobody: what is told of it is the put-off alone.
+#[tokio::test(start_paused = true)]
+async fn a_failed_turn_whose_prompt_never_saved_tells_only_the_put_off() {
+    let session = Setup::new(vec![vec![MockEvent::Fail {
+        message: "the provider fell over".to_string(),
+    }]])
+    .trapped(Trap::at(Spot::EventSave, Act::Refuse))
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let peer = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    within(session.handle.status()).await.expect("status");
+    let mut told: Vec<Arc<Event>> = seen;
+    told.extend(waiting(&mut events));
+    let changes: Vec<&InboxChange> = told
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Inbox(change) if change.item.id == peer => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(changes.as_slice(), [change] if change.failure.is_some()),
+        "only what the session made of the failure is told: {changes:?}"
+    );
+}
+
+/// A session whose turn, opened on an item and stopped while the model thought, has written its
+/// take-back, which the sink holds between the write and its report until `trap` is opened: the
+/// session, the trap, the item, and what was seen so far.
+async fn at_a_take_back(setup: Setup) -> (Opened, Arc<Trap>, Uuid, Subscription, Vec<Arc<Event>>) {
+    let gate = CancellationToken::new();
+    let trap = Trap::at(Spot::ResetsSave, Act::HoldBeforeItsReport);
+    let session = Setup {
+        rounds: vec![vec![
+            MockEvent::ThinkingProgress {
+                estimated_tokens: Some(2),
+            },
+            MockEvent::Hold { gate: gate.clone() },
+        ]],
+        ..setup
+    }
+    .trapped(Arc::clone(&trap))
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let peer = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let seen = seen_until(&mut events, |event| matches!(event, Event::Part(_))).await;
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    within(trap.reached.notified()).await;
+    (session, trap, peer, events, seen)
+}
+
+/// A turn stopped while the model thought, whose take-back the sink holds between its write and
+/// its report, and a withdrawal of the item it took back, made meanwhile through the handle.
+/// Answers what was seen, once the turn has ended, and whether the withdrawal was answered while
+/// the sink still held the take-back's report.
+async fn withdrawn_during_a_take_back(setup: Setup, fill: bool) -> (Uuid, Vec<Arc<Event>>, bool) {
+    let (session, trap, peer, mut events, mut seen) = at_a_take_back(setup).await;
+    let (waits, go_on) = session.handle.hold_at_for_test(HeldAt::OrderHeld);
+    drop(go_on);
+    let withdrawn = session.handle.withdraw(peer);
+    tokio::pin!(withdrawn);
+    let early = within(async {
+        tokio::select! {
+            answered = &mut withdrawn => Some(answered),
+            _ = waits => None,
+        }
+    })
+    .await;
+    let answered_early = early.is_some();
+    if fill {
+        let notice = || {
+            Report::Event(Box::new(Event::Notice(crate::runtime::event::Notice {
+                level: meka_base::frontend::NoticeLevel::Info,
+                text: "filler".to_string(),
+                kind: crate::runtime::event::NoticeKind::Advisory,
+            })))
+        };
+        while session.reports.try_send(notice()).is_ok() {}
+    }
+    trap.open.notify_one();
+    let answered = match early {
+        Some(answered) => answered,
+        None => within(withdrawn).await,
+    };
+    answered.expect("withdrawn");
+    let (rest, _) = until_ended(&mut events).await;
+    seen.extend(rest);
+    (peer, seen, answered_early)
+}
+
+/// A withdrawal through the handle while the sink holds a take-back's report waits for it, so
+/// what is told last of the item is that it was withdrawn.
+#[tokio::test(start_paused = true)]
+async fn a_withdrawal_during_a_take_back_is_told_last() {
+    let (peer, seen, answered_early) =
+        withdrawn_during_a_take_back(Setup::new(Vec::new()), false).await;
+    let changes = changes_of(&seen, peer);
+    assert_eq!(
+        changes.get(changes.len().saturating_sub(2)..),
+        Some(
+            &[
+                (Some(InboxState::Delivered), InboxState::Pending),
+                (Some(InboxState::Pending), InboxState::Withdrawn),
+            ][..]
+        ),
+        "{changes:?}"
+    );
+    assert!(
+        !answered_early,
+        "the withdrawal waited for the take-back's report"
+    );
+}
+
+/// A withdrawal waiting for the sink takes what the channel holds meanwhile, so a turn's side
+/// that cannot send because the channel is full never waits on it.
+#[tokio::test(start_paused = true)]
+async fn a_withdrawal_waiting_for_the_sink_takes_what_the_turn_sends_meanwhile() {
+    let (peer, seen, _) =
+        withdrawn_during_a_take_back(Setup::new(Vec::new()).holding(1), true).await;
+    assert_eq!(
+        changes_of(&seen, peer).last(),
+        Some(&(Some(InboxState::Pending), InboxState::Withdrawn))
+    );
+}
+
+/// A withdrawal that comes to the write order once the sink has sent a take-back's report and let
+/// the order go, the report still in the channel, takes the report first: what is told last of the
+/// item is that it was withdrawn.
+#[tokio::test(start_paused = true)]
+async fn a_withdrawal_takes_what_the_channel_holds_once_it_has_the_order() {
+    let (session, trap, peer, mut events, mut seen) = at_a_take_back(Setup::new(Vec::new())).await;
+    let (waits, go_on) = session.handle.hold_at_for_test(HeldAt::OrderHeld);
+    let withdrawn = session.handle.withdraw(peer);
+    within(waits)
+        .await
+        .expect("the withdrawal finds the order held");
+    trap.open.notify_one();
+    within(trap.reached.notified()).await;
+    drop(go_on);
+    within(withdrawn).await.expect("withdrawn");
+    let (rest, _) = until_ended(&mut events).await;
+    seen.extend(rest);
+    let changes = changes_of(&seen, peer);
+    assert_eq!(
+        changes.get(changes.len().saturating_sub(2)..),
+        Some(
+            &[
+                (Some(InboxState::Delivered), InboxState::Pending),
+                (Some(InboxState::Pending), InboxState::Withdrawn),
+            ][..]
+        ),
+        "{changes:?}"
+    );
+}
+
+/// A turn whose task dies once its prompt's save has stamped its items, before the engine saw the
+/// save answered, and whose log the settle cannot read, offers the items again without a row: each
+/// is told pending again, with what it was.
+#[tokio::test(start_paused = true)]
+async fn a_dead_turn_s_reset_without_a_row_tells_each_item_pending_again() {
+    let trap = Trap::at(Spot::EventSave, Act::HoldThenDie);
+    let session = Setup::new(vec![text_round("never asked")])
+        .trapped(Arc::clone(&trap))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let peer = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    within(trap.reached.notified()).await;
+    assert_eq!(
+        item(&session.store, peer).await.state(),
+        InboxState::Appended
+    );
+    break_reads(&session.store).await;
+    trap.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    restore_reads(&session.store).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    assert!(session.provider.streams().is_empty(), "no request was sent");
+    let changes = changes_of(&seen, peer);
+    assert!(
+        changes.contains(&(Some(InboxState::Appended), InboxState::Pending)),
+        "{changes:?}"
+    );
 }

@@ -1160,6 +1160,74 @@ async fn a_rewind_afterwards_is_published_as_history_reads_it_back() {
     );
 }
 
+/// A rewind offers again each item whose text it took, told as the rewind left it, ahead of the
+/// rewind's row.
+#[tokio::test(start_paused = true)]
+async fn a_rewind_tells_each_item_it_offers_again() {
+    let mut harness = Harness::new(
+        vec![vec![MockEvent::Fail {
+            message: "the provider fell over".to_string(),
+        }]],
+        Vec::new(),
+    )
+    .await;
+    let session = harness.session();
+    let left = harness
+        .store
+        .inbox_store()
+        .enqueue(
+            meka_store::inbox::NewInboxItem::from_parts(
+                session,
+                InboxClass::Followup,
+                Some("test".to_string()),
+                "check the deploy",
+            )
+            .expect("an item"),
+        )
+        .await
+        .expect("enqueued")
+        .id;
+    harness
+        .turn(prompt("go"))
+        .await
+        .expect_err("the turn fails");
+    let Harness {
+        stand,
+        agent,
+        conversation,
+        ..
+    } = &mut harness;
+    let from = stand.published.len();
+    stand
+        .drive(agent.rewind_resident(session, conversation, RewindCut::Turns(1)))
+        .await
+        .expect("the rewind is saved");
+    harness.assert_live_equals_stored().await;
+    let told: Vec<String> = harness.stand.published[from..]
+        .iter()
+        .map(|event| match event {
+            Event::Inbox(change) if change.item.id == left => {
+                format!("{:?} to {:?}", change.was, change.item.state())
+            }
+            Event::Recorded(Recorded {
+                row: Row::Rewind { .. },
+                ..
+            }) => "the rewind".to_string(),
+            other => event_said(other),
+        })
+        .collect();
+    assert_eq!(
+        told.get(..2),
+        Some(
+            &[
+                "Some(Appended) to Pending".to_string(),
+                "the rewind".to_string()
+            ][..]
+        ),
+        "{told:?}"
+    );
+}
+
 // The pairing's harder cases.
 
 #[tokio::test(start_paused = true)]
@@ -1815,8 +1883,7 @@ fn wrote(session: Uuid, position: i64, takes_back: bool) -> Report {
             preview: None,
             takes_back,
         }],
-        appended: Vec::new(),
-        reset: Vec::new(),
+        items: Vec::new(),
     })
 }
 
@@ -2154,8 +2221,7 @@ async fn a_write_of_more_rows_than_one_read_holds_is_read_back_whole() {
                 takes_back: false,
             })
             .collect(),
-        appended: Vec::new(),
-        reset: Vec::new(),
+        items: Vec::new(),
     });
     assert_eq!(said(&intake.take(report).await).len(), count);
 }
@@ -2188,6 +2254,7 @@ fn reported(reports: &[Report]) -> Vec<String> {
                     .unwrap_or_default()
             ),
             Report::Inbox { items, was } => format!("inbox {} was {was:?}", items.len()),
+            Report::Items { items } => format!("items {}", items.len()),
             Report::Wrote(written) => format!("wrote {}", written.rows.len()),
             Report::SessionCreated { .. } => "session created".to_string(),
             Report::Swept { .. } => "swept".to_string(),
@@ -2598,8 +2665,9 @@ async fn an_inbox_item_that_changed_without_a_row_is_reported_with_the_state_it_
     .await;
     assert_eq!(
         reported(&reports),
-        vec!["inbox 2 was Some(Appended)", "inbox 1 was None"],
-        "a withdrawn item was pending or appended, which the event does not say"
+        vec!["inbox 1 was None"],
+        "a delivery is told by the journal's write of it, and a withdrawn item was pending or \
+         appended, which the event does not say"
     );
 }
 
@@ -2810,7 +2878,7 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             FrontendEvent::InboxDelivered {
                 item_ids: vec![Uuid::new_v4()],
             },
-            vec!["inbox 1 was Some(Appended)"],
+            Vec::new(),
         ),
         (
             FrontendEvent::InboxWithdrawn {

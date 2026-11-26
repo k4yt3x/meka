@@ -30,6 +30,7 @@ use crate::runtime::{
             within,
         },
     },
+    session::tests::fire_next,
 };
 
 /// Let every task that can run, run, without the clock moving: what is still unanswered after this
@@ -1776,6 +1777,166 @@ fn turns(count: usize) -> RewindTo {
 /// What a caller is told of an edit whose session's task died under it.
 fn died_while(doing: &str) -> String {
     format!("the session's task to {doing} ended before it did")
+}
+
+/// A stored session whose one turn took an item left for it, and a fire of its schedule when
+/// `fired`, and failed before a request carried them, so they are in the conversation and
+/// undelivered; resident in `runtime`, unless let go. Answers the session, the item and the fire.
+async fn with_an_item_taken(
+    install: &Install,
+    runtime: &Runtime,
+    scripts: &Scripts,
+    fired: bool,
+) -> (Uuid, Uuid, Option<Uuid>) {
+    let store = runtime.store_for_test();
+    let id = stored(install, runtime).await;
+    scripts.give(id, vec![vec![MockEvent::Fail {
+        message: "down".to_string(),
+    }]]);
+    let left = store
+        .inbox_store()
+        .enqueue(
+            meka_store::inbox::NewInboxItem::from_parts(
+                id,
+                meka_base::conversation::InboxClass::Followup,
+                None,
+                "read this",
+            )
+            .expect("an item"),
+        )
+        .await
+        .expect("left")
+        .id;
+    let fire = if fired {
+        Some(fire_next(&store, id).await.item_id)
+    } else {
+        None
+    };
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(says("go"))).await.expect("admitted");
+    next_end(&mut events).await;
+    for taken in std::iter::once(left).chain(fire) {
+        let taken = store.inbox_store().get(taken).await.expect("read");
+        assert_eq!(
+            taken.map(|item| item.state()),
+            Some(meka_base::inbox::InboxState::Appended)
+        );
+    }
+    (id, left, fire)
+}
+
+/// A resident session's rewind tells the item the rewound turn had taken pending again, as the
+/// rewind left it, ahead of the rewind's row.
+#[tokio::test(start_paused = true)]
+async fn a_resident_rewind_tells_the_item_it_offers_again_ahead_of_its_row() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let (id, left, _) = with_an_item_taken(&install, &runtime, &scripts, false).await;
+    let mut events = within(runtime.session(id).attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(runtime.catalog().rewind(id, turns(1), None))
+        .await
+        .expect("rewound");
+    let mut told = Vec::new();
+    while let Some(Some(published)) = events.next().now_or_never() {
+        told.push(match &*published.event {
+            Event::Inbox(change) if change.item.id == left => {
+                format!("{:?} to {:?}", change.was, change.item.state())
+            }
+            Event::Recorded(Recorded {
+                row: crate::runtime::event::Row::Rewind { .. },
+                ..
+            }) => "the rewind".to_string(),
+            _ => "else".to_string(),
+        });
+    }
+    let at = told
+        .iter()
+        .position(|said| said == "the rewind")
+        .expect("the rewind is told");
+    assert_eq!(
+        told.get(at.saturating_sub(1)),
+        Some(&"Some(Appended) to Pending".to_string()),
+        "{told:?}"
+    );
+}
+
+/// A dormant session's rewind tells the process each item it offers again, as it left it.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_rewind_tells_the_process_each_item_it_offers_again() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let (id, left, _) = with_an_item_taken(&install, &runtime, &scripts, false).await;
+    within(runtime.session(id).release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let mut process = runtime.subscribe(None);
+    within(runtime.catalog().rewind(id, turns(1), None))
+        .await
+        .expect("rewound");
+    let mut told = Vec::new();
+    while let Some(Some(published)) = process.next().now_or_never() {
+        if let ProcessEvent::Inbox { session, change } = &*published.event {
+            told.push((*session, change.item.id, change.was, change.item.state()));
+        }
+    }
+    assert_eq!(told, [(
+        id,
+        left,
+        Some(meka_base::inbox::InboxState::Appended),
+        meka_base::inbox::InboxState::Pending
+    )]);
+}
+
+/// A dormant session's rewind tells the process nothing of an item it leaves as it was: a fire
+/// withdrawn while its text was in the conversation loses its place there and stays withdrawn,
+/// beside an item that is offered again and is told.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_rewind_tells_nothing_of_an_item_whose_state_it_leaves() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let store = runtime.store_for_test();
+    let (id, left, fire) = with_an_item_taken(&install, &runtime, &scripts, true).await;
+    let fire = fire.expect("the fire");
+    let schedules = store
+        .schedule_store()
+        .list_schedules(id)
+        .await
+        .expect("listed");
+    let schedule = schedules.first().expect("the schedule");
+    store
+        .schedule_store()
+        .delete_schedule(&schedule.id)
+        .await
+        .expect("canceled")
+        .expect("it was there");
+    let withdrawn = store.inbox_store().get(fire).await.expect("read");
+    assert_eq!(
+        withdrawn.map(|item| (item.state(), item.appended_at.is_some())),
+        Some((meka_base::inbox::InboxState::Withdrawn, true)),
+        "withdrawn while its text is in the conversation"
+    );
+    within(runtime.session(id).release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let mut process = runtime.subscribe(None);
+    within(runtime.catalog().rewind(id, turns(1), None))
+        .await
+        .expect("rewound");
+    let mut told = Vec::new();
+    while let Some(Some(published)) = process.next().now_or_never() {
+        if let ProcessEvent::Inbox { change, .. } = &*published.event {
+            told.push(change.item.id);
+        }
+    }
+    assert_eq!(told, [left], "the fire is not told");
 }
 
 /// A rewind whose session's task dies once it has cut is answered as work that did not end, and

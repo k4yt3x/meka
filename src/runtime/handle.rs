@@ -158,6 +158,14 @@ pub(super) enum Command {
         reached: oneshot::Sender<()>,
         until: oneshot::Receiver<()>,
     },
+    /// Hold the session's task once, where `at` says: `reached` is told it got there, and it goes
+    /// on once `until` answers or is dropped.
+    #[cfg(test)]
+    HoldAtForTest {
+        at: super::session::HeldAt,
+        reached: oneshot::Sender<()>,
+        until: oneshot::Receiver<()>,
+    },
 }
 
 /// Why a session is let go, and how: what its turn is stopped for, what its stream closes as, and
@@ -518,6 +526,25 @@ impl SessionHandle {
         if self
             .mailbox
             .send(Command::HoldFlightForTest { reached, until })
+            .is_err()
+        {
+            tracing::debug!("a hold reached a session that is gone");
+        }
+        (there, go_on)
+    }
+
+    /// Hold the session's task once, where `at` says: answers where it is told it got there, and
+    /// what lets it go on, by answering or by being dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_at_for_test(
+        &self,
+        at: super::session::HeldAt,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, there) = oneshot::channel();
+        let (go_on, until) = oneshot::channel();
+        if self
+            .mailbox
+            .send(Command::HoldAtForTest { at, reached, until })
             .is_err()
         {
             tracing::debug!("a hold reached a session that is gone");

@@ -24,7 +24,10 @@ use uuid::Uuid;
 use super::{
     assembly::Assembly,
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
-    event::{ProfileFit, Recorded, RowPosition, SessionRecord, SessionSettings, SessionState},
+    event::{
+        InboxChange, ProfileFit, Recorded, RowPosition, SessionRecord, SessionSettings,
+        SessionState,
+    },
     handle::{
         ContextGauge, Live, Pending, SessionHandle, SettingChange, Stopped, answer_later, reply,
     },
@@ -472,7 +475,17 @@ impl Catalog {
             move |catalog, mut claim| async move {
                 catalog.require(id).await?;
                 claim.hold(catalog.store().lock_session(id)?);
-                let rewound = edits::rewind_rows(catalog.store(), id, to, unless_changed).await?;
+                let (rewound, offered) =
+                    edits::rewind_rows(catalog.store(), id, to, unless_changed).await?;
+                for change in offered
+                    .into_iter()
+                    .filter_map(InboxChange::when_its_state_changed)
+                {
+                    catalog.runtime.announce(ProcessEvent::Inbox {
+                        session: id,
+                        change,
+                    });
+                }
                 // The process stream announces the session's record here (step 3.9).
                 Ok(rewound)
             },

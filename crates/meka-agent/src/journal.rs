@@ -93,6 +93,16 @@ pub trait Journal: Send + Sync {
     /// A rewind, written between turns.
     async fn save_rewind(&self, session_id: Uuid, event: &Event) -> Result<i64>;
 
+    /// Stamp the session's appended items delivered, as a request carrying them was accepted:
+    /// the items stamped.
+    async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<Uuid>>;
+
+    /// Stamp `ids` appended, once a rewrite of the conversation carried their message to disk.
+    async fn stamp_appended_after_rewrite(&self, ids: &[Uuid]) -> Result<()>;
+
+    /// Offer `ids` again from `not_before`, their message gone from the log without a row.
+    async fn reset_pending(&self, ids: &[Uuid], not_before: DateTime<Utc>) -> Result<()>;
+
     /// Delete the session's turns that ended before `cutoff` and the rows only they name.
     async fn sweep_expired_turns(
         &self,
@@ -168,6 +178,7 @@ impl Journal for StoreJournal {
         self.store
             .save_event_marking_inbox(session_id, event, marking, turn)
             .await
+            .map(|(position, _)| position)
     }
 
     async fn save_event_resetting_inbox(
@@ -181,6 +192,7 @@ impl Journal for StoreJournal {
         self.store
             .save_event_resetting_inbox(session_id, event, resetting, not_before, turn)
             .await
+            .map(|(position, _)| position)
     }
 
     async fn save_events(
@@ -193,6 +205,7 @@ impl Journal for StoreJournal {
         self.store
             .save_events_atomic_marking_inbox(session_id, events, marking, turn)
             .await
+            .map(|(positions, _)| positions)
     }
 
     async fn save_compaction(
@@ -208,7 +221,34 @@ impl Journal for StoreJournal {
     }
 
     async fn save_rewind(&self, session_id: Uuid, event: &Event) -> Result<i64> {
-        self.store.save_rewind(session_id, event).await
+        self.store
+            .save_rewind(session_id, event)
+            .await
+            .map(|(position, _)| position)
+    }
+
+    async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<Uuid>> {
+        let delivered = self.store.inbox_store().mark_delivered(session_id).await?;
+        Ok(delivered
+            .into_iter()
+            .map(|changed| changed.item.id)
+            .collect())
+    }
+
+    async fn stamp_appended_after_rewrite(&self, ids: &[Uuid]) -> Result<()> {
+        self.store
+            .inbox_store()
+            .stamp_appended_after_rewrite(ids)
+            .await
+            .map(drop)
+    }
+
+    async fn reset_pending(&self, ids: &[Uuid], not_before: DateTime<Utc>) -> Result<()> {
+        self.store
+            .inbox_store()
+            .reset_pending(ids, not_before)
+            .await
+            .map(drop)
     }
 
     async fn sweep_expired_turns(

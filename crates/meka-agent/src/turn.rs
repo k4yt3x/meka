@@ -1920,8 +1920,7 @@ impl Agent {
                 // it the items it holds; see `stamp_appended_after_rewrite`.
                 if !opening.user_eagerly_saved
                     && let Err(error) = self
-                        .store
-                        .inbox_store()
+                        .journal
                         .stamp_appended_after_rewrite(&opening.inbox_ids)
                         .await
                 {
@@ -2139,7 +2138,7 @@ impl Agent {
             // turn may append after its prompt, and the settle of a dead turn, which cannot count
             // the log's rows, keeps a prompt it cannot tell from what followed.
             run.ledger.request_accepted();
-            match self.store.inbox_store().mark_delivered(session_id).await {
+            match self.journal.mark_delivered(session_id).await {
                 Ok(item_ids) if !item_ids.is_empty() => {
                     self.cells
                         .frontend

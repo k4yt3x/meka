@@ -13,7 +13,7 @@
 //! write back through [`history`], and answers what to publish, in the order to publish it.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::Path,
     sync::{
         Arc,
@@ -38,7 +38,7 @@ use meka_base::{
     task::BackgroundTask,
     turn::{TurnEnding, TurnSource},
 };
-use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep};
+use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep, inbox::ChangedItem};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -73,12 +73,14 @@ pub(crate) enum Report {
     /// What the engine says of the session and its turn, for the session to fold into its own
     /// events.
     Fact(EngineFact),
-    /// Inbox items that changed state without a row of the conversation, from `was` when that is
-    /// known.
+    /// Inbox items a tool withdrew, read back, from `was` when that is known (step 3.10c).
     Inbox {
         items: Vec<Uuid>,
         was: Option<InboxState>,
     },
+    /// Inbox items a write changed without a row of the conversation, each as the write answered
+    /// it.
+    Items { items: Vec<ChangedItem> },
     /// Rows the journal wrote.
     Wrote(Written),
     /// The session's row was written.
@@ -144,16 +146,13 @@ pub(crate) enum EngineFact {
     },
 }
 
-/// One write of the conversation: its rows, in the order written, and the inbox items whose state
-/// it changed with them.
+/// One write of the conversation: its rows, in the order written, and the inbox items it changed
+/// with them, each as the write answered it.
 #[derive(Debug)]
 pub(crate) struct Written {
     session: Uuid,
     rows: Vec<WrittenRow>,
-    /// Items the write stamped appended.
-    appended: Vec<Uuid>,
-    /// Items the write offered again.
-    reset: Vec<Uuid>,
+    items: Vec<ChangedItem>,
 }
 
 /// One row a write wrote, and what the turn's side pairs it with.
@@ -173,6 +172,13 @@ struct WrittenRow {
 /// full.
 pub(crate) struct Sink {
     journal: StoreJournal,
+    store: Store,
+    /// The write order: held across each write the store answers with the inbox items it changed
+    /// (every save of a row the journal makes but a compaction's, a rewind, a delivery, a stamp, a
+    /// reset), whether or not it names an item, and the send of its report, so the session's own
+    /// change of an item, which takes it too, is told before or after the write's and never
+    /// between the two.
+    order: Arc<tokio::sync::Mutex<()>>,
     asks: Arc<dyn Asks>,
     /// Whether an observer attached is shown reasoning as it streams, which only the session's
     /// task writes.
@@ -180,6 +186,9 @@ pub(crate) struct Sink {
     /// Held across a translation and its sends, so the channel carries what the engine did in the
     /// order it did it, whichever task emitted.
     side: tokio::sync::Mutex<TurnSide>,
+    /// What the next write made under the write order waits for between its write and its send.
+    #[cfg(test)]
+    wait: std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
 }
 
 struct TurnSide {
@@ -214,14 +223,69 @@ impl Sink {
         shows_reasoning: Arc<AtomicBool>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            journal: StoreJournal::new(store),
+            journal: StoreJournal::new(store.clone()),
+            store,
+            order: Arc::default(),
             asks,
             shows_reasoning,
             side: tokio::sync::Mutex::new(TurnSide {
                 reports,
                 drafts: Drafts::default(),
             }),
+            #[cfg(test)]
+            wait: std::sync::Mutex::new(None),
         })
+    }
+
+    /// The write order, which the session takes to change an item itself.
+    pub(crate) fn write_order(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.order)
+    }
+
+    /// Make `write`, which changes inbox items and writes no row of the conversation, and send
+    /// what it changed, in the order of every such write: the sink's ordered write. Answers the ids
+    /// of the items it changed.
+    pub(crate) async fn ordered_write(
+        &self,
+        write: impl Future<Output = Result<Vec<ChangedItem>>>,
+    ) -> Result<Vec<Uuid>> {
+        let changed = async {
+            let items = write.await?;
+            Ok((items.iter().map(|changed| changed.item.id).collect(), items))
+        };
+        self.in_order(changed, |_, _, items| {
+            (!items.is_empty()).then_some(Report::Items { items })
+        })
+        .await
+    }
+
+    /// Make `write`, which the store answers with the inbox items it changed, none or some, under
+    /// the write order, and send what `report` makes of what it answered before the order is let
+    /// go. A write that fails changed nothing and sends nothing.
+    async fn in_order<Written>(
+        &self,
+        write: impl Future<Output = Result<(Written, Vec<ChangedItem>)>>,
+        report: impl FnOnce(&mut Drafts, &Written, Vec<ChangedItem>) -> Option<Report>,
+    ) -> Result<Written> {
+        let _order = self.order.lock().await;
+        let (written, items) = write.await?;
+        #[cfg(test)]
+        {
+            let wait = meka_base::sync::lock(&self.wait).take();
+            if let Some(wait) = wait {
+                wait.await;
+            }
+        }
+        self.send(|drafts| report(drafts, &written, items).into_iter().collect())
+            .await;
+        Ok(written)
+    }
+
+    /// Have the next write made under the write order wait for `wait` between its write and its
+    /// send.
+    #[cfg(test)]
+    pub(crate) fn wait_before_send_for_test(&self, wait: futures::future::BoxFuture<'static, ()>) {
+        *meka_base::sync::lock(&self.wait) = Some(wait);
     }
 
     /// Work out what to send under the lock, then send it, in order. A session's side that is gone
@@ -341,21 +405,13 @@ impl Journal for Sink {
         marking: &[Uuid],
         turn: Option<Uuid>,
     ) -> Result<i64> {
-        let position = self
-            .journal
-            .save_event(session_id, event, marking, turn)
-            .await?;
-        self.send(|drafts| {
-            vec![drafts.wrote(
-                session_id,
-                &[(event, false)],
-                &[position],
-                marking.to_vec(),
-                Vec::new(),
-            )]
+        let saved = self
+            .store
+            .save_event_marking_inbox(session_id, event, marking, turn);
+        self.in_order(saved, |drafts, position, items| {
+            Some(drafts.wrote(session_id, &[(event, false)], &[*position], items))
         })
-        .await;
-        Ok(position)
+        .await
     }
 
     async fn save_event_resetting_inbox(
@@ -366,21 +422,13 @@ impl Journal for Sink {
         not_before: DateTime<Utc>,
         turn: Option<Uuid>,
     ) -> Result<i64> {
-        let position = self
-            .journal
-            .save_event_resetting_inbox(session_id, event, resetting, not_before, turn)
-            .await?;
-        self.send(|drafts| {
-            vec![drafts.wrote(
-                session_id,
-                &[(event, false)],
-                &[position],
-                Vec::new(),
-                resetting.to_vec(),
-            )]
+        let saved = self
+            .store
+            .save_event_resetting_inbox(session_id, event, resetting, not_before, turn);
+        self.in_order(saved, |drafts, position, items| {
+            Some(drafts.wrote(session_id, &[(event, false)], &[*position], items))
         })
-        .await;
-        Ok(position)
+        .await
     }
 
     async fn save_events(
@@ -391,16 +439,14 @@ impl Journal for Sink {
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>> {
         let written: Vec<LogEvent> = events.iter().map(|event| event.event.clone()).collect();
-        let positions = self
-            .journal
-            .save_events(session_id, events, marking, turn)
-            .await?;
-        self.send(|drafts| {
+        let saved = self
+            .store
+            .save_events_atomic_marking_inbox(session_id, events, marking, turn);
+        self.in_order(saved, |drafts, positions, items| {
             let rows: Vec<(&LogEvent, bool)> = written.iter().map(|event| (event, false)).collect();
-            vec![drafts.wrote(session_id, &rows, &positions, marking.to_vec(), Vec::new())]
+            Some(drafts.wrote(session_id, &rows, positions, items))
         })
-        .await;
-        Ok(positions)
+        .await
     }
 
     async fn save_compaction(
@@ -422,25 +468,37 @@ impl Journal for Sink {
             let rows: Vec<(&LogEvent, bool)> = std::iter::once((boundary, false))
                 .chain(copies.iter().map(|copy| (copy, true)))
                 .collect();
-            vec![drafts.wrote(session_id, &rows, &positions, Vec::new(), Vec::new())]
+            vec![drafts.wrote(session_id, &rows, &positions, Vec::new())]
         })
         .await;
         Ok(positions)
     }
 
     async fn save_rewind(&self, session_id: Uuid, event: &LogEvent) -> Result<i64> {
-        let position = self.journal.save_rewind(session_id, event).await?;
-        self.send(|drafts| {
-            vec![drafts.wrote(
-                session_id,
-                &[(event, false)],
-                &[position],
-                Vec::new(),
-                Vec::new(),
-            )]
+        let saved = self.store.save_rewind(session_id, event);
+        self.in_order(saved, |drafts, position, items| {
+            Some(drafts.wrote(session_id, &[(event, false)], &[*position], items))
         })
-        .await;
-        Ok(position)
+        .await
+    }
+
+    async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<Uuid>> {
+        let inbox = self.store.inbox_store();
+        self.ordered_write(inbox.mark_delivered(session_id)).await
+    }
+
+    async fn stamp_appended_after_rewrite(&self, ids: &[Uuid]) -> Result<()> {
+        let inbox = self.store.inbox_store();
+        self.ordered_write(inbox.stamp_appended_after_rewrite(ids))
+            .await
+            .map(drop)
+    }
+
+    async fn reset_pending(&self, ids: &[Uuid], not_before: DateTime<Utc>) -> Result<()> {
+        let inbox = self.store.inbox_store();
+        self.ordered_write(inbox.reset_pending(ids, not_before))
+            .await
+            .map(drop)
     }
 
     async fn sweep_expired_turns(
@@ -620,11 +678,10 @@ impl Drafts {
             | FrontendEvent::InboxAppended { .. }
             | FrontendEvent::BackgroundReported { .. }
             | FrontendEvent::Nudged { .. } => {}
-            FrontendEvent::InboxDelivered { item_ids } => out.push(Report::Inbox {
-                items: item_ids,
-                was: Some(InboxState::Appended),
-            }),
-            // Withdrawn from pending or from appended: the event does not say which.
+            // The journal's write of it reported what it changed.
+            FrontendEvent::InboxDelivered { .. } => {}
+            // Withdrawn from pending or from appended: the event does not say which, and its
+            // writer, a tool's, is not the journal's (step 3.10c).
             FrontendEvent::InboxWithdrawn { item_id } => out.push(Report::Inbox {
                 items: vec![item_id],
                 was: None,
@@ -869,8 +926,7 @@ impl Drafts {
         session: Uuid,
         rows: &[(&LogEvent, bool)],
         positions: &[i64],
-        appended: Vec<Uuid>,
-        reset: Vec<Uuid>,
+        items: Vec<ChangedItem>,
     ) -> Report {
         let rows = rows
             .iter()
@@ -894,8 +950,7 @@ impl Drafts {
         Report::Wrote(Written {
             session,
             rows,
-            appended,
-            reset,
+            items,
         })
     }
 
@@ -976,9 +1031,6 @@ pub(crate) struct Intake {
     written: BTreeMap<RowPosition, WrittenRow>,
     /// What was published under each ref of the turn.
     drawn: HashMap<MessageRef, Drawn>,
-    /// The items the turn's requests delivered: a prompt taken back offers its items again
-    /// whichever stamp they had, and the change says which.
-    delivered: HashSet<Uuid>,
 }
 
 /// What was published under one ref.
@@ -1006,7 +1058,6 @@ impl Intake {
             unread: None,
             written: BTreeMap::new(),
             drawn: HashMap::new(),
-            delivered: HashSet::new(),
         };
         let Some(session) = session else {
             return Ok(intake);
@@ -1053,6 +1104,7 @@ impl Intake {
             }
             Report::Fact(fact) => out.push(Taken::Fact(fact)),
             Report::Inbox { items, was } => self.inbox(&items, was, &mut out).await,
+            Report::Items { items } => changed(items, &mut out),
             // The session's record is the session's to publish: it holds the settings, and the
             // title and the pin it writes to the row first.
             Report::SessionCreated { session } => {
@@ -1116,7 +1168,6 @@ impl Intake {
                 | Taken::Run(_) => None,
             })
             .collect();
-        self.delivered.clear();
         for (_, drawn) in std::mem::take(&mut self.drawn) {
             if drawn.rowed {
                 continue;
@@ -1152,9 +1203,6 @@ impl Intake {
         for id in items {
             match inbox.get(*id).await {
                 Ok(Some(item)) => {
-                    if item.state() == InboxState::Delivered {
-                        self.delivered.insert(*id);
-                    }
                     out.push(Taken::publish(Event::Inbox(InboxChange {
                         item,
                         was,
@@ -1172,19 +1220,10 @@ impl Intake {
         let Written {
             session,
             rows,
-            appended,
-            reset,
+            items,
         } = written;
         self.session = Some(session);
-        self.inbox(&appended, Some(InboxState::Pending), out).await;
-        for id in reset {
-            let was = if self.delivered.remove(&id) {
-                InboxState::Delivered
-            } else {
-                InboxState::Appended
-            };
-            self.inbox(&[id], Some(was), out).await;
-        }
+        changed(items, out);
         let Some(last) = rows.last().cloned() else {
             return;
         };
@@ -1299,6 +1338,17 @@ impl Intake {
             out.push(Taken::publish(Event::HistoryChanged { position }));
         }
     }
+}
+
+/// Publish what is told of each item an engine's write changed, as the write answered it
+/// ([`InboxChange::when_its_state_changed`]).
+fn changed(items: Vec<ChangedItem>, out: &mut Vec<Taken>) {
+    out.extend(
+        items
+            .into_iter()
+            .filter_map(InboxChange::when_its_state_changed)
+            .map(|change| Taken::publish(Event::Inbox(change))),
+    );
 }
 
 /// Where a log read for the first time is settled, its last row, and whether that is an empty

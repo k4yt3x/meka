@@ -201,8 +201,7 @@ impl TurnRecovery {
             // The rewrite carried the prompt to disk where the eager save could not, and with it
             // the items it holds; the stamp follows, as it does after a proactive compaction.
             if let Err(error) = agent
-                .store
-                .inbox_store()
+                .journal
                 .stamp_appended_after_rewrite(&self.inbox_ids)
                 .await
             {
@@ -720,8 +719,7 @@ impl TurnRecovery {
             // Reached only when a database write failed.
             messages.pop_unsaved();
             if let Err(error) = agent
-                .store
-                .inbox_store()
+                .journal
                 .reset_pending(&self.inbox_ids, not_before)
                 .await
             {

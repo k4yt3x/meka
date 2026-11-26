@@ -909,7 +909,7 @@ pub(crate) async fn run_inbox_turns<H: HostHooks>(hooks: &H, session_id: uuid::U
                         )
                         .await
                     {
-                        Ok(meka_store::inbox::Withdrawal::Withdrawn) => {
+                        Ok(meka_store::inbox::Withdrawal::Withdrawn(_)) => {
                             hooks.inbox_withdrawn(&entry, item_id).await;
                         }
                         Ok(_) => {}
@@ -1024,7 +1024,7 @@ async fn give_up_inbox_item<H: HostHooks>(
         )
         .await
     {
-        Ok(meka_store::inbox::Withdrawal::Withdrawn) => {
+        Ok(meka_store::inbox::Withdrawal::Withdrawn(_)) => {
             log_inbox_failure(
                 hooks,
                 format_args!("giving up on inbox item {item_id}: {reason}"),

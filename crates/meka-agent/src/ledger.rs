@@ -531,8 +531,7 @@ impl Agent {
             return match prompt.retention {
                 PromptRetention::Withdraw => {
                     if let Err(error) = self
-                        .store
-                        .inbox_store()
+                        .journal
                         .reset_pending(&prompt.inbox_ids, not_before)
                         .await
                     {

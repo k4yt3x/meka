@@ -2933,19 +2933,20 @@ impl Store {
     ) -> Result<i64> {
         self.save_event_marking_inbox(session_id, event, &[], turn)
             .await
+            .map(|(position, _)| position)
     }
 
     /// [`Self::save_event`], stamping `inbox_items` as appended in the same transaction. The
     /// message carries their text, so the two facts have to land together: a stamp without the
     /// row would claim the model was shown words it never saw, and a row without the stamp would
-    /// show them twice.
+    /// show them twice. Answers the row's id and each item it stamped.
     pub async fn save_event_marking_inbox(
         &self,
         session_id: Uuid,
         event: &meka_base::conversation::Event,
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
-    ) -> Result<i64> {
+    ) -> Result<(i64, Vec<super::inbox::ChangedItem>)> {
         let appended = inbox_items.iter().map(Uuid::to_string).collect();
         self.save_row(session_id, PreparedEvent::from_event(event), appended, turn)
             .await
@@ -2955,7 +2956,7 @@ impl Store {
     /// transaction: the inverse of [`Self::save_event_marking_inbox`], for the same reason. A
     /// withdrawal written without the reset would leave the items claiming a place in a log that
     /// no longer holds them, and the next accepted request would report them read. Answers the
-    /// row's id.
+    /// row's id and each item it changed.
     pub async fn save_event_resetting_inbox(
         &self,
         session_id: Uuid,
@@ -2963,7 +2964,7 @@ impl Store {
         inbox_items: &[Uuid],
         not_before: chrono::DateTime<chrono::Utc>,
         turn: Option<Uuid>,
-    ) -> Result<i64> {
+    ) -> Result<(i64, Vec<super::inbox::ChangedItem>)> {
         let prepared = PreparedEvent::from_event(event);
         let ids: Vec<String> = inbox_items.iter().map(Uuid::to_string).collect();
         let not_before = not_before.to_rfc3339();
@@ -2975,13 +2976,13 @@ impl Store {
                 let transaction = connection.transaction()?;
                 let position =
                     insert_event(&transaction, &session_id, &prepared, &now, turn.as_deref())?;
-                super::inbox::reset_pending_in(&transaction, &ids, &not_before)?;
+                let reset = super::inbox::reset_pending_in(&transaction, &ids, &not_before)?;
                 transaction.execute(
                     "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id],
                 )?;
                 transaction.commit()?;
-                Ok(position)
+                Ok((position, reset))
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to save message: {error}")))
@@ -3004,17 +3005,19 @@ impl Store {
     ) -> Result<Vec<i64>> {
         self.save_events_atomic_marking_inbox(session_id, events, &[], turn)
             .await
+            .map(|(positions, _)| positions)
     }
 
     /// [`Self::save_events_atomic`], stamping `inbox_items` as appended in the same transaction;
-    /// see [`Self::save_event_marking_inbox`] for why the two writes are one.
+    /// see [`Self::save_event_marking_inbox`] for why the two writes are one. Answers the rows'
+    /// ids and each item it stamped.
     pub async fn save_events_atomic_marking_inbox(
         &self,
         session_id: Uuid,
         events: Vec<impl Into<RecordedEvent>>,
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
-    ) -> Result<Vec<i64>> {
+    ) -> Result<(Vec<i64>, Vec<super::inbox::ChangedItem>)> {
         let prepared: Vec<PreparedEvent> = events
             .into_iter()
             .map(|event| PreparedEvent::from_recorded(&event.into()))
@@ -3042,6 +3045,7 @@ impl Store {
             .collect();
         self.save_prepared_atomic(session_id, prepared, &[], turn)
             .await
+            .map(|(positions, _)| positions)
     }
 
     /// The one transaction both doors above write through.
@@ -3051,9 +3055,9 @@ impl Store {
         prepared: Vec<PreparedEvent>,
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
-    ) -> Result<Vec<i64>> {
+    ) -> Result<(Vec<i64>, Vec<super::inbox::ChangedItem>)> {
         if prepared.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let appended: Vec<String> = inbox_items.iter().map(Uuid::to_string).collect();
         let now = self.clock.now().to_rfc3339();
@@ -3079,13 +3083,13 @@ impl Store {
                         turn.as_deref(),
                     )?);
                 }
-                super::inbox::stamp_appended(&transaction, &appended, &now)?;
+                let stamped = super::inbox::stamp_appended(&transaction, &appended, &now)?;
                 transaction.execute(
                     "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id_str],
                 )?;
                 transaction.commit()?;
-                Ok(positions)
+                Ok((positions, stamped))
             })
             .await
             .map_err(|error| {
@@ -3619,7 +3623,7 @@ impl Store {
         prepared: PreparedEvent,
         appended_inbox_items: Vec<String>,
         turn: Option<Uuid>,
-    ) -> Result<i64> {
+    ) -> Result<(i64, Vec<super::inbox::ChangedItem>)> {
         let now = self.clock.now().to_rfc3339();
         let turn = turn.map(|turn| turn.to_string());
         self.connection
@@ -3635,13 +3639,14 @@ impl Store {
                     &now,
                     turn.as_deref(),
                 )?;
-                super::inbox::stamp_appended(&transaction, &appended_inbox_items, &now)?;
+                let stamped =
+                    super::inbox::stamp_appended(&transaction, &appended_inbox_items, &now)?;
                 transaction.execute(
                     "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id.to_string()],
                 )?;
                 transaction.commit()?;
-                Ok(position)
+                Ok((position, stamped))
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to save message: {error}")))
@@ -3788,12 +3793,13 @@ impl Store {
     /// whose text the rewind took, in one transaction. The occupancy counted turns that are gone,
     /// and a resume that seeded from it would compact against a conversation that no longer
     /// exists; the items are the appended, undelivered ones, whose text sat in the tail no
-    /// accepted request had carried yet, which is what a rewind removes. Answers the row's id.
+    /// accepted request had carried yet, which is what a rewind removes. Answers the row's id and
+    /// each item it offers again.
     pub async fn save_rewind(
         &self,
         session_id: Uuid,
         event: &meka_base::conversation::Event,
-    ) -> Result<i64> {
+    ) -> Result<(i64, Vec<super::inbox::ChangedItem>)> {
         let prepared = PreparedEvent::from_event(event);
         let now = self.clock.now().to_rfc3339();
         let session_id = session_id.to_string();
@@ -3802,13 +3808,13 @@ impl Store {
                 let transaction = connection.transaction()?;
                 // A rewind is written between turns, so its repair names none.
                 let position = insert_event(&transaction, &session_id, &prepared, &now, None)?;
-                super::inbox::reset_appended_in(&transaction, &session_id)?;
+                let reset = super::inbox::reset_appended_in(&transaction, &session_id)?;
                 transaction.execute(
                     "UPDATE sessions SET context_tokens = NULL, updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id],
                 )?;
                 transaction.commit()?;
-                Ok(position)
+                Ok((position, reset))
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to save the rewind: {error}")))

@@ -1049,6 +1049,22 @@ impl Journal for Dying {
         self.journal.save_rewind(session_id, event).await
     }
 
+    async fn mark_delivered(&self, session_id: Uuid) -> Result<Vec<Uuid>> {
+        self.journal.mark_delivered(session_id).await
+    }
+
+    async fn stamp_appended_after_rewrite(&self, ids: &[Uuid]) -> Result<()> {
+        self.journal.stamp_appended_after_rewrite(ids).await
+    }
+
+    async fn reset_pending(
+        &self,
+        ids: &[Uuid],
+        not_before: chrono::DateTime<chrono::Utc>,
+    ) -> Result<()> {
+        self.journal.reset_pending(ids, not_before).await
+    }
+
     async fn sweep_expired_turns(
         &self,
         session_id: Uuid,

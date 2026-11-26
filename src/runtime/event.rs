@@ -407,7 +407,26 @@ pub(crate) struct InboxChange {
     pub(crate) failure: Option<Arc<MekaError>>,
 }
 
+impl From<meka_store::inbox::ChangedItem> for InboxChange {
+    /// What a write changed, as the write answered it.
+    fn from(changed: meka_store::inbox::ChangedItem) -> Self {
+        Self {
+            item: changed.item,
+            was: changed.was,
+            replaces: None,
+            failure: None,
+        }
+    }
+}
+
 impl InboxChange {
+    /// What is told of a row that a write which is not the session's own changed: the change, when
+    /// the write changed the item's state, and nothing otherwise. The store answers every row a
+    /// write changed, whatever changed in it.
+    pub(crate) fn when_its_state_changed(changed: meka_store::inbox::ChangedItem) -> Option<Self> {
+        (changed.was != Some(changed.item.state())).then(|| changed.into())
+    }
+
     /// This change, which `failure` caused.
     pub(crate) fn failed(self, failure: &MekaError) -> Self {
         Self {

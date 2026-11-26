@@ -219,6 +219,9 @@ pub(crate) struct SessionParts {
     /// The interrupts the session knows wait, which its turn's request in flight is cut for: the
     /// cell its engine's arrivals read, which only the session's task writes.
     pub(crate) interrupts: watch::Sender<Vec<Uuid>>,
+    /// The write order its sink holds across each write the store answers with the inbox items it
+    /// changed and the report of it, which the session's own withdrawal of an item takes too.
+    pub(crate) write_order: Arc<tokio::sync::Mutex<()>>,
     /// What the session shares with the process stream of what it publishes.
     pub(crate) tee: Tee,
     /// The configuration the process runs on, by which a record read from a row is judged.
@@ -313,7 +316,9 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             #[cfg(test)]
             Command::AbortTurn | Command::AbortAfterTheTake => {}
             #[cfg(test)]
-            Command::StallForTest { .. } | Command::HoldFlightForTest { .. } => {}
+            Command::StallForTest { .. }
+            | Command::HoldFlightForTest { .. }
+            | Command::HoldAtForTest { .. } => {}
         }
     }
 }
@@ -471,6 +476,20 @@ impl Hold {
             tracing::debug!("a test let a held task go by dropping its hold");
         }
     }
+}
+
+/// Where the session's task is held once for a test, in what it does with inbox items.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldAt {
+    /// After an enqueue's write, before what it wrote is published.
+    Enqueued,
+    /// After a turn's items are put off, before what that wrote is published.
+    PutOff,
+    /// Before a report of items a write changed without a row is taken.
+    ItemsReport,
+    /// As a withdrawal finds the write order held, before it waits for it.
+    OrderHeld,
 }
 
 /// The engine's work on a task of its own.
@@ -669,6 +688,7 @@ struct Session {
     /// back: every one the cell held at a boundary's take, whatever the read then answered, every
     /// one a take answered, which the cell may never have held, and every one withdrawn.
     dropped_interrupts: Vec<Uuid>,
+    write_order: Arc<tokio::sync::Mutex<()>>,
     config: Arc<ResolvedConfig>,
     subagents: meka_tools::session::RunningSubagents,
     /// The session's side of its engine's arrivals, handed to each turn's task, which asks it for
@@ -679,6 +699,8 @@ struct Session {
     abort_after_the_take: bool,
     #[cfg(test)]
     hold: Option<Hold>,
+    #[cfg(test)]
+    held: Vec<(HeldAt, Hold)>,
 }
 
 impl Session {
@@ -711,6 +733,7 @@ impl Session {
             run_grace,
             follows_the_client,
             interrupts,
+            write_order,
             tee,
             config,
             subagents,
@@ -760,6 +783,7 @@ impl Session {
             following: None,
             interrupts,
             dropped_interrupts: Vec::new(),
+            write_order,
             config,
             subagents,
             arrivals,
@@ -767,6 +791,8 @@ impl Session {
             abort_after_the_take: false,
             #[cfg(test)]
             hold: None,
+            #[cfg(test)]
+            held: Vec::new(),
         };
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
@@ -911,6 +937,10 @@ impl Session {
             #[cfg(test)]
             Command::HoldFlightForTest { reached, until } => {
                 self.hold = Some(Hold { reached, until });
+            }
+            #[cfg(test)]
+            Command::HoldAtForTest { at, reached, until } => {
+                self.held.push((at, Hold { reached, until }));
             }
         }
     }
@@ -1247,11 +1277,11 @@ impl Session {
         if let Some((token, key)) = key {
             new = new.idempotent(token, key);
         }
-        let inbox = self.store.inbox_store();
-        let enqueued = inbox.enqueue(new).await?;
-        let item = inbox
-            .get(enqueued.id)
-            .await?
+        let enqueued = self.store.inbox_store().enqueue(new).await?;
+        #[cfg(test)]
+        self.held_at(HeldAt::Enqueued).await;
+        let item = enqueued
+            .item
             .ok_or(MekaError::InboxItemNotOpen { item: enqueued.id })?;
         if !enqueued.replayed {
             self.publish(Event::Inbox(InboxChange {
@@ -1292,19 +1322,34 @@ impl Session {
             Some(found) if found.session_id == session => {}
             _ => return Err(not_open),
         }
-        match inbox.withdraw(item, None, None).await? {
-            Withdrawal::Withdrawn => {}
+        // A turn's write of the item holds the order across its write and its report, so the
+        // withdrawal is told after what that write did and never between the two; what the
+        // channel holds is taken meanwhile, since the turn's side may be waiting to send it.
+        let order = Arc::clone(&self.write_order);
+        #[cfg(test)]
+        if order.try_lock().is_err() {
+            self.held_at(HeldAt::OrderHeld).await;
+        }
+        let _order = loop {
+            tokio::select! {
+                biased;
+                held = order.lock() => break held,
+                Some(report) = self.reports.recv() => self.take(report).await,
+            }
+        };
+        self.drain().await;
+        let after = match inbox.withdraw(item, None, None).await? {
+            Withdrawal::Withdrawn(after) => after.ok_or(not_open)?,
             Withdrawal::AlreadyAppended => return Err(MekaError::InboxItemAppended { item }),
             Withdrawal::Closed | Withdrawal::Missing => return Err(not_open),
-        }
-        let after = inbox.get(item).await?.ok_or(not_open)?;
+        };
         self.publish(Event::Inbox(InboxChange {
-            item: after.clone(),
+            item: (*after).clone(),
             was: Some(InboxState::Pending),
             replaces: None,
             failure: None,
         }));
-        Ok(after)
+        Ok(*after)
     }
 
     // The edits, and a compaction.
@@ -1836,7 +1881,10 @@ impl Session {
         let attempts = offered.iter().map(|item| item.attempts).max().unwrap_or(0);
         let delay = inbox_retry_delay(attempts, error.resumes_after());
         let not_before = self.store.clock().now() + chrono_duration(delay);
-        for change in put_off(&self.store, waiting, not_before, ceiling).await {
+        let changes = put_off(&self.store, waiting, not_before, ceiling).await;
+        #[cfg(test)]
+        self.held_at(HeldAt::PutOff).await;
+        for change in changes {
             self.publish(Event::Inbox(change.failed(error)));
         }
     }
@@ -1900,24 +1948,14 @@ impl Session {
             .withdraw(id, Some(reason), error)
             .await
         {
-            Ok(Withdrawal::Withdrawn) => self.item_changed(id, InboxState::Pending, failure).await,
-            Ok(_) => {}
-            Err(error) => tracing::warn!("failed to withdraw inbox item {id}: {error}"),
-        }
-    }
-
-    /// Publish the item `id` as the store has it now, which was `was` before the session changed
-    /// it, with `failure`, what caused the change when something failed.
-    async fn item_changed(&mut self, id: Uuid, was: InboxState, failure: Option<&MekaError>) {
-        match self.store.inbox_store().get(id).await {
-            Ok(Some(item)) => self.publish(Event::Inbox(InboxChange {
-                item,
-                was: Some(was),
+            Ok(Withdrawal::Withdrawn(Some(item))) => self.publish(Event::Inbox(InboxChange {
+                item: *item,
+                was: Some(InboxState::Pending),
                 replaces: None,
                 failure: failure.cloned().map(Arc::new),
             })),
-            Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),
-            Err(error) => tracing::warn!("failed to read inbox item {id}: {error}"),
+            Ok(_) => {}
+            Err(error) => tracing::warn!("failed to withdraw inbox item {id}: {error}"),
         }
     }
 
@@ -2610,6 +2648,10 @@ impl Session {
     // The channel.
 
     async fn take(&mut self, report: Report) {
+        #[cfg(test)]
+        if matches!(report, Report::Items { .. }) {
+            self.held_at(HeldAt::ItemsReport).await;
+        }
         for taken in self.intake.take(report).await {
             match taken {
                 Taken::Publish(event) => {
@@ -2634,6 +2676,14 @@ impl Session {
             }
         }
         self.title_if_owed().await;
+    }
+
+    /// Wait where a test holds the session at `at`, once.
+    #[cfg(test)]
+    async fn held_at(&mut self, at: HeldAt) {
+        if let Some(index) = self.held.iter().position(|(held, _)| *held == at) {
+            self.held.swap_remove(index).1.here().await;
+        }
     }
 
     /// Take everything the channel holds now.
@@ -3234,7 +3284,7 @@ async fn put_off(
     let (hopeless, retried): (Vec<_>, Vec<_>) = items
         .into_iter()
         .partition(|item| past_ceiling(not_before, item, ceiling));
-    let mut changed = Vec::new();
+    let mut changes = Vec::new();
     // What an item records of the error is chosen here: the runtime words no route, so it keeps
     // what an earlier attempt recorded, and what HTTP's listing shows there is phase 4's.
     for item in &hopeless {
@@ -3243,7 +3293,12 @@ async fn put_off(
             .withdraw(item.id, Some(reason), item.last_error.clone())
             .await
         {
-            Ok(Withdrawal::Withdrawn) => changed.push(item.id),
+            Ok(Withdrawal::Withdrawn(Some(withdrawn))) => changes.push(InboxChange {
+                item: *withdrawn,
+                was: Some(InboxState::Pending),
+                replaces: None,
+                failure: None,
+            }),
             Ok(_) => {}
             Err(error) => tracing::warn!("failed to withdraw inbox item {}: {error}", item.id),
         }
@@ -3251,21 +3306,8 @@ async fn put_off(
     // As read: the items of a session nobody holds are written without its lock, so another
     // process that read them alike puts them off at the same time, and only one counts.
     match inbox.defer_as_read(&retried, not_before, None).await {
-        Ok(deferred) => changed.extend(deferred),
+        Ok(deferred) => changes.extend(deferred.into_iter().map(InboxChange::from)),
         Err(error) => tracing::warn!("failed to put off inbox items: {error}"),
-    }
-    let mut changes = Vec::new();
-    for id in changed {
-        match inbox.get(id).await {
-            Ok(Some(item)) => changes.push(InboxChange {
-                item,
-                was: Some(InboxState::Pending),
-                replaces: None,
-                failure: None,
-            }),
-            Ok(None) => tracing::debug!("inbox item {id} is gone by the time it is announced"),
-            Err(error) => tracing::warn!("failed to read inbox item {id}: {error}"),
-        }
     }
     changes
 }
@@ -3323,7 +3365,8 @@ fn is_activity(command: &Command) -> bool {
         Command::AbortTurn
         | Command::AbortAfterTheTake
         | Command::StallForTest { .. }
-        | Command::HoldFlightForTest { .. } => false,
+        | Command::HoldFlightForTest { .. }
+        | Command::HoldAtForTest { .. } => false,
         // An export is a read of the rows, made while the session stands still.
         Command::Export { .. } => false,
         Command::Start { .. }

@@ -1031,7 +1031,13 @@ async fn a_canceled_schedule_s_fire_in_an_accepted_request_is_delivered_all_the_
         .await
         .expect("reset");
     assert_eq!(
-        inbox.mark_delivered(session_id).await.expect("deliver"),
+        inbox
+            .mark_delivered(session_id)
+            .await
+            .expect("deliver")
+            .iter()
+            .map(|delivered| delivered.item.id)
+            .collect::<Vec<_>>(),
         [accepted],
         "a provider accepted the request the other one was in"
     );
