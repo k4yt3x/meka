@@ -29,6 +29,18 @@ pub(crate) struct Observer {
     pub(crate) keeps_loaded: bool,
 }
 
+impl Observer {
+    /// Whether it only watches: it answers nothing, shows no elicitation, serves no file and keeps
+    /// nothing loaded, which is all an observer of a sub-agent's session may do, its prompts and
+    /// its files being its root's and its residency its parent's.
+    pub(crate) fn only_watches(&self) -> bool {
+        self.attends.is_none()
+            && self.elicits.is_none()
+            && self.files.is_none()
+            && !self.keeps_loaded
+    }
+}
+
 impl std::fmt::Debug for Observer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

@@ -175,7 +175,9 @@ impl ChildSessions for ChildAgents {
 // The steps of a spawn and a follow-up, one function each.
 
 /// The first turn of a spawned worker, which says `task`.
-fn spawn_turn(task: meka_base::conversation::ContentBlock) -> Result<meka_agent::TurnInput> {
+pub(super) fn spawn_turn(
+    task: meka_base::conversation::ContentBlock,
+) -> Result<meka_agent::TurnInput> {
     meka_agent::TurnInput::sent(vec![task], Vec::new()).map_err(|empty| MekaError::ToolExecution {
         tool_name: "agent_spawn".to_string(),
         message: empty.to_string(),
@@ -183,7 +185,7 @@ fn spawn_turn(task: meka_base::conversation::ContentBlock) -> Result<meka_agent:
 }
 
 /// The turn of a follow-up, which says `prompt`.
-fn follow_up_turn(prompt: String) -> Result<meka_agent::TurnInput> {
+pub(super) fn follow_up_turn(prompt: String) -> Result<meka_agent::TurnInput> {
     meka_agent::TurnInput::from_parts(prompt, Vec::new()).map_err(|empty| {
         MekaError::ToolExecution {
             tool_name: "agent_followup".to_string(),
@@ -193,7 +195,7 @@ fn follow_up_turn(prompt: String) -> Result<meka_agent::TurnInput> {
 }
 
 /// A spawn's terms as the worker's row records them.
-fn encoded_spec(spec: &SubagentSpec) -> Result<String> {
+pub(super) fn encoded_spec(spec: &SubagentSpec) -> Result<String> {
     serde_json::to_string(spec).map_err(|error| MekaError::ToolExecution {
         tool_name: "agent_spawn".to_string(),
         message: format!("failed to encode sub-agent spec: {error}"),
@@ -203,7 +205,7 @@ fn encoded_spec(spec: &SubagentSpec) -> Result<String> {
 /// The spawned worker's own session: its row, written under `terms` and the spec they encode as
 /// `spec_json`, on the profile `binding` names, and its lock, which is none when it could not be
 /// taken.
-async fn create_worker_session(
+pub(super) async fn create_worker_session(
     parent: &ToolBuilderParams,
     parent_session: Uuid,
     terms: &ChildTerms,
@@ -253,7 +255,7 @@ async fn create_worker_session(
 
 /// The spawned worker `built` on the row `sub_session_id`, or the error its build failed with once
 /// that row is rolled back.
-async fn unless_built(
+pub(super) async fn unless_built(
     store: &meka_store::Store,
     sub_session_id: Uuid,
     built: Result<Agent>,
@@ -283,7 +285,7 @@ async fn unless_built(
 
 /// The profile a followed-up worker's row names when its spawn pinned one, `None` when it follows
 /// its parent.
-async fn pinned_profile(
+pub(super) async fn pinned_profile(
     parent: &ToolBuilderParams,
     child: Uuid,
     spec: &SubagentSpec,
@@ -315,7 +317,10 @@ async fn pinned_profile(
 }
 
 /// The followed-up worker's lock, refused while another turn holds it.
-fn lock_worker(parent: &ToolBuilderParams, child: Uuid) -> Result<meka_base::fs::FileLock> {
+pub(super) fn lock_worker(
+    parent: &ToolBuilderParams,
+    child: Uuid,
+) -> Result<meka_base::fs::FileLock> {
     // Held for this turn, as `agent_spawn` holds it for the spawn. A follow-up runs a full turn
     // against a row nothing else claims, so without this the worker would sit unlocked for
     // seconds to minutes and a concurrent `meka session remove --all` could take it and cascade
@@ -333,23 +338,33 @@ fn lock_worker(parent: &ToolBuilderParams, child: Uuid) -> Result<meka_base::fs:
         .materials
         .store
         .lock_session(child)
-        .map_err(|error| MekaError::ToolExecution {
-            tool_name: "agent_followup".to_string(),
-            message: match error {
-                // The holder is a turn on this worker: its spawn or follow-up detached with
-                // `background: true`, still running. The model wants to reach it, and the
-                // door for that is the inbox, not a second turn.
-                MekaError::SessionLocked(_) => format!(
-                    "sub-agent '{child}' is still running; reach it with `agent_steer` \
-                     until it finishes."
-                ),
-                error => format!("cannot follow up on sub-agent {child}: {error}"),
+        .map_err(|error| match error {
+            // The holder is a turn on this worker: its spawn or follow-up detached with
+            // `background: true`, still running. The model wants to reach it, and the door for
+            // that is the inbox, not a second turn.
+            MekaError::SessionLocked(_) => still_running(child),
+            error => MekaError::ToolExecution {
+                tool_name: "agent_followup".to_string(),
+                message: format!("cannot follow up on sub-agent {child}: {error}"),
             },
         })
 }
 
+/// What a follow-up on `child` is refused with while a turn of it runs.
+pub(super) fn still_running(child: Uuid) -> MekaError {
+    MekaError::ToolExecution {
+        tool_name: "agent_followup".to_string(),
+        message: format!(
+            "sub-agent '{child}' is still running; reach it with `agent_steer` until it finishes."
+        ),
+    }
+}
+
 /// The followed-up worker's recorded conversation.
-async fn worker_conversation(parent: &ToolBuilderParams, child: Uuid) -> Result<Conversation> {
+pub(super) async fn worker_conversation(
+    parent: &ToolBuilderParams,
+    child: Uuid,
+) -> Result<Conversation> {
     // Rehydrate the worker's own conversation through the door every resume uses.
     // `from_events` arms the resume notice, and it is left armed deliberately: every
     // follow-up really is a fresh registry and a fresh read tracker, so the
@@ -367,7 +382,7 @@ async fn worker_conversation(parent: &ToolBuilderParams, child: Uuid) -> Result<
 
 /// Bring the followed-up worker's row up to what `sub_agent`, its build for this turn, runs on, at
 /// `permission`.
-async fn record_follow_up(
+pub(super) async fn record_follow_up(
     parent: &ToolBuilderParams,
     child: Uuid,
     sub_agent: &Agent,
@@ -419,9 +434,9 @@ async fn record_follow_up(
 /// Where a worker runs: the workspace its door resolved and the profile it is bound to, from
 /// [`worker_binding`]. One value because the door decides both before the build, and they describe
 /// the same worker.
-struct WorkerPlacement {
-    workspace: WorkerWorkspace,
-    binding: meka_provider::ResolvedProfile,
+pub(super) struct WorkerPlacement {
+    pub(super) workspace: WorkerWorkspace,
+    pub(super) binding: meka_provider::ResolvedProfile,
 }
 
 /// [`build_worker`] under what a worker its parent's call runs is given: the parent's frontend
@@ -480,7 +495,7 @@ async fn build_subagent(
     clippy::too_many_arguments,
     reason = "`build_subagent`'s seven, and the two it decides for a worker of its own"
 )]
-async fn build_worker(
+pub(super) async fn build_worker(
     params: &ToolBuilderParams,
     spec: &SubagentSpec,
     placement: WorkerPlacement,
@@ -591,7 +606,7 @@ async fn build_worker(
     // Grant the sub-agent its own `agent_spawn` when its recursion budget allows, so it can
     // orchestrate a team of its own. Registered here (before the tool catalog is snapshotted for
     // the system prompt below) and outside `build_for_subagent`, mirroring the root registration in
-    // `assemble_agent`. Two counters bound nesting: `remaining_depth` is the soft,
+    // `assemble_agent_with`. Two counters bound nesting: `remaining_depth` is the soft,
     // `max_depth`-tunable budget; `absolute_depth` is the hard cap that guarantees termination.
     // The three lifecycle tools ride the same gate: a worker that cannot spawn has no children to
     // list, follow up on, or delete.

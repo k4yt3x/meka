@@ -668,6 +668,8 @@ impl Setup {
             )),
             subagents: meka_tools::session::RunningSubagents::default(),
             arrivals,
+            children: crate::runtime::tree::Children::new(tokio::sync::mpsc::unbounded_channel().1),
+            parent_call: None,
         };
         (parts, store, provider, row, mcp, reports_sender)
     }

@@ -166,6 +166,11 @@ pub(super) enum Command {
         reached: oneshot::Sender<()>,
         until: oneshot::Receiver<()>,
     },
+    /// Hear nothing a child tells but at a flight's end, until `until` answers or is dropped.
+    #[cfg(test)]
+    HoldChildrenForTest {
+        until: oneshot::Receiver<()>,
+    },
 }
 
 /// Why a session is let go, and how: what its turn is stopped for, what its stream closes as, and
@@ -215,6 +220,8 @@ pub(crate) struct Live {
     pub(crate) turn: Option<TurnOpening>,
     /// How many of its background runs run here that no stop has reached.
     pub(crate) tasks_running: usize,
+    /// How many of its children are at work.
+    pub(crate) children_at_work: usize,
 }
 
 impl Live {
@@ -227,6 +234,7 @@ impl Live {
         gauge: ContextGauge::UNMEASURED,
         turn: None,
         tasks_running: 0,
+        children_at_work: 0,
     };
 }
 
@@ -552,6 +560,21 @@ impl SessionHandle {
         (there, go_on)
     }
 
+    /// Make the session hear what its children tell only at a flight's end, until the answer is
+    /// sent or dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_children_for_test(&self) -> oneshot::Sender<()> {
+        let (go_on, until) = oneshot::channel();
+        if self
+            .mailbox
+            .send(Command::HoldChildrenForTest { until })
+            .is_err()
+        {
+            tracing::debug!("a hold reached a session that is gone");
+        }
+        go_on
+    }
+
     /// Put the command `make` builds in the mailbox now, and answer with where its answer comes.
     /// A session that is gone drops the command, and with it the answer's sender.
     fn send<T>(&self, make: impl FnOnce(Answer<T>) -> Command) -> Pending<T> {
@@ -718,6 +741,8 @@ pub(crate) struct SessionStatus {
     pub(crate) prompts_open: usize,
     /// How many of its background runs run here that no stop has reached.
     pub(crate) tasks_running: usize,
+    /// How many of its children are at work.
+    pub(crate) children_at_work: usize,
 }
 
 /// A change of one of a session's settings.

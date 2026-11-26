@@ -18,17 +18,17 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::runtime::{
-    event::{Event, PartEvent, PromptEvent, PromptOutcome, SessionState, TurnEvent},
-    handle::{NewTurn, TurnInput, TurnOrigin, Undelivered},
+    event::{ChildEvent, Event, PartEvent, PromptEvent, PromptOutcome, SessionState, TurnEvent},
+    handle::{NewTurn, SessionHandle, TurnInput, TurnOrigin, Undelivered},
     observer::{Observer, Subscription},
     process::{
-        Serves,
-        tests::{Install, Scripts, run_a_turn, settings, stored},
+        RuntimeSettings, Serves,
+        tests::{Install, Scripts, lock_is_free, run_a_turn, settings, stored},
     },
     prompt::ClientAnswers,
     session::tests::{
-        Act, Echo, Gate, Opened, RUN_GRACE, Setup, Spot, Trap, echo, holding, next, requests_reach,
-        until_ended, waiting, watch, within,
+        Act, Echo, Gate, Opened, RUN_GRACE, Setup, Spot, Trap, attach, echo, holding, next,
+        requests_reach, until_ended, waiting, watch, within,
     },
     sink::Sink,
 };
@@ -1647,4 +1647,1750 @@ async fn a_shutdown_ends_a_session_whose_turn_and_run_ignore_their_stops_within_
         row(&store, &tasks[0].id).await.status,
         TaskStatus::Interrupted
     );
+}
+
+// Sub-agents.
+
+/// A call of `agent_spawn` saying `prompt`, in the background when `background`.
+fn spawning(id: &str, prompt: &str, background: bool) -> Vec<MockEvent> {
+    call(
+        id,
+        "agent_spawn",
+        serde_json::json!({"prompt": prompt, "background": background}),
+    )
+}
+
+/// A call of `agent_followup` on `child` saying `prompt`, in the background when `background`.
+fn following_up(id: &str, child: Uuid, prompt: &str, background: bool) -> Vec<MockEvent> {
+    call(
+        id,
+        "agent_followup",
+        serde_json::json!({"id": child.to_string(), "prompt": prompt, "background": background}),
+    )
+}
+
+/// A root session of `runtime`, stored and opened again on `rounds`: its handle and its id. Opened
+/// ahead of any child's script, which a session given none would take.
+async fn a_root(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+    runtime: &Runtime,
+    rounds: Vec<Vec<MockEvent>>,
+) -> (SessionHandle, Uuid) {
+    let id = stored(install, runtime).await;
+    scripts.give(id, rounds);
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("resident");
+    (handle, id)
+}
+
+/// A sub-agent of `parent` that was spawned before and is dormant, at the read level: the id a
+/// script can follow up on.
+async fn a_child_of(install: &Install, runtime: &Runtime, parent: Uuid) -> Uuid {
+    let spec = meka_tools::subagent::testing::bare_spec_for_test(
+        meka_base::permission::Permission::Read,
+        vec![meka_base::permission::Permission::Read],
+        meka_base::config::MemoryAccess::None,
+    );
+    let (child, lock) = runtime
+        .store_for_test()
+        .create_child_session_for_test(
+            parent,
+            Some(install.work()),
+            Vec::new(),
+            Some(serde_json::to_string(&spec).expect("the spec")),
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's row");
+    drop(lock);
+    child
+}
+
+/// The children told among `seen`: each start and end, in order.
+fn children_told(seen: &[Arc<Event>]) -> Vec<ChildEvent> {
+    seen.iter()
+        .filter_map(|event| match &**event {
+            Event::Child(child) => Some(child.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where among `seen` the first event `found` says is.
+fn where_is(seen: &[Arc<Event>], found: impl Fn(&Event) -> bool) -> usize {
+    seen.iter()
+        .position(|event| found(event))
+        .expect("the event was seen")
+}
+
+/// A sub-agent spawned inside a call runs its one turn as a session of its own, recorded as its
+/// parent's, and the call reports what it said; its parent is told of its start and its end.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_spawned_inside_a_call_runs_as_a_session_of_its_own() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("found it")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+
+    let told = children_told(&seen);
+    let [
+        ChildEvent::Started {
+            child,
+            call,
+            background,
+        },
+        ChildEvent::Ended { child: ended },
+    ] = told.as_slice()
+    else {
+        panic!("a start and an end: {told:?}");
+    };
+    assert_eq!(call, "s1");
+    assert!(!background);
+    assert_eq!(child, ended);
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|result| result.contains("found it")),
+        "{:?}",
+        results_of(&seen)
+    );
+    let store = runtime.store_for_test();
+    let (turns, _) = store
+        .turn_store()
+        .list_turns(*child, 10, None)
+        .await
+        .expect("its turns");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].source, TurnSource::Parent);
+    assert_eq!(
+        store
+            .spawn_terms(*child)
+            .await
+            .expect("read")
+            .and_then(|terms| terms.parent),
+        Some(root_id)
+    );
+    assert!(lock_is_free(&store, *child).await);
+}
+
+/// A reply that streams its start and holds the rest until `gate`, ending at once on a stop.
+fn held_until(gate: &tokio_util::sync::CancellationToken) -> Vec<MockEvent> {
+    vec![
+        MockEvent::Text {
+            text: "working".to_string(),
+        },
+        MockEvent::Hold { gate: gate.clone() },
+        MockEvent::MessageEnd {
+            stop_reason: meka_provider::mock::MockStopReason::EndTurn,
+        },
+    ]
+}
+
+/// `round`, held before anything of it streams until `gate`, ending at once on a stop.
+fn held_before(
+    gate: &tokio_util::sync::CancellationToken,
+    round: Vec<MockEvent>,
+) -> Vec<MockEvent> {
+    let mut held = vec![MockEvent::Hold { gate: gate.clone() }];
+    held.extend(round);
+    held
+}
+
+/// A reply that takes its time and that no stop cuts short.
+fn stalled_for_a_minute() -> Vec<MockEvent> {
+    vec![
+        MockEvent::Text {
+            text: "working".to_string(),
+        },
+        MockEvent::Stall { ms: 60_000 },
+        MockEvent::MessageEnd {
+            stop_reason: meka_provider::mock::MockStopReason::EndTurn,
+        },
+    ]
+}
+
+/// The sub-agent `events` is told next started.
+async fn started_child(events: &mut Subscription) -> Uuid {
+    loop {
+        if let Event::Child(ChildEvent::Started { child, .. }) = &*next(events).await.event {
+            return *child;
+        }
+    }
+}
+
+/// What `events` is told up to the end of the sub-agent `child`, that end included.
+async fn until_child_ended(events: &mut Subscription, child: Uuid) -> Vec<Arc<Event>> {
+    let mut seen = Vec::new();
+    loop {
+        let event = next(events).await.event;
+        let ended =
+            matches!(&*event, Event::Child(ChildEvent::Ended { child: ended }) if *ended == child);
+        seen.push(event);
+        if ended {
+            return seen;
+        }
+    }
+}
+
+/// The latest turn of session `id` as its row records it.
+async fn last_turn_of(runtime: &Runtime, id: Uuid) -> meka_base::turn::TurnRecord {
+    let (turns, _) = runtime
+        .store_for_test()
+        .turn_store()
+        .list_turns(id, 10, None)
+        .await
+        .expect("its turns");
+    turns.into_iter().next().expect("a turn")
+}
+
+/// Whether `event` is a turn's end.
+fn is_turn_end(event: &Event) -> bool {
+    matches!(event, Event::Turn(TurnEvent::Ended(_)))
+}
+
+/// A sub-agent whose call runs inside its parent's turn tells its end before that turn's end: its
+/// end is in its parent's channel before the call returns, and the parent takes the channel at
+/// the turn's end, though it hears its children nowhere else meanwhile.
+#[tokio::test(start_paused = true)]
+async fn an_inline_sub_agent_s_end_is_told_before_its_parent_s_turn_s_end() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let answered = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        answered: Some(Arc::clone(&answered)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("found it")]);
+    let mut events = watch(&root).await;
+    let _heard_at_the_end = root.hold_children_for_test();
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+
+    // The sub-agent waits once it has answered the call: what it tells after that comes too late.
+    within(answered.reached.notified()).await;
+    let (seen, _) = until_ended(&mut events).await;
+    answered.open.notify_one();
+    let ended = seen
+        .iter()
+        .position(|event| matches!(&**event, Event::Child(ChildEvent::Ended { .. })));
+    assert!(
+        ended.is_some_and(|ended| ended < where_is(&seen, is_turn_end)),
+        "the sub-agent's end comes before the turn's: {:?}",
+        children_told(&seen)
+    );
+}
+
+/// An observer of a sub-agent's session that would answer its prompts, show its elicitations,
+/// serve its files or keep it loaded is refused as not drivable; one that only watches is not.
+#[tokio::test(start_paused = true)]
+async fn an_observer_of_a_sub_agent_that_does_more_than_watch_is_refused_as_not_drivable() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    for observer in [
+        Observer {
+            attends: Some(None),
+            ..Observer::default()
+        },
+        Observer {
+            elicits: Some(crate::runtime::observer::ElicitationKinds::BOTH),
+            ..Observer::default()
+        },
+        Observer {
+            files: Some(Arc::new(NoFiles)),
+            ..Observer::default()
+        },
+        Observer {
+            keeps_loaded: true,
+            ..Observer::default()
+        },
+    ] {
+        let refused = within(runtime.observe(child, observer)).await;
+        let Err(MekaError::SessionNotDrivable(said)) = refused else {
+            panic!("refused as not drivable: {refused:?}");
+        };
+        assert!(said.contains(&child.to_string()), "{said}");
+    }
+    within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("a watcher attaches");
+    gate.cancel();
+    until_ended(&mut events).await;
+}
+
+/// A sub-agent at work is not handed out by its id: only its parent drives it.
+#[tokio::test(start_paused = true)]
+async fn asking_for_a_sub_agent_at_work_is_refused_as_not_drivable() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let refused = within(runtime.session(child).status()).await;
+    let Err(MekaError::SessionNotDrivable(said)) = refused else {
+        panic!("refused as not drivable: {refused:?}");
+    };
+    assert!(said.contains(&root_id.to_string()), "{said}");
+    gate.cancel();
+    until_ended(&mut events).await;
+}
+
+/// An observer of a sub-agent at work sees its turn in flight as it attaches, the turn's end and
+/// the session let go after it.
+#[tokio::test(start_paused = true)]
+async fn observing_a_sub_agent_sees_its_turn() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+    let Event::Attached(snapshot) = &*next(&mut watching).await.event else {
+        panic!("the snapshot comes first");
+    };
+    let turn = snapshot.turn.as_ref().expect("its turn is in flight");
+    assert_eq!(turn.opening.source, TurnSource::Parent);
+    assert_eq!(
+        turn.opening.opened_on,
+        crate::runtime::event::OpenedOn::Parent {
+            parent: root_id,
+            call: Some("s1".to_string()),
+        }
+    );
+    gate.cancel();
+    let seen = until_closed(&mut watching).await;
+    assert!(seen.iter().any(|event| is_turn_end(event)), "{seen:?}");
+    assert!(matches!(
+        seen.last().map(|event| &**event),
+        Some(Event::Closed(
+            crate::runtime::event::ClosedBecause::Released
+        ))
+    ));
+    until_ended(&mut events).await;
+}
+
+/// With one turn slot, a parent's turn and the sub-agent's turn inside it both run: the
+/// sub-agent's runs on its parent's place under the cap.
+#[tokio::test(start_paused = true)]
+async fn with_one_turn_slot_a_parent_and_its_sub_agent_both_run() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            max_concurrent_turns: Some(1),
+            ..settings()
+        })
+        .await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("found it")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, closing) = until_ended(&mut events).await;
+    assert_eq!(closing.ending.status, TurnStatus::Succeeded);
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|result| result.contains("found it")),
+        "{:?}",
+        results_of(&seen)
+    );
+}
+
+/// An interrupt another process leaves for a sub-agent whose turn runs in the background, its
+/// parent idle, cuts the sub-agent's request in flight: its turn is in flight to the process's
+/// reads, which reach a sub-agent's session.
+#[tokio::test(start_paused = true)]
+async fn an_interrupt_left_elsewhere_reaches_a_sub_agent() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate), text_round("heard")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    runtime
+        .store_for_test()
+        .inbox_store()
+        .enqueue(
+            meka_store::inbox::NewInboxItem::from_parts(
+                child,
+                meka_base::conversation::InboxClass::Interrupt,
+                None,
+                "stop that".to_string(),
+            )
+            .expect("an item"),
+        )
+        .await
+        .expect("left");
+    tokio::time::timeout(
+        meka_agent::INTERRUPT_POLL_INTERVAL * 10,
+        child_script.streams_reach(2),
+    )
+    .await
+    .expect("the sub-agent's request is cut for the interrupt");
+    until_child_ended(&mut events, child).await;
+}
+
+/// A stop of the root's turn stops the turn of the sub-agent inside its call, and both are
+/// recorded as stopped.
+#[tokio::test(start_paused = true)]
+async fn stopping_the_root_stops_the_sub_agent_inside_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    within(root.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (_, closing) = until_ended(&mut events).await;
+    assert_eq!(closing.ending.status, TurnStatus::Canceled);
+    let turn = last_turn_of(&runtime, child).await;
+    assert_eq!(turn.status, Some(TurnStatus::Canceled));
+    assert_eq!(turn.reason, Some(CancelReason::Parent));
+}
+
+/// A sub-agent whose call's future is dropped, as the turn running it is aborted, has its turn
+/// stopped as its parent's, recorded, and closes.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_whose_parent_turn_is_aborted_is_stopped_and_closed() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    root.abort_turn_for_test();
+    until_child_ended(&mut events, child).await;
+    let turn = last_turn_of(&runtime, child).await;
+    assert_eq!(turn.status, Some(TurnStatus::Canceled));
+    assert_eq!(turn.reason, Some(CancelReason::Parent));
+    assert!(lock_is_free(&runtime.store_for_test(), child).await);
+}
+
+/// A parent let go ends its sub-agent first: the sub-agent's end comes before the parent's
+/// `Closed`, though the parent's turn, given up on at its deadline, ended without it.
+#[tokio::test(start_paused = true)]
+async fn releasing_a_parent_ends_its_sub_agent_before_closed() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let closing = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        closing: Some(Arc::clone(&closing)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![stalled_for_a_minute()]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let released = root.release_for(
+        crate::runtime::handle::Leave::shutdown(Duration::from_secs(5)),
+        Undelivered::Stay,
+    );
+    // Both turns outlive their stops and are given up on at the one deadline; the sub-agent then
+    // waits as it begins to close, its end untold.
+    within(closing.reached.notified()).await;
+    until_ended(&mut events).await;
+    closing.open.notify_one();
+    let seen = until_closed(&mut events).await;
+    within(released).await.expect("released");
+    let ended = seen.iter().position(|event| {
+        matches!(&**event, Event::Child(ChildEvent::Ended { child: ended }) if *ended == child)
+    });
+    assert!(
+        ended.is_some_and(|ended| ended < seen.len() - 1),
+        "the sub-agent's end comes before the parent's close: {seen:?}"
+    );
+}
+
+/// A sub-agent gives up its lock before the call that ran it returns: while it is held as it
+/// begins to close, its lock still held, the call has not returned; a follow-up right after is
+/// not refused.
+#[tokio::test(start_paused = true)]
+async fn a_follow_up_right_after_another_finds_the_sub_agent_s_lock_given_up() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let closing = Arc::new(Held::default());
+    let (root, root_id) = a_root(&install, &scripts, &runtime, Vec::new()).await;
+    let child = a_child_of(&install, &runtime, root_id).await;
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let root_script = scripts.give(root_id, vec![
+        tool_round(vec![following_up("f1", child, "one", false)]),
+        tool_round(vec![following_up("f2", child, "two", false)]),
+        text_round("done"),
+    ]);
+    scripts.give(child, vec![text_round("first"), text_round("second")]);
+    let root = runtime.session(root_id);
+    let mut events = watch(&root).await;
+    runtime.hold_children_for_test(ChildHolds {
+        closing: Some(Arc::clone(&closing)),
+        ..ChildHolds::default()
+    });
+    within(root.start(says("ask twice")))
+        .await
+        .expect("admitted");
+
+    within(closing.reached.notified()).await;
+    // Everything that can run while it is held runs: the paused clock moves only then.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        root_script.streams().len(),
+        1,
+        "the call returned while the sub-agent held its lock"
+    );
+    runtime.hold_children_for_test(ChildHolds::default());
+    closing.open.notify_one();
+    let (seen, closing_of_the_turn) = until_ended(&mut events).await;
+    assert_eq!(closing_of_the_turn.ending.status, TurnStatus::Succeeded);
+    let results = results_of(&seen);
+    assert!(
+        results.iter().any(|result| result.contains("first"))
+            && results.iter().any(|result| result.contains("second")),
+        "{results:?}"
+    );
+}
+
+/// The registry is asked before a follow-up takes a sub-agent's lock: one at work here is refused
+/// in the words a follow-up on a running worker is refused in, and stays at work and reachable.
+#[tokio::test(start_paused = true)]
+async fn a_follow_up_on_a_sub_agent_at_work_here_is_refused_before_its_lock() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let Err(refused) = runtime.open_child(root_id, Some(child)) else {
+        panic!("a sub-agent at work here is refused");
+    };
+    assert_eq!(
+        refused.to_string(),
+        crate::runtime::children::still_running(child).to_string()
+    );
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("still reachable");
+    gate.cancel();
+    until_closed(&mut watching).await;
+}
+
+/// A follow-up on a sub-agent whose rows an edit holds waits for the edit, then runs.
+#[tokio::test(start_paused = true)]
+async fn a_follow_up_waits_behind_an_edit_of_its_sub_agent() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, Vec::new()).await;
+    let child = a_child_of(&install, &runtime, root_id).await;
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let root_script = scripts.give(root_id, vec![
+        tool_round(vec![following_up("f1", child, "one", false)]),
+        text_round("done"),
+    ]);
+    scripts.give(child, vec![text_round("first")]);
+    let edit = tokio::spawn(std::future::pending::<()>());
+    let Ok(crate::runtime::process::Route::Claimed(mut claim)) =
+        runtime.route(child, &edit.abort_handle(), |handle: &SessionHandle| {
+            handle.status()
+        })
+    else {
+        panic!("claimed");
+    };
+    let store = runtime.store_for_test();
+    claim.hold(store.lock_session(child).expect("the lock"));
+    let root = runtime.session(root_id);
+    let mut events = watch(&root).await;
+    within(root.start(says("ask"))).await.expect("admitted");
+    requests_reach(&root_script, 1).await;
+
+    // Everything that can run while the edit holds the rows runs: the paused clock moves only
+    // then.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(root_script.streams().len(), 1, "the follow-up waits");
+    drop(claim);
+    let (seen, _) = until_ended(&mut events).await;
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|result| result.contains("first")),
+        "{:?}",
+        results_of(&seen)
+    );
+}
+
+/// A call of `file_write`, which the read level asks to be approved when approvals are on.
+fn writing(id: &str) -> Vec<MockEvent> {
+    call(
+        id,
+        "file_write",
+        serde_json::json!({"path": "notes.txt", "content": "noted"}),
+    )
+}
+
+/// An observer that attends approvals and never lets one expire.
+fn attending() -> Observer {
+    Observer {
+        attends: Some(None),
+        ..Observer::default()
+    }
+}
+
+/// The prompts opened among `seen`.
+fn opened(seen: &[Arc<Event>]) -> Vec<crate::runtime::event::Prompt> {
+    seen.iter()
+        .filter_map(|event| match &**event {
+            Event::Prompt(PromptEvent::Opened(prompt)) => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `events` is told up to the next prompt opened, that one included.
+async fn until_opened(events: &mut Subscription) -> Vec<Arc<Event>> {
+    let mut seen = Vec::new();
+    loop {
+        let event = next(events).await.event;
+        let found = matches!(&*event, Event::Prompt(PromptEvent::Opened(_)));
+        seen.push(event);
+        if found {
+            return seen;
+        }
+    }
+}
+
+/// A root at the read level with approvals on, watched by an observer that attends, whose first
+/// turn spawns a sub-agent inside its call that writes a file: the root's handle, the
+/// subscription, the observer's id and what was told up to the sub-agent's approval prompt.
+async fn an_approval_inside_a_call(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+    runtime: &Runtime,
+) -> (SessionHandle, Subscription, Vec<Arc<Event>>) {
+    let (root, _) = a_root(install, scripts, runtime, vec![
+        tool_round(vec![spawning("s1", "write it down", false)]),
+        text_round("done"),
+    ])
+    .await;
+    within(root.set(crate::runtime::handle::SettingChange::Approvals(true)))
+        .await
+        .expect("approvals on");
+    scripts.give_child(vec![tool_round(vec![writing("w1")]), text_round("denied")]);
+    let mut events = within(root.attach(attending())).await.expect("attached");
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let seen = until_opened(&mut events).await;
+    (root, events, seen)
+}
+
+/// A sub-agent's approval inside its parent's call is its root's prompt of the turn the call
+/// runs in, naming the sub-agent.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_s_approval_inside_a_call_is_its_root_s_turn_s_prompt() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, mut events, seen) = an_approval_inside_a_call(&install, &scripts, &runtime).await;
+    let child = children_told(&seen)
+        .iter()
+        .find_map(|told| match told {
+            ChildEvent::Started { child, .. } => Some(*child),
+            ChildEvent::Ended { .. } => None,
+        })
+        .expect("the sub-agent started");
+    let Event::Turn(TurnEvent::Started(opening)) = &*seen[where_is(&seen, |event| {
+        matches!(event, Event::Turn(TurnEvent::Started(_)))
+    })] else {
+        unreachable!("found by its kind");
+    };
+    let prompt = opened(&seen).pop().expect("a prompt");
+    assert_eq!(prompt.asked_by, child);
+    assert_eq!(prompt.turn_id, Some(opening.turn_id));
+    let by = events.id();
+    within(root.answer(
+        by,
+        prompt.id,
+        crate::runtime::event::Answer::Approval(crate::runtime::event::ApprovalAnswer::Deny),
+    ))
+    .await
+    .expect("answered");
+    until_ended(&mut events).await;
+}
+
+/// A sub-agent's question is put once, to its root: one prompt opens for it.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_s_approval_opens_one_prompt_naming_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, mut events, mut seen) =
+        an_approval_inside_a_call(&install, &scripts, &runtime).await;
+    let prompt = opened(&seen).pop().expect("a prompt");
+    assert_eq!(prompt.asked_by, started_of(&seen));
+    within(root.answer(
+        events.id(),
+        prompt.id,
+        crate::runtime::event::Answer::Approval(crate::runtime::event::ApprovalAnswer::Deny),
+    ))
+    .await
+    .expect("answered");
+    seen.extend(until_ended(&mut events).await.0);
+    let opened = opened(&seen);
+    assert_eq!(opened.len(), 1, "{opened:?}");
+}
+
+/// A sub-agent detached from its parent's turn asks as its run, not as that turn: its approval
+/// names no turn, and is opened and answered after that turn has ended.
+#[tokio::test(start_paused = true)]
+async fn a_detached_sub_agent_s_approval_names_no_turn_and_outlives_the_turn_that_started_it() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "write it down", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    within(root.set(crate::runtime::handle::SettingChange::Approvals(true)))
+        .await
+        .expect("approvals on");
+    let gate = tokio_util::sync::CancellationToken::new();
+    scripts.give_child(vec![
+        held_before(&gate, tool_round(vec![writing("w1")])),
+        text_round("denied"),
+    ]);
+    let mut events = within(root.attach(attending())).await.expect("attached");
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+
+    gate.cancel();
+    let seen = until_opened(&mut events).await;
+    let prompt = opened(&seen).pop().expect("a prompt");
+    assert_eq!(prompt.asked_by, child);
+    assert_eq!(prompt.turn_id, None);
+    within(root.answer(
+        events.id(),
+        prompt.id,
+        crate::runtime::event::Answer::Approval(crate::runtime::event::ApprovalAnswer::Deny),
+    ))
+    .await
+    .expect("answered while no turn runs");
+    until_child_ended(&mut events, child).await;
+}
+
+/// A grandchild's activity shows on its parent's call, in the sub-agent's stream, and not on its
+/// root's: the root is shown its own sub-agent's activity alone, as today.
+#[tokio::test(start_paused = true)]
+async fn a_grandchild_s_activity_is_not_shown_on_its_root() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "delegate further", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        tool_round(vec![spawning("s2", "look around", false)]),
+        text_round("it looked"),
+    ]);
+    scripts.give_child(vec![
+        tool_round(vec![call(
+            "r1",
+            "file_read",
+            serde_json::json!({"path": "notes.txt"}),
+        )]),
+        text_round("found nothing"),
+    ]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    let activity: Vec<String> = seen
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Part(PartEvent::Delta {
+                delta: crate::runtime::event::PartDelta::Activity(line),
+                ..
+            }) => Some(line.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        activity.iter().any(|line| line.contains("agent_spawn")),
+        "the sub-agent's own activity is shown: {activity:?}"
+    );
+    assert!(
+        !activity.iter().any(|line| line.contains("file_read")),
+        "{activity:?}"
+    );
+}
+
+/// A change of the root's level and of its approvals switch reaches a grandchild's next call:
+/// the call the level now asks to be approved is put to the root's observer.
+#[tokio::test(start_paused = true)]
+async fn a_change_of_the_root_s_level_and_approvals_reaches_a_grandchild_s_next_call() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "delegate further", false)]),
+        text_round("done"),
+    ])
+    .await;
+    within(root.set(crate::runtime::handle::SettingChange::Level(
+        meka_base::permission::Permission::Workspace,
+    )))
+    .await
+    .expect("at the workspace level");
+    scripts.give_child(vec![
+        tool_round(vec![spawning("s2", "write it down", false)]),
+        text_round("it tried"),
+    ]);
+    let gate = tokio_util::sync::CancellationToken::new();
+    let grandchild_script = scripts.give_child(vec![
+        held_before(&gate, tool_round(vec![writing("w1")])),
+        text_round("denied"),
+    ]);
+    let mut events = within(root.attach(attending())).await.expect("attached");
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    requests_reach(&grandchild_script, 1).await;
+
+    within(root.set(crate::runtime::handle::SettingChange::Level(
+        meka_base::permission::Permission::Read,
+    )))
+    .await
+    .expect("at the read level");
+    within(root.set(crate::runtime::handle::SettingChange::Approvals(true)))
+        .await
+        .expect("approvals on");
+    gate.cancel();
+    let seen = until_opened(&mut events).await;
+    let prompt = opened(&seen)
+        .pop()
+        .expect("the grandchild's write is put to the root");
+    let child = started_of(&seen);
+    assert_ne!(prompt.asked_by, child);
+    assert_eq!(
+        runtime
+            .store_for_test()
+            .spawn_terms(prompt.asked_by)
+            .await
+            .expect("read")
+            .and_then(|terms| terms.parent),
+        Some(child),
+        "asked by the grandchild"
+    );
+    within(root.answer(
+        events.id(),
+        prompt.id,
+        crate::runtime::event::Answer::Approval(crate::runtime::event::ApprovalAnswer::Deny),
+    ))
+    .await
+    .expect("answered");
+    until_ended(&mut events).await;
+}
+
+/// A shutdown leaves a sub-agent to its parent, whose release stops it as its parent's: the
+/// shutdown releases the root alone, and the sub-agent's turn is recorded stopped by its parent.
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_stops_a_sub_agent_as_its_parent_s() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let report = runtime.clone().shutdown().await;
+    assert!(report.aborted.is_empty(), "{:?}", report.aborted);
+    let released: Vec<_> = report.released.iter().map(|session| session.id).collect();
+    assert_eq!(released, vec![Some(root_id)]);
+    let store = install.store_again().await;
+    let (turns, _) = store
+        .turn_store()
+        .list_turns(child, 10, None)
+        .await
+        .expect("its turns");
+    assert_eq!(turns[0].reason, Some(CancelReason::Parent));
+}
+
+/// An edit sent to a sub-agent that waits for its turn is not served until the turn is in, and
+/// is then refused as a turn in flight: a sub-agent takes no command before its one turn.
+#[tokio::test(start_paused = true)]
+async fn an_edit_sent_to_a_sub_agent_before_its_turn_waits_behind_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let turn = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        turn: Some(Arc::clone(&turn)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("found it")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    within(turn.reached.notified()).await;
+
+    let exported = runtime.catalog().export(child);
+    turn.open.notify_one();
+    let refused = within(exported).await.map(|_| "an archive");
+    assert!(
+        matches!(refused, Err(MekaError::TurnInFlight { .. })),
+        "{refused:?}"
+    );
+    until_ended(&mut events).await;
+}
+
+/// A sub-agent that waits for its turn is ended by a stop of the call that would send it: the
+/// turn arrives stopped as its parent's, nothing of it runs, and the sub-agent closes.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_waiting_for_its_turn_is_ended_by_a_stop_of_the_call() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let turn = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        turn: Some(Arc::clone(&turn)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("never")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    within(turn.reached.notified()).await;
+
+    within(root.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    turn.open.notify_one();
+    until_child_ended(&mut events, child).await;
+    let (_, closing) = until_ended(&mut events).await;
+    assert_eq!(closing.ending.status, TurnStatus::Canceled);
+    let (turns, _) = runtime
+        .store_for_test()
+        .turn_store()
+        .list_turns(child, 10, None)
+        .await
+        .expect("its turns");
+    assert!(
+        turns
+            .iter()
+            .all(|turn| turn.status == Some(TurnStatus::Canceled)
+                && turn.reason == Some(CancelReason::Parent)),
+        "{turns:?}"
+    );
+}
+
+/// A sub-agent that waits for its turn is ended by a shutdown's deadline: the parent's turn,
+/// whose call would send the turn, is given up on and the call dropped, and the sub-agent, which
+/// hears its turn will never come, lets itself go, so the shutdown ends within its grace.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_waiting_for_its_turn_is_ended_by_a_shutdown_s_deadline() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let turn = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        turn: Some(Arc::clone(&turn)),
+        ..ChildHolds::default()
+    });
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("never")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    within(turn.reached.notified()).await;
+
+    let report = runtime.clone().shutdown().await;
+    assert!(report.aborted.is_empty(), "{:?}", report.aborted);
+    let released: Vec<_> = report
+        .released
+        .iter()
+        .map(|session| (session.id, session.abandoned))
+        .collect();
+    assert_eq!(released, vec![(Some(root_id), true)]);
+    let seen = until_closed(&mut events).await;
+    assert!(
+        children_told(&seen).contains(&ChildEvent::Ended { child }),
+        "{seen:?}"
+    );
+}
+
+/// On the process stream, a sub-agent spawned reads as created, resident, its turn, and let go;
+/// one followed up the same but for its creation; neither shares a prompt, its questions being its
+/// root's; and each is told in its place among its root's own events.
+#[tokio::test(start_paused = true)]
+async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_prompts() {
+    use crate::runtime::stream::ProcessEvent;
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, Vec::new()).await;
+    let followed = a_child_of(&install, &runtime, root_id).await;
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    scripts.give(root_id, vec![
+        tool_round(vec![spawning("s1", "write it down", false)]),
+        tool_round(vec![following_up("f1", followed, "again", false)]),
+        text_round("done"),
+    ]);
+    scripts.give(followed, vec![text_round("again")]);
+    let root = runtime.session(root_id);
+    within(root.set(crate::runtime::handle::SettingChange::Approvals(true)))
+        .await
+        .expect("approvals on");
+    scripts.give_child(vec![tool_round(vec![writing("w1")]), text_round("denied")]);
+    let mut stream = runtime.subscribe(None);
+    let mut events = within(root.attach(attending())).await.expect("attached");
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let seen = until_opened(&mut events).await;
+    let spawned = started_of(&seen);
+    let prompt = opened(&seen).pop().expect("a prompt");
+    within(root.answer(
+        events.id(),
+        prompt.id,
+        crate::runtime::event::Answer::Approval(crate::runtime::event::ApprovalAnswer::Deny),
+    ))
+    .await
+    .expect("answered");
+    until_ended(&mut events).await;
+
+    let mut told = Vec::new();
+    loop {
+        let event = within(stream.next())
+            .await
+            .expect("the stream goes on")
+            .event;
+        let last = matches!(&*event, ProcessEvent::Turn { session, event: TurnEvent::Ended(_) } if *session == root_id);
+        told.push(event);
+        if last {
+            break;
+        }
+    }
+    let at = |found: &dyn Fn(&ProcessEvent) -> bool| {
+        told.iter()
+            .position(|event| found(event))
+            .unwrap_or_else(|| panic!("told: {told:?}"))
+    };
+    let turn_of = |id: Uuid, ended: bool| {
+        move |event: &ProcessEvent| {
+            matches!(event, ProcessEvent::Turn { session, event: TurnEvent::Ended(_) } if *session == id && ended)
+                || matches!(event, ProcessEvent::Turn { session, event: TurnEvent::Started(_) } if *session == id && !ended)
+        }
+    };
+    let created = at(
+        &|event| matches!(event, ProcessEvent::SessionCreated(record) if record.id() == Some(spawned)),
+    );
+    let resident = |id: Uuid| move |event: &ProcessEvent| matches!(event, ProcessEvent::Resident { id: resident } if *resident == id);
+    let released = |id: Uuid| move |event: &ProcessEvent| matches!(event, ProcessEvent::Released { id: released } if *released == id);
+    let child_event = |started: bool, id: Uuid| {
+        move |event: &ProcessEvent| match event {
+            ProcessEvent::Child { session, event } if *session == root_id => match event {
+                ChildEvent::Started { child, .. } => started && *child == id,
+                ChildEvent::Ended { child } => !started && *child == id,
+            },
+            _ => false,
+        }
+    };
+    assert!(at(&turn_of(root_id, false)) < created);
+    assert!(created < at(&resident(spawned)));
+    assert!(at(&resident(spawned)) < at(&child_event(true, spawned)));
+    assert!(at(&resident(spawned)) < at(&turn_of(spawned, false)));
+    assert!(at(&turn_of(spawned, false)) < at(&turn_of(spawned, true)));
+    assert!(at(&turn_of(spawned, true)) < at(&released(spawned)));
+    assert!(at(&released(spawned)) < at(&child_event(false, spawned)));
+    assert!(
+        !told.iter().any(|event| matches!(&**event, ProcessEvent::SessionCreated(record) if record.id() == Some(followed))),
+        "a follow-up is no creation"
+    );
+    assert!(at(&child_event(false, spawned)) < at(&resident(followed)));
+    assert!(at(&resident(followed)) < at(&child_event(true, followed)));
+    assert!(at(&child_event(false, spawned)) < at(&child_event(true, followed)));
+    assert!(at(&child_event(true, followed)) < at(&child_event(false, followed)));
+    assert!(at(&resident(followed)) < at(&turn_of(followed, false)));
+    assert!(at(&turn_of(followed, false)) < at(&turn_of(followed, true)));
+    assert!(at(&turn_of(followed, true)) < at(&released(followed)));
+    assert!(at(&released(followed)) < at(&child_event(false, followed)));
+    assert!(at(&child_event(false, followed)) < at(&turn_of(root_id, true)));
+    let prompts: Vec<Uuid> = told
+        .iter()
+        .filter_map(|event| match &**event {
+            ProcessEvent::Prompt { session, .. } => Some(*session),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !prompts.is_empty(),
+        "the sub-agent's question is its root's"
+    );
+    assert!(
+        prompts.iter().all(|session| *session == root_id),
+        "{prompts:?}"
+    );
+}
+
+/// The sub-agent the first start among `seen` names.
+fn started_of(seen: &[Arc<Event>]) -> Uuid {
+    children_told(seen)
+        .iter()
+        .find_map(|told| match told {
+            ChildEvent::Started { child, .. } => Some(*child),
+            ChildEvent::Ended { .. } => None,
+        })
+        .expect("a sub-agent started")
+}
+
+// A sub-agent does not outlive the call that runs it, and what else its life holds to.
+
+/// A reply that streams its start and then stalls a day, which no stop cuts short: a turn that
+/// does not heed its stop.
+fn stalled_for_a_day() -> Vec<MockEvent> {
+    vec![
+        MockEvent::Text {
+            text: "working".to_string(),
+        },
+        MockEvent::Stall { ms: 86_400_000 },
+        MockEvent::MessageEnd {
+            stop_reason: meka_provider::mock::MockStopReason::EndTurn,
+        },
+    ]
+}
+
+/// The sub-agent of `root` whose row was written, found by its parent's tree.
+async fn the_child_of(runtime: &Runtime, root: Uuid) -> Uuid {
+    runtime
+        .store_for_test()
+        .load_session_tree(root)
+        .await
+        .expect("the tree")
+        .into_iter()
+        .map(|row| row.id)
+        .find(|id| *id != root)
+        .expect("a sub-agent's row")
+}
+
+/// A root let go without a grace gives its runs up at their grace: a detached sub-agent whose
+/// turn does not heed its stop is given up on with the run that holds its call, ends, and the root
+/// closes and gives up its lock.
+#[tokio::test(start_paused = true)]
+async fn a_detached_sub_agent_that_ignores_its_stop_is_given_up_with_its_parent_s_run() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![stalled_for_a_day()]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let released = root.release(Undelivered::Stay);
+    let seen = until_closed(&mut events).await;
+    within(released).await.expect("released");
+    assert!(
+        children_told(&seen).contains(&ChildEvent::Ended { child }),
+        "{seen:?}"
+    );
+    let store = runtime.store_for_test();
+    assert!(
+        store.lock_session(root_id).is_ok(),
+        "the root's lock is free"
+    );
+    assert!(
+        store.lock_session(child).is_ok(),
+        "the sub-agent's lock is free"
+    );
+}
+
+/// A root a client let go, then a shutdown, with a sub-agent inside its call whose turn does not
+/// heed its stop: the root's turn is given up on at the shutdown's grace, the sub-agent with it,
+/// and both end inside the shutdown's wait, the root told `Closed`, aborted by nothing, the
+/// sub-agent's turn row closed.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_that_ignores_its_stop_ends_inside_a_shutdown_after_its_parent_s_release() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![stalled_for_a_day()]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let released = root.release(Undelivered::Stay);
+    let report = runtime.clone().shutdown().await;
+    assert!(report.aborted.is_empty(), "{:?}", report.aborted);
+    let seen = until_closed(&mut events).await;
+    assert!(matches!(
+        seen.last().map(|event| &**event),
+        Some(Event::Closed(_))
+    ));
+    within(released).await.expect("released");
+    let (turns, _) = install
+        .store_again()
+        .await
+        .turn_store()
+        .list_turns(child, 10, None)
+        .await
+        .expect("its turns");
+    assert!(turns[0].ended_at.is_some(), "{:?}", turns[0]);
+}
+
+/// A sub-agent whose call goes without sending its turn, the turn running the call killed, lets
+/// itself go: its end told, its place in the registry gone, its lock free.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_whose_call_goes_without_sending_its_turn_lets_itself_go() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let turn = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        turn: Some(Arc::clone(&turn)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("never")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    within(turn.reached.notified()).await;
+
+    root.abort_turn_for_test();
+    until_child_ended(&mut events, child).await;
+    assert!(!runtime.is_registered(child), "its place is gone");
+    assert!(runtime.store_for_test().lock_session(child).is_ok());
+}
+
+/// A sub-agent gives up its lock before the call that ran it is answered: once it has answered,
+/// its lock can be taken.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_gives_up_its_lock_before_its_call_is_answered() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let answered = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        answered: Some(Arc::clone(&answered)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("found it")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+
+    within(answered.reached.notified()).await;
+    assert!(
+        runtime.store_for_test().lock_session(child).is_ok(),
+        "the lock is free as the call is answered"
+    );
+    answered.open.notify_one();
+    until_ended(&mut events).await;
+}
+
+/// A runtime whose registry is closed, as a shutdown closes it, gives a sub-agent no place.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_is_given_no_place_once_the_registry_is_closed() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (_root, root_id) = a_root(&install, &scripts, &runtime, Vec::new()).await;
+    runtime.clone().shutdown().await;
+    assert!(matches!(
+        runtime.open_child(root_id, None),
+        Err(MekaError::Leaving)
+    ));
+}
+
+/// The registry never hands out a sub-agent's handle as resident, while it hands out its root's.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_s_handle_is_never_handed_out_as_resident() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    assert!(runtime.resident(root_id).is_some());
+    assert!(runtime.resident(child).is_none());
+    gate.cancel();
+    until_ended(&mut events).await;
+}
+
+/// A follow-up retires what an earlier holder of the sub-agent left: a turn row left open is
+/// closed as failed before the follow-up's turn opens.
+#[tokio::test(start_paused = true)]
+async fn a_follow_up_retires_the_turn_an_earlier_holder_left_open() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, Vec::new()).await;
+    let child = a_child_of(&install, &runtime, root_id).await;
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let store = runtime.store_for_test();
+    let left = Uuid::new_v4();
+    store
+        .turn_store()
+        .open_turn(
+            child,
+            left,
+            TurnSource::Parent,
+            meka_base::permission::Permission::Read,
+            &store.clock().now().to_rfc3339(),
+        )
+        .await
+        .expect("a turn row left open");
+    scripts.give(root_id, vec![
+        tool_round(vec![following_up("f1", child, "again", false)]),
+        text_round("done"),
+    ]);
+    scripts.give(child, vec![text_round("again")]);
+    run_a_turn(&runtime.session(root_id), "ask again").await;
+
+    let retired = store
+        .turn_store()
+        .get_turn(child, left)
+        .await
+        .expect("the turns read")
+        .expect("the row left open");
+    assert_eq!(retired.status, Some(TurnStatus::Failed));
+    let (turns, _) = store
+        .turn_store()
+        .list_turns(child, 10, None)
+        .await
+        .expect("its turns");
+    let new = turns
+        .iter()
+        .find(|turn| turn.id != left)
+        .expect("the follow-up's turn");
+    assert!(retired.ended_at.as_deref() <= Some(new.started_at.as_str()));
+}
+
+/// A sub-agent is never let go for idleness: one held before its turn arrives stays past the idle
+/// time, and runs its turn once the hold opens.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_is_never_let_go_for_idleness() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let idle_for = Duration::from_secs(10);
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            idle_release: Some(idle_for),
+            ..settings()
+        })
+        .await;
+    let turn = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        turn: Some(Arc::clone(&turn)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("found it")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    within(turn.reached.notified()).await;
+
+    // The idle time is the subject: it is let pass.
+    tokio::time::sleep(idle_for * 6).await;
+    assert!(runtime.is_registered(child), "the sub-agent stays");
+    turn.open.notify_one();
+    let (seen, _) = until_ended(&mut events).await;
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|result| result.contains("found it")),
+        "{:?}",
+        results_of(&seen)
+    );
+}
+
+/// A session says how many of its children are at work, on `Live`, in its status and in a late
+/// observer's snapshot, while one is and once it has ended.
+#[tokio::test(start_paused = true)]
+async fn a_session_says_which_of_its_children_are_at_work() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+
+    assert_eq!(root.live().children_at_work, 1);
+    let status = within(root.status()).await.expect("its status");
+    assert_eq!(status.children_at_work, 1);
+    let (_late, snapshot) = attach(&root, Observer::default()).await;
+    assert_eq!(snapshot.children_at_work, vec![child]);
+    gate.cancel();
+    until_child_ended(&mut events, child).await;
+    assert_eq!(root.live().children_at_work, 0);
+    let status = within(root.status()).await.expect("its status");
+    assert_eq!(status.children_at_work, 0);
+    let (_late, snapshot) = attach(&root, Observer::default()).await;
+    assert!(snapshot.children_at_work.is_empty());
+    until_ended(&mut events).await;
+}
+
+/// A sub-agent's stream closes as its parent's does: at a shutdown, an observer of a sub-agent at
+/// work is told `Closed(ShutDown)`.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_s_stream_closes_as_its_parent_s_at_a_shutdown() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![stalled_for_a_day()]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+
+    let report = runtime.clone().shutdown().await;
+    assert!(report.aborted.is_empty(), "{:?}", report.aborted);
+    let seen = until_closed(&mut watching).await;
+    assert!(
+        matches!(
+            seen.last().map(|event| &**event),
+            Some(Event::Closed(
+                crate::runtime::event::ClosedBecause::ShutDown
+            ))
+        ),
+        "{:?}",
+        seen.last()
+    );
+}
+
+/// A sub-agent that starts while its parent closes is released at once, as its parent closes: its
+/// stream closes as its parent's does.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_that_starts_as_its_parent_closes_closes_as_its_parent_does() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![stalled_for_a_day()]);
+    let heard_at_the_end = root.hold_children_for_test();
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    requests_reach(&child_script, 1).await;
+    let child = the_child_of(&runtime, root_id).await;
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+
+    // The parent closes before it has heard its child start, and hears it then.
+    let mut live = root.watch_live();
+    let released = root.release_for(
+        crate::runtime::handle::Leave::shutdown(Duration::from_secs(5)),
+        Undelivered::Stay,
+    );
+    within(live.wait_for(|live| live.state == SessionState::Closing))
+        .await
+        .expect("closing");
+    drop(heard_at_the_end);
+    let seen = until_closed(&mut watching).await;
+    within(released).await.expect("released");
+    assert!(
+        matches!(
+            seen.last().map(|event| &**event),
+            Some(Event::Closed(
+                crate::runtime::event::ClosedBecause::ShutDown
+            ))
+        ),
+        "{:?}",
+        seen.last()
+    );
+}
+
+/// A shutdown aborts a sub-agent left behind its root, whose own task is stuck and is aborted at
+/// the end of the wait: the report names both.
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_aborts_a_sub_agent_left_behind_its_aborted_root() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let _stuck = root.stall_for_test();
+    let report = runtime.clone().shutdown().await;
+    let mut aborted = report.aborted.clone();
+    aborted.sort();
+    let mut both = vec![Some(root_id), Some(child)];
+    both.sort();
+    assert_eq!(aborted, both);
+}
+
+/// Serves no file of an editor's, for an observer that says it serves them.
+struct NoFiles;
+
+#[async_trait]
+impl crate::runtime::prompt::FileService for NoFiles {
+    async fn read(
+        &self,
+        _path: &std::path::Path,
+        _line: Option<u32>,
+        _limit: Option<u32>,
+        _stop: &tokio_util::sync::CancellationToken,
+    ) -> crate::runtime::prompt::Served<String> {
+        crate::runtime::prompt::Served::NotMine
+    }
+
+    async fn write(
+        &self,
+        _path: &std::path::Path,
+        _content: &str,
+        _stop: &tokio_util::sync::CancellationToken,
+    ) -> crate::runtime::prompt::Served<()> {
+        crate::runtime::prompt::Served::NotMine
+    }
+
+    fn writes(&self) -> bool {
+        false
+    }
 }

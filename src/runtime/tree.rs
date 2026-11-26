@@ -5,31 +5,65 @@
 //! slots and the runs in its [`RunTable`], so it alone decides what holds a slot, hears each run
 //! end, and stops and records every run as it closes. [`Tasks`] reaches a task by its own id:
 //! through its session's task when the session is resident here, through its row otherwise.
+//!
+//! A sub-agent is a session of its own, started by its parent's call through
+//! [`SessionChildren`]: resident under its parent while it is at work, its one turn run by its own
+//! task as the work of the call that waits for it, its questions its root's, its start and its end
+//! told on its parent's channel, which its parent's task holds in its [`Children`].
 
 use std::{
     collections::HashMap,
     future::Future,
-    sync::{Arc, OnceLock},
+    path::Path,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use async_trait::async_trait;
-use meka_agent::{Run, Runs};
+use futures::future::BoxFuture;
+use meka_agent::{Agent, Run, Runs, TurnCancellation};
 use meka_base::{
+    conversation::{ContentBlock, Conversation},
     error::{MekaError, Result},
+    frontend::{
+        Delegation, ElicitationPrompt, ElicitationResponse, Frontend, FrontendEvent,
+        PermissionOutcome, PermissionRequest,
+    },
     task::{BackgroundTask, TaskStatus},
+    turn::CancelReason,
 };
 use meka_store::Store;
+use meka_tools::{
+    ToolContext,
+    session::{RunningGuard, SubagentRun},
+    subagent::{
+        ChildEnding, ChildSessions, ChildTerms, StartedChild, SubagentSpec, ToolBuilderParams,
+        worker_binding,
+    },
+};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    handle::{Pending, answer_later, reply},
-    process::Runtime,
-    sink::Report,
+    arrivals::SessionArrivals,
+    children::{
+        WorkerPlacement, build_worker, create_worker_session, encoded_spec, follow_up_turn,
+        lock_worker, pinned_profile, record_follow_up, spawn_turn, unless_built,
+        worker_conversation,
+    },
+    event::{ClosedBecause, OpenedOn},
+    handle::{Answer, Leave, Pending, SessionHandle, Undelivered, answer_later, reply},
+    process::{ChildPlace, Residence, Runtime, Tree, WeakRuntime, retire_what_was_left},
+    prompt::{self, Asking, Work},
+    session::{ParentCall, Residency, Stays, edit_died},
+    sink::{Intake, Report, Sink},
 };
 
 // The port.
@@ -461,8 +495,9 @@ impl Runtime {
     /// Stop the runs of every session resident here, each recorded canceled and then told to
     /// stop: answered with how many runs were told.
     pub(crate) fn stop_every_background_task(&self) -> Pending<usize> {
+        // A sub-agent runs nothing in the background.
         let sent: Vec<_> = self
-            .serving()
+            .serving(Tree::Roots)
             .iter()
             .map(super::handle::SessionHandle::stop_runs)
             .collect();
@@ -623,6 +658,678 @@ fn answered<T: Send + 'static>(
     let (answer, pending) = answer_later();
     tokio::spawn(async move { reply(answer, work.await) });
     pending
+}
+
+// The children.
+
+/// What a sub-agent's call is doing, as the call is told when the sub-agent's session goes without
+/// answering it.
+pub(super) const RUNNING_ITS_TURN: &str = "run the sub-agent's turn";
+
+/// What a child tells its parent, on the parent's own channel: unbounded, so telling never waits,
+/// and one, so a child's start cannot pass its end.
+pub(crate) enum ChildNews {
+    /// The child `child` is at work for the call `call`, in the background when `background`,
+    /// reached by `handle`.
+    Started {
+        child: Uuid,
+        call: String,
+        background: bool,
+        handle: SessionHandle,
+    },
+    /// The child `child` has given up its lock and closed.
+    Ended { child: Uuid },
+}
+
+/// A child's one turn, as the call of its parent's that runs it sends it.
+pub(crate) struct ChildTurn {
+    pub(crate) input: meka_agent::TurnInput,
+    pub(crate) opened_on: OpenedOn,
+    /// What stops it: the call's own stop, which it means as its parent's.
+    pub(crate) cancellation: TurnCancellation,
+    /// Whose work it is: the call's, read on the call's own task.
+    pub(crate) work: Work,
+    /// Where the call is answered, as the child's session closes.
+    pub(crate) answer: Answer<ChildEnding>,
+    /// What closes once the call goes without its answer, its future dropped.
+    pub(crate) call_gone: oneshot::Receiver<std::convert::Infallible>,
+}
+
+/// A session's children at work, from each one's start to its end as their channel tells them,
+/// which only the session's task holds.
+pub(crate) struct Children {
+    news: mpsc::UnboundedReceiver<ChildNews>,
+    /// In the order they started.
+    at_work: Vec<(Uuid, SessionHandle)>,
+    /// How the session closes, once it does: what a child at work, or one that starts from then
+    /// on, is released as.
+    releasing: Option<ClosedBecause>,
+    /// What holds the channel unread but at a flight's end, for a test.
+    #[cfg(test)]
+    held: Option<oneshot::Receiver<()>>,
+}
+
+impl Children {
+    /// No child at work yet, told of on `news`.
+    pub(crate) fn new(news: mpsc::UnboundedReceiver<ChildNews>) -> Self {
+        Self {
+            news,
+            at_work: Vec::new(),
+            releasing: None,
+            #[cfg(test)]
+            held: None,
+        }
+    }
+
+    /// What a child tells next; never once nothing can tell any more.
+    pub(crate) async fn next(&mut self) -> Option<ChildNews> {
+        #[cfg(test)]
+        if let Some(held) = &mut self.held {
+            if held.await.is_err() {
+                tracing::debug!("a test let a session's children be heard by dropping its hold");
+            }
+            self.held = None;
+        }
+        self.news.recv().await
+    }
+
+    /// What a child has told and was not heard yet, without waiting.
+    pub(crate) fn try_next(&mut self) -> Option<ChildNews> {
+        self.news.try_recv().ok()
+    }
+
+    /// Hear nothing but at a flight's end until `until` answers or is dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&mut self, until: oneshot::Receiver<()>) {
+        self.held = Some(until);
+    }
+
+    /// The child `child` started, reached by `handle`: released at once when the session closes.
+    pub(crate) fn started(&mut self, child: Uuid, handle: SessionHandle) {
+        if let Some(closed) = self.releasing {
+            release_child(&handle, closed);
+        }
+        self.at_work.push((child, handle));
+    }
+
+    /// The child `child` ended: whether it was at work.
+    pub(crate) fn ended(&mut self, child: Uuid) -> bool {
+        let before = self.at_work.len();
+        self.at_work.retain(|(id, _)| *id != child);
+        self.at_work.len() != before
+    }
+
+    /// Release every child at work, and each that starts from now on, as their parent closing as
+    /// `closed`: each closes so too.
+    pub(crate) fn release(&mut self, closed: ClosedBecause) {
+        self.releasing = Some(closed);
+        for (_, handle) in &self.at_work {
+            release_child(handle, closed);
+        }
+    }
+
+    /// How many children are at work.
+    pub(crate) fn count(&self) -> usize {
+        self.at_work.len()
+    }
+
+    /// The children at work, in the order they started.
+    pub(crate) fn ids(&self) -> Vec<Uuid> {
+        self.at_work.iter().map(|(id, _)| *id).collect()
+    }
+}
+
+/// Release the child `handle` reaches as its parent closing as `closed` does: its turn stopped as
+/// its parent's. Not waited for: its end is told on its parent's channel. No deadline is handed
+/// down: what gives the child up is the give-up of what holds its call, which drops the call.
+fn release_child(handle: &SessionHandle, closed: ClosedBecause) {
+    let leave = Leave {
+        reason: CancelReason::Parent,
+        closed,
+        give_up_after: None,
+    };
+    drop(handle.release_for(leave, Undelivered::Stay));
+}
+
+/// [`ChildSessions`] as the runtime's sessions have them: each child a session of its own, built
+/// as `ChildAgents` builds a worker and run by its own task, which its parent's call sends its one
+/// turn and waits on.
+pub(crate) struct SessionChildren {
+    runtime: WeakRuntime,
+    /// The asker of the session these are the children of: each child asks through its own,
+    /// which puts its questions to the same root.
+    asking: Arc<Asking>,
+    /// The session's channel of what its children tell it.
+    news: mpsc::UnboundedSender<ChildNews>,
+}
+
+impl SessionChildren {
+    /// The children of the session that asks through `asking` and hears them on `news`.
+    pub(crate) fn new(
+        runtime: WeakRuntime,
+        asking: Arc<Asking>,
+        news: mpsc::UnboundedSender<ChildNews>,
+    ) -> Self {
+        Self {
+            runtime,
+            asking,
+            news,
+        }
+    }
+
+    /// What the child `child`'s engine is wired to: a sink of its own, an asker that puts its
+    /// questions to its root naming it, and a channel for its own children.
+    fn wiring(&self, child: Uuid, store: &Store) -> Wiring {
+        let (sender, reports) = Sink::channel();
+        let shows_reasoning = Arc::new(AtomicBool::new(false));
+        let asking = Arc::new(self.asking.for_child(child));
+        let (interrupts, waiting) = watch::channel(Vec::new());
+        let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone(), store.clone()));
+        let (news, heard) = mpsc::unbounded_channel();
+        let children = Arc::new(Self::new(self.runtime.clone(), Arc::clone(&asking), news));
+        let sink = Sink::on(store.clone(), sender, asking, Arc::clone(&shows_reasoning));
+        Wiring {
+            write_order: sink.write_order(),
+            sink,
+            reports,
+            shows_reasoning,
+            interrupts,
+            arrivals,
+            heard,
+            children,
+        }
+    }
+
+    /// Build the child `child` on `wiring`, as `build_worker` builds a worker: what its engine
+    /// says goes to its own stream and, of what a parent is shown today, to its parent's
+    /// frontend; what it asks goes to its own sink alone.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "`build_worker`'s, of which this decides the frontend and the port"
+    )]
+    async fn build(
+        parent: &ToolBuilderParams,
+        spec: &SubagentSpec,
+        placement: WorkerPlacement,
+        parent_session: Uuid,
+        child: Uuid,
+        tool_name: &'static str,
+        call: &ToolContext,
+        wiring: &Wiring,
+    ) -> Result<Agent> {
+        let frontend = Arc::new(ChildFrontend {
+            own: Arc::clone(&wiring.sink),
+            parent: parent.cells.frontend.for_subagent(
+                Arc::clone(&parent.cells.frontend),
+                child,
+                call.tool_call_id.clone(),
+                call.live_call_id().is_some(),
+            ),
+        });
+        build_worker(
+            parent,
+            spec,
+            placement,
+            parent_session,
+            child,
+            tool_name,
+            call,
+            frontend,
+            Arc::clone(&wiring.children) as Arc<dyn ChildSessions>,
+        )
+        .await
+    }
+
+    /// Open the child `child`, built, on the place it was given: its session handed its parts, its
+    /// start told to its parent, and the run that sends it its turn answered.
+    async fn open(
+        &self,
+        runtime: &Runtime,
+        place: ChildPlace,
+        parent_session: Uuid,
+        built: Built,
+        call: &ToolContext,
+    ) -> Result<StartedChild> {
+        let Built {
+            child,
+            agent,
+            wiring,
+            lock,
+            running,
+            conversation,
+            turn,
+            spawned,
+        } = built;
+        let store = &runtime.assembly().store;
+        // A worker's registry leaves background off, so its turn claims no outcome and puts none
+        // back, and no task row names it: its session is asked for steers and interrupts alone.
+        let agent = agent
+            .with_journal(Arc::clone(&wiring.sink) as Arc<dyn meka_agent::Journal>)
+            .with_arrivals(Arc::clone(&wiring.arrivals) as Arc<dyn meka_agent::Arrivals>);
+        *meka_base::sync::lock(&agent.cells().session_lock) = lock;
+        let intake = Intake::open(store.clone(), Some(child)).await?;
+        let row = super::process::session_row(store, child).await?;
+        let (send_turn, sent) = oneshot::channel();
+        #[cfg(test)]
+        let holds = runtime.child_holds_for_test();
+        let parent_call = ParentCall::new(
+            parent_session,
+            child,
+            sent,
+            #[cfg(test)]
+            holds.clone(),
+        );
+        let residency = ChildResidence {
+            residence: place.residence,
+            _running: running,
+            news: self.news.clone(),
+            child,
+            told: AtomicBool::new(false),
+        };
+        let opened = runtime.child_parts(
+            ChildEngine {
+                agent: Arc::new(agent),
+                conversation,
+                intake,
+                wiring,
+            },
+            row,
+            spawned,
+            Box::new(residency),
+            parent_call,
+        );
+        // Told before the parts are handed over, so its end, which its session tells, follows it;
+        // a child whose session never takes them tells its end as they are dropped.
+        let call_id = call.tool_call_id.clone();
+        if self
+            .news
+            .send(ChildNews::Started {
+                child,
+                call: call_id.clone().unwrap_or_default(),
+                background: call.task_id.is_some(),
+                handle: place.handle,
+            })
+            .is_err()
+        {
+            tracing::debug!("a child started for a parent that is gone");
+        }
+        if place.parts.send(opened).is_err() {
+            return Err(edit_died(RUNNING_ITS_TURN));
+        }
+        let hold = ChildHold {
+            turn: Some(send_turn),
+            sent: None,
+        };
+        let opened_on = OpenedOn::Parent {
+            parent: parent_session,
+            call: call_id,
+        };
+        #[cfg(test)]
+        let held = holds.turn;
+        Ok(StartedChild {
+            id: child,
+            run: Box::new(
+                move |context: ToolContext| -> BoxFuture<'static, ChildEnding> {
+                    Box::pin(async move {
+                        let mut hold = hold;
+                        #[cfg(test)]
+                        if let Some(held) = held {
+                            held.here().await;
+                        }
+                        // Read here, on the call's own task: a detached call's start step ran on
+                        // its turn's.
+                        let work = prompt::this_work();
+                        let cancellation =
+                            TurnCancellation::child_of(&context.cancellation, CancelReason::Parent);
+                        let (answer, answered) = oneshot::channel();
+                        let (holding, call_gone) = oneshot::channel();
+                        hold.send(
+                            ChildTurn {
+                                input: turn,
+                                opened_on,
+                                cancellation,
+                                work,
+                                answer,
+                                call_gone,
+                            },
+                            holding,
+                        );
+                        let ending = answered
+                            .await
+                            .unwrap_or_else(|_| Err(edit_died(RUNNING_ITS_TURN)));
+                        hold.answered();
+                        ending.unwrap_or_else(|error| ChildEnding {
+                            outcome: Err(error),
+                            last_text: None,
+                        })
+                    })
+                },
+            ),
+        })
+    }
+}
+
+#[async_trait]
+impl ChildSessions for SessionChildren {
+    async fn start(
+        &self,
+        parent: &ToolBuilderParams,
+        parent_session: Uuid,
+        terms: ChildTerms,
+        task: ContentBlock,
+        call: &ToolContext,
+    ) -> Result<StartedChild> {
+        let turn = spawn_turn(task)?;
+        let binding = worker_binding(parent, terms.spec.profile.as_deref(), "agent_spawn").await?;
+        let spec_json = encoded_spec(&terms.spec)?;
+        // A spawn's id is new, so the registry is asked only whether it takes sessions still,
+        // before the row is written.
+        let runtime = self.runtime.upgrade().ok_or(MekaError::Leaving)?;
+        let place = runtime.open_child(parent_session, None)?;
+        let (child, lock) =
+            create_worker_session(parent, parent_session, &terms, spec_json, &binding).await?;
+        place.handle.written(child);
+        #[cfg(test)]
+        let binding = runtime.child_script_for_test(child, binding);
+        let store = &parent.materials.store;
+        let wiring = self.wiring(child, store);
+        let built = Self::build(
+            parent,
+            &terms.spec,
+            WorkerPlacement {
+                workspace: terms.workspace,
+                binding,
+            },
+            parent_session,
+            child,
+            "agent_spawn",
+            call,
+            &wiring,
+        )
+        .await;
+        let agent = unless_built(store, child, built).await?;
+        let running = parent.materials.core.running_subagents.run(
+            child,
+            SubagentRun::Spawned,
+            &agent.cells().profile,
+        );
+        let built = Built {
+            child,
+            agent,
+            wiring,
+            lock,
+            running,
+            conversation: Conversation::new(),
+            turn,
+            spawned: true,
+        };
+        self.open(&runtime, place, parent_session, built, call)
+            .await
+    }
+
+    async fn follow_up(
+        &self,
+        parent: &ToolBuilderParams,
+        parent_session: Uuid,
+        child: Uuid,
+        terms: ChildTerms,
+        prompt: String,
+        call: &ToolContext,
+    ) -> Result<StartedChild> {
+        let turn = follow_up_turn(prompt)?;
+        let pinned = pinned_profile(parent, child, &terms.spec).await?;
+        // The registry before the lock: a child at work here is refused, one leaving here or under
+        // an edit's claim is waited behind, and the lock's own refusal then means another process.
+        let runtime = self.runtime.upgrade().ok_or(MekaError::Leaving)?;
+        let place = runtime.open_child(parent_session, Some(child))?;
+        if let Some(before) = &place.before {
+            before.closed().await;
+        }
+        let lock = lock_worker(parent, child)?;
+        let store = &parent.materials.store;
+        retire_what_was_left(store, child).await;
+        let binding = worker_binding(parent, pinned.as_deref(), "agent_followup").await?;
+        #[cfg(test)]
+        let binding = runtime.child_script_for_test(child, binding);
+        let wiring = self.wiring(child, store);
+        let agent = Self::build(
+            parent,
+            &terms.spec,
+            WorkerPlacement {
+                workspace: terms.workspace,
+                binding,
+            },
+            parent_session,
+            child,
+            "agent_followup",
+            call,
+            &wiring,
+        )
+        .await?;
+        let running = parent.materials.core.running_subagents.run(
+            child,
+            SubagentRun::Resumed,
+            &agent.cells().profile,
+        );
+        let conversation = worker_conversation(parent, child).await?;
+        record_follow_up(parent, child, &agent, terms.permission).await?;
+        let built = Built {
+            child,
+            agent,
+            wiring,
+            lock: Some(lock),
+            running,
+            conversation,
+            turn,
+            spawned: false,
+        };
+        self.open(&runtime, place, parent_session, built, call)
+            .await
+    }
+}
+
+/// What a child's engine is wired to, made before the engine is built.
+pub(super) struct Wiring {
+    sink: Arc<Sink>,
+    /// The write order its sink holds, which its session takes to change an inbox item itself.
+    pub(super) write_order: Arc<tokio::sync::Mutex<()>>,
+    pub(super) reports: mpsc::Receiver<Report>,
+    pub(super) shows_reasoning: Arc<AtomicBool>,
+    pub(super) interrupts: watch::Sender<Vec<Uuid>>,
+    pub(super) arrivals: Arc<SessionArrivals>,
+    /// Where its own children tell it.
+    pub(super) heard: mpsc::UnboundedReceiver<ChildNews>,
+    /// The port its own children start through.
+    children: Arc<SessionChildren>,
+}
+
+/// A child built, whose session is to open on it.
+struct Built {
+    child: Uuid,
+    agent: Agent,
+    wiring: Wiring,
+    /// Its lock, which a spawn's row may have been written without.
+    lock: Option<meka_base::fs::FileLock>,
+    running: RunningGuard,
+    conversation: Conversation,
+    turn: meka_agent::TurnInput,
+    /// A spawn's, whose row was written now.
+    spawned: bool,
+}
+
+/// A child's engine and what was built with it, which its session's parts are made of.
+pub(super) struct ChildEngine {
+    pub(super) agent: Arc<Agent>,
+    pub(super) conversation: Conversation,
+    pub(super) intake: Intake,
+    pub(super) wiring: Wiring,
+}
+
+/// What the call holds of its child's one turn: the way to send it until it is sent, then its stop
+/// and the end of the turn's `call_gone` until the child answers. Dropped with the call's future,
+/// as when the turn or the run that holds the call is aborted or given up on, it ends the child:
+/// a turn not sent never is, and the child lets itself go; one sent is stopped as its parent's
+/// and given up on at once by the child's session, so the child does not outlive the call.
+struct ChildHold {
+    turn: Option<oneshot::Sender<ChildTurn>>,
+    sent: Option<(TurnCancellation, oneshot::Sender<std::convert::Infallible>)>,
+}
+
+impl ChildHold {
+    /// Send the child `turn`, whose `call_gone` closes as `holding` is dropped; one whose session
+    /// is gone is answered as its task's death.
+    fn send(&mut self, turn: ChildTurn, holding: oneshot::Sender<std::convert::Infallible>) {
+        let Some(sender) = self.turn.take() else {
+            return;
+        };
+        let stop = turn.cancellation.clone();
+        if sender.send(turn).is_ok() {
+            self.sent = Some((stop, holding));
+        }
+    }
+
+    /// The child answered: nothing is left to stop.
+    fn answered(&mut self) {
+        self.sent = None;
+    }
+}
+
+impl Drop for ChildHold {
+    fn drop(&mut self) {
+        if let Some((stop, holding)) = self.sent.take() {
+            stop.cancel(CancelReason::Parent);
+            drop(holding);
+        }
+    }
+}
+
+/// A child's engine's frontend: what it says goes to its own session's sink, and what today's
+/// parent is shown of it (its activity on the call, an advisory notice) to its parent's frontend
+/// too; what it asks, and the files it reads and writes, go to its own sink alone, whose asker
+/// puts them to its root.
+struct ChildFrontend {
+    own: Arc<Sink>,
+    /// The parent's frontend as a sub-agent's is wrapped today, which forwards what the parent is
+    /// shown and drops the rest.
+    parent: Arc<dyn Frontend>,
+}
+
+#[async_trait]
+impl Frontend for ChildFrontend {
+    async fn emit(&self, event: FrontendEvent) {
+        self.own.emit(event.clone()).await;
+        self.parent.emit(event).await;
+    }
+
+    async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
+        self.own.request_permission(request).await
+    }
+
+    fn elicitation_timeout(&self) -> Duration {
+        self.own.elicitation_timeout()
+    }
+
+    async fn delegate_fs_read(
+        &self,
+        path: &Path,
+        line: Option<u32>,
+        limit: Option<u32>,
+    ) -> Delegation<String> {
+        self.own.delegate_fs_read(path, line, limit).await
+    }
+
+    async fn delegate_fs_write(&self, path: &Path, content: &str) -> Delegation<()> {
+        self.own.delegate_fs_write(path, content).await
+    }
+
+    fn accepts_fs_writes(&self) -> bool {
+        self.own.accepts_fs_writes()
+    }
+
+    /// The parent's, as a sub-agent observes today: a run whose client went is cut short.
+    fn client_disconnected(&self) -> bool {
+        self.parent.client_disconnected()
+    }
+
+    fn prompts_reach(&self) -> Option<Uuid> {
+        self.own.prompts_reach()
+    }
+
+    fn retains_reasoning(&self) -> bool {
+        self.own.retains_reasoning()
+    }
+
+    async fn handle_elicitation(&self, prompt: ElicitationPrompt) -> ElicitationResponse {
+        self.own.handle_elicitation(prompt).await
+    }
+}
+
+/// A child's place in the registry and its running registration, both given up as it closes, and
+/// its end told to its parent: as it closes, or, for a child whose task was aborted, as this is
+/// dropped.
+struct ChildResidence {
+    residence: Residence,
+    _running: RunningGuard,
+    news: mpsc::UnboundedSender<ChildNews>,
+    child: Uuid,
+    told: AtomicBool,
+}
+
+impl Residency for ChildResidence {
+    fn leaving(&self) {
+        self.residence.leaving();
+    }
+
+    fn leave_if_idle(
+        &self,
+        idle_for: Duration,
+        unasked: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), Stays> {
+        self.residence.leave_if_idle(idle_for, unasked)
+    }
+
+    fn ended(&self) {
+        if !self.told.swap(true, Ordering::SeqCst)
+            && self
+                .news
+                .send(ChildNews::Ended { child: self.child })
+                .is_err()
+        {
+            tracing::debug!("a child ended for a parent that is gone");
+        }
+    }
+}
+
+impl Drop for ChildResidence {
+    fn drop(&mut self) {
+        self.ended();
+    }
+}
+
+/// A point a test holds a task at: said at `reached`, let go at `open`.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Held {
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) open: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl Held {
+    pub(crate) async fn here(&self) {
+        self.reached.notify_one();
+        self.open.notified().await;
+    }
+}
+
+/// Where a test holds the children a runtime opens from now on: each one's call before it sends
+/// the turn, and each one's session as it begins to close and once it has answered the call.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct ChildHolds {
+    pub(crate) turn: Option<Arc<Held>>,
+    pub(crate) closing: Option<Arc<Held>>,
+    pub(crate) answered: Option<Arc<Held>>,
 }
 
 #[cfg(test)]

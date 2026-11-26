@@ -33,7 +33,7 @@ use uuid::Uuid;
 use super::{
     assembly::Assembly,
     handle::{SessionHandle, SessionStatus},
-    process::{Runtime, Serves, WeakRuntime},
+    process::{Runtime, Serves, Tree, WeakRuntime},
     session::put_off_for_the_longest_wait,
     stream::{ProcessEvent, ProcessStream},
 };
@@ -245,8 +245,9 @@ impl Watching {
         if !self.outcomes {
             return;
         }
-        // A child session's outcomes are its parent's to deliver (step 3.8).
-        for handle in runtime.serving() {
+        // A sub-agent's registry leaves background off, so no task row names its session: a
+        // detached sub-agent is its parent's run, whose outcome is its parent's to deliver.
+        for handle in runtime.serving(Tree::Roots) {
             let Some(session) = handle.id() else {
                 continue;
             };

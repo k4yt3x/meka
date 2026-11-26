@@ -42,10 +42,10 @@ use uuid::Uuid;
 use super::{
     arrivals::{SessionArrivals, read_for_turns_in_flight},
     assembly::{
-        Assembly, RetentionWindows, SessionSpec, build_session_agent, claim_session,
+        Assembly, RetentionWindows, SessionSpec, build_session_agent_with, claim_session,
         migration_context, prepare_mcp_client, refuse_a_spawned_session, resolve_profile_switch,
-        resume_working_directory, shutdown_mcp_manager, spawn_expiry_sweeper, store_path,
-        sweep_expired,
+        resume_working_directory, shutdown_mcp_manager, spawn_expiry_sweeper, spawned_refusal,
+        store_path, sweep_expired,
     },
     catalog::profile_fit,
     event::{HighWaterMark, ProfileFit, SessionRecord, SessionSettings},
@@ -58,7 +58,7 @@ use super::{
     session::{self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots},
     sink::{Intake, Report, Sink},
     stream::{Entering, ProcessStream, Sharing, Tee},
-    tree::SessionRuns,
+    tree::{ChildEngine, Children, SessionChildren, SessionRuns},
     watcher::{Waiting, Watcher},
 };
 
@@ -197,6 +197,9 @@ pub(crate) struct Runtime {
 }
 
 struct Process {
+    /// The process held weakly, which what it builds for a session holds: a session's port for its
+    /// children.
+    itself: WeakRuntime,
     assembly: Assembly,
     doors: super::doors::Doors,
     settings: RuntimeSettings,
@@ -218,6 +221,9 @@ struct Process {
     providers: Option<meka_provider::ProviderFactory>,
     #[cfg(test)]
     tools: Vec<Arc<dyn meka_tools::Tool>>,
+    /// Where a test holds the children opened from now on.
+    #[cfg(test)]
+    child_holds: std::sync::Mutex<super::tree::ChildHolds>,
 }
 
 impl Drop for Process {
@@ -282,7 +288,10 @@ impl Runtime {
         let slots = Arc::new(Slots::capped(settings.max_concurrent_turns));
         let opened = Opened {
             runtime: Self {
-                process: Arc::new(Process {
+                process: Arc::new_cyclic(|itself| Process {
+                    itself: WeakRuntime {
+                        process: itself.clone(),
+                    },
                     doors: super::doors::Doors::new(&assembly),
                     assembly,
                     settings,
@@ -298,6 +307,8 @@ impl Runtime {
                     providers,
                     #[cfg(test)]
                     tools,
+                    #[cfg(test)]
+                    child_holds: std::sync::Mutex::default(),
                 }),
             },
             warnings,
@@ -426,6 +437,12 @@ impl Runtime {
                 }
             }
         }
+        // A child is its parent's to release: one still here had its root aborted above, and is
+        // aborted where it stands too.
+        for (id, task) in self.process.registry.children() {
+            task.abort();
+            report.aborted.push(id);
+        }
         // An edit in flight holds a claim and a session's lock: waited for as the sessions were,
         // and aborted where it stands once the wait has run out, which gives both up.
         for (claim, task) in self.process.registry.claims() {
@@ -525,6 +542,16 @@ impl Runtime {
         let mut residents = self.process.registry.lock();
         residents.index_written();
         let predecessor = match residents.by_id.get_mut(&id) {
+            // Only its parent drives a sub-agent.
+            Some(resident) if resident.parent.is_some() && !resident.handle.is_gone() => {
+                let refused = spawned_refusal(
+                    meka_store::SpawnTerms {
+                        parent: resident.parent,
+                    },
+                    id,
+                );
+                return session::open(Some(id), async { Err(refused) }).0;
+            }
             Some(resident) if resident.serves() => return resident.handed_out(),
             Some(resident) if !resident.handle.is_gone() => Some(resident.handle.clone()),
             _ => None,
@@ -560,14 +587,15 @@ impl Runtime {
         handle
     }
 
-    /// The handle of session `id` when it is resident here and not leaving; never opens one.
+    /// The handle of session `id` when it is resident here and not leaving; never opens one, and
+    /// never hands out a sub-agent's, which only its parent drives.
     pub(crate) fn resident(&self, id: Uuid) -> Option<SessionHandle> {
         let mut residents = self.process.registry.lock();
         residents.index_written();
         residents
             .by_id
             .get_mut(&id)
-            .filter(|resident| resident.serves())
+            .filter(|resident| resident.serves() && resident.parent.is_none())
             .map(Resident::handed_out)
     }
 
@@ -598,10 +626,10 @@ impl Runtime {
                 .any(|resident| resident.handle.id() == Some(id))
     }
 
-    /// The sessions resident here that serve whoever asks for them, read in one step under the
-    /// registry's lock: what the runtime walks for itself, which is not activity.
-    pub(crate) fn serving(&self) -> Vec<SessionHandle> {
-        self.process.registry.serving()
+    /// The sessions resident here that serve whoever asks for them, of `tree`, read in one step
+    /// under the registry's lock: what the runtime walks for itself, which is not activity.
+    pub(crate) fn serving(&self, tree: Tree) -> Vec<SessionHandle> {
+        self.process.registry.serving(tree)
     }
 
     /// Watch session `id` while it is resident here; never opens one, and refused as
@@ -659,6 +687,7 @@ impl Process {
     /// What a session's opening is made of.
     fn opening(&self) -> Opening {
         Opening {
+            runtime: self.itself.clone(),
             assembly: self.assembly.clone(),
             settings: self.settings.clone(),
             opens_turns: self.serves != Serves::Nothing,
@@ -704,9 +733,9 @@ impl Registry {
             .collect()
     }
 
-    /// The sessions that serve whoever asks for them, those whose row is not written yet among
-    /// them: the one walk of every serving session.
-    fn serving(&self) -> Vec<SessionHandle> {
+    /// The sessions of `tree` that serve whoever asks for them, those whose row is not written yet
+    /// among them: the one walk of every serving session.
+    fn serving(&self, tree: Tree) -> Vec<SessionHandle> {
         let mut residents = self.lock();
         residents.index_written();
         residents
@@ -714,7 +743,21 @@ impl Registry {
             .values()
             .chain(&residents.unwritten)
             .filter(|resident| resident.serves())
+            .filter(|resident| tree == Tree::WithChildren || resident.parent.is_none())
             .map(|resident| resident.handle.clone())
+            .collect()
+    }
+
+    /// The sub-agents' sessions still here, each with its task.
+    fn children(&self) -> Vec<(Option<Uuid>, AbortHandle)> {
+        let residents = self.lock();
+        residents
+            .by_id
+            .values()
+            .chain(&residents.unwritten)
+            .chain(&residents.superseded)
+            .filter(|resident| resident.parent.is_some() && !resident.handle.is_gone())
+            .map(|resident| (resident.handle.id(), resident.task.clone()))
             .collect()
     }
 
@@ -745,10 +788,19 @@ impl Registry {
 }
 
 /// Whether a shutdown releases `resident` itself: every session that is not gone, but one it leaves
-/// to whoever releases it. A child is left to its parent, whose release ends it (step 3.8). A claim
-/// is no session: the shutdown waits for it after the sessions.
+/// to whoever releases it. A child is left to its parent, whose release ends it by the same
+/// deadline. A claim is no session: the shutdown waits for it after the sessions.
 fn shutdown_releases(resident: &Resident) -> bool {
-    !resident.handle.is_gone() && resident.phase != Phase::Editing
+    !resident.handle.is_gone() && resident.phase != Phase::Editing && resident.parent.is_none()
+}
+
+/// Which of the sessions resident here a walk of them reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tree {
+    /// The roots alone: what only a root has, as outcomes and background runs.
+    Roots,
+    /// The sub-agents' sessions too: what a turn in flight is, wherever it runs.
+    WithChildren,
 }
 
 #[derive(Default)]
@@ -774,6 +826,8 @@ struct Resident {
     phase: Phase,
     /// When the registry last handed the session out, which its idle clock counts as activity.
     handed_out: Instant,
+    /// The session whose sub-agent this one is: none for a root.
+    parent: Option<Uuid>,
 }
 
 /// Where a resident session is in its life, as whoever asks for it is answered.
@@ -798,6 +852,7 @@ impl Resident {
             task: task.abort_handle(),
             phase: Phase::Serving,
             handed_out: Instant::now(),
+            parent: None,
         }
     }
 
@@ -856,7 +911,7 @@ impl Residents {
 /// A session's place in the registry: marked leaving when a release is asked, and removed when
 /// this is dropped, as the session's task drops it once the session has given up its lock and
 /// closed, or its opening failed.
-struct Residence {
+pub(super) struct Residence {
     registry: Arc<Registry>,
     key: u64,
 }
@@ -903,6 +958,165 @@ impl Residency for Residence {
 impl Drop for Residence {
     fn drop(&mut self) {
         self.registry.lock().remove(self.key);
+    }
+}
+
+// A child's place.
+
+/// A child's place in the registry, taken before its lock: its handle, the session of its id it
+/// waits behind, and where its parts are handed to its session once its parent's call has built
+/// them.
+pub(super) struct ChildPlace {
+    pub(super) handle: SessionHandle,
+    /// The child's session before it, leaving, or an edit's claim on its rows.
+    pub(super) before: Option<SessionHandle>,
+    pub(super) residence: Residence,
+    pub(super) parts: oneshot::Sender<SessionParts>,
+}
+
+impl Runtime {
+    /// A place for a child of `parent`, asked before any lock is taken: for the stored child
+    /// `child` a follow-up runs again, or for a new one. Refused as [`MekaError::Leaving`] once a
+    /// shutdown has released the sessions, and a stored child at work here as a follow-up is
+    /// refused today; a session of its id leaving, or opening only to be refused as a sub-agent's,
+    /// or an edit's claim on it, is waited behind. Its session opens on the parts handed to the
+    /// place; one never handed them closed without serving, so an edit routed into it meanwhile
+    /// is routed again, to the rows.
+    pub(super) fn open_child(&self, parent: Uuid, child: Option<Uuid>) -> Result<ChildPlace> {
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        if residents.closed {
+            return Err(MekaError::Leaving);
+        }
+        let before = match child.and_then(|id| residents.by_id.get(&id).map(|found| (id, found))) {
+            Some((id, resident)) if resident.serves() && resident.parent.is_some() => {
+                return Err(super::children::still_running(id));
+            }
+            Some((_, resident)) if !resident.handle.is_gone() => Some(resident.handle.clone()),
+            _ => None,
+        };
+        let key = residents.key();
+        let (parts, handed) = oneshot::channel();
+        let (handle, task) = session::open(child, async move {
+            handed.await.map_err(|_| MekaError::SessionClosed)
+        });
+        let mut resident = Resident::new(key, &handle, &task);
+        resident.parent = Some(parent);
+        match child {
+            Some(id) => {
+                if let Some(superseded) = residents.by_id.insert(id, resident)
+                    && !superseded.handle.is_gone()
+                {
+                    residents.superseded.push(superseded);
+                }
+            }
+            None => residents.unwritten.push(resident),
+        }
+        drop(residents);
+        Ok(ChildPlace {
+            handle,
+            before,
+            residence: Residence {
+                registry: Arc::clone(&self.process.registry),
+                key,
+            },
+            parts,
+        })
+    }
+
+    /// What a child's session opens on, `engine` built by its parent's call over its row `row`:
+    /// on its parent's place under the cap, opening no turn of its own and never let go for
+    /// idleness, its registry its parent's listing, which it does not follow. Told on the process
+    /// stream as a sub-agent's, a spawn's as created, the tee built last.
+    pub(super) fn child_parts(
+        &self,
+        engine: ChildEngine,
+        row: SessionSummary,
+        spawned: bool,
+        residency: Box<dyn Residency>,
+        parent_call: session::ParentCall,
+    ) -> SessionParts {
+        let opening = self.process.opening();
+        let ChildEngine {
+            agent,
+            conversation,
+            intake,
+            wiring,
+        } = engine;
+        let mut settings = settings_held(&agent);
+        let labels = settings_of(&row, &opening.assembly.config);
+        settings.title = labels.title;
+        settings.pinned = labels.pinned;
+        let profiles = opening.profiles_for(Some(row.id));
+        let entering = if spawned {
+            Entering::Created(Box::new(SessionRecord {
+                profile: profiles.fit(&settings.profile),
+                settings: settings.clone(),
+                row: Some(row),
+            }))
+        } else {
+            Entering::Stored(row.id)
+        };
+        SessionParts {
+            agent,
+            store: opening.assembly.store.clone(),
+            conversation,
+            settings,
+            profiles: Arc::new(profiles),
+            reattach_grace: opening.settings.reattach_grace,
+            inbox_retry_ceiling: opening.settings.inbox_retry_ceiling,
+            opens_turns: false,
+            intake,
+            reports: wiring.reports,
+            shows_reasoning: wiring.shows_reasoning,
+            slots: Arc::new(ChildSlots(Arc::clone(&opening.slots))),
+            mark: opening.mark.clone(),
+            replay_events: opening.settings.replay_events,
+            answers: ClientAnswers::default(),
+            desk: Arc::new(Desk::default()),
+            residency,
+            idle_release: None,
+            delete_when_idle: false,
+            run_grace: opening.settings.shutdown_grace,
+            follows_the_client: false,
+            interrupts: wiring.interrupts,
+            config: Arc::clone(&opening.assembly.config),
+            subagents: opening.assembly.running_subagents.clone(),
+            arrivals: wiring.arrivals,
+            write_order: wiring.write_order,
+            children: Children::new(wiring.heard),
+            parent_call: Some(parent_call),
+            tee: Tee::new(&opening.stream, Sharing::Child, entering),
+        }
+    }
+
+    /// `binding` on the script the test gave the child `id`, in a test that scripts each session
+    /// apart.
+    #[cfg(test)]
+    pub(super) fn child_script_for_test(
+        &self,
+        id: Uuid,
+        binding: ResolvedProfile,
+    ) -> ResolvedProfile {
+        match &self.process.providers {
+            Some(factory) => ResolvedProfile {
+                provider: factory(Some(id)),
+                ..binding
+            },
+            None => binding,
+        }
+    }
+
+    /// Hold the children this runtime opens from now on where `holds` says.
+    #[cfg(test)]
+    pub(crate) fn hold_children_for_test(&self, holds: super::tree::ChildHolds) {
+        *meka_base::sync::lock(&self.process.child_holds) = holds;
+    }
+
+    /// Where a test holds the children opened now.
+    #[cfg(test)]
+    pub(super) fn child_holds_for_test(&self) -> super::tree::ChildHolds {
+        meka_base::sync::lock(&self.process.child_holds).clone()
     }
 }
 
@@ -981,6 +1195,7 @@ impl Runtime {
             task: task.clone(),
             phase: Phase::Editing,
             handed_out: Instant::now(),
+            parent: None,
         };
         if let Some(superseded) = residents.by_id.insert(id, claimed)
             && !superseded.handle.is_gone()
@@ -1048,6 +1263,8 @@ struct Slots {
 #[derive(Default)]
 struct Taken {
     count: usize,
+    /// The children's turns, in flight beside the cap.
+    beside: usize,
     waiting: Vec<SessionHandle>,
 }
 
@@ -1083,7 +1300,7 @@ impl TurnSlots for Slots {
             });
         }
         taken.count += 1;
-        self.in_flight.send_replace(taken.count);
+        self.in_flight.send_replace(taken.count + taken.beside);
         drop(taken);
         let taken = Arc::clone(&self.taken);
         let in_flight = self.in_flight.clone();
@@ -1091,7 +1308,7 @@ impl TurnSlots for Slots {
             let waiting = {
                 let mut taken = meka_base::sync::lock(&taken);
                 taken.count = taken.count.saturating_sub(1);
-                in_flight.send_replace(taken.count);
+                in_flight.send_replace(taken.count + taken.beside);
                 std::mem::take(&mut taken.waiting)
             };
             // Every one: each reads its inbox, one takes the slot, and the rest wait again.
@@ -1102,10 +1319,40 @@ impl TurnSlots for Slots {
     }
 }
 
+impl Slots {
+    /// A slot for a child's turn, which runs inside its parent's call on its parent's slot: never
+    /// refused nor counted against the cap, so a full process cannot deadlock on its own children,
+    /// and counted in flight, which the reads for interrupts left elsewhere wait on.
+    fn beside_the_cap(&self) -> TurnSlot {
+        let mut taken = meka_base::sync::lock(&self.taken);
+        taken.beside += 1;
+        self.in_flight.send_replace(taken.count + taken.beside);
+        drop(taken);
+        let taken = Arc::clone(&self.taken);
+        let in_flight = self.in_flight.clone();
+        TurnSlot::new(move || {
+            let mut taken = meka_base::sync::lock(&taken);
+            taken.beside = taken.beside.saturating_sub(1);
+            in_flight.send_replace(taken.count + taken.beside);
+        })
+    }
+}
+
+/// The turns of a child's session: each on its parent's place under the cap.
+struct ChildSlots(Arc<Slots>);
+
+impl TurnSlots for ChildSlots {
+    fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
+        Ok(self.0.beside_the_cap())
+    }
+}
+
 // Opening a session.
 
 /// What a session's opening is made of, taken from the process as the session is asked for.
 struct Opening {
+    /// The process, held weakly by what the opening builds.
+    runtime: WeakRuntime,
     assembly: Assembly,
     settings: RuntimeSettings,
     opens_turns: bool,
@@ -1131,6 +1378,8 @@ struct Engine {
     arrivals: Arc<SessionArrivals>,
     /// The write order its sink holds across a write that answers inbox items and its report.
     write_order: Arc<tokio::sync::Mutex<()>>,
+    /// What the children its engine starts tell it.
+    children: Children,
 }
 
 /// What a session's engine is built for.
@@ -1408,11 +1657,18 @@ impl Opening {
         let (interrupts, waiting) = watch::channel(Vec::new());
         let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone(), store.clone()));
         let desk = Arc::new(Desk::default());
-        let asks: Arc<dyn Asks> = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
+        let asking = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
+        let (news, heard) = mpsc::unbounded_channel();
+        let children = Arc::new(SessionChildren::new(
+            self.runtime.clone(),
+            Arc::clone(&asking),
+            news,
+        ));
+        let asks: Arc<dyn Asks> = asking;
         let runs = Arc::new(SessionRuns::new(sender.clone(), store.clone()));
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
         let write_order = sink.write_order();
-        let agent = build_session_agent(&self.assembly, SessionSpec {
+        let agent = build_session_agent_with(&self.assembly, children, SessionSpec {
             session_id,
             permission: SharedPermission::new(level, self.assembly.config.enabled_permissions)
                 .with_approvals(approvals),
@@ -1444,6 +1700,7 @@ impl Opening {
             interrupts,
             arrivals,
             write_order,
+            children: Children::new(heard),
         })
     }
 
@@ -1470,6 +1727,7 @@ impl Opening {
             interrupts,
             arrivals,
             write_order,
+            children,
         } = engine;
         let slots: Arc<dyn TurnSlots> = self.slots;
         SessionParts {
@@ -1501,6 +1759,8 @@ impl Opening {
             config: Arc::clone(&self.assembly.config),
             subagents: self.assembly.running_subagents.clone(),
             arrivals,
+            children,
+            parent_call: None,
         }
     }
 }
@@ -1670,7 +1930,7 @@ fn holder_gone() -> MekaError {
 /// turn row left open is closed as failed, and each task row left running is recorded as
 /// interrupted. Nothing else of such a turn is touched: its prompt stays, and its items stay as
 /// their rows say. Neither refuses the opening.
-async fn retire_what_was_left(store: &Store, id: Uuid) {
+pub(super) async fn retire_what_was_left(store: &Store, id: Uuid) {
     let ending = TurnEnding::failed(&holder_gone(), TurnUsage::default());
     match store.turn_store().close_turns_left_open(id, &ending).await {
         Ok(closed) if closed.is_empty() => {}

@@ -19,7 +19,7 @@ use super::{
         Published, Publisher, Reader, SessionRecord, TurnEvent, Vocabulary,
     },
     handle::{Pending, SessionHandle, answer_later, reply},
-    process::Runtime,
+    process::{Runtime, Tree},
 };
 
 /// What this process did, as a host that keeps a list of sessions is told it.
@@ -376,8 +376,9 @@ impl Runtime {
     pub(crate) fn unannounced(&self) -> Pending<Vec<BackgroundTask>> {
         let (answer, pending) = answer_later();
         let store = self.assembly().store.clone();
+        // A sub-agent runs nothing in the background: its tasks are none.
         let sessions: Vec<Uuid> = self
-            .serving()
+            .serving(Tree::Roots)
             .iter()
             .filter_map(SessionHandle::id)
             .collect();

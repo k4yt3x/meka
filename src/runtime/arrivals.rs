@@ -18,7 +18,11 @@ use meka_store::Store;
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
-use super::{handle::SessionHandle, process::WeakRuntime, sink::Report};
+use super::{
+    handle::SessionHandle,
+    process::{Tree, WeakRuntime},
+    sink::Report,
+};
 
 /// The session's side of what its turn learns has arrived.
 pub(crate) struct SessionArrivals {
@@ -159,8 +163,9 @@ pub(crate) async fn read_for_turns_in_flight(
         let Some(runtime) = runtime.upgrade() else {
             return;
         };
+        // A sub-agent's turn is in flight too, wherever its parent runs it.
         let busy: Vec<(Uuid, SessionHandle)> = runtime
-            .serving()
+            .serving(Tree::WithChildren)
             .into_iter()
             .filter(|handle| handle.live().turn.is_some())
             .filter_map(|handle| handle.id().map(|id| (id, handle)))

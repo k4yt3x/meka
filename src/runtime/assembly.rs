@@ -113,16 +113,24 @@ pub(crate) async fn refuse_a_spawned_session(
     let Some(terms) = store.spawn_terms(session_id).await? else {
         return Ok(());
     };
+    Err(spawned_refusal(terms, session_id))
+}
+
+/// What a door that would drive session `session_id`, spawned on `terms`, is refused with.
+pub(crate) fn spawned_refusal(
+    terms: meka_store::SpawnTerms,
+    session_id: uuid::Uuid,
+) -> meka_base::error::MekaError {
     let remedy = match terms.parent {
         Some(_) => "; continue it with `agent_followup` there",
         // An imported sub-agent whose parent did not come with it. There is no session to point at,
         // so say what it is rather than naming a door that is not there.
         None => ", so it cannot be driven",
     };
-    Err(meka_base::error::MekaError::SessionNotDrivable(format!(
+    meka_base::error::MekaError::SessionNotDrivable(format!(
         "{}{remedy}",
         terms.describe(session_id)
-    )))
+    ))
 }
 
 /// Refuse `[web]` settings no client can be built from. Built here and dropped, because what it
@@ -299,10 +307,28 @@ impl Assembly {
         ))
     }
 }
-/// Per-session agent assembly behind [`build_session_agent`]. Builds the tool registry (with the
-/// session's cwd / permission / frontend baked into the builtins, and `agent_spawn` and the
-/// `context_*` tools registered by the builder itself), adds the MCP resource meta-tools, attaches
-/// the registry to the MCP manager, and finally constructs the `Agent` itself.
+/// [`assemble_agent_with`], its workers built by `ChildAgents` and run inside the call that asked
+/// for them, as a host's tests build an agent.
+#[cfg(test)]
+pub(crate) async fn assemble_agent(
+    materials: SessionMaterials,
+    cells: SessionCells,
+    agent_options: AgentOptions,
+) -> Result<Agent> {
+    assemble_agent_with(
+        materials,
+        cells,
+        agent_options,
+        Arc::new(crate::runtime::children::ChildAgents),
+    )
+    .await
+}
+
+/// Per-session agent assembly behind [`build_session_agent_with`]. Builds the tool registry (with
+/// the session's cwd / permission / frontend baked into the builtins, and `agent_spawn` and the
+/// `context_*` tools registered by the builder itself, starting their workers through `children`),
+/// adds the MCP resource meta-tools, attaches the registry to the MCP manager, and finally
+/// constructs the `Agent` itself.
 ///
 /// The order this runs in relative to `start_connector` does not matter. `build_shared_deps` runs
 /// the connector once for ACP and `serve`, before any session exists; the screen runs it after this
@@ -311,17 +337,13 @@ impl Assembly {
 /// [`meka_mcp::McpClientManager::subscribe`] replays the whole of it. What a late attach
 /// costs is latency, not state: a session created while a slow server is still connecting sees that
 /// server's tools when it lands.
-pub(crate) async fn assemble_agent(
+pub(crate) async fn assemble_agent_with(
     materials: SessionMaterials,
     cells: SessionCells,
     agent_options: AgentOptions,
+    children: Arc<dyn meka_tools::subagent::ChildSessions>,
 ) -> Result<Agent> {
-    let tool_registry = ToolRegistry::build_default(
-        &materials,
-        &cells,
-        &agent_options,
-        Arc::new(crate::runtime::children::ChildAgents),
-    )?;
+    let tool_registry = ToolRegistry::build_default(&materials, &cells, &agent_options, children)?;
     // Attached so the MCP connector and tools/list_changed handler propagate updates into this
     // session's registry, and so it picks up whatever has already been discovered.
     let subscription = match materials
@@ -394,6 +416,21 @@ pub(crate) async fn session_stats_for(
 /// are reachable from the agent; the registry is already attached to the MCP manager, and a host
 /// detaches it again on the way out.
 pub(crate) async fn build_session_agent(shared: &Assembly, spec: SessionSpec) -> Result<Agent> {
+    build_session_agent_with(
+        shared,
+        Arc::new(crate::runtime::children::ChildAgents),
+        spec,
+    )
+    .await
+}
+
+/// [`build_session_agent`], its `agent_spawn` and `agent_followup` starting their workers through
+/// `children`: the runtime's sessions run theirs as sessions of their own.
+pub(crate) async fn build_session_agent_with(
+    shared: &Assembly,
+    children: Arc<dyn meka_tools::subagent::ChildSessions>,
+    spec: SessionSpec,
+) -> Result<Agent> {
     let SessionSpec {
         session_id,
         permission: shared_permission,
@@ -460,7 +497,8 @@ pub(crate) async fn build_session_agent(shared: &Assembly, spec: SessionSpec) ->
         None => cells,
     };
     let session_stats = session_stats_for(&shared.store, session_id).await?;
-    assemble_agent(shared.materials(session_stats), cells, agent_options).await
+    let materials = shared.materials(session_stats);
+    assemble_agent_with(materials, cells, agent_options, children).await
 }
 /// This session's copy of the process-wide options: the standing text, with the files
 /// `[instructions].files` names read against `directory` and appended, the whole of it measured

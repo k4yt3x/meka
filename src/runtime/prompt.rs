@@ -203,6 +203,23 @@ pub(crate) async fn within_turn<F: Future>(
     TURN.scope(work, future).await
 }
 
+/// Whose work an ask made on this task now would be: what a sub-agent's turn runs as, read on the
+/// task of the call that runs it.
+pub(crate) fn this_work() -> Work {
+    Work::of_this_task()
+}
+
+/// Run `future` as `work`, so every ask made on its task is that work's: a sub-agent's turn as the
+/// call that runs it, whose turn, or run, the sub-agent's prompts are. Its own turn's id names
+/// none.
+pub(crate) async fn as_work<F: Future>(work: Work, future: F) -> F::Output {
+    match work {
+        Work::Turn { turn, held, stop } => within_turn(turn, held, stop, future).await,
+        Work::Run { stop } => meka_base::frontend::scope_call_cancellation(stop, future).await,
+        Work::Elsewhere => future.await,
+    }
+}
+
 /// Whose work an ask is, each case told by a fact the asking task holds.
 #[derive(Debug, Clone)]
 pub(crate) enum Work {

@@ -39,6 +39,7 @@ use meka_provider::ResolvedProfile;
 use meka_store::{
     SessionPatch, SessionSummary, SourceLock, Store, export::SessionExport, inbox::Withdrawal,
 };
+use meka_tools::subagent::ChildEnding;
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{JoinError, JoinHandle},
@@ -51,10 +52,11 @@ use super::{
     assembly::refuse_a_spawned_session,
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
-        Answer as PromptAnswer, ClosedBecause, CompactionEvent, Event, EventId, HighWaterMark,
-        InboxChange, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview, ProfileFit,
-        PromptId, Publisher, Recorded, Row, RowPosition, SessionRecord, SessionSettings,
-        SessionState, Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening, Work,
+        Answer as PromptAnswer, ChildEvent, ClosedBecause, CompactionEvent, Event, EventId,
+        HighWaterMark, InboxChange, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview,
+        ProfileFit, PromptId, Publisher, Recorded, Row, RowPosition, SessionRecord,
+        SessionSettings, SessionState, Snapshot, TurnClosing, TurnEvent, TurnInFlight, TurnOpening,
+        Work,
     },
     handle::{
         Answer, Command, ContextGauge, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released,
@@ -66,7 +68,10 @@ use super::{
     prompt::{self, Ask, ClientAnswers, CurrentTurn, Desk, Due, Prompts},
     sink::{EngineFact, Intake, Report, Taken},
     stream::Tee,
-    tree::{Canceled, RunRequest, RunTable, RunsStopped, record_stopped, says_the_same},
+    tree::{
+        Canceled, ChildNews, ChildTurn, Children, RUNNING_ITS_TURN, RunRequest, RunTable,
+        RunsStopped, record_stopped, says_the_same,
+    },
 };
 
 // What the process lends a turn.
@@ -145,6 +150,11 @@ pub(crate) trait Residency: Send + Sync {
         idle_for: Duration,
         unasked: &dyn Fn() -> bool,
     ) -> std::result::Result<(), Stays>;
+
+    /// The session has given up its lock and closed: a sub-agent's parent is told, ahead of the
+    /// answer to the call that ran it. Nothing for a root, whose process is told as this is
+    /// dropped.
+    fn ended(&self) {}
 }
 
 /// Why a session that asked to be let go for idleness stays.
@@ -227,12 +237,105 @@ pub(crate) struct SessionParts {
     /// The configuration the process runs on, by which a record read from a row is judged.
     pub(crate) config: Arc<ResolvedConfig>,
     /// The sub-agents the process runs, among which a fork counts the session's at work, until
-    /// the session holds its children itself (step 3.8c).
+    /// the count is the session's own children (step 3.8e).
     pub(crate) subagents: meka_tools::session::RunningSubagents,
     /// The session's side of its engine's arrivals, which a turn's opening asks for the outcomes
     /// it carries.
     pub(crate) arrivals: Arc<SessionArrivals>,
+    /// The session's children at work, as their channel tells them.
+    pub(crate) children: Children,
+    /// For a sub-agent's session, the call of its parent's that runs its one turn.
+    pub(crate) parent_call: Option<ParentCall>,
 }
+
+/// What a sub-agent's session holds of the call of its parent's that runs its one turn: the turn,
+/// until it arrives, and then what the call is owed, which is answered as the session closes,
+/// after its lock is given up and its parent is told it ended.
+pub(crate) struct ParentCall {
+    parent: Uuid,
+    /// The sub-agent's own id, its row's.
+    child: Uuid,
+    turn: Option<oneshot::Receiver<ChildTurn>>,
+    /// What closes once the call goes without its answer, from the turn's arrival until heard.
+    call_gone: Option<oneshot::Receiver<std::convert::Infallible>>,
+    owed: Option<Owed<ChildEnding>>,
+    ending: Option<ChildEnding>,
+    /// Where the session's task waits as it begins to close, and once the call is answered, for a
+    /// test.
+    #[cfg(test)]
+    holds: super::tree::ChildHolds,
+}
+
+impl ParentCall {
+    /// The call of `parent`'s whose turn arrives on `turn`, for the sub-agent `child`.
+    pub(crate) fn new(
+        parent: Uuid,
+        child: Uuid,
+        turn: oneshot::Receiver<ChildTurn>,
+        #[cfg(test)] holds: super::tree::ChildHolds,
+    ) -> Self {
+        Self {
+            parent,
+            child,
+            turn: Some(turn),
+            call_gone: None,
+            owed: None,
+            ending: None,
+            #[cfg(test)]
+            holds,
+        }
+    }
+
+    /// Answer the call with how the turn ended; a turn that never ended answers it as its task's
+    /// death does.
+    fn answer(self) {
+        if let (Some(owed), Some(ending)) = (self.owed, self.ending) {
+            owed.answer(Ok(ending));
+        }
+    }
+}
+
+/// What the call of its parent's that runs a sub-agent's turn tells its session.
+enum FromTheCall {
+    /// The turn it sent, or none once it went without sending it.
+    Turn(Option<Box<ChildTurn>>),
+    /// It went without its answer, the turn sent.
+    Gone,
+}
+
+/// What the call tells next: its turn, then that it went without its answer; never for a root's
+/// session, nor once both were heard.
+async fn from_the_call(call: &mut Option<ParentCall>) -> FromTheCall {
+    let Some(call) = call else {
+        return std::future::pending().await;
+    };
+    if let Some(turn) = &mut call.turn {
+        let arrived = turn.await.ok().map(Box::new);
+        call.turn = None;
+        return FromTheCall::Turn(arrived);
+    }
+    let Some(gone) = &mut call.call_gone else {
+        return std::future::pending().await;
+    };
+    let Err(_) = gone.await;
+    call.call_gone = None;
+    FromTheCall::Gone
+}
+
+/// How a sub-agent's session lets itself go once its one turn has ended, or its parent's call went
+/// without sending it.
+const ITS_TURN_ENDED: Leave = Leave {
+    reason: CancelReason::Parent,
+    closed: ClosedBecause::Released,
+    give_up_after: None,
+};
+
+/// How a sub-agent's session lets itself go once the call that runs its turn went without its
+/// answer: the turn given up on at once.
+const ITS_CALL_GONE: Leave = Leave {
+    give_up_after: Some(Duration::ZERO),
+    ..ITS_TURN_ENDED
+};
 
 /// Start a session's task on what `opening` yields, and answer with its handle at once, and the
 /// task: commands sent before it has opened wait in the mailbox, and are served in the order they
@@ -318,7 +421,8 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             #[cfg(test)]
             Command::StallForTest { .. }
             | Command::HoldFlightForTest { .. }
-            | Command::HoldAtForTest { .. } => {}
+            | Command::HoldAtForTest { .. }
+            | Command::HoldChildrenForTest { .. } => {}
         }
     }
 }
@@ -535,6 +639,8 @@ enum Origin {
     Outcomes,
     /// A compaction its caller asked for between turns, answered as it ends: nothing waits on it.
     Compaction,
+    /// A sub-agent's one turn, which its parent's call waits on: answered as the session closes.
+    Parent,
 }
 
 /// What a turn's task opens the turn on.
@@ -566,6 +672,9 @@ struct Opening {
     opened_on: OpenedOn,
     origin: Origin,
     held: bool,
+    /// What stops it and whose work it is, when its caller says: a sub-agent's turn's are the call
+    /// that runs it.
+    called: Option<(TurnCancellation, prompt::Work)>,
 }
 
 /// What the session knows of the turn in flight.
@@ -694,6 +803,8 @@ struct Session {
     /// The session's side of its engine's arrivals, handed to each turn's task, which asks it for
     /// the outcomes its opening carries.
     arrivals: Arc<SessionArrivals>,
+    children: Children,
+    parent_call: Option<ParentCall>,
     /// Abort the running turn's task once the next take, or opening's claim, is answered.
     #[cfg(test)]
     abort_after_the_take: bool,
@@ -738,6 +849,8 @@ impl Session {
             config,
             subagents,
             arrivals,
+            children,
+            parent_call,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let mut session = Self {
@@ -787,6 +900,8 @@ impl Session {
             config,
             subagents,
             arrivals,
+            children,
+            parent_call,
             #[cfg(test)]
             abort_after_the_take: false,
             #[cfg(test)]
@@ -806,18 +921,24 @@ impl Session {
         session
     }
 
-    /// The loop: one `select` serves the mailbox, the sink's channel, the flight's task and the
-    /// observers that leave, until the session is let go.
+    /// The loop: one `select` serves the mailbox, the sink's channel, the children's, the flight's
+    /// task and the observers that leave, until the session is let go and what it runs, in the
+    /// background and as its children, has ended. A sub-agent's session reads neither its mailbox
+    /// nor its children's channel until its one turn has arrived and been admitted.
     async fn run(mut self) {
         self.follow_the_client().await;
         self.read_the_title_told().await;
-        while !matches!(self.state, State::Closing { flight: None, .. }) || self.runs.is_running() {
+        while !matches!(self.state, State::Closing { flight: None, .. })
+            || self.runs.is_running()
+            || self.children.count() > 0
+        {
             // Not read while a turn waits for the engine's admission, so commands are served in the
             // order they were sent and nobody is shown a turn the engine may still refuse. What
             // bounds the wait is the claim of the outcomes that ride with the turn, then the
             // engine's admission (the catch-up after a failed save, the MCP grace, the session's
             // row and the turn's), and for a turn whose task died meanwhile, the settle of it.
-            let serving = self.mailbox_open && !self.awaits_the_engine();
+            let serving = self.mailbox_open && !self.awaits_the_engine() && !self.awaits_its_turn();
+            let hears_children = !self.awaits_its_turn();
             let idle_at = self.idle_at();
             let runs_give_up_at = self.runs_give_up_at.filter(|_| self.runs.is_running());
             tokio::select! {
@@ -827,6 +948,11 @@ impl Session {
                     None => self.mailbox_open = false,
                 },
                 Some(report) = self.reports.recv() => self.take(report).await,
+                Some(news) = self.children.next(), if hears_children => self.child_news(news),
+                heard = from_the_call(&mut self.parent_call) => match heard {
+                    FromTheCall::Turn(turn) => self.turn_arrived(turn).await,
+                    FromTheCall::Gone => self.call_went(),
+                },
                 landed = landing(&mut self.state) => self.land(landed).await,
                 observer = self.publisher.next_detached() => self.detached(observer),
                 () = absence(self.abandon_at) => self.abandon(),
@@ -942,6 +1068,8 @@ impl Session {
             Command::HoldAtForTest { at, reached, until } => {
                 self.held.push((at, Hold { reached, until }));
             }
+            #[cfg(test)]
+            Command::HoldChildrenForTest { until } => self.children.hold_for_test(until),
         }
     }
 
@@ -980,6 +1108,7 @@ impl Session {
             opened_on,
             origin: Origin::Person,
             held,
+            called: None,
         };
         // A person's turn refused at the cap waits for nothing: the person is told.
         match self.admit(opening, None).await {
@@ -1003,7 +1132,10 @@ impl Session {
             });
         }
         let slot = self.slots.take(waiter)?;
-        self.resolve_at_admission().await?;
+        // A sub-agent's profile is the one its parent's call resolved as it built it.
+        if !matches!(opening.origin, Origin::Parent) {
+            self.resolve_at_admission().await?;
+        }
         let State::Idle { conversation } = &mut self.state else {
             return Err(MekaError::TurnInFlight {
                 doing: "start a turn",
@@ -1016,6 +1148,7 @@ impl Session {
             opened_on,
             origin,
             held,
+            called,
         } = opening;
         #[cfg(test)]
         let hold = match prepared {
@@ -1024,7 +1157,10 @@ impl Session {
         };
         let id = Uuid::new_v4();
         let ledger = TurnLedger::default();
-        let cancellation = TurnCancellation::new();
+        let (cancellation, work) = match called {
+            Some((cancellation, work)) => (cancellation, Some(work)),
+            None => (TurnCancellation::new(), None),
+        };
         let task = tokio::spawn(run_turn(
             Arc::clone(&self.agent),
             Arc::clone(&self.arrivals),
@@ -1034,6 +1170,7 @@ impl Session {
                 prepared,
                 id,
                 held,
+                work,
                 ledger: ledger.clone(),
                 #[cfg(test)]
                 hold,
@@ -1071,7 +1208,7 @@ impl Session {
     /// rename does), resolved against the installation as it is configured now and applied to what
     /// the turn reads: an edit of the profile reaches the session here. A session with no row yet
     /// resolves what it holds. The one place a turn's profile is resolved; a turn whose profile
-    /// its caller has resolved already, a child's, goes around it (step 3.8).
+    /// its caller has resolved already, a child's, goes around it.
     async fn resolve_at_admission(&mut self) -> Result<()> {
         let (profile, project) = match self.id.get().copied() {
             Some(id) => {
@@ -1128,6 +1265,7 @@ impl Session {
             state: self.state(),
             prompts_open: self.prompts.count(),
             tasks_running: self.runs.unstopped(),
+            children_at_work: self.children.count(),
         })
     }
 
@@ -1135,6 +1273,19 @@ impl Session {
     /// reader it puts in front of, so nothing is published between the two. The row is read ahead
     /// of that step: only this task publishes, so nothing is published while it waits either.
     async fn attach(&mut self, observer: Observer) -> Result<Subscription> {
+        // Where every attach converges: a sub-agent's prompts and files are its root's, and its
+        // residency its parent's, so an observer of it may only watch.
+        if let Some(call) = &self.parent_call
+            && !observer.only_watches()
+        {
+            let terms = meka_store::SpawnTerms {
+                parent: Some(call.parent),
+            };
+            return Err(MekaError::SessionNotDrivable(format!(
+                "{}; an observer of it only watches",
+                terms.describe(call.child)
+            )));
+        }
         self.prompts.may_attach(&observer)?;
         let record = self.record().await?;
         let snapshot = self.snapshot(record, self.publisher.last_issued());
@@ -1380,6 +1531,7 @@ impl Session {
             opened_on: OpenedOn::Nothing,
             origin: Origin::Compaction,
             held: false,
+            called: None,
         };
         // Refused at the cap as a person's turn is: it waits for nothing.
         match self.admit(opening, None).await {
@@ -1433,7 +1585,7 @@ impl Session {
     }
 
     /// How many of the sub-agents of session `id`'s tree the process runs now, by its registry of
-    /// running sub-agents (step 3.8c counts the session's own children).
+    /// running sub-agents (step 3.8e counts the session's own children).
     async fn children_at_work(&self, id: Uuid) -> Result<usize> {
         let running = self.subagents.running_ids();
         if running.is_empty() {
@@ -1733,6 +1885,7 @@ impl Session {
                         taken,
                     },
                     held: false,
+                    called: None,
                 }
             }
             // No item waits.
@@ -1743,13 +1896,14 @@ impl Session {
                     opened_on: OpenedOn::Nothing,
                     origin: Origin::Outcomes,
                     held: false,
+                    called: None,
                 }
             }
             Err(_) => return,
         };
         let offered = match &opening.origin {
             Origin::Inbox { offered, .. } => offered.clone(),
-            Origin::Person | Origin::Outcomes | Origin::Compaction => Vec::new(),
+            Origin::Person | Origin::Outcomes | Origin::Compaction | Origin::Parent => Vec::new(),
         };
         let itself = self.itself();
         match self.admit(opening, itself.as_ref()).await {
@@ -2161,13 +2315,16 @@ impl Session {
         undelivered: Undelivered,
         answer: Option<Answer<Released>>,
     ) {
+        let give_up = leave.give_up_after.map(|grace| Instant::now() + grace);
         if !matches!(self.state, State::Closing { .. }) {
             self.residency.leaving();
             self.runs_give_up_at =
                 Some(Instant::now() + leave.give_up_after.unwrap_or(self.run_grace));
+            // Its children close as it does, one that starts from now on at once; what gives each
+            // up is the give-up of what holds its call, the turn or the run, which drops it.
+            self.children.release(leave.closed);
         }
         let answers: Vec<_> = answer.into_iter().collect();
-        let give_up = leave.give_up_after.map(|grace| Instant::now() + grace);
         self.state = match std::mem::replace(&mut self.state, State::Idle { conversation: None }) {
             State::Idle { .. } => State::Closing {
                 flight: None,
@@ -2459,6 +2616,104 @@ impl Session {
         });
     }
 
+    // The children, and a child's one turn.
+
+    /// A child told its parent it started or ended: held from the one to the other, and published
+    /// as it was told. A child that starts while the session closes is released at once.
+    fn child_news(&mut self, news: ChildNews) {
+        self.active();
+        let event = match news {
+            ChildNews::Started {
+                child,
+                call,
+                background,
+                handle,
+            } => {
+                self.children.started(child, handle);
+                ChildEvent::Started {
+                    child,
+                    call,
+                    background,
+                }
+            }
+            ChildNews::Ended { child } => {
+                if !self.children.ended(child) {
+                    return;
+                }
+                ChildEvent::Ended { child }
+            }
+        };
+        let at_work = self.children.count();
+        self.live.send_if_modified(|live| {
+            let changed = live.children_at_work != at_work;
+            live.children_at_work = at_work;
+            changed
+        });
+        self.publish(Event::Child(event));
+    }
+
+    /// Whether the session is a sub-agent's whose one turn has not arrived: it takes no command and
+    /// hears no child of its own until then.
+    fn awaits_its_turn(&self) -> bool {
+        self.parent_call
+            .as_ref()
+            .is_some_and(|call| call.turn.is_some())
+    }
+
+    /// The parent's call sent the child's one turn: admitted as the call's work, under the call's
+    /// stop, on no counted slot and on the profile the call resolved. A call that went without
+    /// sending it leaves the child nothing to do, and it lets itself go.
+    async fn turn_arrived(&mut self, turn: Option<Box<ChildTurn>>) {
+        let Some(ChildTurn {
+            input,
+            opened_on,
+            cancellation,
+            work,
+            answer,
+            call_gone,
+        }) = turn.map(|turn| *turn)
+        else {
+            self.release(ITS_TURN_ENDED, Undelivered::Stay, None);
+            return;
+        };
+        if let Some(call) = &mut self.parent_call {
+            call.owed = Some(Owed::new(answer, RUNNING_ITS_TURN));
+            call.call_gone = Some(call_gone);
+        }
+        let opening = Opening {
+            prepared: Prepared::Input(input),
+            source: TurnSource::Parent,
+            opened_on,
+            origin: Origin::Parent,
+            held: false,
+            called: Some((cancellation, work)),
+        };
+        if let Err(refused) = self.admit(opening, None).await {
+            self.its_turn_ended(ChildEnding {
+                outcome: Err(refused),
+                last_text: None,
+            });
+        }
+    }
+
+    /// The call that runs the sub-agent's turn went without its answer, its future dropped with
+    /// whatever held it: the sub-agent does not outlive it. The turn, which the call stopped as
+    /// its parent's, is given up on at once, whatever deadline the session had, and settled as a
+    /// dead turn is, so the session closes whether or not the turn heeds its stop.
+    fn call_went(&mut self) {
+        self.release(ITS_CALL_GONE, Undelivered::Stay, None);
+        self.give_up_on_the_stopped_turn();
+    }
+
+    /// A sub-agent's one turn has ended, or was refused, as `ending` says: kept for the call's
+    /// answer, and the session lets itself go.
+    fn its_turn_ended(&mut self, ending: ChildEnding) {
+        if let Some(call) = &mut self.parent_call {
+            call.ending = Some(ending);
+        }
+        self.release(ITS_TURN_ENDED, Undelivered::Stay, None);
+    }
+
     // Idleness.
 
     /// Something happened that a session let go for idleness waits out: its clock starts again.
@@ -2469,14 +2724,15 @@ impl Session {
     }
 
     /// When the session is let go for idleness, while it is idle, runs nothing in the background
-    /// and no observer keeps it loaded. A run's end starts the clock again, as a turn's does.
+    /// and no observer keeps it loaded. A run's end starts the clock again, as a turn's does. A
+    /// child at work never holds it alone: a detached one is a run, and an inline one's parent is
+    /// busy.
     fn idle_at(&self) -> Option<Instant> {
         self.idle_release?;
         let keeps_loaded = self
             .observers
             .values()
             .any(|observer| observer.keeps_loaded);
-        // The children at work hold it too (step 3.8c).
         (matches!(self.state, State::Idle { .. }) && !keeps_loaded && !self.runs_in_background())
             .then_some(self.idle_deadline)
     }
@@ -2582,6 +2838,14 @@ impl Session {
     /// its lock given up, every subscription ended with `Closed`, after what it has not read, and
     /// every release answered, in that order.
     async fn close(mut self) {
+        #[cfg(test)]
+        if let Some(closing) = self
+            .parent_call
+            .as_ref()
+            .and_then(|call| call.holds.closing.clone())
+        {
+            closing.here().await;
+        }
         let State::Closing { release, .. } = &self.state else {
             return;
         };
@@ -2600,8 +2864,8 @@ impl Session {
         } else {
             Vec::new()
         };
-        // The children are stopped here (step 3.8c). The background runs ended, or were given up
-        // on, before the loop let the session go.
+        // The children were released with the session and have ended by here, as have the
+        // background runs, or they were given up on, before the loop let the session go.
         //
         // The MCP client stops sending tool updates into a registry nobody reads now.
         if let Some(manager) = self.agent.tool_registry().mcp_manager() {
@@ -2625,6 +2889,7 @@ impl Session {
             publisher,
             tee,
             residency,
+            parent_call,
             ..
         } = self;
         let State::Closing { release, .. } = state else {
@@ -2632,6 +2897,18 @@ impl Session {
         };
         publisher.close(closed);
         drop(tee);
+        // Its parent is told before the call that ran it is answered, so an inline child's end
+        // is in its parent's channel before the call's turn can end.
+        residency.ended();
+        if let Some(call) = parent_call {
+            #[cfg(test)]
+            let answered = call.holds.answered.clone();
+            call.answer();
+            #[cfg(test)]
+            if let Some(answered) = answered {
+                answered.here().await;
+            }
+        }
         for answer in release.answers {
             reply(
                 answer,
@@ -2686,10 +2963,14 @@ impl Session {
         }
     }
 
-    /// Take everything the channel holds now.
+    /// Take everything the channel holds now, and what the children's holds: a child that ended
+    /// inside the flight is told before the flight's end.
     async fn drain(&mut self) {
         while let Ok(report) = self.reports.try_recv() {
             self.take(report).await;
+        }
+        while let Some(news) = self.children.try_next() {
+            self.child_news(news);
         }
     }
 
@@ -2912,6 +3193,10 @@ impl Session {
         let compacted = flight.turn.compacted.take();
         let reason = flight.turn.cancellation.reason();
         let abandoned = self.abandoned();
+        // What a sub-agent's call is answered with as the session closes, once this turn is its
+        // last.
+        let called =
+            matches!(origin, Origin::Parent).then(|| child_ending(&outcome, conversation.as_ref()));
         let Some(flight) = self.turn_flight() else {
             return;
         };
@@ -2947,6 +3232,9 @@ impl Session {
                 (Some(answer), _) => reply(answer, Err(refusal)),
                 (None, Some(owed)) => owed.answer(Err(refusal)),
                 (None, None) => {}
+            }
+            if let Some(ending) = called {
+                self.its_turn_ended(ending);
             }
             return;
         }
@@ -3006,6 +3294,9 @@ impl Session {
         }
         if let Some(on) = wakes {
             self.wake(on).await;
+        }
+        if let Some(ending) = called {
+            self.its_turn_ended(ending);
         }
     }
 
@@ -3106,7 +3397,7 @@ impl Session {
             prompts: self.prompts.open(),
             checklist: self.checklist.clone(),
             context: self.context,
-            children_at_work: Vec::new(),
+            children_at_work: self.children.ids(),
             // The highest row published, not the log's end: a row written and not yet published
             // reaches the observer as an event, and so is not in the history it reads below here.
             position: self.intake.published_through(),
@@ -3366,7 +3657,8 @@ fn is_activity(command: &Command) -> bool {
         | Command::AbortAfterTheTake
         | Command::StallForTest { .. }
         | Command::HoldFlightForTest { .. }
-        | Command::HoldAtForTest { .. } => false,
+        | Command::HoldAtForTest { .. }
+        | Command::HoldChildrenForTest { .. } => false,
         // An export is a read of the rows, made while the session stands still.
         Command::Export { .. } => false,
         Command::Start { .. }
@@ -3571,6 +3863,8 @@ struct Begun {
     id: Uuid,
     /// Whether its caller holds it, which the prompts its work asks follow.
     held: bool,
+    /// Whose work it is, when it is not its own: a sub-agent's turn is the call's that runs it.
+    work: Option<prompt::Work>,
     ledger: TurnLedger,
     #[cfg(test)]
     hold: Option<Hold>,
@@ -3599,6 +3893,7 @@ async fn run_turn(
         prepared,
         id,
         held,
+        work,
         ledger,
         ..
     } = begun;
@@ -3635,13 +3930,11 @@ async fn run_turn(
     // on has the outcomes it claimed put back.
     let input = input.identified(id).ledger(ledger);
     let stop = cancellation.token().clone();
-    let result = prompt::within_turn(
-        id,
-        held,
-        stop,
-        agent.run_turn(&mut conversation, input, cancellation),
-    )
-    .await;
+    let turn = agent.run_turn(&mut conversation, input, cancellation);
+    let result = match work {
+        Some(work) => prompt::as_work(work, turn).await,
+        None => prompt::within_turn(id, held, stop, turn).await,
+    };
     (Some(conversation), result)
 }
 
@@ -3720,9 +4013,22 @@ fn task_died() -> MekaError {
     MekaError::Internal("the turn's task ended before the turn did".to_string())
 }
 
+/// How a sub-agent's turn ended, as the call that ran it reports it: how it stopped, or what it
+/// failed on, and its last words.
+fn child_ending(outcome: &Outcome, conversation: Option<&Conversation>) -> ChildEnding {
+    ChildEnding {
+        outcome: match outcome {
+            Outcome::Returned(Ok(outcome)) => Ok(outcome.stop_reason),
+            Outcome::Returned(Err(error)) => Err(error.clone()),
+            Outcome::Died { .. } => Err(task_died()),
+        },
+        last_text: conversation.and_then(Conversation::last_assistant_text),
+    }
+}
+
 /// What the caller of an edit whose task died, or whose session's did, is told: one fixed
 /// sentence for what it was `doing`, as [`task_died`] is for a turn.
-fn edit_died(doing: &str) -> MekaError {
+pub(super) fn edit_died(doing: &str) -> MekaError {
     MekaError::Internal(format!("the session's task to {doing} ended before it did"))
 }
 
@@ -3751,7 +4057,7 @@ fn closing_of(
         let unrecorded = MekaError::Internal("the turn ended with no ending on record".to_string());
         TurnEnding::failed(error.as_ref().unwrap_or(&unrecorded), TurnUsage::default())
     });
-    // What its sub-agents spent is added here (step 3.8).
+    // What its sub-agents spent is added here (step 3.8e).
     let tree_usage = ending.usage;
     let failure = error
         .filter(|_| ending.status == TurnStatus::Failed)

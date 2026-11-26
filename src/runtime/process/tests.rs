@@ -187,11 +187,13 @@ pub(in crate::runtime) fn settings() -> RuntimeSettings {
 }
 
 /// One scripted provider a session, by the session's id: the one the factory hands a session it
-/// opens, and which sessions it was asked for.
+/// opens, and which sessions it was asked for. A session it was given none for takes the next of
+/// the children's, in the order they were given: a sub-agent's id is new as it is spawned.
 #[derive(Default)]
 pub(in crate::runtime) struct Scripts {
     by_session: Mutex<HashMap<Option<Uuid>, Arc<MockProvider>>>,
     asked: Mutex<Vec<Option<Uuid>>>,
+    children: Mutex<std::collections::VecDeque<Arc<MockProvider>>>,
 }
 
 impl Scripts {
@@ -207,6 +209,13 @@ impl Scripts {
     ) -> Arc<MockProvider> {
         let provider = Arc::new(MockProvider::from_rounds(rounds));
         meka_base::sync::lock(&self.by_session).insert(Some(id), Arc::clone(&provider));
+        provider
+    }
+
+    /// The script the next session opened that was given none runs on: a sub-agent's.
+    pub(in crate::runtime) fn give_child(&self, rounds: Vec<Vec<MockEvent>>) -> Arc<MockProvider> {
+        let provider = Arc::new(MockProvider::from_rounds(rounds));
+        meka_base::sync::lock(&self.children).push_back(Arc::clone(&provider));
         provider
     }
 
@@ -232,10 +241,13 @@ impl Scripts {
         let scripts = Arc::clone(self);
         Arc::new(move |session| {
             meka_base::sync::lock(&scripts.asked).push(session);
+            let child = || meka_base::sync::lock(&scripts.children).pop_front();
             let provider: Arc<dyn meka_provider::Provider> =
                 meka_base::sync::lock(&scripts.by_session)
                     .entry(session)
-                    .or_insert_with(|| Arc::new(MockProvider::from_rounds(Vec::new())))
+                    .or_insert_with(|| {
+                        child().unwrap_or_else(|| Arc::new(MockProvider::from_rounds(Vec::new())))
+                    })
                     .clone();
             provider
         })
