@@ -717,6 +717,7 @@ impl HttpFrontend {
     }
 
     /// How many feed readers keep the session loaded right now; see [`Self::attach_stream`].
+    #[allow(dead_code, reason = "the old `meka serve`, which step 4.2g deletes")]
     pub(crate) fn readers_keeping_loaded(&self) -> usize {
         let guard = meka_base::sync::lock(&self.feed);
         guard.as_ref().map_or(0, |feed| {

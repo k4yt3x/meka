@@ -12,6 +12,38 @@ and `-shm` companions with the file.
 
 ## 0.96 to 0.97
 
+**`[serve].gc_scan_interval` is gone.** A session `meka serve` holds is let go the moment it has
+been idle for `idle_timeout`, so nothing scans for idle sessions and the key has nothing left to
+set. Meka refuses a `config.toml` that still sets it, naming its line: delete the line.
+
+**Feed event ids rise but are not consecutive.** An id on a session's feed, the server feed or a
+turn's stream is larger than the one before it, but numbers are skipped. A client that found missed
+events by subtracting ids reads `feed.gap` instead, the one sign that events were missed. Its
+`dropped` counts the ids skipped, which can be more than the events lost. Resuming with
+`Last-Event-ID` works as before.
+
+**A `stream: true` turn refused at its start is answered with the refusal.** A
+`POST /v1/sessions/{id}/turns` that cannot start, because a required MCP server is down or the
+profile cannot read its images, is answered with the refusal's status and Problem Detail, not a
+`200` stream of `turn.started` and `turn.failed`. Read the status before reading the body as a
+stream. The feeds and the webhooks hear nothing of such a turn.
+
+**A held turn whose client has left can be stopped by a slow feed.** A reader of the session's
+feed holds a held turn as its request does: after the request goes, the turn runs on for as long as
+that reader reads, with no `stream_reattach_grace` running, since the grace runs only while nobody
+holding the turn is attached. If that reader is then the only one holding the turn and falls
+behind, the turn is stopped at once, as its own stream would stop it, and ends as `turn.canceled`
+with `reason: "sse_lag"`. Read the feed promptly, or send `detach: true` for a turn nobody holds.
+
+**Export is refused while the session is busy.** `GET /v1/sessions/{id}/export` answers `409`
+`turn-in-flight` while a turn or a compaction runs, and `409` `session-locked` while another Meka
+process holds the session. Export it once it is at rest.
+
+**Compacting at `max_concurrent_turns` is refused with `429`.** A compaction is a turn of its own
+and counts against the cap, so with the server at `[serve].max_concurrent_turns`,
+`POST /v1/sessions/{id}/compact` is answered `429` `concurrency-limit` with a `Retry-After`, where
+it used to run. Wait for the `Retry-After` and send it again.
+
 **An approval an editor answers `cancelled` stops the turn.** ACP defines that answer to
 `session/request_permission` as the prompt turn being canceled, and `meka acp` now treats it so:
 the call does not run and the prompt answers `stopReason: "cancelled"`. An editor that answered

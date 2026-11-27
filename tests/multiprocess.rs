@@ -1334,11 +1334,11 @@ fn an_http_delete_cannot_take_a_session_another_process_holds() {
     drop(server);
 }
 
-/// A session another process holds takes what lives on its row alone over HTTP, a title, and can
-/// be exported; what the holder's live session would have to follow, a level or a rewind, is
-/// refused as that process's.
+/// A session another process holds takes what lives on its row alone over HTTP, a title; what the
+/// holder's live session would have to follow, a level or a rewind, is refused as that process's,
+/// and so is an export, which is made of a session standing still.
 #[test]
-fn a_held_session_takes_a_title_and_an_export_and_refuses_a_level_and_a_rewind() {
+fn a_held_session_takes_a_title_and_refuses_a_level_a_rewind_and_an_export() {
     let cluster = Cluster::new("");
     cluster.script(one_reply("done"));
     let made = cluster.run(&["--oneshot", "-p", "the held session"]);
@@ -1414,9 +1414,9 @@ fn a_held_session_takes_a_title_and_an_export_and_refuses_a_level_and_a_rewind()
         .request("alpha", reqwest::Method::GET, &format!("{path}/export"))
         .send()
         .expect("send");
-    assert_eq!(exported.status(), 200);
-    let archive: serde_json::Value = exported.json().expect("parse");
-    assert_eq!(archive["root_session_id"], session.as_str(), "{archive}");
+    assert_eq!(exported.status(), 409);
+    let problem: serde_json::Value = exported.json().expect("parse");
+    assert_eq!(problem["type"], "https://meka.bot/errors/session-locked");
     drop(lock);
 }
 

@@ -143,6 +143,24 @@ pub(crate) fn plant_inbox_item(
     id
 }
 
+/// Write a background task of `session_id` that ended as `status` straight into the store at
+/// `database`, neither announced nor delivered, as a process that ended while it held the session
+/// leaves one, and answer its id.
+pub(crate) fn plant_ended_task(database: &Path, session_id: &str, status: &str) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    rusqlite::Connection::open(database)
+        .expect("open the store")
+        .execute(
+            "INSERT INTO background_tasks \
+             (id, session_id, tool, label, status, outcome, started_at, finished_at) \
+             VALUES (?1, ?2, 'shell_execute', 'make', ?3, 'ended', ?4, ?4)",
+            rusqlite::params![id, session_id, status, now],
+        )
+        .expect("plant an ended task");
+    id
+}
+
 /// A `shell_execute` command that returns once `file` exists in the command's working directory,
 /// spelled for the shell the tool runs on each platform: `powershell.exe -Command` on Windows, a
 /// POSIX shell elsewhere. How a test holds a turn in a tool call until it has acted.

@@ -11,18 +11,9 @@ pub(crate) mod auth;
 pub(crate) mod config;
 pub(crate) mod errors;
 pub(crate) mod feed;
-pub(crate) mod gc;
 pub(crate) mod handlers;
 pub(crate) mod http_frontend;
 pub(crate) mod idempotency;
-#[cfg_attr(
-    not(any(debug_assertions, feature = "mock-provider")),
-    allow(
-        dead_code,
-        reason = "served under `MEKA_SERVE_ON_RUNTIME` alone, which a build without the mock \
-                  provider does not read; step 4.2f makes it the host"
-    )
-)]
 pub(crate) mod next;
 pub(crate) mod openapi;
 pub(crate) mod reattach;
@@ -156,6 +147,7 @@ pub(crate) fn announce_webhooks(serve: &ResolvedServeConfig) {
 
 /// Run Meka as an HTTP server until the listener stops accepting (e.g. on SIGTERM after the
 /// graceful-shutdown drain completes).
+#[allow(dead_code, reason = "the old `meka serve`, which step 4.2g deletes")]
 pub(crate) async fn run_serve(
     mut config: ResolvedConfig,
     store: Store,
@@ -185,7 +177,6 @@ pub(crate) async fn run_serve(
     // what startup holds it to, so it resolves.
     state.shared.serve_also(ServeSection { auth: auth.clone() });
 
-    let gc_handle = gc::spawn(state.clone());
     let expiry_sweeper = crate::host::spawn_expiry_sweeper(
         crate::host::RetentionWindows::from_config(&state.shared.config),
         state.shared.store.clone(),
@@ -255,7 +246,6 @@ pub(crate) async fn run_serve(
         join_result
     })
     .await;
-    gc_handle.abort();
     expiry_sweeper.abort();
     scheduler_handle.abort();
     background_handle.abort();

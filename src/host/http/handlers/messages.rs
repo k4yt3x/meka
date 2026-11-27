@@ -301,14 +301,6 @@ pub(crate) fn history_item(entry: meka_store::HistoryEntry) -> HistoryItem {
 
 /// `recorded`, a row as the runtime tells it, as the API says it: the item [`history_item`] makes
 /// of the same row read back from the store.
-#[cfg_attr(
-    not(any(debug_assertions, feature = "mock-provider")),
-    allow(
-        dead_code,
-        reason = "called by the new host alone, served under `MEKA_SERVE_ON_RUNTIME`, which a \
-                  build without the mock provider does not read; step 4.2f makes it the host"
-    )
-)]
 pub(crate) fn recorded_history_item(recorded: &crate::runtime::event::Recorded) -> HistoryItem {
     use crate::runtime::event::{Row, RowPosition};
     let runs = |rows: &[std::ops::RangeInclusive<RowPosition>]| {

@@ -579,14 +579,14 @@ pub(crate) fn fork_body(raw_body: &[u8]) -> Result<ForkSessionBody, ProblemDetai
     ),
     request_body = Option<ForkSessionBody>,
     responses(
-        (status = 201, description = "Forked session", body = SessionResponse),
+        (status = 201, description = "Forked session; a sub-agent's copy is a sub-agent of the same parent", body = SessionResponse),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "Session not found", body = ProblemDetail),
-        (status = 409, description = "A turn is in flight on the source; cancel first (`/errors/turn-in-flight`). Or another Meka process holds the source (`/errors/session-locked`)", body = ProblemDetail),
+        (status = 409, description = "A turn is in flight on the source; cancel first (`/errors/turn-in-flight`). Or another Meka process holds the source, or the source is a sub-agent at work (`/errors/session-locked`)", body = ProblemDetail),
         (status = 412, description = "`If-Match` names a conversation that has since changed (`/errors/precondition-failed`); `position` carries the current one", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
-        (status = 422, description = "Invalid body, `turn_id` names no turn the source's context holds, or the source is a sub-agent's conversation, whose copy is another sub-agent and so has no live session to hand back (`/errors/session-not-drivable`)", body = ProblemDetail),
+        (status = 422, description = "Invalid body, or `turn_id` names no turn the source's context holds", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
     ),
     security(("bearerAuth" = ["sessions:w"]))

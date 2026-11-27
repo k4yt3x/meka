@@ -1,7 +1,7 @@
 //! One resident session, whichever host drives it: the agent and its conversation behind the turn
 //! mutex, admission of a turn or a compaction, the cancel cell a live turn publishes into, the
-//! registry of sessions a host holds and its idle sweep, and the claiming of what a previous
-//! process left undelivered.
+//! registry of sessions a host holds, and the claiming of what a previous process left
+//! undelivered.
 
 use super::*;
 
@@ -9,9 +9,6 @@ use super::*;
 /// `[serve].idle_timeout` is unset; `meka acp` lets a session go after the same silence.
 pub(crate) const DEFAULT_IDLE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(24 * 60 * 60);
-/// How often the idle sweep runs, when `[serve].gc_scan_interval` is unset.
-pub(crate) const DEFAULT_GC_SCAN_INTERVAL: std::time::Duration =
-    std::time::Duration::from_secs(5 * 60);
 
 /// A session this process holds open: the agent that drives it, the conversation behind the one
 /// mutex a turn holds for its whole duration, and the bookkeeping a host needs to admit, cancel and
@@ -30,23 +27,6 @@ pub(crate) struct ResidentSession {
     pub(crate) last_activity: Arc<std::sync::RwLock<tokio::time::Instant>>,
     /// Turns admitted and not yet finished, counted by the host's turn guards.
     pub(crate) in_flight: Arc<std::sync::atomic::AtomicUsize>,
-}
-/// The idle decision on its facts alone, so it can be exercised without standing up an agent.
-///
-/// The busy checks come first and are not an optimization: a session mid-turn has a
-/// `last_activity` from before the turn started, so on a long turn the timestamp alone says
-/// "idle" while the agent is working. Evicting there would drop the entry out from under it.
-fn idle_on(
-    timeout: std::time::Duration,
-    in_flight: usize,
-    runtime_free: bool,
-    background_running: usize,
-    last_activity: tokio::time::Instant,
-) -> bool {
-    if timeout.is_zero() || in_flight > 0 || !runtime_free || background_running > 0 {
-        return false;
-    }
-    last_activity.elapsed() >= timeout
 }
 /// What forking a session hands back to a host that holds the original's lock.
 #[allow(
@@ -272,25 +252,6 @@ impl ResidentSession {
         *meka_base::sync::write(&self.last_activity) = now;
     }
 
-    /// Whether nothing has happened for `timeout` and nothing is happening: no turn admitted or
-    /// holding the runtime, and no background task of the session still running. A zero timeout
-    /// never evicts. The background count is the one asynchronous fact and is supplied, so the
-    /// sweep can re-check a candidate under the map's write lock without awaiting there.
-    pub(crate) fn is_idle_given(
-        &self,
-        timeout: std::time::Duration,
-        background_running: usize,
-    ) -> bool {
-        let last = *meka_base::sync::read(&self.last_activity);
-        idle_on(
-            timeout,
-            self.in_flight.load(std::sync::atomic::Ordering::Acquire),
-            self.conversation.try_lock().is_ok(),
-            background_running,
-            last,
-        )
-    }
-
     /// Whether work is in flight on the session: a turn or a claim counted on it (a compaction, a
     /// rewind, a fork, a change of its row), or its conversation held by work that is not counted
     /// on it. Answered without waiting.
@@ -434,53 +395,6 @@ where
         Self(Arc::new(tokio::sync::RwLock::new(
             std::collections::HashMap::new(),
         )))
-    }
-
-    /// Remove and return every session idle for `timeout`. Candidates are chosen under the read
-    /// lock and re-checked under the write lock, so a turn admitted in between keeps its session.
-    ///
-    /// `held_open` is what a host knows that the entry does not: `serve` keeps a session whose
-    /// feed somebody is reading, since evicting it would close their stream under them for a
-    /// session they are plainly still using.
-    pub(crate) async fn sweep_idle(
-        &self,
-        timeout: std::time::Duration,
-        held_open: impl Fn(&E) -> bool,
-    ) -> Vec<(K, E)> {
-        // The background count is the one asynchronous fact, read under the read lock and carried
-        // into the write pass, which then re-checks only what can be read without awaiting. The
-        // map's lock is write-preferring, so an await held under the write guard queued every
-        // handler behind the sweep.
-        let candidates: Vec<(K, usize)> = {
-            let sessions = self.0.read().await;
-            let mut candidates = Vec::new();
-            for (key, entry) in sessions.iter() {
-                let background_running =
-                    entry.cells().background_tasks.running_count(entry.id).await;
-                if entry.is_idle_given(timeout, background_running) && !held_open(entry) {
-                    candidates.push((key.clone(), background_running));
-                }
-            }
-            drop(sessions);
-            candidates
-        };
-        if candidates.is_empty() {
-            return Vec::new();
-        }
-        let mut evicted = Vec::with_capacity(candidates.len());
-        let mut sessions = self.0.write().await;
-        for (key, background_running) in candidates {
-            let still_idle = match sessions.get(&key) {
-                Some(entry) => {
-                    entry.is_idle_given(timeout, background_running) && !held_open(entry)
-                }
-                None => false,
-            };
-            if still_idle && let Some(entry) = sessions.remove(&key) {
-                evicted.push((key, entry));
-            }
-        }
-        evicted
     }
 }
 impl Drop for Published {

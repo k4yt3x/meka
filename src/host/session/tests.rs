@@ -1,52 +1,5 @@
 use super::*;
 
-/// Derived from the timeout rather than an evocative hour. `Instant` is measured from boot on
-/// both Linux and Windows, and subtracting more than the host's uptime panics, which is how
-/// this failed on a Windows box 55 minutes after a reboot. Any age past the timeout proves the
-/// same thing, so the test asks for the smallest one that does.
-fn aged(timeout: std::time::Duration) -> tokio::time::Instant {
-    tokio::time::Instant::now()
-        .checked_sub(timeout * 10)
-        .expect("the host must have been up longer than a few seconds")
-}
-
-#[test]
-fn an_untouched_session_with_nothing_running_is_idle() {
-    let timeout = std::time::Duration::from_secs(1);
-    assert!(
-        idle_on(timeout, 0, true, 0, aged(timeout)),
-        "untouched for longer than the timeout and nothing running: evictable"
-    );
-    assert!(
-        !idle_on(timeout, 0, false, 0, aged(timeout)),
-        "a turn holds the runtime lock, so the session is in use"
-    );
-    assert!(
-        !idle_on(timeout, 1, true, 0, aged(timeout)),
-        "a turn admitted but not yet holding the runtime is in use too"
-    );
-    assert!(
-        !idle_on(timeout, 0, true, 1, aged(timeout)),
-        "a background task still running keeps its session"
-    );
-    assert!(
-        !idle_on(std::time::Duration::ZERO, 0, true, 0, aged(timeout)),
-        "a zero timeout never evicts"
-    );
-}
-
-/// And a session used recently stays, so the sweep does not evict the one the user is on.
-#[test]
-fn a_recently_touched_session_is_not_idle() {
-    assert!(!idle_on(
-        std::time::Duration::from_secs(60 * 60),
-        0,
-        true,
-        0,
-        tokio::time::Instant::now()
-    ));
-}
-
 /// Session `id` built through the assembly every host uses and holding its lock, on a manager
 /// holding `servers`, with `agent_spawn` registered as `meka serve` registers it.
 async fn session_for_test(

@@ -37,7 +37,7 @@ mod view;
 use clap::Parser;
 use meka_base::config::ResolvedConfig;
 use meka_store::Store;
-use runtime::assembly::{FactsUnread, migration_context, prepare_mcp_client, store_path};
+use runtime::assembly::{FactsUnread, migration_context, store_path};
 
 fn main() -> anyhow::Result<()> {
     let mut cli = cli::Cli::parse();
@@ -511,9 +511,8 @@ async fn async_main(
                 provider_fields: None,
             })
     });
-    // Every host but `meka serve` runs on the runtime, which opens the store and the MCP client
-    // itself; `meka serve` takes both from here until it moves. The run's way out is the host's
-    // to its end, the runtime's shutdown included.
+    // Every host runs on the runtime, which opens the store and the MCP client itself. The run's
+    // way out is the host's to its end, the runtime's shutdown included.
     if config.request.oneshot {
         // Startup already refused `--oneshot` without a prompt or `--skill`; this is the same
         // refusal for a request that arrived by another route, in place of a panic.
@@ -525,71 +524,34 @@ async fn async_main(
         let interruptions = host::terminal::Interruptions::of_the_process();
         return host::oneshot::run(opened, asked, opening, interruptions).await;
     }
-    // `meka serve` on the runtime, which opens the store and the MCP client itself, while the
-    // switch chooses it: the host's way out is its own to its end, the runtime's shutdown included.
-    #[cfg(all(feature = "serve", any(debug_assertions, feature = "mock-provider")))]
-    if serve_mode && config.serve_on_runtime {
-        let (setup, serving) = host::http::next::setup(config)?;
-        let opened = runtime::process::Runtime::open(setup).await?;
-        return host::http::next::run(opened, serving).await;
+    if serve_mode {
+        #[cfg(feature = "serve")]
+        {
+            let (setup, serving) = host::http::next::setup(config)?;
+            let opened = runtime::process::Runtime::open(setup).await?;
+            return host::http::next::run(opened, serving).await;
+        }
+        #[cfg(not(feature = "serve"))]
+        anyhow::bail!("this Meka was built without the `serve` feature, so it has no HTTP API");
     }
-    // `meka acp` on the runtime, which opens the store and the MCP client itself: the host's way
-    // out is its own to its end, the runtime's shutdown included.
     if acp_mode {
         let (setup, serving) = host::acp::setup(config);
         let opened = runtime::process::Runtime::open(setup).await?;
         return host::acp::run(opened, serving).await;
     }
-    if !serve_mode {
-        // The screen's log queue is attached by its setup, ahead of the runtime, so what opening
-        // the runtime warns of is a row on the screen; a failure to open hands what was queued
-        // back to stderr ahead of its own line.
-        let (setup, launching) = host::tui::setup(config)?;
-        let opened = match runtime::process::Runtime::open(setup).await {
-            Ok(opened) => opened,
-            Err(error) => {
-                launching.release_logs();
-                return Err(error.into());
-            }
-        };
-        let interruptions = host::terminal::Interruptions::of_the_process();
-        return host::tui::run(opened, launching, opening, interruptions).await;
-    }
-
-    // The file's default rather than this run's level: a row the migration stamps is read by every
-    // later process, and a `--permission` given once must not become what old sessions run at.
-    let context =
-        migration_context(&config.directories).map_err(meka_base::error::MekaError::from)?;
-    let store = Store::open(
-        &store_path(&config.directories)?,
-        &context,
-        meka_base::clock::Clock::system(),
-    )
-    .await?;
-    let token_store = store.token_store();
-
-    // `meka serve` sweeps here: it resumes no one particular session at startup, so there is no
-    // target to protect. The screen and `--oneshot` sweep only once they hold the session they were
-    // asked for, whose lock is what spares it.
-    host::sweep_expired(host::RetentionWindows::from_config(&config), &store).await?;
-
-    // `meka serve` holds a manager with no servers too: a server added over its API joins the
-    // running manager, which has to exist for that.
-    let mcp_manager = if serve_mode || !config.mcp_servers.is_empty() {
-        Some(prepare_mcp_client(&config, token_store.clone()).await?)
-    } else {
-        None
+    // The screen's log queue is attached by its setup, ahead of the runtime, so what opening the
+    // runtime warns of is a row on the screen; a failure to open hands what was queued back to
+    // stderr ahead of its own line.
+    let (setup, launching) = host::tui::setup(config)?;
+    let opened = match runtime::process::Runtime::open(setup).await {
+        Ok(opened) => opened,
+        Err(error) => {
+            launching.release_logs();
+            return Err(error.into());
+        }
     };
-
-    // `meka serve` reuses every step above (credential resolution, MCP setup, session-manager
-    // housekeeping) and then enters its transport loop.
-    #[cfg(feature = "serve")]
-    return host::http::run_serve(config, store, mcp_manager).await;
-    #[cfg(not(feature = "serve"))]
-    {
-        let _ = (config, store, mcp_manager);
-        anyhow::bail!("this Meka was built without the `serve` feature, so it has no HTTP API");
-    }
+    let interruptions = host::terminal::Interruptions::of_the_process();
+    host::tui::run(opened, launching, opening, interruptions).await
 }
 
 #[cfg(test)]

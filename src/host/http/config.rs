@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use meka_base::config::{ServeConfig, ServeTokenConfig, WebhookConfig, substitute_env};
 
-pub(crate) use crate::host::session::{DEFAULT_GC_SCAN_INTERVAL, DEFAULT_IDLE_TIMEOUT};
+pub(crate) use crate::host::session::DEFAULT_IDLE_TIMEOUT;
 /// `[serve].shutdown_drain_timeout` when unset.
 const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// `[serve].stream_reattach_grace` when unset.
@@ -255,7 +255,6 @@ pub(crate) struct ResolvedServeConfig {
     pub(crate) bind: String,
     pub(crate) cors_allowed_origins: Option<CorsOrigins>,
     pub(crate) idle_timeout: std::time::Duration,
-    pub(crate) gc_scan_interval: std::time::Duration,
     pub(crate) delete_on_idle: bool,
     pub(crate) shutdown_drain_timeout: std::time::Duration,
     pub(crate) max_concurrent_turns: Option<usize>,
@@ -339,17 +338,6 @@ impl ResolvedServeConfig {
                 meka_base::text::format_size(DEFAULT_MAX_BODY_BYTES)
             ));
         }
-        if raw.gc_scan_interval == Some(std::time::Duration::ZERO) {
-            // `tokio::time::interval(ZERO)` panics, and the GC handle is only ever aborted, never
-            // joined, so the panic is swallowed: eviction silently never runs and every session
-            // lock is held until the process exits. `[schedule].poll_interval` guards the same
-            // shape for the same reason.
-            return Err(format!(
-                "[serve] `gc_scan_interval = \"0s\"` would stop the session GC from ever running; \
-                 omit the field for the default ({})",
-                humantime_serde::re::humantime::format_duration(DEFAULT_GC_SCAN_INTERVAL)
-            ));
-        }
         let tokens = raw
             .tokens
             .unwrap_or_default()
@@ -367,7 +355,6 @@ impl ResolvedServeConfig {
             bind: raw.bind.unwrap_or_else(|| "127.0.0.1:8080".to_string()),
             cors_allowed_origins,
             idle_timeout: raw.idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT),
-            gc_scan_interval: raw.gc_scan_interval.unwrap_or(DEFAULT_GC_SCAN_INTERVAL),
             delete_on_idle: raw.delete_on_idle.unwrap_or(false),
             shutdown_drain_timeout: raw
                 .shutdown_drain_timeout

@@ -1,7 +1,6 @@
-//! `meka serve` on the runtime, built beside the host that serves today and chosen by
-//! `MEKA_SERVE_ON_RUNTIME` until step 4.2f makes it the host: one [`Runtime`] for the process,
-//! the routes of the live side translating requests into its commands and its events into what a
-//! client is sent ([`frames`]), and the way out.
+//! `meka serve` on the runtime: one [`Runtime`] for the process, the routes of the live side
+//! translating requests into its commands and its events into what a client is sent ([`frames`]),
+//! and the way out.
 
 pub(crate) mod conversation;
 pub(crate) mod feed;

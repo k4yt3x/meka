@@ -392,9 +392,9 @@ scopes = [{scopes_str}]
         record.get("requests_pending").is_some()
     }
 
-    /// Block until the GC has dropped `id` from the live map. Sleeping past `idle_timeout` plus a
-    /// scan is a bet on the scanner's timing that passes vacuously when it loses: the re-attach
-    /// under test never runs.
+    /// Block until the GC has dropped `id` from the live map. Sleeping past `idle_timeout` is a bet
+    /// on the eviction's timing that passes vacuously when it loses: the re-attach under test never
+    /// runs.
     fn wait_until_evicted(&self, id: &str) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
@@ -1258,10 +1258,7 @@ fn a_title_and_a_pin_are_patched_and_the_listing_puts_the_pin_first() {
 /// what every later reader shows.
 #[test]
 fn a_dormant_session_is_titled_and_pinned_without_being_revived() {
-    let harness = ServeTestHarness::spawn(
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
-        mock_simple_turn(),
-    );
+    let harness = ServeTestHarness::spawn("idle_timeout = \"1s\"\n", mock_simple_turn());
     let create = harness
         .request(reqwest::Method::POST, "/v1/sessions")
         .json(&serde_json::json!({"working_directory": std::env::temp_dir().to_string_lossy()}))
@@ -1316,10 +1313,7 @@ fn a_dormant_session_is_titled_and_pinned_without_being_revived() {
 /// lock for the idle timeout to answer a request that changed nothing.
 #[test]
 fn a_refused_patch_leaves_a_dormant_session_dormant_and_unlocked() {
-    let harness = ServeTestHarness::spawn(
-        "idle_timeout = \"2s\"\ngc_scan_interval = \"1s\"\n",
-        mock_simple_turn(),
-    );
+    let harness = ServeTestHarness::spawn("idle_timeout = \"2s\"\n", mock_simple_turn());
     let id = session_with_one_turn(&harness);
     harness.wait_until_evicted(&id);
 
@@ -1491,8 +1485,9 @@ fn request_on_a_thread(
 }
 
 /// A `PATCH` naming `cwd` claims the session for as long as it writes, so a turn cannot start
-/// under it. The row write is parked behind a write transaction the test holds, which is the
-/// window a bare in-flight read let a turn through: it was admitted, and the cell moved under it.
+/// under it: a turn posted meanwhile waits for the change and runs where it put the session. The
+/// row write is parked behind a write transaction the test holds, which is the window a bare
+/// in-flight read let a turn through: it was admitted, and the cell moved under it.
 #[test]
 fn a_cwd_patch_cannot_be_overtaken_by_a_turn() {
     let harness = ServeTestHarness::spawn(
@@ -1540,14 +1535,15 @@ fn a_cwd_patch_cannot_be_overtaken_by_a_turn() {
     assert_eq!(patch_status, 200, "{patch_body}");
     let (turn_status, turn_body) = turn.join().expect("turn thread");
     assert_eq!(
-        turn_status, 409,
-        "a turn must not be admitted while the PATCH holds the session: {turn_body}"
+        turn_status, 200,
+        "the turn waits for the PATCH: {turn_body}"
     );
+    let opened_in = format!("Working directory: {}\n", canonical_spelling(&other));
     assert!(
-        turn_body["type"]
+        turn_body["messages"][0]["content"][0]["text"]
             .as_str()
-            .is_some_and(|kind| kind.ends_with("/turn-in-flight")),
-        "{turn_body}"
+            .is_some_and(|context| context.contains(&opened_in)),
+        "a turn must not start while the PATCH holds the session: {turn_body}"
     );
 
     // The session is free again once the PATCH has answered, and it runs where the PATCH put it.
@@ -2321,8 +2317,8 @@ fn re_attach_to_evicted_session_continues_conversation() {
     ]);
     let harness = ServeTestHarness::spawn_with(
         "",
-        // Aggressive GC: evict after 1s of idle, scan every 1s. Test waits 3s between turns.
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
+        // Aggressive GC: evict after 1s of idle. Test waits 3s between turns.
+        "idle_timeout = \"1s\"\n",
         script,
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -4127,7 +4123,7 @@ fn a_session_deleted_while_its_turn_is_validated_is_not_run() {
 fn a_session_evicted_while_its_turn_is_validated_is_reattached_and_run() {
     let harness = ServeTestHarness::spawn_with_env(
         "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
+        "idle_timeout = \"1s\"\n",
         mock_simple_turn(),
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -4163,7 +4159,7 @@ fn a_session_evicted_while_its_turn_is_validated_is_reattached_and_run() {
 fn an_image_is_judged_again_against_the_profile_the_turn_is_admitted_on() {
     let harness = ServeTestHarness::spawn_with_env(
         "default_profile = \"mock\"\n",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n\n[accounts.blind]\n\
+        "idle_timeout = \"1s\"\n\n[accounts.blind]\n\
          backend = \"anthropic-messages\"\n\n[profiles.blind]\naccount = \"blind\"\n\
          model = \"model-without-eyes\"\nvision = false\n",
         mock_simple_turn(),
@@ -4565,6 +4561,51 @@ fn get_session_reports_turn_in_flight_during_a_turn() {
         .json()
         .expect("parse");
     assert_eq!(after["turn_in_flight"], false);
+}
+
+/// A session is free the moment a client is told its turn ended: right after the feed says
+/// `turn.finished`, the record says no turn is in flight and the session takes the next turn.
+#[test]
+fn a_session_takes_a_turn_as_soon_as_its_feed_says_the_last_one_finished() {
+    let harness = ServeTestHarness::spawn("", mock_turns(2));
+    let id = create_session_id(&harness);
+    let feed = open_feed(&harness, &id, None, Duration::from_secs(30));
+    let detached = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "first", "detach": true}))
+        .send()
+        .expect("send");
+    assert_eq!(
+        detached.status(),
+        202,
+        "{}",
+        detached.text().unwrap_or_default()
+    );
+    let (told, _feed) = read_feed_until_open(feed, |text| text.contains("event: turn.finished"));
+    assert!(
+        told.contains("event: turn.finished"),
+        "the feed tells the turn's end: {told}"
+    );
+
+    let record: serde_json::Value = harness
+        .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    let next = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "second"}))
+        .send()
+        .expect("send");
+    let status = next.status();
+    let answer = next.text().unwrap_or_default();
+    assert!(
+        record["turn_in_flight"] == false && status == 200,
+        "told the turn ended, the session is free: `turn_in_flight` read {}, and the next turn was \
+         answered {status}: {answer}",
+        record["turn_in_flight"]
+    );
 }
 
 /// A session created at `workspace` writes inside its cwd and is refused outside it.
@@ -5831,7 +5872,7 @@ fn answering_a_prompt_at_a_worker_id_is_refused_as_undrivable() {
 fn a_row_that_records_no_level_omits_permission() {
     let harness = ServeTestHarness::spawn_with(
         "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
+        "idle_timeout = \"1s\"\n",
         mock_simple_turn(),
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -5887,7 +5928,7 @@ fn a_row_that_records_no_level_omits_permission() {
 fn a_row_that_records_no_cwd_omits_it() {
     let harness = ServeTestHarness::spawn_with(
         "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
+        "idle_timeout = \"1s\"\n",
         mock_simple_turn(),
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -5950,7 +5991,7 @@ fn a_row_that_records_no_cwd_omits_it() {
 fn answering_a_prompt_on_an_evicted_session_does_not_revive_it() {
     let harness = ServeTestHarness::spawn_with(
         "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
+        "idle_timeout = \"1s\"\n",
         mock_simple_turn(),
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -6447,13 +6488,11 @@ fn created_at_survives_gc_and_reattach() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn_with(
-        "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
-        script,
-        "sk_test_token",
-        &["sessions:r", "sessions:w"],
-    );
+    let harness =
+        ServeTestHarness::spawn_with("", "idle_timeout = \"1s\"\n", script, "sk_test_token", &[
+            "sessions:r",
+            "sessions:w",
+        ]);
     let create = harness
         .request(reqwest::Method::POST, "/v1/sessions")
         .json(&serde_json::json!({"working_directory": std::env::temp_dir().to_string_lossy()}))
@@ -6526,7 +6565,7 @@ fn a_reattached_session_compacts_on_the_measurement_its_row_recorded() {
     // is one summarizer round rather than a checkpoint turn plus a fallback.
     let harness = ServeTestHarness::spawn_with(
         "[session]\ncontext_window = 200000\ncompact_checkpoint = false\n",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
+        "idle_timeout = \"1s\"\n",
         script,
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -6683,7 +6722,7 @@ fn discovery_endpoints_admit_skills_only_token() {
 fn delete_on_idle_true_removes_db_row_on_eviction() {
     let harness = ServeTestHarness::spawn_with(
         "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\ndelete_on_idle = true\n",
+        "idle_timeout = \"1s\"\ndelete_on_idle = true\n",
         mock_simple_turn(),
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -6937,9 +6976,10 @@ fn refusal_stop_reason_propagates_through_blocking_response() {
     assert_eq!(assistant_text(&body), "I can't help with that.");
 }
 
-/// SSE event ids form a dense, monotonic 0-based sequence with no gaps.
+/// SSE event ids rise from one event to the next. They are not consecutive: some of what a turn
+/// does is numbered and makes no event, so a hole is told by `feed.gap`, never by the ids.
 #[test]
-fn streaming_turn_event_ids_are_dense_and_monotonic() {
+fn streaming_turn_event_ids_rise() {
     // Script a turn that emits text-delta plus tool-call events plus a token-usage marker
     // (which translate() drops). The tool-call path forces another agent loop iteration,
     // adding more "lifecycle" events the streaming handler emits directly.
@@ -6992,11 +7032,7 @@ fn streaming_turn_event_ids_are_dense_and_monotonic() {
     );
     for window in ids.windows(2) {
         let [a, b] = [window[0], window[1]];
-        assert_eq!(
-            b,
-            a + 1,
-            "event ids must be dense (no gaps from filtered events); saw {ids:?}",
-        );
+        assert!(b > a, "event ids must rise; saw {ids:?}");
     }
 }
 
@@ -8723,18 +8759,70 @@ fn a_rewind_finishes_and_is_announced_after_the_client_hangs_up() {
 /// A delete outlives the request that asked for it: hung up on while the row's delete waits for the
 /// store, the session is still removed, let go of and announced, where a delete dropped there would
 /// never release the session or tell the listing. Its request has no body to pace the hang-up on,
-/// so the session's own feed ending, as the session leaves the map ahead of the row, says the
-/// handler has begun.
+/// and what a closing session has done is read from the store it waits on, so the hang-up is paced
+/// on the delete stopping the session's background command, which comes ahead of its rows.
+#[cfg(unix)]
 #[test]
 fn a_delete_finishes_and_is_announced_after_the_client_hangs_up() {
-    let harness = ServeTestHarness::spawn("", mock_turns(1));
-    let id = session_with_one_turn(&harness);
-    let own = open_feed(&harness, &id, None, Duration::from_secs(20));
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "tu_1", "name": "shell_execute" },
+            { "type": "tool_use_end", "input": {
+                "command": "trap 'touch stopping' TERM; while true; do sleep 0.05; done",
+                "background": true
+            }},
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "started" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let harness = ServeTestHarness::spawn("\n[background]\nenabled = true\n", script);
+    let work = harness.root().join("work");
+    let id = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({"working_directory": work, "permission": "unrestricted"}))
+        .send()
+        .expect("create")
+        .json::<serde_json::Value>()
+        .expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let turn = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "run it"}))
+        .send()
+        .expect("send");
+    assert_eq!(turn.status(), 200, "{}", turn.text().unwrap_or_default());
+    support::wait_until("the command to run", Duration::from_secs(30), || {
+        let tasks: serde_json::Value = harness
+            .request(reqwest::Method::GET, &format!("/v1/tasks?session={id}"))
+            .send()
+            .expect("send")
+            .json()
+            .expect("parse");
+        tasks["tasks"][0]["status"] == "running"
+    });
     let feed = open_server_feed(&harness, None);
 
-    let store = hold_the_store(&harness);
     let request = send_by_hand(&harness, "DELETE", &format!("/v1/sessions/{id}"), None);
-    read_feed_until(own, |_| false);
+    support::wait_until(
+        "the delete to stop the session's command",
+        Duration::from_secs(20),
+        || work.join("stopping").exists(),
+    );
+    // The store must be taken within the 200 ms the server gives the command before `SIGKILL`.
+    // Waited for, since the server writes as the command ends.
+    let store =
+        rusqlite::Connection::open(harness.install.database()).expect("open the server's store");
+    store
+        .busy_timeout(Duration::from_secs(5))
+        .expect("set a busy timeout");
+    store
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("hold the store's write lock");
     hang_up(request);
     release_the_store(&store);
 
@@ -10011,6 +10099,27 @@ fn a_schedule_that_could_never_fire_is_refused_and_an_existing_one_is_reported()
         withheld.contains("nothing is executable"),
         "the schedule planted before the drop is inert now, and a client has no other way to tell: \
          {listed}"
+    );
+
+    // A token that may read schedules but not sessions is told that it cannot fire, and not why:
+    // the reason can name a tool, the session's level or what a check printed.
+    let listed = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/schedules?session={session}"),
+        )
+        .send()
+        .expect("send")
+        .json::<serde_json::Value>()
+        .expect("parse");
+    assert_eq!(
+        listed["schedules"][0]["withheld"],
+        "this schedule cannot currently fire; the reason needs `sessions:r`",
+        "{listed}"
+    );
+    assert!(
+        !listed.to_string().contains("nothing is executable"),
+        "{listed}"
     );
 }
 
@@ -11774,6 +11883,14 @@ fn sse_position(events: &[(String, serde_json::Value)], name: &str, body: &str) 
         .unwrap_or_else(|| panic!("no {name} on the feed: {body}"))
 }
 
+/// Whether `body` holds a whole `then` event after its first `first` event: a read that stops on
+/// it has the payload of each.
+fn said_after(body: &str, first: &str, then: &str) -> bool {
+    body.split_once(&format!("event: {first}\n"))
+        .and_then(|(_, rest)| rest.split_once(&format!("event: {then}\n")))
+        .is_some_and(|(_, tail)| tail.contains("\n\n"))
+}
+
 /// Parse the `data:` payload of the first event of `name` in an SSE body.
 fn sse_event_data(body: &str, name: &str) -> Option<serde_json::Value> {
     let mut lines = body.lines();
@@ -12711,8 +12828,8 @@ fn an_inbox_item_given_up_on_a_spent_login_names_the_login_route() {
 }
 
 /// A quota rejection is a failure waiting can change: the item waits for the next attempt at the
-/// backoff, not the hour the upstream stated, the feed says until when and why, and the item
-/// record shows both while it waits.
+/// backoff, not the hour the upstream stated, the feed says until when and why ahead of the turn's
+/// end, naming the turn, and the item record shows both while it waits.
 #[test]
 fn an_inbox_turn_refused_for_quota_waits_and_says_so() {
     let script = serde_json::json!([[
@@ -12723,9 +12840,16 @@ fn an_inbox_turn_refused_for_quota_waits_and_says_so() {
     let feed = open_feed(&harness, &id, None, Duration::from_secs(30));
     let item_id = enqueue_inbox_item(&harness, &id, "are you there?");
 
-    let body = read_feed_until(feed, |text| text.contains("event: inbox.deferred"));
+    let body = read_feed_until(feed, |text| {
+        said_after(text, "inbox.deferred", "turn.failed")
+    });
     let deferred = sse_event_data(&body, "inbox.deferred").expect("inbox.deferred on the feed");
     assert_eq!(deferred["item_ids"][0], item_id, "{body}");
+    assert_eq!(
+        deferred["turn_id"],
+        sse_event_data(&body, "turn.failed").expect("the turn's end")["turn_id"],
+        "the item is put off ahead of its turn's end, naming the turn: {body}"
+    );
     assert_eq!(
         deferred["error"]["type"], "https://meka.bot/errors/provider-exhausted",
         "{deferred}"
@@ -12750,6 +12874,10 @@ fn an_inbox_turn_refused_for_quota_waits_and_says_so() {
     let opening_at = sse_position(&events, "message.appended", &body);
     let failed_at = sse_position(&events, "turn.failed", &body);
     assert!(opening_at < failed_at, "{body}");
+    assert!(
+        sse_position(&events, "inbox.deferred", &body) < failed_at,
+        "{body}"
+    );
     assert_eq!(
         events[opening_at].1["content"]
             .as_array()
@@ -13279,8 +13407,8 @@ fn an_interrupt_cuts_the_streaming_answer_and_the_turn_carries_on() {
         .iter()
         .position(|name| name == "turn.finished")
         .expect("finished");
-    // The message the interrupt appended after the kept half is announced whole, between the
-    // notice of the cut and the provider reading it; the opening was announced before either.
+    // The message the interrupt appended after the kept half is announced whole, ahead of the
+    // notice of the cut and of the provider reading it; the opening was announced before either.
     let events = sse_events(&body);
     let announced: Vec<usize> = events
         .iter()
@@ -13292,8 +13420,8 @@ fn an_interrupt_cuts_the_streaming_answer_and_the_turn_carries_on() {
         panic!("the opening and the arrival: {body}");
     };
     assert!(
-        opening_at < notice && notice < arrived_at && arrived_at < delivered,
-        "opened at {opening_at}, cut at {notice}, arrived at {arrived_at}, read at {delivered}: \
+        opening_at < arrived_at && arrived_at < notice && notice < delivered,
+        "opened at {opening_at}, arrived at {arrived_at}, cut at {notice}, read at {delivered}: \
          {body}"
     );
     let arrived = &events[arrived_at].1;
@@ -13457,7 +13585,8 @@ fn an_interrupt_joined_onto_an_unanswered_opening_is_not_announced_again() {
 }
 
 /// Canceling the turn the inbox opened withdraws the items it opened on, the way a canceled
-/// client turn loses its prompt: the item is not re-run, and the feed says it was withdrawn.
+/// client turn loses its prompt: the item is not re-run, and the feed says it was withdrawn,
+/// ahead of the turn's end and naming the turn.
 #[test]
 fn canceling_an_inbox_turn_withdraws_its_items_instead_of_rerunning_them() {
     let script = serde_json::json!([
@@ -13488,10 +13617,12 @@ fn canceling_an_inbox_turn_withdraws_its_items_instead_of_rerunning_them() {
         .send()
         .expect("send");
     assert_eq!(cancel.status(), reqwest::StatusCode::NO_CONTENT);
-    // Either the withdrawal, or the turn a driver that put the item back would open again once
-    // its retry wait had passed: one of the two always arrives, so the wait always ends.
+    // Either the withdrawal and the end it precedes, or the turn a driver that put the item back
+    // would open again once its retry wait had passed: one of the two always arrives, so the wait
+    // always ends.
     let body = read_feed_until(feed, |text| {
-        text.contains("event: inbox.withdrawn") || text.matches("event: turn.started").count() >= 2
+        said_after(text, "inbox.withdrawn", "turn.canceled")
+            || text.matches("event: turn.started").count() >= 2
     });
     let names = sse_event_names(&body);
     assert_eq!(
@@ -13499,13 +13630,17 @@ fn canceling_an_inbox_turn_withdraws_its_items_instead_of_rerunning_them() {
         1,
         "the canceled turn is not opened again: {names:?}"
     );
+    let place = |name: &str| names.iter().position(|said| said == name);
     assert!(
-        names.iter().any(|name| name == "turn.canceled"),
+        place("inbox.withdrawn").is_some() && place("inbox.withdrawn") < place("turn.canceled"),
         "{names:?}"
     );
+    let withdrawn = sse_event_data(&body, "inbox.withdrawn").expect("withdrawn");
+    assert_eq!(withdrawn["item_id"], item_id);
     assert_eq!(
-        sse_event_data(&body, "inbox.withdrawn").expect("withdrawn")["item_id"],
-        item_id
+        withdrawn["turn_id"],
+        sse_event_data(&body, "turn.canceled").expect("canceled")["turn_id"],
+        "{body}"
     );
     let open: serde_json::Value = harness
         .request(reqwest::Method::GET, &format!("/v1/sessions/{id}/inbox"))
@@ -13521,7 +13656,7 @@ fn canceling_an_inbox_turn_withdraws_its_items_instead_of_rerunning_them() {
 
 /// Canceling an inbox turn while the model is still thinking withdraws its item too: the provider
 /// had accepted the request, so the feed said `inbox.delivered`, and the prompt taken back takes
-/// the delivery with it.
+/// the delivery with it, said ahead of the turn's end.
 #[test]
 fn canceling_an_inbox_turn_while_the_model_thinks_withdraws_the_item_it_delivered() {
     let script = serde_json::json!([
@@ -13566,7 +13701,7 @@ fn canceling_an_inbox_turn_while_the_model_thinks_withdraws_the_item_it_delivere
         .expect("send");
     assert_eq!(cancel.status(), reqwest::StatusCode::NO_CONTENT);
     let after = read_feed_until(feed, |text| {
-        text.contains("event: inbox.withdrawn") || text.contains("event: turn.started")
+        said_after(text, "inbox.withdrawn", "turn.canceled") || text.contains("event: turn.started")
     });
     let body = format!("{before}{after}");
     let names = sse_event_names(&body);
@@ -13574,6 +13709,10 @@ fn canceling_an_inbox_turn_while_the_model_thinks_withdraws_the_item_it_delivere
     assert!(
         place("inbox.delivered").is_some() && place("inbox.delivered") < place("inbox.withdrawn"),
         "delivered as the request was accepted, then withdrawn with the prompt: {names:?}"
+    );
+    assert!(
+        place("inbox.withdrawn") < place("turn.canceled"),
+        "withdrawn ahead of the turn's end: {names:?}"
     );
     assert_eq!(
         sse_event_data(&body, "inbox.withdrawn").expect("withdrawn")["item_id"],
@@ -13815,11 +13954,11 @@ fn a_followup_waits_for_the_running_turn_and_then_opens_one_of_its_own() {
     );
 }
 
-/// Two followups waiting on the same turn are taken by one turn of the inbox, and their delivery is
-/// said once for both: one `inbox.delivered` on the feed and one webhook delivery, each naming the
-/// two items in the order they were posted.
+/// Two followups waiting on the same turn are taken by one turn of the inbox, and the delivery of
+/// each is said on its own: an `inbox.delivered` on the feed for each, in the order they were
+/// posted, and a webhook delivery for each, every one naming its item alone.
 #[test]
-fn two_items_one_turn_takes_are_one_delivered_frame_and_one_webhook_naming_both() {
+fn two_items_one_turn_takes_are_each_said_delivered_in_a_frame_and_a_webhook_of_their_own() {
     let (port, rx) = spawn_webhook_listener();
     let config = format!(
         "\n[[serve.webhooks]]\nurl = \"http://127.0.0.1:{port}/hook\"\nsecret = \"s\"\nevents = \
@@ -13889,8 +14028,15 @@ fn two_items_one_turn_takes_are_one_delivered_frame_and_one_webhook_naming_both(
         .filter(|(event, _)| event == "inbox.delivered")
         .map(|(_, data)| data)
         .collect();
-    assert_eq!(delivered.len(), 1, "one delivery said for the turn: {body}");
-    assert_eq!(delivered[0]["item_ids"], serde_json::json!(items), "{body}");
+    let said: Vec<serde_json::Value> = delivered
+        .iter()
+        .map(|frame| frame["item_ids"].clone())
+        .collect();
+    assert_eq!(
+        said,
+        vec![serde_json::json!([items[0]]), serde_json::json!([items[1]])],
+        "a delivery said for each item, in the order they were posted: {body}"
+    );
 
     let mut deliveries: Vec<serde_json::Value> = Vec::new();
     let named = |deliveries: &[serde_json::Value], item: &str| {
@@ -13909,13 +14055,14 @@ fn two_items_one_turn_takes_are_one_delivered_frame_and_one_webhook_naming_both(
     }
     assert_eq!(
         deliveries.len(),
-        1,
-        "one webhook delivery for the turn: {deliveries:?}"
+        2,
+        "a webhook delivery for each item: {deliveries:?}"
     );
-    assert_eq!(
-        deliveries[0]["item_ids"],
-        serde_json::json!(items),
-        "{deliveries:?}"
+    assert!(
+        deliveries
+            .iter()
+            .all(|delivery| delivery["item_ids"].as_array().map(Vec::len) == Some(1)),
+        "each naming its item alone: {deliveries:?}"
     );
 }
 
@@ -14857,9 +15004,7 @@ fn a_reader_resuming_behind_the_ring_is_told_of_the_gap_and_handed_what_the_ring
         "{gap}"
     );
     assert!(
-        replayed
-            .iter()
-            .any(|(event, _)| event == "assistant_text.delta"),
+        replayed.iter().any(|(event, _)| event != "turn.finished"),
         "the ring's events follow the hole, not the last terminal alone: {behind}"
     );
     assert_eq!(
@@ -14923,7 +15068,7 @@ fn reattach_on_an_unknown_session_is_404() {
 fn a_read_only_token_does_not_revive_a_session_by_streaming_it() {
     let harness = ServeTestHarness::spawn_with(
         "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n\n[[serve.tokens]]\ntoken = \
+        "idle_timeout = \"1s\"\n\n[[serve.tokens]]\ntoken = \
          \"sk_test_read\"\nscopes = [\"sessions:r\"]\n",
         mock_simple_turn(),
         "sk_test_token",
@@ -15723,9 +15868,10 @@ fn a_canceled_task_rides_on_the_next_turn_instead_of_causing_one() {
     );
 }
 
-/// An outcome waiting to ride is claimed by the task that runs the turn, so a client that hangs up
-/// while its turn waits on the store still has the outcome carried by that turn, where a claim made
-/// on the request would stamp it delivered and leave it in no conversation.
+/// An outcome waiting to ride is carried by the turn its client left: a client that hangs up once
+/// its turn has started still has the outcome in that turn's prompt. No claim can be made on the
+/// request, since `src/host/http/next` names no store, which `tests/layering.rs` holds
+/// (`a_moved_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows`).
 #[test]
 fn an_outcome_rides_its_turn_after_the_client_hangs_up() {
     let script = serde_json::json!([
@@ -15783,12 +15929,10 @@ fn an_outcome_rides_its_turn_after_the_client_hangs_up() {
             .into_iter()
             .any(|(name, data)| events.contains(&name.as_str()) && data["turn_id"] != first_turn)
     };
-    // The client hangs up once its turn has started, which nothing on the request waits on the
-    // held store for. A claim made on the request would wait there instead, and fail at the
-    // store's busy timeout with the outcome carried by no turn.
+    // The client hangs up once its turn has started, which is said once the turn's task has
+    // claimed what rides on it.
     let started = open_feed(&harness, &id, None, Duration::from_secs(20));
     let ended = open_feed(&harness, &id, None, Duration::from_secs(20));
-    let store = hold_the_store(&harness);
     let request = send_by_hand(
         &harness,
         "POST",
@@ -15797,7 +15941,6 @@ fn an_outcome_rides_its_turn_after_the_client_hangs_up() {
     );
     read_feed_until(started, |text| another_turn(text, &["turn.started"]));
     hang_up(request);
-    release_the_store(&store);
 
     let body = read_feed_until(ended, |text| {
         another_turn(text, &["turn.finished", "turn.failed", "turn.canceled"])
@@ -15832,7 +15975,7 @@ fn an_outcome_rides_its_turn_after_the_client_hangs_up() {
 #[test]
 fn only_a_reader_that_could_load_the_session_keeps_it_loaded() {
     let harness = ServeTestHarness::spawn(
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"200ms\"\n\n[[serve.tokens]]\ntoken = \
+        "idle_timeout = \"1s\"\n\n[[serve.tokens]]\ntoken = \
          \"reader\"\nscopes = [\"sessions:r\"]\n",
         mock_simple_turn(),
     );
@@ -15863,7 +16006,7 @@ fn only_a_reader_that_could_load_the_session_keeps_it_loaded() {
     let resident = |harness: &ServeTestHarness| harness.is_resident(&id);
 
     let writer = open_feed(&harness.token);
-    // Well past `idle_timeout` and many scans.
+    // Well past `idle_timeout`.
     std::thread::sleep(Duration::from_millis(3000));
     assert!(
         resident(&harness),
@@ -15902,7 +16045,7 @@ fn a_session_with_a_running_background_task_is_not_evicted() {
         ]
     ]);
     let harness = ServeTestHarness::spawn(
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"200ms\"\n\n[background]\nenabled = true\n",
+        "idle_timeout = \"1s\"\n\n[background]\nenabled = true\n",
         script,
     );
     let id = start_streaming_session(&harness);
@@ -15931,7 +16074,7 @@ fn a_session_with_a_running_background_task_is_not_evicted() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    // Well past `idle_timeout` and many scans, with no turn running and the command still going.
+    // Well past `idle_timeout`, with no turn running and the command still going.
     std::thread::sleep(Duration::from_millis(3500));
     // A second turn is what re-attaches, and re-attaching is what runs the sweep.
     let second = harness
@@ -16075,7 +16218,7 @@ fn a_scheduled_fire_announces_what_it_claims() {
     // arrives after the eviction is what arranges that -- the same shape as a restart, where the
     // load sweep retires the task and a due schedule claims it before the poller has ever ticked.
     let config = format!(
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"200ms\"\n\
+        "idle_timeout = \"1s\"\n\
          \n[background]\nenabled = true\n\n[schedule]\npoll_interval = \"10s\"\n\n\
          [[serve.webhooks]]\nurl = \"http://127.0.0.1:{port}/hook\"\nsecret = \"s\"\n\
          events = [\"task.finished\"]\n"
@@ -16361,6 +16504,57 @@ fn a_canceled_task_is_announced_without_being_delivered() {
         messages_after, messages_before,
         "telling subscribers must not spend a turn telling the model"
     );
+}
+
+/// A task that ended with nobody to announce it, left by a process that held its session, is
+/// announced once its session is loaded and not before: a `task.finished` naming it as canceled,
+/// its announcement claimed in the store.
+#[test]
+fn a_task_that_ended_unannounced_is_announced_when_its_session_is_loaded() {
+    let (port, rx) = spawn_webhook_listener();
+    let config = format!(
+        "\n[[serve.webhooks]]\nurl = \"http://127.0.0.1:{port}/hook\"\nsecret = \"s\"\nevents = \
+         [\"task.finished\"]\n"
+    );
+    let harness = ServeTestHarness::spawn(&config, mock_simple_turn());
+    let id = imported_session(&harness, &exported_archive(&harness));
+    assert!(!harness.is_resident(&id), "an import holds nothing");
+    let task = support::plant_ended_task(&harness.install.database(), &id, "canceled");
+    assert!(
+        rx.try_recv().is_err(),
+        "nothing is announced before the load"
+    );
+
+    let loaded = harness
+        .request(reqwest::Method::PATCH, &format!("/v1/sessions/{id}"))
+        .json(&serde_json::json!({"permission": "read"}))
+        .send()
+        .expect("send");
+    assert_eq!(
+        loaded.status(),
+        200,
+        "{}",
+        loaded.text().unwrap_or_default()
+    );
+    assert!(harness.is_resident(&id), "the session was loaded");
+
+    let delivery = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the task is announced as its session is loaded");
+    assert_eq!(delivery.event, "task.finished");
+    let body: serde_json::Value = serde_json::from_str(&delivery.body).expect("json");
+    assert_eq!(body["task_id"], task.as_str(), "{body}");
+    assert_eq!(body["status"], "canceled", "{body}");
+    // Claimed as it was sent, so neither this process nor another announces it again.
+    let announced: Option<String> = rusqlite::Connection::open(harness.install.database())
+        .expect("open the server's store")
+        .query_row(
+            "SELECT announced_at FROM background_tasks WHERE id = ?1",
+            [&task],
+            |row| row.get(0),
+        )
+        .expect("read the task");
+    assert!(announced.is_some(), "the announcement is claimed once");
 }
 
 /// A `task.finished` delivery must not carry the task's label. For `shell_execute` that is the
@@ -16694,7 +16888,7 @@ fn context_and_tools_answer_while_a_turn_is_in_flight() {
 }
 
 /// Compaction rewrites the conversation, so it must register as in-flight: otherwise a concurrent
-/// turn races it, and the GC scanner can evict the session out from under a minute-long
+/// turn races it, and the GC can evict the session out from under a minute-long
 /// checkpoint and rebuild it from a database that has not seen the boundary yet.
 #[test]
 fn compact_marks_the_session_in_flight() {
@@ -16917,11 +17111,8 @@ fn the_position_advances_on_a_rewrite_as_on_an_append() {
 /// the operator out of `meka -r` on their own session.
 #[test]
 fn read_only_endpoints_do_not_revive_an_evicted_session() {
-    // A tiny idle timeout plus a fast scan makes the GC evict between the turn and the reads.
-    let harness = ServeTestHarness::spawn(
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
-        mock_simple_turn(),
-    );
+    // A tiny idle timeout makes the GC evict between the turn and the reads.
+    let harness = ServeTestHarness::spawn("idle_timeout = \"1s\"\n", mock_simple_turn());
     let id = session_with_one_turn(&harness);
     harness.wait_until_evicted(&id);
 
@@ -16965,10 +17156,7 @@ fn read_only_endpoints_do_not_revive_an_evicted_session() {
 /// runs out, as one nobody asks about is, and the next poll is told it is not loaded.
 #[test]
 fn polling_a_session_s_tools_does_not_keep_it_loaded() {
-    let harness = ServeTestHarness::spawn(
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
-        mock_simple_turn(),
-    );
+    let harness = ServeTestHarness::spawn("idle_timeout = \"1s\"\n", mock_simple_turn());
     let id = session_with_one_turn(&harness);
     let tools = || {
         harness
@@ -17065,31 +17253,22 @@ fn max_body_bytes_above_two_mebibytes_is_honored() {
 /// `max_body_bytes = 0` and `max_concurrent_turns = 0` are already handled.
 #[test]
 fn zero_valued_serve_knobs_are_rejected_at_startup() {
-    for (snippet, probe) in [
-        ("gc_scan_interval = \"0s\"\n", "gc_scan_interval"),
-        ("", "timeout"),
-    ] {
-        let install = Install::new();
-        let webhook = if probe == "timeout" {
-            "\n[[serve.webhooks]]\nurl = \"http://127.0.0.1:1/h\"\nevents = [\"turn.finished\"]\n\
-             timeout = \"0s\"\n"
-        } else {
-            ""
-        };
-        install.write_config(&format!(
-            "[accounts.mock]\nbackend = \"anthropic-messages\"\n\n[profiles.mock]\naccount = \
-             \"mock\"\nmodel = \"claude-sonnet-4-5\"\n\n\
-             [serve]\nbind = \"127.0.0.1:0\"\n{snippet}{webhook}\n\
-             [[serve.tokens]]\ntoken = \"t\"\nscopes = [\"sessions:r\"]\n"
-        ));
-        let output = install.meka(&["serve"]).output().expect("run meka serve");
-        assert!(!output.status.success(), "{probe} must fail startup");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(probe),
-            "the error must name {probe}: {stderr}"
-        );
-    }
+    let install = Install::new();
+    let webhook = "\n[[serve.webhooks]]\nurl = \"http://127.0.0.1:1/h\"\nevents = \
+                   [\"turn.finished\"]\ntimeout = \"0s\"\n";
+    install.write_config(&format!(
+        "[accounts.mock]\nbackend = \"anthropic-messages\"\n\n[profiles.mock]\naccount = \
+         \"mock\"\nmodel = \"claude-sonnet-4-5\"\n\n\
+         [serve]\nbind = \"127.0.0.1:0\"\n{webhook}\n\
+         [[serve.tokens]]\ntoken = \"t\"\nscopes = [\"sessions:r\"]\n"
+    ));
+    let output = install.meka(&["serve"]).output().expect("run meka serve");
+    assert!(!output.status.success(), "timeout must fail startup");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("timeout"),
+        "the error must name timeout: {stderr}"
+    );
 }
 
 /// The origins the browser-facing tests allow, as `[serve]` config.
@@ -18170,18 +18349,14 @@ fn a_malformed_body_is_refused_as_malformed_even_while_a_turn_runs() {
 ///
 /// Driven through the real re-attach path rather than the lock helper, which already has a unit
 /// test: that test passes with the helper wired to nothing, because it calls the helper directly.
-/// A short `idle_timeout` plus a fast scan interval gets the GC to evict the session so the next
-/// request has to rebuild it.
+/// A short `idle_timeout` gets the GC to evict the session so the next request has to rebuild it.
 ///
 /// `PATCH` rather than `GET`, deliberately: a read is not permitted to take the session's lock, so
 /// it answers an evicted session from the database and never reaches `ensure_session_loaded` at
 /// all. Only a write reconstructs, which is the path the lock protects.
 #[test]
 fn two_requests_for_an_evicted_session_are_both_served() {
-    let harness = ServeTestHarness::spawn(
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"200ms\"\n",
-        mock_simple_turn(),
-    );
+    let harness = ServeTestHarness::spawn("idle_timeout = \"1s\"\n", mock_simple_turn());
     let create = harness
         .request(reqwest::Method::POST, "/v1/sessions")
         .json(&serde_json::json!({}))
@@ -18651,7 +18826,6 @@ fn a_dormant_repin_and_the_agent_rebuilt_after_it_agree() {
     let harness = ServeTestHarness::spawn_with_prelude(
         "default_profile = \"mock\"\n",
         r#"idle_timeout = "1s"
-gc_scan_interval = "1s"
 
 [accounts.small]
 backend = "anthropic-messages"
@@ -18697,7 +18871,7 @@ context_window = 32000
          nothing"
     );
 
-    // Now let the GC scanner drop it, so the PATCH takes the dormant path rather than the resident
+    // Now let the GC drop it, so the PATCH takes the dormant path rather than the resident
     // one.
     harness.wait_until_evicted(&id);
 
@@ -19223,7 +19397,7 @@ fn a_worker_session_refuses_a_turn_posted_straight_at_it() {
     // And the copy door is not a way round the refusal. A fork that wrote a NULL parent would hand
     // a `sessions:w` holder a drivable copy of the worker's whole conversation with no spawn terms
     // and the host's permission: the very escalation the refusal above exists to stop, one call to
-    // the side of it.
+    // the side of it. The copy is a worker of the same parent, refused as its source is.
     let forked = harness
         .request(
             reqwest::Method::POST,
@@ -19233,17 +19407,28 @@ fn a_worker_session_refuses_a_turn_posted_straight_at_it() {
         .expect("send");
     assert_eq!(
         forked.status(),
-        422,
-        "a copy of a worker is a worker, so this door has no live session to hand back"
+        201,
+        "{}",
+        forked.text().unwrap_or_default()
     );
-    let problem: serde_json::Value = forked.json().expect("parse");
-    let detail = problem["detail"].as_str().unwrap_or_default();
-    assert!(
-        detail.contains(&worker) && detail.contains(&parent),
-        "and it names the id the caller sent, not the copy it did not make: {problem}"
+    let copy: serde_json::Value = forked.json().expect("parse");
+    assert_eq!(
+        copy["parent_id"],
+        parent.as_str(),
+        "a copy of a worker is a worker: {copy}"
+    );
+    let copy = copy["id"].as_str().expect("id").to_string();
+    let refused = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{copy}/turns"))
+        .json(&serde_json::json!({"message": "drive the copy directly"}))
+        .send()
+        .expect("send");
+    assert_eq!(
+        refused.status(),
+        422,
+        "the copy takes no turn from this door either"
     );
 
-    // The refusal has to come before the copy, or it leaves a row behind.
     let listing: serde_json::Value = harness
         .request(reqwest::Method::GET, "/v1/sessions?include_children=true")
         .send()
@@ -19257,8 +19442,8 @@ fn a_worker_session_refuses_a_turn_posted_straight_at_it() {
             .iter()
             .filter(|row| row["parent_id"].as_str() == Some(parent.as_str()))
             .count(),
-        1,
-        "a refused fork writes no row: {listing}"
+        2,
+        "the copy is listed under the parent: {listing}"
     );
 
     // And neither is the metadata door. A provider-only `PATCH` takes `repin_dormant_session`,
@@ -19372,7 +19557,7 @@ fn an_unopenable_lock_is_a_server_fault_rather_than_a_conflict() {
 
     let harness = ServeTestHarness::spawn_with(
         "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
+        "idle_timeout = \"1s\"\n",
         mock_simple_turn(),
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -19779,7 +19964,7 @@ fn a_relayed_upstream_body_is_size_bounded() {
 fn fork_refuses_a_source_another_process_holds() {
     let harness = ServeTestHarness::spawn_with(
         "",
-        "idle_timeout = \"1s\"\ngc_scan_interval = \"1s\"\n",
+        "idle_timeout = \"1s\"\n",
         mock_simple_turn(),
         "sk_test_token",
         &["sessions:r", "sessions:w"],
@@ -22501,25 +22686,33 @@ fn the_server_feed_carries_every_change_to_a_session_record() {
     assert_eq!(gone["session_id"], id, "{gone}");
     let ids = sse_event_ids(&body);
     assert!(
-        ids.windows(2).all(|pair| pair[1] == pair[0] + 1),
-        "the server feed numbers its own events densely: {ids:?}"
+        ids.windows(2).all(|pair| pair[1] > pair[0]),
+        "the server feed numbers its own events, rising: {ids:?}"
     );
 
     let own_body = read_feed_until_open(own, |text| text.contains("event: session.updated")).0;
     let own_update = sse_event_data(&own_body, "session.updated").expect("own feed");
     assert_eq!(own_update["title"], "Research notes", "{own_update}");
 
-    // A late client resumes from where it was and gets the rest of the ring.
+    // A late client resumes from where it was and gets the rest of the ring, but the records of
+    // the session deleted since: a replayed record is read as it is when its frame is made.
     let first = ids[0];
+    let next = names
+        .iter()
+        .zip(&ids)
+        .skip(1)
+        .find(|(name, _)| !matches!(name.as_str(), "session.created" | "session.updated"))
+        .map(|(_, id)| *id);
     let resumed = open_server_feed(&harness, Some(first));
     let resumed_body = read_feed_until(resumed, |text| text.contains("event: session.deleted"));
     let resumed_ids = sse_event_ids(&resumed_body);
-    assert_eq!(resumed_ids.first(), Some(&(first + 1)), "{resumed_ids:?}");
+    assert_eq!(resumed_ids.first().copied(), next, "{resumed_ids:?}");
 }
 
 /// The server feed, resumed from an id its ring no longer reaches, says the hole and then hands
 /// over everything the ring holds, as a reader joining with no position is handed it, and then
-/// what is published after the reader attached.
+/// what is published after the reader attached. A replayed frame carries the record as it is when
+/// the frame is made, so the frames are told apart by their events and ids, not their records.
 #[test]
 fn the_server_feed_resumed_behind_its_ring_says_the_gap_and_hands_over_what_the_ring_holds() {
     let harness = ServeTestHarness::spawn("stream_replay_events = 2\n", mock_simple_turn());
@@ -22547,37 +22740,53 @@ fn the_server_feed_resumed_behind_its_ring_says_the_gap_and_hands_over_what_the_
 
     let behind = open_server_feed(&harness, Some(first));
     let joined = open_server_feed(&harness, None);
-    title("four");
-    let behind = read_feed_until(behind, |text| text.contains("\"four\""));
-    let joined = read_feed_until(joined, |text| text.contains("\"four\""));
-    let titles = |events: &[(String, serde_json::Value)]| -> Vec<String> {
-        events
+    let later = create_session_id(&harness);
+    let created_later = |text: &str| {
+        sse_events(text)
             .iter()
-            .filter(|(event, _)| event == "session.updated")
-            .filter_map(|(_, record)| record["title"].as_str().map(str::to_string))
-            .collect()
+            .any(|(event, data)| event == "session.created" && data["id"] == later.as_str())
     };
-    let behind_events = sse_events(&behind);
-    let Some(((gap_event, gap), handed)) = behind_events.split_first() else {
+    let behind = read_feed_until(behind, created_later);
+    let joined = read_feed_until(joined, created_later);
+    // Each frame by its event and its id, up to the later session's creation.
+    let frames = |body: &str| -> Vec<(String, Option<u64>)> {
+        let mut frames = Vec::new();
+        for block in body.split("\n\n") {
+            let Some(event) = block.lines().find_map(|line| line.strip_prefix("event: ")) else {
+                continue;
+            };
+            let id = block
+                .lines()
+                .find_map(|line| line.strip_prefix("id: "))
+                .and_then(|id| id.trim().parse().ok());
+            frames.push((event.trim().to_string(), id));
+            if event.trim() == "session.created" && block.contains(later.as_str()) {
+                break;
+            }
+        }
+        frames
+    };
+    let behind_frames = frames(&behind);
+    let Some(((gap_event, _), handed)) = behind_frames.split_first() else {
         panic!("the reader is handed something: {behind}");
     };
     assert_eq!(gap_event, "feed.gap", "the hole is said first: {behind}");
+    let gap = sse_event_data(&behind, "feed.gap").expect("the hole");
     assert!(
         gap["dropped"].as_u64().is_some_and(|dropped| dropped > 0),
         "{gap}"
     );
-    let handed = titles(handed);
-    let Some((after, held)) = handed.split_last() else {
+    let Some(((after, _), held)) = handed.split_last() else {
         panic!("the reader is handed what the ring holds and what follows: {behind}");
     };
     assert!(
         !held.is_empty(),
         "the ring's events follow the hole: {behind}"
     );
-    assert_eq!(after, "four", "{behind}");
+    assert_eq!(after, "session.created", "{behind}");
     assert_eq!(
         handed,
-        titles(&sse_events(&joined)),
+        frames(&joined).as_slice(),
         "after the hole, everything the ring holds, as a joining reader is handed it: {behind}"
     );
 }
@@ -22626,7 +22835,12 @@ fn an_announced_record_is_the_record_get_answers() {
         .send()
         .expect("send");
     assert_eq!(turn.status(), 200, "{}", turn.text().unwrap_or_default());
-    let feed = open_server_feed(&harness, None);
+    // The title the first prompt gave the session was announced too, and the feed replays it.
+    let (_, feed) = read_feed_until_open(open_server_feed(&harness, None), |text| {
+        sse_events(text)
+            .iter()
+            .any(|(event, data)| event == "session.updated" && data["id"] == id.as_str())
+    });
     let rewound = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/rewind"))
         .json(&serde_json::json!({"turn_id": harness.newest_turn(&id, 1)}))
@@ -22643,8 +22857,10 @@ fn an_announced_record_is_the_record_get_answers() {
         .send()
         .expect("send");
     assert_eq!(patched.status(), 200);
+    // The feed replays the earlier updates too, each carrying the record as it is when its frame
+    // is made, which may be partway through the PATCH: the PATCH's own carries both changes.
     let updated = announced_record(feed, "session.updated", &id, |record| {
-        record["title"] == "Kept"
+        record["title"] == "Kept" && record["permission"] == "workspace"
     });
     assert_eq!(updated, get(&id), "patch");
 
@@ -22663,7 +22879,8 @@ fn an_announced_record_is_the_record_get_answers() {
 }
 
 /// A sub-agent is run by a tool, not by a request, so the registry that answers its
-/// `turn_in_flight` is what announces it: created as it is spawned, updated as its run ends.
+/// `turn_in_flight` is what announces it: created as it is spawned, updated as its run starts and
+/// as it ends.
 #[test]
 fn the_server_feed_announces_a_sub_agents_run() {
     let harness = ServeTestHarness::spawn("", spawning_script());
@@ -22688,11 +22905,13 @@ fn the_server_feed_announces_a_sub_agents_run() {
         .iter()
         .find(|record| record["parent_id"] == parent)
         .unwrap_or_else(|| panic!("the worker is announced under its parent: {body}"));
-    assert_eq!(
-        spawned["turn_in_flight"], true,
-        "announced as it starts: {spawned}"
-    );
     let worker = spawned["id"].as_str().expect("id");
+    assert!(
+        blocks
+            .iter()
+            .any(|record| record["id"] == worker && record["turn_in_flight"] == true),
+        "announced as it starts: {body}"
+    );
     let ended = blocks
         .iter()
         .rev()
@@ -22726,8 +22945,8 @@ fn the_server_feed_announces_a_sub_agents_run() {
         .collect();
     assert_eq!(
         gone,
-        vec![worker.to_string(), parent.clone()],
-        "the worker's deletion is announced, ahead of its parent's: {rest}"
+        vec![parent.clone(), worker.to_string()],
+        "the parent's deletion is announced, ahead of its worker's: {rest}"
     );
 }
 
@@ -23175,8 +23394,10 @@ fn a_rewind_announces_the_list_it_leaves() {
         rewound.text().unwrap_or_default()
     );
     // The feed replays the turns' own updates on open, so the announcement the rewind owes is
-    // the one after the last turn's terminal, ahead of `conversation.rewound`.
-    let feed_body = read_feed_until(feed, |text| text.contains("event: conversation.rewound"));
+    // the one after the last turn's terminal, behind `conversation.rewound`.
+    let feed_body = read_feed_until(feed, |text| {
+        said_after(text, "conversation.rewound", "checklist.updated")
+    });
     let after_the_turns = feed_body
         .rfind("event: turn.finished")
         .map_or(feed_body.as_str(), |at| &feed_body[at..]);

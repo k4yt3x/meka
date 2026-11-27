@@ -267,8 +267,8 @@ request. Switching mid-conversation is allowed and is your call: from the next t
 carries what the conversation holds that its protocol has a place for
 ([what a switch carries](sessions.md#what-a-profile-switch-carries)). Like `working_directory`, it is a `409` when a turn is
 already in flight; cancel first. A `PATCH` naming any of `working_directory`, `profile` and
-`project` holds the session while it writes, the way compact does, so a turn arriving meanwhile
-answers `409` rather than starting under it, and so does a second such `PATCH`. `permission` and `approvals` are the two fields that apply during
+`project` holds the session while it writes, so a turn or a second such `PATCH` arriving
+meanwhile waits for it rather than starting under it. `permission` and `approvals` are the two fields that apply during
 a turn; see [Permission levels over HTTP](#permission-levels-over-http).
 
 A `PATCH` naming a profile moves the session to that profile, and the profile is the whole story:
@@ -303,7 +303,7 @@ apply:
 
 If `working_directory` is omitted, it defaults to the server process's current working directory, which [`GET /v1/info`](#discovery-endpoints) states as `default_working_directory`. A server started in a directory whose path is not valid Unicode has no default to give: `/v1/info` leaves the member out, and a creation that names no directory is a `500` saying so.
 
-Sessions persist server-side until explicitly deleted or evicted by the idle timeout GC (see [Session lifecycle](#session-lifecycle)).
+Sessions persist server-side until explicitly deleted or evicted by the idle timeout (see [Session lifecycle](#session-lifecycle)).
 
 #### Capabilities
 
@@ -364,8 +364,9 @@ Permission, approvals, capabilities and the profile are inherited and remain cha
 `PATCH /v1/sessions/{id}`. Sub-agent child transcripts are not copied, and a fork of an ordinary
 session records no link back to its source.
 
-A sub-agent's own id is refused with `422`: the copy would keep that sub-agent's parent and spawn terms,
-so it is a sibling under the same parent rather than a session this endpoint could hand back. See
+A sub-agent's own id is copied too: the copy keeps that sub-agent's parent and spawn terms, so it is
+a sibling under the same parent, which its parent drives with `agent_followup` and this API does
+not. A sub-agent at work answers `409` `session-locked`. See
 [Forking a session](./sessions.md#forking-a-session) for the full semantics.
 
 #### Sub-agent sessions cannot be driven through this API
@@ -373,7 +374,7 @@ so it is a sibling under the same parent rather than a session this endpoint cou
 `GET /v1/sessions?include_children=true` lists the sessions an `agent_spawn` created. Those ids are
 readable through every endpoint on this page (`/history`, `/context`, `/context/messages`, `/turns`,
 `/export`) and drivable through none of them: `POST /v1/sessions/{id}/turns` answers `422` with
-`/errors/session-not-drivable`, as do `/compact`, `/responses/{request_id}`, `/fork`, a
+`/errors/session-not-drivable`, as do `/compact`, `/responses/{request_id}`, a
 `POST /v1/schedules` naming one, and `PATCH /v1/sessions/{id}`. A sub-agent
 runs under the tools, permission ceiling and profile its spawn call set, which live in its
 spawn record and which only its parent can reconstruct, so the conversation is continued with the
@@ -387,7 +388,8 @@ runs, its id names its own event feed, which is read rather than attended; see
 [A sub-agent's feed](#a-sub-agents-feed). A prompt a sub-agent's call parks rides the parent's
 feed, with the sub-agent named, and the sub-agent's feed mirrors it; see [Approvals](#approvals).
 
-Two exceptions, both of which change a transcript without running anything on it. Teardown stays
+Three exceptions, none of which runs anything on the transcript. A fork copies it, as a sub-agent
+of the same parent; see [Forking a session](#forking-a-session). Teardown stays
 open: `DELETE /v1/sessions/{id}` discards a sub-agent and `DELETE /v1/tasks/{task_id}` stops one of
 its background tasks, and the parent's own `agent_delete` does the same thing. So does
 `POST /v1/sessions/{id}/rewind`, which takes turns out of a context the same caller can already read
@@ -502,7 +504,7 @@ The turn request body accepts six fields:
 
 A held request is for a client that is there for the turn: a killed `curl` should stop spending tokens whichever encoding it used. A detached request is for a client that cannot hold a connection open or does not want to, a browser tab that may close, a job runner behind a proxy with a short read timeout. The turn record a detached request is answered with is the row `GET /v1/sessions/{id}/turns` lists, with no ending yet; read `GET /v1/sessions/{id}/turns/{turn_id}` for the ending, or take it from the feed's terminal event. The feed may announce `turn.started` before the 202 reaches you; correlate by `turn_id`.
 
-A listener is any reader of the session feed, so a held turn with a feed subscriber attached is not stopped for its own request leaving. A detached stream is a feed reader narrowed to one turn: dropping it has no effect on the turn, and a reader that fell behind is caught up from the ring rather than ending the turn, as a feed reader is.
+A listener is any reader of the session feed, so a held turn with a feed subscriber attached is not stopped for its own request leaving. A detached stream is a feed reader narrowed to one turn: dropping it has no effect on the turn, and one that fell behind is caught up from the ring rather than ending the turn, since the turn it reads is not held. A feed reader is caught up the same way unless it is the only reader holding a held turn, which its falling behind stops; see [Falling behind](#falling-behind).
 
 ### The inbox
 
@@ -771,7 +773,9 @@ The compaction is a turn of its own: the feed announces it with a `turn.started`
 `"compaction"`, under a `turn_id` equal to the compaction's `compaction_id`, and carries
 `context.compacting` and `context.compacted` inside it; `GET /v1/sessions/{id}/turns` lists it with
 what it spent, and the item names it in `turn_id`. A compaction that runs inside a turn, automatic
-or asked for by the agent, is that turn's, and so is what it spent.
+or asked for by the agent, is that turn's, and so is what it spent. Since it is a turn, it counts
+against `max_concurrent_turns`: past the cap it is refused with `429` `concurrency-limit` and a
+`Retry-After`, as a turn is.
 
 `POST /v1/sessions/{id}/rewind` takes the conversation back to how it stood before a turn. The body
 is required:
@@ -794,7 +798,9 @@ a compaction's summary as this route does.
 
 `GET /v1/sessions/{id}/export` returns the session's archive as JSON, the object
 `POST /v1/sessions/import` and `meka session import` take, versioned by its `format_version`. A
-Markdown transcript is `meka session export`'s; over HTTP, render the history.
+Markdown transcript is `meka session export`'s; over HTTP, render the history. An archive is made of
+a session at rest: while a turn or a compaction runs the route answers `409` `turn-in-flight`, and
+while another Meka process holds the session `409` `session-locked`.
 
 ## Blocking response
 
@@ -894,10 +900,10 @@ Every resident session has one event feed. Everything a turn emits goes on it, w
 
 | Event | Payload | When |
 |-------|---------|------|
-| `inbox.delivered` | `item_ids`, `turn_id`, `session_id` | The provider accepted a request carrying these items, so the model has read them. A turn that then takes its prompt back offers them again, and `inbox.withdrawn`, `inbox.deferred` or `inbox.failed` follows; see [the inbox](#the-inbox) |
-| `inbox.deferred` | `item_ids`, `session_id`, `not_before`, `error` (Problem Detail shape) | A turn on these items failed in a way waiting can change; the next attempt runs at `not_before` |
-| `inbox.failed` | `item_id`, `session_id`, `reason`, `error` (Problem Detail shape) when a failed turn decided it | Meka gave up on the item and withdrew it: its retry ceiling passed, or its turn failed in a way no retry would change |
-| `inbox.withdrawn` | `item_id`, `session_id` | A client withdrew the item with `DELETE`, the turn it opened was canceled, or the item is a fire whose schedule was canceled through this server; `turn_id` names the turn in flight at the time, if any |
+| `inbox.delivered` | `item_ids`, `turn_id`, `session_id` | The provider accepted a request carrying the item `item_ids` names, so the model has read it; each item a turn takes is said in an event of its own. A turn that then takes its prompt back offers it again, and `inbox.withdrawn`, `inbox.deferred` or `inbox.failed` follows; see [the inbox](#the-inbox) |
+| `inbox.deferred` | `item_ids`, `turn_id`, `session_id`, `not_before`, `error` (Problem Detail shape) | A turn on the item `item_ids` names failed in a way waiting can change; the next attempt runs at `not_before`. Said ahead of that turn's terminal, one event an item |
+| `inbox.failed` | `item_id`, `session_id`, `reason`, `error` (Problem Detail shape) when a failed turn decided it, and that turn's `turn_id` | Meka gave up on the item and withdrew it: its retry ceiling passed, or its turn failed in a way no retry would change, which is said ahead of that turn's terminal |
+| `inbox.withdrawn` | `item_id`, `session_id` | A client withdrew the item with `DELETE`, the turn it opened was canceled, or the item is a fire whose schedule was canceled through this server; `turn_id` names the turn in flight at the time, if any, and a canceled turn's withdrawal is said ahead of its terminal |
 | `schedule.fired` | `schedule_id`, `session_id`, `item_id`, `occurrences`, `replaces` when the occurrence joined a waiting fire; `turn_id` when a turn is in flight | A [schedule](./scheduling.md#what-a-fire-is) fired, and its fire waits as the inbox item `item_id`; `replaces` is the id the joined fire had, which now answers `404`. Sent whether or not the session's turn reads it, ahead of any turn opened on it |
 
 `inbox.delivered` arrives inside the turn that read the item, before that turn's terminal: for a `steer` read at a round boundary, after the `tool_call.completed` of that round; for an `interrupt` that cut the answer, after the `notice` announcing the cut. See [The inbox](#the-inbox).
@@ -977,7 +983,7 @@ A `: keep-alive` comment is sent every 20 seconds. SSE clients ignore these auto
 
 A stream's events are broadcast to every reader of the session, and the server buffers up to 256 ahead of a slow one. A reader that falls behind is caught up from the replay ring, the same replay a reconnect with `Last-Event-ID` gets, done by the server on the reader's behalf: it sees a pause and nothing else. When the ring no longer reaches back to what the reader last received, the hole is said as a `feed.gap` event, below, and the stream carries on.
 
-One case ends the stream instead. A `POST /turns` with `stream: true` is run for its client, so when that client is the only reader and falls behind, the turn is canceled to stop burning provider tokens, and the stream ends with a terminal `turn.failed` carrying error type `https://meka.bot/errors/sse-lag`. That event is the stream's, sent before the turn has unwound, so it carries no `message_withdrawn`; the outcome recorded for a later re-attach is a `turn.canceled` with `reason: "sse_lag"` and does. Retry by submitting a new turn. A turn is never canceled for a reader of the [session feed](#the-session-feed) or the [server feed](#the-server-feed), because the turn was not run for it.
+One case ends the stream instead. A `POST /turns` with `stream: true` is run for its client, so when that client is the only reader and falls behind, the turn is canceled to stop burning provider tokens, and the stream ends with a terminal `turn.failed` carrying error type `https://meka.bot/errors/sse-lag`, once the turn has stopped; the outcome recorded for a later re-attach is a `turn.canceled` with `reason: "sse_lag"`. Retry by submitting a new turn. The same holds for a held turn whose request has gone. A reader of the [session feed](#the-session-feed) holds the turn as its request did: the turn runs on for as long as that reader reads, with no `stream_reattach_grace` running, since the grace runs only while nobody holding the turn is attached. When that reader is the only one holding the turn and falls behind, the turn is stopped at once, the same way. A detached turn, or one the server started, is never canceled for a slow reader, because it was not run for one.
 
 #### The feed itself
 
@@ -985,7 +991,7 @@ One case ends the stream instead. A `POST /turns` with `stream: true` is run for
 |-------|---------|------|
 | `feed.gap` | `session_id` on a session's feed, `dropped` when the feed can count the hole | This reader's copy of the feed has a hole: the replay ring no longer reaches the position it resumed from, or what it fell behind by. Read `GET /v1/sessions/{id}/history?after=<the last position held>` (or `GET /v1/sessions` for the server feed) to fill it. Carries no `id`, since it is the reader's and not the session's |
 
-`dropped` is how many numbered events the hole holds. It is absent when the reader resumed from an id this feed never issued, after a restart say, since nothing says how far back it stood.
+`dropped` is how many event ids the hole skips, which can be more than the events a reader missed: ids rise, but not one by one. It is absent when the reader resumed from an id this feed never issued, after a restart say, since nothing says how far back it stood.
 
 ### The session feed
 
@@ -1011,7 +1017,7 @@ Three limits, all deliberate:
 - **Only the most recent turn's terminal is retained** past the ring. Everything else a late client needs is in `GET /history`.
 - **A held turn is not canceled immediately when its client disconnects.** It keeps running for `[serve] stream_reattach_grace` (default 30s) waiting for a listener to come back; after that the agent loop stops at its next round boundary, since nobody is listening, and the turn ends with `turn.canceled` and `reason: "abandoned"`. Set `"0s"` to stop it at the first boundary after the drop. The rule is only for turns a request holds, `POST /turns` without `detach` in either encoding: a detached turn, or one the server started for a fire, an outcome or an inbox item, runs for the session and is never stopped for want of a reader. A feed subscriber is a listener, so a held turn with one attached runs on.
 
-A session with a live feed subscriber is not idle, so the [idle sweep](#idle-timeout-and-gc) leaves it resident. Opening the feed loads the session if it was not, exactly as submitting a turn does, so a `sessions:r` token can bring one into memory and keep it there, and the route answers `409` `session-locked` where `POST /turns` would. A sub-agent's id is the one id the route never loads: it is the sub-agent's own feed while its parent runs it, below.
+A session with a live feed subscriber whose token holds `sessions:w` is not idle, so the [idle timeout](#idle-timeout) leaves it resident. Opening the feed with that scope loads the session if it was not, exactly as submitting a turn does, and the route answers `409` `session-locked` where `POST /turns` would. A `sessions:r` token reads the feed of a session this server holds and loads nothing: on any other the route answers `409` `session-not-loaded`. A sub-agent's id is the one id the route never loads: it is the sub-agent's own feed while its parent runs it, below.
 
 ### A sub-agent's feed
 
@@ -1053,7 +1059,7 @@ falls behind.
 | Event | Payload | When |
 |-------|---------|------|
 | `session.created` | the session record, as `GET /v1/sessions/{id}` answers | A session was created, forked, imported, or spawned as a sub-agent by this process |
-| `session.updated` | the session record | A `PATCH` changed it, or a sub-agent's run on it began or ended |
+| `session.updated` | the session record | A `PATCH` changed it, its first prompt gave it its title, or a sub-agent's run on it began or ended |
 | `session.deleted` | `id`, `session_id` | A `DELETE`, or the idle sweep with `delete_on_idle` |
 | `turn.started`, `turn.finished`, `turn.failed`, `turn.canceled` | as on the session feed | Every turn on every session this process holds, deltas left out; a sub-agent's run reaches this feed as the `session.updated` on its record |
 | `approval.requested`, `approval.resolved`, `elicitation.requested`, `elicitation.resolved` | as on the session feed | A prompt was parked or closed, which moves `requests_pending` |
@@ -1352,7 +1358,7 @@ The `type` URI is the stable, machine-readable error code. Route error handling 
 | `/errors/instructions-overridden` | 409 | The standing instructions come from `--instructions`, `MEKA_INSTRUCTIONS`, `MEKA_INSTRUCTIONS_FILE` or the `instructions/` directory, which stand above `instructions.md`, so `PUT /v1/instructions` would change nothing a session sees; `detail` names the source |
 | `/errors/account-in-use` | 409 | A session or sub-agent running on this server may run on the account named for a rename, through its profile or one it falls back to, or another Meka is refreshing the account's credential, which refreshes under its name; delete the sessions or wait for them to be evicted, or retry shortly |
 | `/errors/subagent-not-running` | 409 | The id names a sub-agent this process is not running, so there is no feed to read; its feed exists while its parent runs it, and `last_turn` on its record says how its last run ended |
-| `/errors/session-not-drivable` | 422 | The id names a sub-agent's conversation, which only its parent drives. Reading it is unaffected; the message names the parent and what to do there: `agent_followup` for a turn or a fork, `POST /v1/sessions/{parent}/responses/{request_id}` for an approval, the parent itself for a schedule, and the parent's feed for a sub-agent's `attend`. **Do not retry with a corrected payload**: no body addressed at this id is accepted |
+| `/errors/session-not-drivable` | 422 | The id names a sub-agent's conversation, which only its parent drives. Reading it is unaffected; the message names the parent and what to do there: `agent_followup` for a turn, `POST /v1/sessions/{parent}/responses/{request_id}` for an approval, the parent itself for a schedule, and the parent's feed for a sub-agent's `attend`. **Do not retry with a corrected payload**: no body addressed at this id is accepted |
 | `/errors/request-not-found` | 404 | Unknown or expired `request_id` |
 | `/errors/idempotency` | 409/429 | Key conflict (body mismatch: 409; cache cap: 429) |
 | `/errors/invalid-body` | 400/422 | Request body validation failed (422), or a path/query parameter the router rejected (400). Also a session built or moved onto a profile whose account has no stored credential (create, re-attach, a turn, a compaction, a `PATCH` of the profile), and a turn that ended because its subscription account must sign in again; both name `POST /v1/accounts/{name}/login` in `detail`, and the second carries `provider_response` as the 502s below do |
@@ -1367,8 +1373,8 @@ The `type` URI is the stable, machine-readable error code. Route error handling 
 | `/errors/provider-exhausted` | 502 | The upstream rejected the request for quota or billing, by a signal it documents: a 402, a quota code on a 429, or the Claude subscription's exhausted usage window. **Nothing changes until the reset**, which rides as `Retry-After` when the upstream stated one. A profile with [`fallbacks`](../configuration/config-file.md#fallbacks) hands the turn to the next one instead of answering this |
 | `/errors/context-overflow` | 502 | The conversation exceeds the model's context window, and auto-compaction was off, already spent, or could not shorten it enough. **Do not retry unchanged**; `POST /compact` or send less first. Carries `provider_response` like the two above, since the upstream is what rejected it |
 | `/errors/output-cap-too-large` | 502 | The upstream rejected the turn as too long while the conversation was under the compaction ceiling, because the profile's `max_output_tokens` is held back from the window beside it. **Do not retry unchanged**, and compacting does not help: lower the profile's `max_output_tokens`. Carries `provider_response` like the 502s above |
-| `/errors/mcp-unavailable` | 503 | An MCP server marked `required` was not connected, so the turn was refused before reaching the provider. The `servers` extension names them; each one's reason is in the server log |
-| `/errors/shutting-down` | 503 | The server has begun shutting down and takes on nothing that would outlive it, such as a browser login begun or committing now |
+| `/errors/mcp-unavailable` | 503 | An MCP server marked `required` was not connected, so the turn was refused before reaching the provider. A `stream: true` turn gets this answer too, in place of a stream, and nothing is said on the feeds or to the webhooks. The `servers` extension names them; each one's reason is in the server log |
+| `/errors/shutting-down` | 503 | The server has begun shutting down and takes on nothing that would outlive it, such as a browser login begun or committing now. Once it has begun, any route that reaches a session or the installation can answer it: a turn, a `PATCH`, a fork, a rewind, an export, a delete, the inbox |
 | `/errors/internal` | 500 | Unhandled server error |
 
 Streaming turns that fail mid-stream emit a `turn.failed` SSE event with the same error shape, then close the connection.
@@ -1443,14 +1449,13 @@ A write **applies at once**: the accounts and profiles every session on the serv
 
 ## Session lifecycle
 
-### Idle timeout and GC
+### Idle timeout
 
-A background garbage collector scans in-memory sessions and evicts those that have been idle longer than `idle_timeout`; `"0s"` disables it, and `gc_scan_interval = "0s"` is refused:
+A session in memory is evicted the moment it has been idle for `idle_timeout`; `"0s"` turns eviction off:
 
 ```toml
 [serve]
 idle_timeout = "24h"
-gc_scan_interval = "5m"
 ```
 
 Eviction drops the in-memory state (agent runtime, conversation buffer, cancellation tokens) but **keeps the SQLite row**. A later request with the same session id transparently re-attaches and continues the conversation.
@@ -1496,7 +1501,7 @@ A program that starts `meka serve` and manages it passes `--exit-on-stdin-close`
 
 - **Per session:** one turn at a time. A second `POST /turns` returns 409; a message that should not wait for the session to be free goes through the [inbox](#the-inbox), which a running turn reads at its next round boundary.
 - **Across sessions:** fully concurrent. Multiple sessions can run turns in parallel.
-- **Process-wide cap (optional):** set `max_concurrent_turns` to limit total in-flight turns, autonomous ones (inbox items, a schedule's fire among them, and background outcomes) included. A client turn past the cap returns 429 with a `Retry-After` header; an autonomous one waits for a free slot.
+- **Process-wide cap (optional):** set `max_concurrent_turns` to limit total in-flight turns, autonomous ones (inbox items, a schedule's fire among them, and background outcomes) included. A client turn past the cap returns 429 with a `Retry-After` header, unless its session is busy, which answers 409 first; an autonomous one waits for a free slot.
 
 ## Configuration
 
@@ -1522,7 +1527,6 @@ cors_allowed_origins = ["https://owner.github.io"]   # a browser UI's origin; om
 max_body_bytes = 10485760           # 10 MiB (default)
 max_concurrent_turns = 20
 idle_timeout = "24h"
-gc_scan_interval = "5m"
 delete_on_idle = false
 shutdown_drain_timeout = "30s"
 

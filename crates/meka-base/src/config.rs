@@ -2118,9 +2118,6 @@ pub struct Environment {
     /// `MEKA_MOCK_PROVIDER_SCRIPT`.
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     pub mock_provider_script: Option<PathBuf>,
-    /// `MEKA_SERVE_ON_RUNTIME`.
-    #[cfg(any(debug_assertions, feature = "mock-provider"))]
-    pub serve_on_runtime: Option<String>,
 }
 
 impl Environment {
@@ -2138,8 +2135,6 @@ impl Environment {
             mock_provider: std::env::var("MEKA_MOCK_PROVIDER").ok(),
             #[cfg(any(debug_assertions, feature = "mock-provider"))]
             mock_provider_script: std::env::var_os("MEKA_MOCK_PROVIDER_SCRIPT").map(PathBuf::from),
-            #[cfg(any(debug_assertions, feature = "mock-provider"))]
-            serve_on_runtime: std::env::var("MEKA_SERVE_ON_RUNTIME").ok(),
         }
     }
 }
@@ -2418,10 +2413,6 @@ pub struct ResolvedConfig {
     /// Where an HTTP turn waits for a test's signal ahead of admission: `MEKA_MOCK_TURN_HOLD`.
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     pub mock_turn_hold: Option<PathBuf>,
-    /// `meka serve` runs on the runtime, a test's choice until the runtime is its only host:
-    /// `MEKA_SERVE_ON_RUNTIME=1`.
-    #[cfg(any(debug_assertions, feature = "mock-provider"))]
-    pub serve_on_runtime: bool,
 }
 
 /// Deserialize an optional humantime duration string (e.g. `"24h"`, `"5m"`, `"30s"`).
@@ -3509,8 +3500,6 @@ impl ResolvedConfig {
             mock_provider: mock_provider_override(environment),
             #[cfg(any(debug_assertions, feature = "mock-provider"))]
             mock_turn_hold: environment.mock_turn_hold.clone(),
-            #[cfg(any(debug_assertions, feature = "mock-provider"))]
-            serve_on_runtime: environment.serve_on_runtime.as_deref() == Some("1"),
         }
     }
 

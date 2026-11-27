@@ -77,17 +77,14 @@ pub struct ServeConfig {
     /// redelivery itself.
     #[serde(default, deserialize_with = "deserialize_optional_duration")]
     pub inbox_retry_ceiling: Option<std::time::Duration>,
-    /// Idle-timeout for session eviction. Sessions with no turn activity for this long are dropped
-    /// from the in-memory map by the GC scanner. Accepts humantime strings like `"24h"`, `"30m"`,
-    /// `"86400s"`. Default `"24h"`.
+    /// Idle-timeout for session eviction. A session with no turn activity for this long is let go
+    /// from memory at that moment. Accepts humantime strings like `"24h"`, `"30m"`, `"86400s"`.
+    /// Default `"24h"`.
     #[serde(default, deserialize_with = "deserialize_optional_duration")]
     pub idle_timeout: Option<std::time::Duration>,
-    /// How often the GC scanner sweeps the session map. Accepts humantime strings like `"5m"`,
-    /// `"300s"`. Default `"5m"`.
-    #[serde(default, deserialize_with = "deserialize_optional_duration")]
-    pub gc_scan_interval: Option<std::time::Duration>,
-    /// When true, GC also deletes the SQLite row for idle sessions; default false (keep the row so
-    /// a future request with the same session ID can re-attach, mirroring ACP's `session/load`).
+    /// When true, a session let go for idleness also has its SQLite row deleted; default false
+    /// (keep the row so a future request with the same session ID can re-attach, mirroring ACP's
+    /// `session/load`).
     pub delete_on_idle: Option<bool>,
     /// On SIGTERM / SIGINT, wait at most this long for in-flight turns to finish before forcibly
     /// aborting. Accepts humantime strings like `"30s"`, `"1m"`. Default `"30s"`.

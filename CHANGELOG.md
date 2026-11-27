@@ -9,11 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** Feed event ids rise but are not consecutive; `feed.gap` says what was missed.
+- **Breaking:** A `stream: true` turn refused at its start gets the refusal, not a stream.
+- **Breaking:** A held turn whose client has left stops if the feed still reading it falls behind.
+- **Breaking:** Export answers 409 while the session is busy or another process holds it.
+- **Breaking:** Compacting at `max_concurrent_turns` is refused with 429.
+- **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
 - Log targets name their crate: `meka_base::sandbox`, where it was `meka::sandbox`.
 - A turn whose inbox items are all withdrawn while it starts is recorded as a canceled turn.
 - `inbox.delivered` can be followed by `inbox.withdrawn`, `inbox.deferred` or `inbox.failed`.
 - A schedule id that matches several schedules is refused naming two of them in full.
 - An interrupted `--oneshot --format json` run reports the usage its turn spent.
+- An idle session reports a finished background task at once, not at the next poll.
+- A profile edited while a session is open applies from that session's next turn.
+- A turn refused before it starts sends nothing to the feeds or the webhooks.
+- A busy session answers 409 even when the server is at `max_concurrent_turns`.
+- A sub-agent's session can be forked; the copy is a sub-agent of the same parent.
+- Deleting a loaded session answers once its background work and sub-agents have stopped.
+- `inbox.delivered` and `inbox.deferred` name one item each, on the feed and to the webhooks.
+- A turn posted while a `PATCH` changes the session's directory waits for it instead of 409.
+- A `stream: true` turn stopped for falling behind sends `turn.failed` once it has stopped.
+- A title set from a session's first prompt is announced with `session.updated`.
+- `inbox.deferred`, `inbox.failed` and `inbox.withdrawn` come before their turn's end and name it.
+- A sub-agent's start is announced by a `session.updated` after its `session.created`.
+- Inbox items of a session that cannot be opened are given up once `inbox_retry_ceiling` passes.
+- `[serve].stream_replay_events` counts events kept, so a resuming reader can get fewer frames.
 - On the screen, what Enter leaves during a turn survives leaving and waits again on resume.
 - Several followups typed during one turn are read by one turn, not a turn each.
 - What waits in the inbox rides on a prompt you type from its opening, not its first pause.
@@ -33,23 +53,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A schedule's row in the `/schedule` picker says what its gate answers instead of `held?`.
 - `/schedule show`'s `withheld:` line says what a tool gate answers instead of `unknown`.
 - On resume, the screen's context gauge shows the session's last measurement, not an estimate.
-- The screen reports a finished background task at once, not at the next poll.
 - A screen login to an MCP server that times out, finds no address or loses its server says so.
-- **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
 - `session/load` replays the newest 2,000 entries of history; rewound turns no longer count.
 - An editor session idle for 24 hours is let go at that moment, not up to 5 minutes later.
 - A session's first title reaches the editor when the turn that set it ends, inbox or failed.
 - An editor is told when a session's approvals are switched elsewhere, as for a level change.
-- An editor session reports a finished background task at once, not at the next poll.
-- A profile edited while an editor session is open applies from that session's next turn.
 - `session/close` waits up to 2 seconds for the background work its session started to stop.
+
+### Removed
+
+- **Breaking:** `[serve].gc_scan_interval`: a session is let go once idle for `idle_timeout`.
 
 ### Fixed
 
 - An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.
 - A session reopened right after its release is not refused as attached by another process.
+- A turn left open by a process that died is recorded as failed when its session is next opened.
 - A request sent while an editor session reopens is served, not refused or dropped.
 - An editor is told why an inbox item's turn was refused before it started.
+- A session takes a new turn as soon as the end of its last one is announced.
+- A `PATCH` whose write to the store fails is refused instead of changing the session.
 
 ## [0.96.2] - 2026-11-22
 

@@ -2317,24 +2317,3 @@ fn streaming_follows_the_file_and_the_flag() {
     assert!(!streaming_enabled(true, Some(true)));
     assert!(streaming_enabled(false, Some(true)));
 }
-
-/// `meka serve` runs on the runtime for `MEKA_SERVE_ON_RUNTIME=1` alone, as the mock provider is
-/// asked for: any other value, or none, keeps the host it runs today.
-#[cfg(any(debug_assertions, feature = "mock-provider"))]
-#[test]
-fn serve_runs_on_the_runtime_only_when_its_variable_is_1() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let directories = Directories::new(Some(dir.path().to_path_buf()), None);
-    let on_runtime = |value: Option<&str>| {
-        let environment = Environment {
-            serve_on_runtime: value.map(str::to_string),
-            ..Environment::default()
-        };
-        ResolvedConfig::resolve(CliOverrides::default(), &environment, &directories)
-            .serve_on_runtime
-    };
-    assert!(on_runtime(Some("1")));
-    assert!(!on_runtime(Some("0")));
-    assert!(!on_runtime(Some("")));
-    assert!(!on_runtime(None));
-}

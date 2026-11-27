@@ -1176,7 +1176,7 @@ max_tasks = 10
 
 Setting `enabled = false` keeps the `background` property out of every tool schema and the two `task_*` tools out of every request, rather than advertising a parameter that would only ever be refused.
 
-On the interactive screen an idle session reports a finished task at once. On the other hosts outcome delivery shares [`[schedule].poll_interval`](#schedule), so that key sets how long a finished task waits before it is reported, whether or not scheduling itself is enabled.
+An idle session reports a finished task at once.
 
 Config-only, like the blocks above: no environment variable, no CLI flag.
 
@@ -1702,7 +1702,7 @@ docs = true
 
 ### `serve.max_concurrent_turns`
 
-Process-wide cap on in-flight turns across all sessions, counting every turn: one a client submits and one the server starts on its own for an inbox item, a schedule's fire among them, or a finished background task. When the cap is reached, a new turn submission returns `429 Too Many Requests` with a `Retry-After` header, and an autonomous turn waits for a free slot (the next turn's end or the next tick) rather than running past the cap. Leave it **unset** for no limit; `0` is refused at startup, because a cap of zero would 429 every turn rather than mean "unlimited".
+Process-wide cap on in-flight turns across all sessions, counting every turn: one a client submits and one the server starts on its own for an inbox item, a schedule's fire among them, or a finished background task. When the cap is reached, a new turn submission returns `429 Too Many Requests` with a `Retry-After` header, unless its session is busy, which answers `409` first. A compaction is a turn too: it counts against the cap, and `POST /v1/sessions/{id}/compact` past it returns the same `429`. An autonomous turn waits for a free slot (the next turn's end or the next tick) rather than running past the cap. Leave it **unset** for no limit; `0` is refused at startup, because a cap of zero would 429 every turn rather than mean "unlimited".
 
 | Type | Default |
 |------|---------|
@@ -1710,7 +1710,7 @@ Process-wide cap on in-flight turns across all sessions, counting every turn: on
 
 ### `serve.stream_replay_events`
 
-How many of a session feed's latest SSE events to retain, across its turns, so a client reconnecting to `GET /v1/sessions/{id}/feed` with `Last-Event-ID` can replay what it missed. The events retained also stay within 16 MiB of payload, the oldest leaving first, since one file edit's event carries the file before and after.
+How many of a session's latest events to retain, across its turns, so a client reconnecting to `GET /v1/sessions/{id}/feed` with `Last-Event-ID` can replay what it missed. Some of what a session retains is told by no SSE event of its own, so a reconnecting client can be handed fewer events than this number. The events retained also stay within 16 MiB of payload, the oldest leaving first, since one file edit's event carries the file before and after.
 
 | Type | Default |
 |------|---------|
@@ -1740,21 +1740,13 @@ The ceiling bounds the whole wait: a retry never lands past it, whatever the ups
 
 ### `serve.idle_timeout`
 
-How long a session can sit idle (no turns submitted) before the GC evicts it from memory. Accepts duration strings like `"24h"`, `"30m"`, `"7d"`. `"0s"` turns idle GC off: nothing is ever evicted for being idle.
+How long a session can sit idle (no turns submitted) before it is evicted from memory, which happens at that moment. Accepts duration strings like `"24h"`, `"30m"`, `"7d"`. `"0s"` turns idle eviction off: nothing is ever evicted for being idle.
 
 | Type | Default |
 |------|---------|
 | `string` (duration) | `"24h"` |
 
 Eviction drops the in-memory runtime but **preserves the SQLite row**; a later request transparently re-attaches. See `delete_on_idle` to also remove the row. An open feed keeps its session loaded when its token holds `sessions:w`, the scope that could load it; a `sessions:r` reader keeps nothing loaded.
-
-### `serve.gc_scan_interval`
-
-How often the background GC scanner runs. Accepts duration strings; `"0s"` is refused at startup, since the scanner would then never run.
-
-| Type | Default |
-|------|---------|
-| `string` (duration) | `"5m"` |
 
 ### `serve.delete_on_idle`
 

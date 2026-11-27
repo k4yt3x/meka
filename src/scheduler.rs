@@ -107,9 +107,9 @@ impl SchedulerScope {
 /// Start the scheduler loop. Returns the handle so the caller can abort it on shutdown; the task
 /// runs until then.
 ///
-/// Modeled on [`crate::host::http::gc::spawn`]: a tokio interval that wakes, queries, and hands
-/// work to a host-supplied callback. Schedules are prepared one at a time, so a process with
-/// several due runs one gate at a time; the turns the fires open are the inbox's.
+/// A tokio interval that wakes, queries, and hands work to a host-supplied callback. Schedules are
+/// prepared one at a time, so a process with several due runs one gate at a time; the turns the
+/// fires open are the inbox's.
 pub(crate) fn spawn<Callback, Told>(
     store: std::sync::Arc<meka_store::Store>,
     config: meka_base::config::ResolvedScheduleConfig,
