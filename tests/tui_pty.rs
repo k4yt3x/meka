@@ -4561,3 +4561,1022 @@ fn a_code_row_wider_than_the_screen_folds_at_the_edge() {
         "a tab is drawn as columns, not dropped: {rows:#?}"
     );
 }
+
+/// A command a scripted call runs that returns once `file` exists in its directory, or after a
+/// minute whatever happened, so a run that never writes the file leaves nothing behind.
+fn waits_a_minute_for(file: &str) -> String {
+    format!("i=0; while [ ! -e {file} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done")
+}
+
+/// `keys`, sent once the screen has drawn its status row. Typed sooner, a line reaches a terminal
+/// the screen has not made raw yet, whose line discipline turns its Enter into a line feed, and the
+/// line waits in the composer as one line of several.
+fn once_drawn(keys: &str) -> String {
+    format!("{AWAITED}~/work{AWAITED}{keys}")
+}
+
+/// `screen` is a panel open in the composer's place whose body has a row reading `body`.
+fn assert_panel_says(screen: &[String], body: &str) {
+    assert!(
+        screen.iter().any(|row| row.trim() == body)
+            && screen.last().map(String::as_str) == Some("  Esc to close"),
+        "a panel saying {body:?}: {screen:#?}"
+    );
+}
+
+/// The one value of `column` the store's sessions hold.
+fn session_column(install: &Install, column: &str) -> String {
+    rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row(&format!("SELECT {column} FROM sessions"), [], |row| {
+            row.get(0)
+        })
+        .unwrap_or_else(|error| panic!("the session's {column}: {error}"))
+}
+
+/// `/title <text>` sets the session's title and says so in a row; a bare `/title` shows the title
+/// in a panel.
+#[test]
+fn the_title_is_set_and_shown() {
+    let install = screen_install("read", "", "");
+    let screens = run_screen(&install, TWO_TURNS, &[
+        &once_drawn("hi"),
+        "/title Lunch plans",
+        "/title",
+        "\x1b",
+        "/exit",
+    ]);
+    assert_panel_says(&screens[3], "Lunch plans");
+    let rows = final_screen(&screens);
+    assert!(
+        rows.iter().any(|row| row == "• Title set to: Lunch plans"),
+        "the title set is said on the transcript: {rows:#?}"
+    );
+}
+
+/// `/profile <name>` moves the session onto the profile, the status row and the session's row
+/// with it; a name no profile has is refused in a panel and moves nothing.
+#[test]
+fn a_profile_switch_moves_the_session_and_an_unknown_name_is_refused() {
+    let install = screen_install(
+        "read",
+        "",
+        "\n[profiles.other]\naccount = \"default\"\nmodel = \"other-model\"\n",
+    );
+    let screens = run_screen(&install, TWO_TURNS, &[
+        &once_drawn("hi"),
+        "/profile other",
+        "/profile nosuch",
+        "\x1b",
+        "/exit",
+    ]);
+    let switched = &screens[2];
+    assert!(
+        switched.iter().any(|row| row == "• Profile set to: other")
+            && switched
+                .last()
+                .is_some_and(|row| row.starts_with("  read · other · ")),
+        "the switch is said and the status row names the profile: {switched:#?}"
+    );
+    assert_panel_says(
+        &screens[3],
+        "No profile named 'nosuch' (configured: default, other)",
+    );
+    let rows = final_screen(&screens);
+    assert!(
+        rows.last()
+            .is_some_and(|row| row.starts_with("  read · other · "))
+            && !rows.iter().any(|row| row.contains("nosuch")),
+        "the refusal moved nothing and left no row: {rows:#?}"
+    );
+    assert_eq!(session_column(&install, "profile"), "other");
+}
+
+/// `/project open <name>` puts the session on a project the store has, `/project close` takes it
+/// off, each said in a row and shown on the status row; a project the store does not have is
+/// refused in a panel.
+#[test]
+fn a_project_is_opened_and_closed_and_an_unknown_one_is_refused() {
+    let install = screen_install("read", "", "");
+    let added = install
+        .meka(&["project", "add", "garden"])
+        .current_dir(install.work_dir())
+        .status()
+        .expect("meka project add");
+    assert!(added.success(), "the project is added");
+    let screens = run_screen(&install, TWO_TURNS, &[
+        &once_drawn("hi"),
+        "/project open garden",
+        "/project open nosuch",
+        "\x1b",
+        "/project close",
+        "/exit",
+    ]);
+    let opened = &screens[2];
+    assert!(
+        opened.iter().any(|row| row == "• Project set to: garden")
+            && opened.last().is_some_and(|row| row.contains("garden")),
+        "the move is said and the status row names the project: {opened:#?}"
+    );
+    assert_panel_says(
+        &screens[3],
+        "No project named 'nosuch' (configured: garden)",
+    );
+    let rows = final_screen(&screens);
+    assert!(
+        rows.iter().any(|row| row == "• Project set to: none")
+            && rows.last().is_some_and(|row| !row.contains("garden")),
+        "the close is said and the status row names no project: {rows:#?}"
+    );
+}
+
+/// `/permission <level>` says the level in a row and Shift+Tab says nothing, the status row naming
+/// the level either way, and each lands on the session's row, which a resume opens at.
+#[test]
+fn a_level_set_by_name_or_by_shift_tab_lands_on_the_session_s_row() {
+    let install = Install::new();
+    install.write_config(
+        "default_profile = \"default\"\n\n\
+         [permissions]\ndefault = \"read\"\nenabled = [\"read\", \"workspace\"]\n\n\
+         [accounts.default]\nbackend = \"openai-chat-completions\"\n\
+         base_url = \"http://127.0.0.1:9/\"\n\n\
+         [profiles.default]\naccount = \"default\"\nmodel = \"mock-model\"\n",
+    );
+    let named = run_screen(&install, TWO_TURNS, &[
+        &once_drawn("hi"),
+        "/permission workspace",
+        "/exit",
+    ]);
+    let rows = final_screen(&named);
+    assert!(
+        rows.iter()
+            .any(|row| row == "• Permission level set to: workspace")
+            && rows
+                .last()
+                .is_some_and(|row| row.starts_with("  workspace · ")),
+        "the level is said and the status row names it: {rows:#?}"
+    );
+    assert_eq!(session_column(&install, "permission"), "workspace");
+    let cycled = drive(&install, &[&once_drawn("\x1b[Z"), "/exit"]);
+    assert!(
+        cycled[0]
+            .last()
+            .is_some_and(|row| row.starts_with("  workspace · ")),
+        "the resume opens at the row's level: {:#?}",
+        cycled[0]
+    );
+    let rows = final_screen(&cycled);
+    assert!(
+        rows.last().is_some_and(|row| row.starts_with("  read · "))
+            && !rows
+                .iter()
+                .any(|row| row.contains("Permission level set to: read")),
+        "Shift+Tab moves the status row and says nothing on the transcript: {rows:#?}"
+    );
+    assert_eq!(session_column(&install, "permission"), "read");
+}
+
+/// `/task show <prefix>` shows a running task, `/task cancel <prefix>` stops it and says so,
+/// `/task cancel --all` with nothing left running and a prefix no task has are refused in panels.
+/// The task's id is made up by the tool, so the commands that name it are typed in a second pump
+/// of the same screen once the store has said it.
+#[test]
+fn the_task_commands_show_and_cancel_by_prefix_and_refuse_what_is_not_there() {
+    let install = screen_install("unrestricted", "", "\n[background]\nenabled = true\n");
+    install.write_script(serde_json::json!([
+        [
+            {"type": "tool_use_start", "id": "t1", "name": "shell_execute"},
+            {"type": "tool_use_end", "input": {
+                "command": waits_a_minute_for("never"),
+                "background": true,
+                "timeout_ms": 600_000,
+            }},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "text", "text": "Started it."},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+    ]));
+    let (pid, master) = spawn_screen(&install, false);
+    let started = format!("{AWAITED}Started it.{AWAITED}{KEYS_ONLY}");
+    pump(master, &[&once_drawn("start it"), &started], false, COLUMNS);
+    let task = rusqlite::Connection::open(install.database())
+        .and_then(|connection| {
+            connection.query_row("SELECT id FROM background_tasks", [], |row| {
+                row.get::<_, String>(0)
+            })
+        })
+        .ok();
+    let Some(task) = task else {
+        let exit = reap(pid, Some((master, "/exit\r")));
+        panic!("no task was started; the screen exited {exit:?}");
+    };
+    let prefix = &task[..8];
+    // A fresh emulator sees only the cells that change: Ctrl+L has the screen write every one
+    // again, and the commands wait for the redrawn screen.
+    let show = format!("{AWAITED}Started it.{AWAITED}/task show {prefix}");
+    let cancel = format!("/task cancel {prefix}");
+    let capture = KEYS_ONLY.to_string();
+    let screens = pump(
+        master,
+        &[
+            "\x0c",
+            &show,
+            "\x1b",
+            &cancel,
+            "/task cancel --all",
+            "\x1b",
+            "/task cancel zzzzzzzz",
+            "\x1b",
+            &capture,
+        ],
+        false,
+        COLUMNS,
+    )
+    .screens;
+    let exit = reap(pid, Some((master, "/exit\r")));
+    let shown = &screens[2];
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.split_whitespace().eq(["id:", task.as_str()]))
+            && shown
+                .iter()
+                .any(|row| row.split_whitespace().eq(["status:", "running"]))
+            && shown.last().map(String::as_str) == Some("  Esc to close"),
+        "the task is shown in a panel: {shown:#?}"
+    );
+    assert!(
+        screens[4]
+            .iter()
+            .any(|row| row == "• Canceling 1 background task"),
+        "the cancel is said: {:#?}",
+        screens[4]
+    );
+    assert_panel_says(&screens[5], "No running background tasks");
+    assert_panel_says(&screens[7], "No background task matching 'zzzzzzzz'");
+    let status: String = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row("SELECT status FROM background_tasks", [], |row| row.get(0))
+        .expect("the task's row");
+    assert_eq!(status, "canceled");
+    assert_eq!(exit, Some(0), "{screens:#?}");
+}
+
+/// `/schedule` is a picker of the session's schedules whose pick shows one, `/schedule cancel
+/// <prefix>` cancels it and says so, and an id no schedule has is refused in a panel. The id is
+/// the tool's, so the commands that name it are typed in a second pump of the same screen.
+#[test]
+fn the_schedule_commands_pick_show_and_cancel_and_refuse_an_unknown_id() {
+    let install = screen_install("read", "", "");
+    install.write_script(
+        r#"[
+ [{"type":"tool_use_start","id":"t1","name":"schedule_create"},
+  {"type":"tool_use_end","input":{"prompt":"SCHEDULE_MARKER","every":"1h"}},
+  {"type":"message_end","stop_reason":"tool_use"}],
+ [{"type":"text","text":"Scheduled."},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let (pid, master) = spawn_screen(&install, false);
+    let listed = format!("{AWAITED}Scheduled.{AWAITED}/schedule");
+    let capture = KEYS_ONLY.to_string();
+    let picked = pump(
+        master,
+        &[&once_drawn("remind me"), &listed, "\r", "\x1b", &capture],
+        false,
+        COLUMNS,
+    )
+    .screens;
+    let schedule = rusqlite::Connection::open(install.database())
+        .and_then(|connection| {
+            connection.query_row("SELECT id FROM schedules", [], |row| {
+                row.get::<_, String>(0)
+            })
+        })
+        .ok();
+    let Some(schedule) = schedule else {
+        let exit = reap(pid, Some((master, "/exit\r")));
+        panic!("no schedule was created; the screen exited {exit:?}: {picked:#?}");
+    };
+    let prefix = &schedule[..8];
+    let cancel = format!("{AWAITED}Scheduled.{AWAITED}/schedule cancel {prefix}");
+    let screens = pump(
+        master,
+        &[
+            "\x0c",
+            &cancel,
+            "/schedule cancel zzzzzzzz",
+            "\x1b",
+            "/schedule",
+            "\x1b",
+            &capture,
+        ],
+        false,
+        COLUMNS,
+    )
+    .screens;
+    let exit = reap(pid, Some((master, "/exit\r")));
+    let picker = &picked[2];
+    assert!(
+        picker
+            .iter()
+            .any(|row| row.starts_with(&format!("  {}", &schedule[..4]))
+                && row.contains("SCHEDULE_MARKER")),
+        "the picker lists the schedule by its id and prompt: {picker:#?}"
+    );
+    let shown = &picked[3];
+    assert!(
+        shown.iter().any(|row| row.contains(&schedule))
+            && shown.iter().any(|row| row.contains("SCHEDULE_MARKER"))
+            && shown.last().map(String::as_str) == Some("  Esc to close"),
+        "the pick shows the schedule in a panel: {shown:#?}"
+    );
+    assert!(
+        screens[2]
+            .iter()
+            .any(|row| row == &format!("• Canceled schedule {prefix}")),
+        "the cancel is said: {:#?}",
+        screens[2]
+    );
+    assert_panel_says(&screens[3], "No schedule matching 'zzzzzzzz'");
+    assert_panel_says(&screens[5], "No schedules");
+    assert_eq!(exit, Some(0), "{screens:#?}");
+}
+
+/// `/memory <name>` for a name no memory has is refused in a panel that leaves no row.
+#[test]
+fn an_unknown_memory_name_is_refused_in_a_panel() {
+    let install = screen_install("read", "", "");
+    let screens = run_screen(&install, TWO_TURNS, &[
+        &once_drawn("/memory nosuch"),
+        "\x1b",
+        "/exit",
+    ]);
+    assert_panel_says(&screens[1], "No memory named 'nosuch'");
+    let rows = final_screen(&screens);
+    assert!(!rows.iter().any(|row| row.contains("nosuch")), "{rows:#?}");
+}
+
+/// `/export` writes the session as Markdown into the directory Meka was started in and says
+/// where; the file is the one `meka session export` writes for the session.
+#[test]
+fn export_writes_the_file_session_export_writes() {
+    let install = screen_install("read", "", "");
+    let screens = run_screen(&install, TWO_TURNS, &[
+        &once_drawn("hi"),
+        "again",
+        "/export",
+        "/exit",
+    ]);
+    let session = session_column(&install, "id");
+    let name = format!("session-{session}.md");
+    let written = install.work_dir().join(&name);
+    let rows = final_screen(&screens);
+    // The row wraps, so it is read across its rows with the spaces left out.
+    let unspaced = |text: &str| text.split_whitespace().collect::<String>();
+    assert!(
+        unspaced(&rows.concat()).contains(&unspaced(&format!(
+            "• Exported session to {}",
+            written.display()
+        ))),
+        "the row says where the file is: {rows:#?}"
+    );
+    let elsewhere = install.root().join("exported");
+    std::fs::create_dir_all(&elsewhere).expect("a directory for the command's file");
+    let status = install
+        .meka(&["session", "export", &session])
+        .current_dir(&elsewhere)
+        .status()
+        .expect("meka session export");
+    assert!(status.success(), "the command exports the session");
+    let by_screen = std::fs::read(&written).expect("the screen's file");
+    let by_command = std::fs::read(elsewhere.join(&name)).expect("the command's file");
+    assert!(
+        by_screen == by_command,
+        "the two files are byte for byte one:\n{}\n---\n{}",
+        String::from_utf8_lossy(&by_screen),
+        String::from_utf8_lossy(&by_command)
+    );
+}
+
+/// `/status` on a resumed session counts the turn and the compaction its record holds.
+#[test]
+fn status_on_a_resumed_session_counts_its_compaction() {
+    let install = screen_install("read", "", "\n[session]\ncompact_checkpoint = false\n");
+    install.write_script(
+        r#"[
+ [{"type":"text","text":"First answer."},
+  {"type":"message_end","stop_reason":"end_turn"}],
+ [{"type":"text","text":"The person said hi."},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let first = drive(&install, &[&once_drawn("hi"), "/compact", "/exit"]);
+    assert!(
+        final_screen(&first)
+            .iter()
+            .any(|row| row.contains("Context compacted")),
+        "the session is compacted before it is resumed: {first:#?}"
+    );
+    let resumed = drive(&install, &[&once_drawn("/status"), "\x1b", "/exit"]);
+    let status = &resumed[1];
+    let field = |name: &str| -> Option<String> {
+        status
+            .iter()
+            .find_map(|row| row.trim().strip_prefix(&format!("{name}:")))
+            .map(|value| value.trim().to_string())
+    };
+    assert_eq!(field("Compactions").as_deref(), Some("1"), "{status:#?}");
+    assert_eq!(field("Turns").as_deref(), Some("1"), "{status:#?}");
+}
+
+/// `/usage` on a backend that reports no account usage says so in a panel that leaves no row.
+#[test]
+fn usage_on_a_backend_with_none_says_so_in_a_panel() {
+    let install = screen_install("read", "", "");
+    let screens = run_screen(&install, TWO_TURNS, &[
+        &once_drawn("/usage"),
+        "\x1b",
+        "/exit",
+    ]);
+    assert_panel_says(
+        &screens[1],
+        "Account usage is not available for this backend",
+    );
+    let rows = final_screen(&screens);
+    assert!(
+        !rows.iter().any(|row| row.contains("Account usage")),
+        "{rows:#?}"
+    );
+}
+
+/// What a test's MCP server wrapper started, by the pids it wrote and by the test's own path in
+/// their command lines, stopped when the test ends whatever came of it.
+struct StopsTheServer {
+    pids: std::path::PathBuf,
+    marker: String,
+}
+
+impl Drop for StopsTheServer {
+    fn drop(&mut self) {
+        // Only what still carries the marker: a pid the system has handed on since is left alone.
+        let running = processes_running(&self.marker);
+        let written = std::fs::read_to_string(&self.pids).unwrap_or_default();
+        let wrappers: Vec<i32> = written
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .filter(|pid| running.contains(pid))
+            .collect();
+        // The wrappers first, then the stubs they started.
+        let stubs = running.iter().filter(|pid| !wrappers.contains(pid));
+        for pid in wrappers.iter().chain(stubs) {
+            // SAFETY: a pid whose command line carries this test's own temporary path.
+            unsafe {
+                libc::kill(*pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// `/mcp reconnect`, the `/mcp` picker, `/mcp logout` and `/mcp <server>:<prompt>` on a running
+/// server, and the server is gone once the screen has left. The server is the stub under a shell
+/// that outlives a closed stdin and a hangup, as a server can, so only Meka stopping it ends it.
+#[test]
+fn the_mcp_commands_serve_the_stub_and_its_process_ends_with_the_screen() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/mcp_stub_server.py"
+    );
+    let server = tempfile::tempdir().expect("a directory for the server's state");
+    let state = server.path().join("state.json");
+    let pids = server.path().join("pids");
+    std::fs::write(
+        &state,
+        serde_json::json!({"tools": ["search"], "prompts": ["p"]}).to_string(),
+    )
+    .expect("write the server's state");
+    let _stop = StopsTheServer {
+        pids: pids.clone(),
+        marker: state.to_string_lossy().into_owned(),
+    };
+    let wrapper = "echo $$ >> \"$3\"; trap '' HUP TERM; python3 \"$1\" \"$2\"; i=0; \
+                   while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done";
+    let install = screen_install(
+        "read",
+        "",
+        &format!(
+            "\n[mcp]\ndeferral = \"eager\"\ngrace = \"60s\"\n\n[[mcp.servers]]\nname = \
+             \"stub\"\ntransport = \"stdio\"\ncommand = \"sh\"\nargs = [\"-c\", {wrapper:?}, \
+             \"stub\", {fixture:?}, {:?}, {:?}]\n",
+            state.to_string_lossy(),
+            pids.to_string_lossy()
+        ),
+    );
+    install.write_script(
+        r#"[
+ [{"type":"text","text":"PROMPT_ANSWERED"},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let listed = format!("{AWAITED}Connected to 'stub'{AWAITED}/mcp");
+    let prompt = format!("{AWAITED}Cleared credentials for 'stub'{AWAITED}/mcp stub:p");
+    let answered = format!("{AWAITED}PROMPT_ANSWERED{AWAITED}/exit");
+    let run = drive_run(
+        &install,
+        &[
+            &once_drawn("/mcp reconnect stub"),
+            &listed,
+            "\x1b",
+            "/mcp logout stub",
+            &prompt,
+            &answered,
+        ],
+        false,
+    );
+    let [_, reconnected, picker, ..] = run.screens.as_slice() else {
+        panic!("the reconnect was never said: {:#?}", run.screens);
+    };
+    assert!(
+        reconnected.iter().any(|row| row == "• Connected to 'stub'"),
+        "the reconnect is said: {reconnected:#?}"
+    );
+    assert!(
+        picker
+            .iter()
+            .any(|row| row.starts_with("  stub  connected")),
+        "the picker lists the server as connected: {picker:#?}"
+    );
+    let rows = final_screen(&run.screens);
+    assert!(
+        rows.iter()
+            .any(|row| row == "• Cleared credentials for 'stub'"),
+        "the logout is said: {rows:#?}"
+    );
+    let running = rows
+        .iter()
+        .position(|row| row == "• Running prompt 'stub:p'")
+        .unwrap_or_else(|| panic!("the prompt is said as it runs: {rows:#?}"));
+    assert!(
+        rows[running..].iter().any(|row| row == "  PROMPT_ANSWERED"),
+        "the prompt ran as a turn: {rows:#?}"
+    );
+    let sent: i64 = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE content LIKE '%prompt p%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert!(sent > 0, "the turn carried the rendered prompt: {rows:#?}");
+    assert_eq!(run.exit, Some(0), "{rows:#?}");
+    let marker = state.to_string_lossy().into_owned();
+    support::wait_until(
+        "the server to end with the screen",
+        Duration::from_secs(15),
+        || processes_running(&marker).is_empty(),
+    );
+}
+
+/// `/skill <name>` typed with an image pasted sends both: the turn's message carries the skill's
+/// body and the image, and the image is drawn with the invocation.
+#[test]
+fn a_skill_typed_with_an_image_sends_both() {
+    let install = screen_install("read", "", "");
+    let skill = install.config_dir().join("skills").join("looker");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: looker\ndescription: Looks\n---\nSKILL_BODY_WORDS\n",
+    )
+    .expect("seed the skill");
+    let paste = pasted_png(&install);
+    let screens = run_screen(&install, TWO_TURNS, &[
+        &once_drawn(&paste),
+        "/skill looker at this",
+        "/exit",
+    ]);
+    let rows = final_screen(&screens);
+    let running = rows
+        .iter()
+        .position(|row| row == "• Running skill 'looker'")
+        .unwrap_or_else(|| panic!("the skill is said as it runs: {rows:#?}"));
+    assert!(
+        rows[running..].iter().any(|row| row == "  ▀▀")
+            && rows[running..].iter().any(|row| row == "  First answer."),
+        "the image is drawn with the invocation and the turn ran: {rows:#?}"
+    );
+    let content: String = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row(
+            "SELECT content FROM messages WHERE content LIKE '%SKILL_BODY_WORDS%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the skill's message");
+    assert!(
+        content.contains("SKILL_BODY_WORDS") && content.contains("\"type\":\"image\""),
+        "the message carries the skill's body and the image: {content}"
+    );
+}
+
+/// `--prompt` without `--oneshot` opens the screen on a turn for it: the prompt is drawn as typed
+/// and answered under it.
+#[test]
+fn a_prompt_given_without_oneshot_runs_on_the_screen() {
+    let install = screen_install("read", "", "");
+    install.write_script(TWO_TURNS);
+    let run = drive_run_with(
+        &install,
+        &["-p", "OPENING_WORDS"],
+        &[&format!("{AWAITED}First answer.{AWAITED}/exit")],
+        false,
+    );
+    let rows = final_screen(&run.screens);
+    let prompt = rows
+        .iter()
+        .position(|row| row == "▎ OPENING_WORDS")
+        .unwrap_or_else(|| panic!("the prompt is drawn: {rows:#?}"));
+    let answer = rows
+        .iter()
+        .position(|row| row == "  First answer.")
+        .unwrap_or_else(|| panic!("the prompt is answered: {rows:#?}"));
+    assert!(prompt < answer, "{rows:#?}");
+    assert_eq!(run.exit, Some(0), "{rows:#?}");
+}
+
+/// `/exit` with a background task running leaves the session's id and that the task is being
+/// stopped on the terminal, exits 0, and records the task as interrupted.
+#[test]
+fn leaving_with_a_task_running_says_so_and_stops_it() {
+    let install = screen_install("unrestricted", "", "\n[background]\nenabled = true\n");
+    install.write_script(serde_json::json!([
+        [
+            {"type": "tool_use_start", "id": "t1", "name": "shell_execute"},
+            {"type": "tool_use_end", "input": {
+                "command": waits_a_minute_for("never"),
+                "background": true,
+                "timeout_ms": 600_000,
+            }},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "text", "text": "Started it."},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+    ]));
+    let run = drive_run(
+        &install,
+        &[
+            &once_drawn("start it"),
+            &format!("{AWAITED}Started it.{AWAITED}/exit"),
+        ],
+        false,
+    );
+    let session = session_column(&install, "id");
+    let leaving = run
+        .left
+        .iter()
+        .position(|row| row.starts_with("Leaving session: ") && row.contains(&session))
+        .unwrap_or_else(|| panic!("the session left is named: {:#?}", run.left));
+    let stopping = run
+        .left
+        .iter()
+        .position(|row| row == "(Stopping 1 background task)")
+        .unwrap_or_else(|| panic!("the task's stop is said: {:#?}", run.left));
+    assert!(leaving < stopping, "{:#?}", run.left);
+    assert_eq!(run.exit, Some(0), "{:#?}", run.left);
+    let status: String = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row("SELECT status FROM background_tasks", [], |row| row.get(0))
+        .expect("the task's row");
+    assert_eq!(status, "interrupted");
+}
+
+/// A termination while nothing runs leaves with the interrupt's status.
+#[test]
+fn a_termination_while_idle_leaves_with_status_130() {
+    let install = screen_install("read", "", "");
+    install.write_script(TWO_TURNS);
+    let (pid, master) = spawn_screen(&install, false);
+    let idle = format!("{AWAITED}First answer.{AWAITED}{KEYS_ONLY}");
+    let screens = pump(master, &[&once_drawn("hi"), &idle], false, COLUMNS).screens;
+    // SAFETY: `pid` is the child forked above, reaped below and nowhere else.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    let exit = reap(pid, Some((master, "")));
+    assert_eq!(exit, Some(130), "{screens:#?}");
+}
+
+/// A warning raised while the screen's session is opened, here a recorded directory that is gone,
+/// is a row on the screen from its first frame.
+#[test]
+fn a_warning_raised_as_the_screen_opens_is_a_row() {
+    let install = screen_install("read", "", "");
+    let gone = install.work_dir().join("gone");
+    std::fs::create_dir_all(&gone).expect("a directory to record");
+    seed_session(&install, &gone, "the session");
+    std::fs::remove_dir_all(&gone).expect("the directory goes");
+    let screens = drive(&install, &[&once_drawn("/exit")]);
+    // The warning wraps, so it is read across the rows it was drawn on.
+    let drawn = screens[0]
+        .iter()
+        .flat_map(|row| row.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        drawn.contains("which no longer exists; opening in"),
+        "{:#?}",
+        screens[0]
+    );
+}
+
+/// A warning the configuration raises is said before the screen opens, on the terminal it gives
+/// back: the line is there once the screen has left, and no row of the screen says it.
+#[test]
+fn a_warning_the_configuration_raises_is_on_the_terminal_and_not_the_screen() {
+    const WARNING: &str = "[skills] additional_directories contains an empty entry; ignoring it";
+    let install = screen_install("read", "", "\n[skills]\nadditional_directories = [\"\"]\n");
+    install.write_script(TWO_TURNS);
+    let run = drive_run(&install, &[&once_drawn("/exit")], false);
+    assert!(
+        !run.screens[0].iter().any(|row| row.contains(WARNING)),
+        "no row says it: {:#?}",
+        run.screens[0]
+    );
+    assert!(
+        // The line wraps at the screen's edge, so its rows are read as one.
+        run.left.concat().contains(WARNING),
+        "the terminal does once the screen has left: {:#?}",
+        run.left
+    );
+}
+
+/// A followup typed during a turn that Esc then stops is sent as the turn ends: drawn as the
+/// prompt it is under the stop, and answered.
+#[test]
+fn a_followup_typed_before_esc_is_sent_once_the_turn_stops() {
+    let install = screen_install("read", "send_class = \"followup\"", "");
+    install.write_script(
+        r#"[
+ [{"type":"text","text":"Starting."},
+  {"type":"sleep","ms":20000},
+  {"type":"text","text":" Never shown."},
+  {"type":"message_end","stop_reason":"end_turn"}],
+ [{"type":"text","text":"FOLLOWUP_ANSWERED"},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let screens = drive(&install, &[
+        &once_drawn("go"),
+        &format!("{AWAITED}Starting.{AWAITED}FOLLOWUP_WORDS"),
+        &format!("{AWAITED}(followup, waiting){AWAITED}\x1b"),
+        &format!("{AWAITED}FOLLOWUP_ANSWERED{AWAITED}/exit"),
+    ]);
+    let rows = final_screen(&screens);
+    let position = |what: &str| {
+        rows.iter()
+            .position(|row| row == what)
+            .unwrap_or_else(|| panic!("no row is {what:?}: {rows:#?}"))
+    };
+    assert!(
+        position("! Interrupted") < position("▎ FOLLOWUP_WORDS")
+            && position("▎ FOLLOWUP_WORDS") < position("  FOLLOWUP_ANSWERED"),
+        "the followup is sent under the stop and answered: {rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("waiting")),
+        "nothing is left waiting: {rows:#?}"
+    );
+}
+
+/// A command that prints fast and long during a turn runs to its end: the call's row shows how
+/// its output ended, as the screen streamed it, and the answer follows it.
+#[test]
+fn a_command_that_prints_fast_and_long_ends_before_the_answer() {
+    let install = screen_install("unrestricted", "fold_steps = false", "");
+    install.write_script(
+        r#"[
+ [{"type":"tool_use_start","id":"t1","name":"shell_execute"},
+  {"type":"tool_use_end","input":{"command":"seq 1 300000"}},
+  {"type":"message_end","stop_reason":"tool_use"}],
+ [{"type":"text","text":"AFTER_THE_OUTPUT"},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let screens = drive(&install, &[
+        &once_drawn("print it"),
+        &format!("{AWAITED}AFTER_THE_OUTPUT{AWAITED}/exit"),
+    ]);
+    let rows = final_screen(&screens);
+    let call = rows
+        .iter()
+        .position(|row| row == "• shell_execute seq 1 300000")
+        .unwrap_or_else(|| panic!("the call: {rows:#?}"));
+    // The output's lines drawn under the call, up to the count of those out of view: from its
+    // end, as it streamed, where a replay of the result draws its opening.
+    let drawn: Vec<u64> = rows[call + 1..]
+        .iter()
+        .take_while(|row| row.starts_with("  └ ") || row.starts_with("    "))
+        .filter_map(|row| row.trim_start_matches("  └ ").trim().parse().ok())
+        .collect();
+    assert!(
+        drawn.iter().max().is_some_and(|line| *line > 250_000),
+        "the call's row shows how the output ended: {rows:#?}"
+    );
+    let answer = rows
+        .iter()
+        .position(|row| row == "  AFTER_THE_OUTPUT")
+        .unwrap_or_else(|| panic!("the answer: {rows:#?}"));
+    assert!(call < answer, "{rows:#?}");
+    assert!(
+        rows[answer..]
+            .iter()
+            .any(|row| row.starts_with("• Finished at ")),
+        "the turn finished: {rows:#?}"
+    );
+}
+
+/// A failed inbox turn says what failed, then the turn's closing row, then when the message will
+/// be tried again.
+#[test]
+fn a_failed_inbox_turn_says_its_error_its_end_then_the_retry() {
+    let install = screen_install("read", "", "\n[schedule]\npoll_interval = \"200ms\"\n");
+    let session = seed_session(&install, &install.work_dir(), "seed");
+    support::plant_inbox_item(&install.database(), &session, "followup", "ITEM_WORDS");
+    install.write_script(
+        r#"[
+ [{"type":"fail_exhausted","message":"insufficient_quota","resets_after_secs":3600}]
+]"#,
+    );
+    let screens = drive(&install, &[&format!(
+        "{AWAITED}Trying the message again at{AWAITED}/exit"
+    )]);
+    let rows = final_screen(&screens);
+    let position = |what: &str, found: &dyn Fn(&String) -> bool| {
+        rows.iter()
+            .position(found)
+            .unwrap_or_else(|| panic!("no row shows {what}: {rows:#?}"))
+    };
+    let error = position("the error", &|row: &String| {
+        row.starts_with("■ ") && row.contains("insufficient_quota")
+    });
+    let ended = position("the end row", &|row: &String| {
+        row.starts_with("• Failed at ")
+    });
+    let retried = position("the retry", &|row: &String| {
+        row.starts_with("• Trying the message again at ")
+    });
+    assert!(error < ended && ended < retried, "{rows:#?}");
+}
+
+/// A turn under `[session].turn_retention` that compacts and then deletes the turns past it keeps
+/// what the screen drew: the deleted turn's rows and what the turn said of the deletion stay.
+#[test]
+fn a_turn_that_sweeps_expired_turns_keeps_its_rows_as_drawn() {
+    let install = screen_install(
+        "read",
+        "",
+        "\n[session]\nturn_retention = \"1h\"\ncompact_checkpoint = false\n",
+    );
+    seed_session(&install, &install.work_dir(), "seed");
+    let long_ago = (chrono::Utc::now() - chrono::Duration::days(2)).to_rfc3339();
+    rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .execute("UPDATE turns SET started_at = ?1, ended_at = ?1", [
+            &long_ago,
+        ])
+        .expect("the seeded turn ended two days ago");
+    install.write_script(
+        r#"[
+ [{"type":"text","text":"The person said seed."},
+  {"type":"message_end","stop_reason":"end_turn"}],
+ [{"type":"text","text":"NOW_ANSWERED"},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let screens = drive(&install, &[
+        &once_drawn("now"),
+        &format!("{AWAITED}NOW_ANSWERED{AWAITED}/exit"),
+    ]);
+    let rows = final_screen(&screens);
+    let position = |what: &str, found: &dyn Fn(&String) -> bool| {
+        rows.iter()
+            .position(found)
+            .unwrap_or_else(|| panic!("no row shows {what}: {rows:#?}"))
+    };
+    let seeded = position("the deleted turn", &|row: &String| row == "  Seeded.");
+    let prompt = position("the prompt", &|row: &String| row == "▎ now");
+    let swept = position("the deletion", &|row: &String| {
+        row.starts_with("! Deleted ") && row.contains("turn(s) older than 1 hour")
+    });
+    let answer = position("the answer", &|row: &String| row == "  NOW_ANSWERED");
+    assert!(
+        seeded < prompt && prompt < answer && prompt < swept,
+        "{rows:#?}"
+    );
+}
+
+/// `/compact` leaves the rows above it as they were drawn: a turn's live wording, here the
+/// nudge's count, which the log's replay words otherwise, stays.
+#[test]
+fn compact_keeps_the_live_rows_above_it() {
+    let install = screen_install("read", "", "\n[session]\ncompact_checkpoint = false\n");
+    install.write_script(
+        r#"[
+ [{"type":"tool_use_start","id":"t1","name":"checklist_add"},
+  {"type":"tool_use_end","input":{"items":["write the tests"]}},
+  {"type":"message_end","stop_reason":"tool_use"}],
+ [{"type":"text","text":"I have planned it."},
+  {"type":"message_end","stop_reason":"end_turn"}],
+ [{"type":"tool_use_start","id":"t2","name":"checklist_edit"},
+  {"type":"tool_use_end","input":{"id":1,"status":"completed"}},
+  {"type":"message_end","stop_reason":"tool_use"}],
+ [{"type":"text","text":"Done."},
+  {"type":"message_end","stop_reason":"end_turn"}],
+ [{"type":"text","text":"The tests were planned and written."},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let screens = drive(&install, &[
+        &once_drawn("plan and do it"),
+        "/compact",
+        "/exit",
+    ]);
+    let rows = final_screen(&screens);
+    let nudge = rows
+        .iter()
+        .position(|row| row == "• Checklist: 1 open item, continuing, nudge 1 of 3")
+        .unwrap_or_else(|| panic!("the nudge's live row stays: {rows:#?}"));
+    let compacted = rows
+        .iter()
+        .position(|row| row.contains("Context compacted"))
+        .unwrap_or_else(|| panic!("the compaction's row: {rows:#?}"));
+    assert!(nudge < compacted, "{rows:#?}");
+}
+
+/// An inline sub-agent's activity is drawn under its spawn call while it runs. The sub-agent's
+/// command waits for a file the screen's own `!touch` writes, which runs beside the turn, once the
+/// activity is on screen.
+#[test]
+fn an_inline_sub_agent_s_activity_shows_under_its_spawn_call() {
+    let install = screen_install("unrestricted", "", "");
+    install.write_script(serde_json::json!([
+        [
+            {"type": "tool_use_start", "id": "t1", "name": "agent_spawn"},
+            {"type": "tool_use_end", "input": {"prompt": "wait for the file"}},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "tool_use_start", "id": "c1", "name": "shell_execute"},
+            {"type": "tool_use_end", "input": {
+                "command": format!(
+                    "{}; [ -e released ] && echo FILE_$((1 + 1))_RELEASED",
+                    waits_a_minute_for("released")
+                ),
+            }},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "text", "text": "CHILD_DONE"},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+        [
+            {"type": "text", "text": "PARENT_DONE"},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+    ]));
+    let screens = drive(&install, &[
+        &once_drawn("delegate it"),
+        &format!("{AWAITED}shell_execute{AWAITED}!touch released"),
+        &format!("{AWAITED}PARENT_DONE{AWAITED}/exit"),
+    ]);
+    let running = screens
+        .get(1)
+        .unwrap_or_else(|| panic!("the sub-agent's call was never drawn: {screens:#?}"));
+    let spawn = running
+        .iter()
+        .position(|row| row == "• agent_spawn wait for the file")
+        .unwrap_or_else(|| panic!("the spawn call: {running:#?}"));
+    assert!(
+        running
+            .get(spawn + 1)
+            .is_some_and(|row| row.starts_with("  └ shell_execute: i=0; while")),
+        "the sub-agent's call is under it: {running:#?}"
+    );
+    let released: i64 = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE content LIKE '%FILE_2_RELEASED%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert!(
+        released > 0,
+        "the screen's command ran during the turn and released the sub-agent: {screens:#?}"
+    );
+}
