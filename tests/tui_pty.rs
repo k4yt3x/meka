@@ -40,6 +40,12 @@ const KEYS_ONLY: char = '\0';
 /// and not when the screen has gone quiet.
 const AWAITED: char = '\u{1}';
 
+/// Opens an input meant for the turn still running, `"{INTO_THE_TURN}keys"`: typed once the screen
+/// has stood still, its working row turning or not. An input that names neither this nor a row to
+/// wait for waits for the turn to end as well, since a turn can stand still for longer than the
+/// quiet window.
+const INTO_THE_TURN: char = '\u{2}';
+
 /// The row text `line` waits for and the keys it then sends, for an input that names one.
 fn awaited(line: &str) -> Option<(&str, &str)> {
     line.strip_prefix(AWAITED)?.split_once(AWAITED)
@@ -294,10 +300,23 @@ impl PreparedExec {
 }
 
 /// Read the master side into a terminal emulator, snapshotting the screen and sending the next
-/// input whenever the child falls quiet. Answers the child's keyboard protocol query the way a
-/// terminal would, since crossterm waits two seconds for the answer, and reports whether the
-/// child then asked for the protocol.
+/// input whenever the child falls quiet: the first once the screen has drawn its bottom row, and
+/// one that waits for no row once no turn runs, unless it is meant for the turn. Answers the
+/// child's keyboard protocol query the way a terminal would, since crossterm waits two seconds for
+/// the answer, and reports whether the child then asked for the protocol.
 fn pump(master: RawFd, inputs: &[&str], kitty: bool, columns: u16) -> Run {
+    pump_from(master, inputs, kitty, columns, false)
+}
+
+/// [`pump`] for a screen an earlier pump has seen drawn: this pump's emulator sees only the cells
+/// that change from here on, so its first input waits for no bottom row.
+fn pump_again(master: RawFd, inputs: &[&str]) -> Run {
+    pump_from(master, inputs, false, COLUMNS, true)
+}
+
+/// [`pump`], told whether the screen has already drawn its bottom row.
+fn pump_from(master: RawFd, inputs: &[&str], kitty: bool, columns: u16, drawn: bool) -> Run {
+    let mut drawn = drawn;
     let mut parser = vt100::Parser::new(screen_size(ROWS), screen_size(columns), 0);
     let mut screens = Vec::new();
     let mut terminals = Vec::new();
@@ -357,16 +376,30 @@ fn pump(master: RawFd, inputs: &[&str], kitty: bool, columns: u16) -> Run {
         // Judged whether or not bytes arrived: the working row's spinner has the child writing
         // every frame of a turn, and a capture mid-turn is what some tests are for.
         if last_activity.elapsed() > quiet_needed {
-            if let Some((row_text, _)) = pending.last().and_then(|line| awaited(line))
-                && !rows_of(&parser).iter().any(|row| row.contains(row_text))
-            {
+            let rows = rows_of(&parser);
+            // The screen draws only once it has made the terminal raw: a line typed sooner meets
+            // the line discipline, which turns its Enter into a line feed.
+            drawn = drawn || rows.last().is_some_and(|row| is_bottom_row(row));
+            let ready = match pending.last() {
+                None => true,
+                Some(_) if !drawn => false,
+                Some(line) => match awaited(line) {
+                    Some((row_text, _)) => rows.iter().any(|row| row.contains(row_text)),
+                    None => {
+                        line.starts_with(INTO_THE_TURN)
+                            || !rows.iter().any(|row| is_working_row(row))
+                    }
+                },
+            };
+            if !ready {
                 continue;
             }
             match pending.pop() {
                 Some(line) => {
-                    screens.push(rows_of(&parser));
+                    screens.push(rows);
                     terminals.push(parser.screen().clone());
                     let line = awaited(line).map_or(line, |(_, keys)| keys);
+                    let line = line.strip_prefix(INTO_THE_TURN).unwrap_or(line);
                     let (line, keys_only) = match line.strip_suffix(KEYS_ONLY) {
                         Some(keys) => (keys, true),
                         None => (line, false),
@@ -444,6 +477,24 @@ fn is_working_row(row: &str) -> bool {
             .is_some_and(|glyph| "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(glyph))
 }
 
+/// Whether `row` is what the screen draws at its bottom once it is up: the status row under the
+/// composer, the permission level first or the shell mode's label in its place, or the footer of
+/// the picker a screen opens on in the composer's place.
+fn is_bottom_row(row: &str) -> bool {
+    let Some(facts) = row.strip_prefix("  ") else {
+        return false;
+    };
+    facts.starts_with("Run command in shell")
+        || facts.starts_with("Enter to select · ")
+        || ["none", "read", "workspace", "unrestricted"]
+            .iter()
+            .any(|level| {
+                facts
+                    .strip_prefix(level)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+            })
+}
+
 fn rows_of(parser: &vt100::Parser) -> Vec<String> {
     let mut rows: Vec<String> = parser
         .screen()
@@ -492,6 +543,31 @@ const TWO_TURNS: &str = r#"[
  [{"type":"text","text":"Second answer."},
   {"type":"message_end","stop_reason":"end_turn"}]
 ]"#;
+
+/// The driver's own rule: a line that waits for no row is typed once no turn runs, so a turn that
+/// stands still for longer than the quiet window is not cut short by the line after it.
+#[test]
+fn a_line_that_waits_for_nothing_is_typed_once_the_turn_has_ended() {
+    let install = screen_install("read", "", "");
+    let screens = run_screen(
+        &install,
+        r#"[
+ [{"type":"text","text":"Starting."},
+  {"type":"sleep","ms":4000},
+  {"type":"text","text":" HELD_ANSWER"},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+        &["go", "/exit"],
+    );
+    let typed_at = &screens[1];
+    assert!(
+        typed_at
+            .iter()
+            .any(|row| row.ends_with("Starting. HELD_ANSWER"))
+            && !typed_at.iter().any(|row| is_working_row(row)),
+        "`/exit` was typed while the turn ran: {typed_at:#?}"
+    );
+}
 
 const TWO_WRITES: &str = r#"[
  [{"type":"tool_use_start","id":"t1","name":"file_write"},
@@ -634,10 +710,11 @@ fn the_completion_list_sits_on_a_whole_padding_row() {
 #[test]
 fn an_always_answer_at_the_approval_prompt_covers_the_next_call_to_the_tool() {
     let install = screen_install("read", "", "");
+    let always = format!("{INTO_THE_TURN}a");
     let screens = run_screen(&install, TWO_WRITES, &[
         "/approvals on",
         "write a",
-        "a",
+        &always,
         "write b",
         "/exit",
     ]);
@@ -696,13 +773,14 @@ fn a_long_approval_prompt_scrolls_to_its_last_argument() {
   {{"type":"message_end","stop_reason":"end_turn"}}]]"#
     );
     let install = screen_install("read", "", "");
-    let page_down = format!("{}{KEYS_ONLY}", "\x1b[6~".repeat(10));
+    let page_down = format!("{INTO_THE_TURN}{}{KEYS_ONLY}", "\x1b[6~".repeat(10));
+    // Down twice and Enter: the third answer, which denies.
+    let deny = format!("{INTO_THE_TURN}\x1b[B\x1b[B");
     let screens = run_screen(&install, &script, &[
         "/approvals on",
         "write it",
         &page_down,
-        // Down twice and Enter: the third answer, which denies.
-        "\x1b[B\x1b[B",
+        &deny,
         "/exit",
     ]);
     let asked = &screens[2];
@@ -844,7 +922,8 @@ fn a_form_takes_the_page_keys_only_while_its_message_runs_past_its_rows() {
         );
         let key = format!("{AWAITED}{asked_by}{AWAITED}{key}{KEYS_ONLY}");
         // Esc declines.
-        let mut screens = run_screen(&install, &script, &["ask", &key, "\x1b", "/exit"]);
+        let decline = format!("{INTO_THE_TURN}\x1b");
+        let mut screens = run_screen(&install, &script, &["ask", &key, &decline, "/exit"]);
         let after = screens.swap_remove(2);
         (screens.swap_remove(1), after)
     };
@@ -879,13 +958,14 @@ fn a_form_takes_the_page_keys_only_while_its_message_runs_past_its_rows() {
 #[test]
 fn an_always_answer_does_not_survive_a_fork() {
     let install = screen_install("read", "", "");
+    let (always, allow) = (format!("{INTO_THE_TURN}a"), format!("{INTO_THE_TURN}y"));
     let screens = run_screen(&install, TWO_WRITES, &[
         "/approvals on",
         "write a",
-        "a",
+        &always,
         "/fork",
         "write b",
-        "y",
+        &allow,
         "/exit",
     ]);
     let rows = final_screen(&screens);
@@ -1353,10 +1433,12 @@ fn a_streaming_thought_shows_open_until_the_answer_starts() {
   {"type":"text","text":"Fixed both."},
   {"type":"message_end","stop_reason":"end_turn"}]
 ]"#;
+    // The first Ctrl+L is the capture while the thought streams.
+    let redraw = format!("{INTO_THE_TURN}\x0c");
     let install = screen_install("read", "", "");
     let screens = run_screen(&install, THOUGHT, &[
         "fix the spacing",
-        "\x0c",
+        &redraw,
         "\x0c",
         "\x0c",
         "/exit",
@@ -1382,7 +1464,7 @@ fn a_streaming_thought_shows_open_until_the_answer_starts() {
     let install = screen_install("read", "expand_streaming_thinking = false", "");
     let screens = run_screen(&install, THOUGHT, &[
         "fix the spacing",
-        "\x0c",
+        &redraw,
         "\x0c",
         "\x0c",
         "/exit",
@@ -1581,9 +1663,10 @@ fn a_streaming_thought_waits_to_fold_while_the_view_is_scrolled_up() {
             {{"type":"message_end","stop_reason":"end_turn"}}]]"#
     );
     let install = screen_install("read", "", "");
-    let wheel_up = "\x1b[<64;10;10M";
+    // Up while the thought streams; the captures after it wait for the turn's end.
+    let wheel_up = format!("{INTO_THE_TURN}\x1b[<64;10;10M");
     let screens = run_screen(&install, &script, &[
-        "think", wheel_up, "\x0c", "\x0c", "\x0c", "\x1b", "/exit",
+        "think", &wheel_up, "\x0c", "\x0c", "\x0c", "\x1b", "/exit",
     ]);
     let held = &screens[5];
     assert!(
@@ -1894,7 +1977,8 @@ fn a_message_typed_during_a_turn_is_a_steer_the_turn_reads() {
   {"type":"message_end","stop_reason":"end_turn"}]
 ]"#;
     let install = screen_install("read", "", "");
-    let screens = run_screen(&install, SLOW, &["go", "also check the logs", "/exit"]);
+    let steer = format!("{INTO_THE_TURN}also check the logs");
+    let screens = run_screen(&install, SLOW, &["go", &steer, "/exit"]);
     let typed = &screens[2];
     assert!(
         typed.iter().any(|row| row == "▎ also check the logs"),
@@ -2270,7 +2354,8 @@ const LONG_TURN: &str = r#"[
 #[test]
 fn esc_stops_the_turn() {
     let install = screen_install("read", "", "");
-    let screens = run_screen(&install, LONG_TURN, &["go", "\x1b", "/exit"]);
+    let stop = format!("{INTO_THE_TURN}\x1b");
+    let screens = run_screen(&install, LONG_TURN, &["go", &stop, "/exit"]);
     let rows = final_screen(&screens);
     assert!(
         rows.iter().any(|row| row == "! Interrupted"),
@@ -2288,7 +2373,7 @@ fn esc_stops_the_turn() {
 fn leaving_during_a_turn_stops_it() {
     let install = screen_install("read", "", "");
     install.write_script(LONG_TURN);
-    let run = drive_run(&install, &["go", "/exit"], false);
+    let run = drive_run(&install, &["go", &format!("{INTO_THE_TURN}/exit")], false);
     assert!(
         run.exit.is_some(),
         "Meka was still running the turn after the screen left: {:#?}",
@@ -2429,9 +2514,9 @@ fn a_shell_command_typed_with_an_image_runs_while_a_turn_does() {
     let paste = pasted_png(&install);
     let screens = run_screen(&install, LONG_ANSWER, &[
         "hi",
-        &paste,
-        "!echo busy-shell",
-        "/exit",
+        &format!("{INTO_THE_TURN}{paste}"),
+        &format!("{INTO_THE_TURN}!echo busy-shell"),
+        &format!("{INTO_THE_TURN}/exit"),
     ]);
     let rows = final_screen(&screens);
     assert!(
@@ -2581,7 +2666,11 @@ fn esc_stops_a_running_shell_command() {
     let started = Instant::now();
     let run = drive_run(
         &install,
-        &["!sleep 30; echo survived", "\x1b", "/exit"],
+        &[
+            "!sleep 30; echo survived",
+            &format!("{INTO_THE_TURN}\x1b"),
+            "/exit",
+        ],
         false,
     );
     let rows = final_screen(&run.screens);
@@ -2725,10 +2814,18 @@ fn a_resize_repaints_in_one_synchronized_update() {
         }
         raw
     };
-    let opening = read_until_quiet(Duration::from_millis(2500));
     let narrower = COLUMNS - 30;
     let mut parser = vt100::Parser::new(screen_size(ROWS), screen_size(COLUMNS), 0);
-    parser.process(&opening);
+    // Until the screen has stood still with its bottom row drawn: a resize sent sooner lands before
+    // the screen is up, and what follows it is the first frame rather than a repaint.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline
+        && !rows_of(&parser)
+            .last()
+            .is_some_and(|row| is_bottom_row(row))
+    {
+        parser.process(&read_until_quiet(Duration::from_millis(2500)));
+    }
     parser
         .screen_mut()
         .set_size(screen_size(ROWS), screen_size(narrower));
@@ -3001,11 +3098,12 @@ const TWO_WRITES_AT_ONCE: &str = r#"[
 #[test]
 fn two_calls_that_ask_at_once_are_asked_in_turn() {
     let install = screen_install("read", "", "");
+    let allow = format!("{INTO_THE_TURN}y");
     let screens = run_screen(&install, TWO_WRITES_AT_ONCE, &[
         "/approvals on",
         "write both",
-        "y",
-        "y",
+        &allow,
+        &allow,
         "/exit",
     ]);
     let asked = |screen: &[String]| {
@@ -3048,11 +3146,12 @@ const SLOW_ANSWER: &str = r#"[
 #[test]
 fn the_row_above_the_composer_says_what_the_agent_is_doing() {
     let install = screen_install("read", "", "");
-    // Ctrl+L redraws and changes nothing, so each one is a capture a second and a half on; the
-    // last falls after the answer however late the mock's sleep began. Pressed mid-turn, it is
-    // also the redraw that must not wait on the terminal for anything.
+    // Ctrl+L redraws and changes nothing, so each one is a capture: the first a second and a
+    // half into the turn, the others once it has ended. Pressed mid-turn, it is also the redraw
+    // that must not wait on the terminal for anything.
+    let redraw = format!("{INTO_THE_TURN}\x0c");
     let screens = run_screen(&install, SLOW_ANSWER, &[
-        "hi", "\x0c", "\x0c", "\x0c", "/exit",
+        "hi", &redraw, "\x0c", "\x0c", "/exit",
     ]);
     let working = &screens[1];
     let at = working
@@ -3911,7 +4010,8 @@ fn words_sent_during_a_switch_run_on_the_session_moved_to() {
 #[test]
 fn a_host_command_typed_during_a_turn_is_refused() {
     let install = screen_install("read", "", "");
-    let screens = run_screen(&install, SLOW_ANSWER, &["hi", "/compact", "\x1b", "/exit"]);
+    let compact = format!("{INTO_THE_TURN}/compact");
+    let screens = run_screen(&install, SLOW_ANSWER, &["hi", &compact, "\x1b", "/exit"]);
     let refused = &screens[2];
     assert!(
         refused
@@ -4568,13 +4668,6 @@ fn waits_a_minute_for(file: &str) -> String {
     format!("i=0; while [ ! -e {file} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done")
 }
 
-/// `keys`, sent once the screen has drawn its status row. Typed sooner, a line reaches a terminal
-/// the screen has not made raw yet, whose line discipline turns its Enter into a line feed, and the
-/// line waits in the composer as one line of several.
-fn once_drawn(keys: &str) -> String {
-    format!("{AWAITED}~/work{AWAITED}{keys}")
-}
-
 /// `screen` is a panel open in the composer's place whose body has a row reading `body`.
 fn assert_panel_says(screen: &[String], body: &str) {
     assert!(
@@ -4600,7 +4693,7 @@ fn session_column(install: &Install, column: &str) -> String {
 fn the_title_is_set_and_shown() {
     let install = screen_install("read", "", "");
     let screens = run_screen(&install, TWO_TURNS, &[
-        &once_drawn("hi"),
+        "hi",
         "/title Lunch plans",
         "/title",
         "\x1b",
@@ -4624,7 +4717,7 @@ fn a_profile_switch_moves_the_session_and_an_unknown_name_is_refused() {
         "\n[profiles.other]\naccount = \"default\"\nmodel = \"other-model\"\n",
     );
     let screens = run_screen(&install, TWO_TURNS, &[
-        &once_drawn("hi"),
+        "hi",
         "/profile other",
         "/profile nosuch",
         "\x1b",
@@ -4665,7 +4758,7 @@ fn a_project_is_opened_and_closed_and_an_unknown_one_is_refused() {
         .expect("meka project add");
     assert!(added.success(), "the project is added");
     let screens = run_screen(&install, TWO_TURNS, &[
-        &once_drawn("hi"),
+        "hi",
         "/project open garden",
         "/project open nosuch",
         "\x1b",
@@ -4703,7 +4796,7 @@ fn a_level_set_by_name_or_by_shift_tab_lands_on_the_session_s_row() {
          [profiles.default]\naccount = \"default\"\nmodel = \"mock-model\"\n",
     );
     let named = run_screen(&install, TWO_TURNS, &[
-        &once_drawn("hi"),
+        "hi",
         "/permission workspace",
         "/exit",
     ]);
@@ -4717,7 +4810,7 @@ fn a_level_set_by_name_or_by_shift_tab_lands_on_the_session_s_row() {
         "the level is said and the status row names it: {rows:#?}"
     );
     assert_eq!(session_column(&install, "permission"), "workspace");
-    let cycled = drive(&install, &[&once_drawn("\x1b[Z"), "/exit"]);
+    let cycled = drive(&install, &["\x1b[Z", "/exit"]);
     assert!(
         cycled[0]
             .last()
@@ -4760,7 +4853,7 @@ fn the_task_commands_show_and_cancel_by_prefix_and_refuse_what_is_not_there() {
     ]));
     let (pid, master) = spawn_screen(&install, false);
     let started = format!("{AWAITED}Started it.{AWAITED}{KEYS_ONLY}");
-    pump(master, &[&once_drawn("start it"), &started], false, COLUMNS);
+    pump(master, &["start it", &started], false, COLUMNS);
     let task = rusqlite::Connection::open(install.database())
         .and_then(|connection| {
             connection.query_row("SELECT id FROM background_tasks", [], |row| {
@@ -4778,22 +4871,17 @@ fn the_task_commands_show_and_cancel_by_prefix_and_refuse_what_is_not_there() {
     let show = format!("{AWAITED}Started it.{AWAITED}/task show {prefix}");
     let cancel = format!("/task cancel {prefix}");
     let capture = KEYS_ONLY.to_string();
-    let screens = pump(
-        master,
-        &[
-            "\x0c",
-            &show,
-            "\x1b",
-            &cancel,
-            "/task cancel --all",
-            "\x1b",
-            "/task cancel zzzzzzzz",
-            "\x1b",
-            &capture,
-        ],
-        false,
-        COLUMNS,
-    )
+    let screens = pump_again(master, &[
+        "\x0c",
+        &show,
+        "\x1b",
+        &cancel,
+        "/task cancel --all",
+        "\x1b",
+        "/task cancel zzzzzzzz",
+        "\x1b",
+        &capture,
+    ])
     .screens;
     let exit = reap(pid, Some((master, "/exit\r")));
     let shown = &screens[2];
@@ -4844,7 +4932,7 @@ fn the_schedule_commands_pick_show_and_cancel_and_refuse_an_unknown_id() {
     let capture = KEYS_ONLY.to_string();
     let picked = pump(
         master,
-        &[&once_drawn("remind me"), &listed, "\r", "\x1b", &capture],
+        &["remind me", &listed, "\r", "\x1b", &capture],
         false,
         COLUMNS,
     )
@@ -4862,20 +4950,15 @@ fn the_schedule_commands_pick_show_and_cancel_and_refuse_an_unknown_id() {
     };
     let prefix = &schedule[..8];
     let cancel = format!("{AWAITED}Scheduled.{AWAITED}/schedule cancel {prefix}");
-    let screens = pump(
-        master,
-        &[
-            "\x0c",
-            &cancel,
-            "/schedule cancel zzzzzzzz",
-            "\x1b",
-            "/schedule",
-            "\x1b",
-            &capture,
-        ],
-        false,
-        COLUMNS,
-    )
+    let screens = pump_again(master, &[
+        "\x0c",
+        &cancel,
+        "/schedule cancel zzzzzzzz",
+        "\x1b",
+        "/schedule",
+        "\x1b",
+        &capture,
+    ])
     .screens;
     let exit = reap(pid, Some((master, "/exit\r")));
     let picker = &picked[2];
@@ -4909,11 +4992,7 @@ fn the_schedule_commands_pick_show_and_cancel_and_refuse_an_unknown_id() {
 #[test]
 fn an_unknown_memory_name_is_refused_in_a_panel() {
     let install = screen_install("read", "", "");
-    let screens = run_screen(&install, TWO_TURNS, &[
-        &once_drawn("/memory nosuch"),
-        "\x1b",
-        "/exit",
-    ]);
+    let screens = run_screen(&install, TWO_TURNS, &["/memory nosuch", "\x1b", "/exit"]);
     assert_panel_says(&screens[1], "No memory named 'nosuch'");
     let rows = final_screen(&screens);
     assert!(!rows.iter().any(|row| row.contains("nosuch")), "{rows:#?}");
@@ -4924,12 +5003,7 @@ fn an_unknown_memory_name_is_refused_in_a_panel() {
 #[test]
 fn export_writes_the_file_session_export_writes() {
     let install = screen_install("read", "", "");
-    let screens = run_screen(&install, TWO_TURNS, &[
-        &once_drawn("hi"),
-        "again",
-        "/export",
-        "/exit",
-    ]);
+    let screens = run_screen(&install, TWO_TURNS, &["hi", "again", "/export", "/exit"]);
     let session = session_column(&install, "id");
     let name = format!("session-{session}.md");
     let written = install.work_dir().join(&name);
@@ -4973,14 +5047,14 @@ fn status_on_a_resumed_session_counts_its_compaction() {
   {"type":"message_end","stop_reason":"end_turn"}]
 ]"#,
     );
-    let first = drive(&install, &[&once_drawn("hi"), "/compact", "/exit"]);
+    let first = drive(&install, &["hi", "/compact", "/exit"]);
     assert!(
         final_screen(&first)
             .iter()
             .any(|row| row.contains("Context compacted")),
         "the session is compacted before it is resumed: {first:#?}"
     );
-    let resumed = drive(&install, &[&once_drawn("/status"), "\x1b", "/exit"]);
+    let resumed = drive(&install, &["/status", "\x1b", "/exit"]);
     let status = &resumed[1];
     let field = |name: &str| -> Option<String> {
         status
@@ -4996,11 +5070,7 @@ fn status_on_a_resumed_session_counts_its_compaction() {
 #[test]
 fn usage_on_a_backend_with_none_says_so_in_a_panel() {
     let install = screen_install("read", "", "");
-    let screens = run_screen(&install, TWO_TURNS, &[
-        &once_drawn("/usage"),
-        "\x1b",
-        "/exit",
-    ]);
+    let screens = run_screen(&install, TWO_TURNS, &["/usage", "\x1b", "/exit"]);
     assert_panel_says(
         &screens[1],
         "Account usage is not available for this backend",
@@ -5086,7 +5156,7 @@ fn the_mcp_commands_serve_the_stub_and_its_process_ends_with_the_screen() {
     let run = drive_run(
         &install,
         &[
-            &once_drawn("/mcp reconnect stub"),
+            "/mcp reconnect stub",
             &listed,
             "\x1b",
             "/mcp logout stub",
@@ -5154,7 +5224,7 @@ fn a_skill_typed_with_an_image_sends_both() {
     .expect("seed the skill");
     let paste = pasted_png(&install);
     let screens = run_screen(&install, TWO_TURNS, &[
-        &once_drawn(&paste),
+        &paste,
         "/skill looker at this",
         "/exit",
     ]);
@@ -5229,10 +5299,7 @@ fn leaving_with_a_task_running_says_so_and_stops_it() {
     ]));
     let run = drive_run(
         &install,
-        &[
-            &once_drawn("start it"),
-            &format!("{AWAITED}Started it.{AWAITED}/exit"),
-        ],
+        &["start it", &format!("{AWAITED}Started it.{AWAITED}/exit")],
         false,
     );
     let session = session_column(&install, "id");
@@ -5262,7 +5329,7 @@ fn a_termination_while_idle_leaves_with_status_130() {
     install.write_script(TWO_TURNS);
     let (pid, master) = spawn_screen(&install, false);
     let idle = format!("{AWAITED}First answer.{AWAITED}{KEYS_ONLY}");
-    let screens = pump(master, &[&once_drawn("hi"), &idle], false, COLUMNS).screens;
+    let screens = pump(master, &["hi", &idle], false, COLUMNS).screens;
     // SAFETY: `pid` is the child forked above, reaped below and nowhere else.
     unsafe {
         libc::kill(pid, libc::SIGTERM);
@@ -5280,7 +5347,7 @@ fn a_warning_raised_as_the_screen_opens_is_a_row() {
     std::fs::create_dir_all(&gone).expect("a directory to record");
     seed_session(&install, &gone, "the session");
     std::fs::remove_dir_all(&gone).expect("the directory goes");
-    let screens = drive(&install, &[&once_drawn("/exit")]);
+    let screens = drive(&install, &["/exit"]);
     // The warning wraps, so it is read across the rows it was drawn on.
     let drawn = screens[0]
         .iter()
@@ -5301,7 +5368,7 @@ fn a_warning_the_configuration_raises_is_on_the_terminal_and_not_the_screen() {
     const WARNING: &str = "[skills] additional_directories contains an empty entry; ignoring it";
     let install = screen_install("read", "", "\n[skills]\nadditional_directories = [\"\"]\n");
     install.write_script(TWO_TURNS);
-    let run = drive_run(&install, &[&once_drawn("/exit")], false);
+    let run = drive_run(&install, &["/exit"], false);
     assert!(
         !run.screens[0].iter().any(|row| row.contains(WARNING)),
         "no row says it: {:#?}",
@@ -5331,7 +5398,7 @@ fn a_followup_typed_before_esc_is_sent_once_the_turn_stops() {
 ]"#,
     );
     let screens = drive(&install, &[
-        &once_drawn("go"),
+        "go",
         &format!("{AWAITED}Starting.{AWAITED}FOLLOWUP_WORDS"),
         &format!("{AWAITED}(followup, waiting){AWAITED}\x1b"),
         &format!("{AWAITED}FOLLOWUP_ANSWERED{AWAITED}/exit"),
@@ -5368,7 +5435,7 @@ fn a_command_that_prints_fast_and_long_ends_before_the_answer() {
 ]"#,
     );
     let screens = drive(&install, &[
-        &once_drawn("print it"),
+        "print it",
         &format!("{AWAITED}AFTER_THE_OUTPUT{AWAITED}/exit"),
     ]);
     let rows = final_screen(&screens);
@@ -5459,7 +5526,7 @@ fn a_turn_that_sweeps_expired_turns_keeps_its_rows_as_drawn() {
 ]"#,
     );
     let screens = drive(&install, &[
-        &once_drawn("now"),
+        "now",
         &format!("{AWAITED}NOW_ANSWERED{AWAITED}/exit"),
     ]);
     let rows = final_screen(&screens);
@@ -5501,11 +5568,7 @@ fn compact_keeps_the_live_rows_above_it() {
   {"type":"message_end","stop_reason":"end_turn"}]
 ]"#,
     );
-    let screens = drive(&install, &[
-        &once_drawn("plan and do it"),
-        "/compact",
-        "/exit",
-    ]);
+    let screens = drive(&install, &["plan and do it", "/compact", "/exit"]);
     let rows = final_screen(&screens);
     let nudge = rows
         .iter()
@@ -5550,7 +5613,7 @@ fn an_inline_sub_agent_s_activity_shows_under_its_spawn_call() {
         ],
     ]));
     let screens = drive(&install, &[
-        &once_drawn("delegate it"),
+        "delegate it",
         &format!("{AWAITED}shell_execute{AWAITED}!touch released"),
         &format!("{AWAITED}PARENT_DONE{AWAITED}/exit"),
     ]);
