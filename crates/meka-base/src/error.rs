@@ -331,12 +331,13 @@ pub enum MekaError {
     McpServerDisabled { name: String },
 
     /// A reconnect that was attempted and did not connect: `was` is the server's state before it,
-    /// `reason` the client's account of the attempt, which is the operator's to read.
-    #[error("MCP server '{name}' did not reconnect: {reason}")]
+    /// `cause` what the attempt failed on, the operator's to read, and typed, so a surface with a
+    /// remedy of its own for a credential the server lacks can word it.
+    #[error("MCP server '{name}' did not reconnect: {cause}")]
     McpReconnectFailed {
         name: String,
         was: &'static str,
-        reason: String,
+        cause: Box<MekaError>,
     },
 
     /// A listing of a server's tools that failed: the server pending, failed or disabled, a

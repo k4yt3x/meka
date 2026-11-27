@@ -530,7 +530,7 @@ async fn a_listing_pages_filters_by_the_canonical_directory_and_adds_what_is_liv
 
     let first = within(catalog.list(SessionFilter::default(), Page {
         limit: NonZeroU32::new(1),
-        after: None,
+        ..Page::default()
     }))
     .await
     .expect("listed");
@@ -538,6 +538,7 @@ async fn a_listing_pages_filters_by_the_canonical_directory_and_adds_what_is_liv
     let second = within(catalog.list(SessionFilter::default(), Page {
         limit: NonZeroU32::new(1),
         after: first.next.clone(),
+        ..Page::default()
     }))
     .await
     .expect("listed");
@@ -568,6 +569,72 @@ async fn a_listing_pages_filters_by_the_canonical_directory_and_adds_what_is_liv
             assert_eq!(live, None);
         }
     }
+}
+
+/// A listing cuts a title derived from a session's first words at the width its page asks for,
+/// and at the width every wire carries when it asks for none; a title a person set is whole.
+#[tokio::test(start_paused = true)]
+async fn a_listing_cuts_derived_titles_at_the_width_asked_else_at_the_wire_s() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let derived = stored(&install, &runtime).await;
+    let wire = meka_base::conversation::TITLE_CHARS;
+    store
+        .save_event(
+            derived,
+            &LogEvent::Append(meka_base::conversation::Message::user(
+                "a".repeat(wire + 150),
+            )),
+            None,
+        )
+        .await
+        .expect("a first prompt");
+    let set = stored(&install, &runtime).await;
+    let titled = "b".repeat(wire);
+    within(runtime.catalog().set(
+        set,
+        crate::runtime::handle::SettingChange::Title(Some(titled.clone())),
+    ))
+    .await
+    .expect("titled");
+    let titles = |page: Page| {
+        let catalog = runtime.catalog();
+        async move {
+            let listed = within(catalog.list(SessionFilter::default(), page))
+                .await
+                .expect("listed");
+            let title_of = |id: Uuid| {
+                listed
+                    .sessions
+                    .iter()
+                    .find(|listed| listed.record.id() == Some(id))
+                    .and_then(|listed| listed.record.row.as_ref())
+                    .map(|row| row.title.clone())
+                    .expect("listed")
+            };
+            (title_of(derived), title_of(set))
+        }
+    };
+
+    let (derived_title, set_title) = titles(Page::default()).await;
+    assert_eq!(derived_title.chars().count(), wire);
+    assert_eq!(set_title, titled);
+    let (derived_title, set_title) = titles(Page {
+        title_chars: Some(wire + 100),
+        ..Page::default()
+    })
+    .await;
+    assert_eq!(derived_title.chars().count(), wire + 100);
+    assert_eq!(set_title, titled);
+    let (derived_title, set_title) = titles(Page {
+        title_chars: Some(12),
+        ..Page::default()
+    })
+    .await;
+    assert_eq!(derived_title.chars().count(), 12, "{derived_title:?}");
+    assert_eq!(set_title, titled);
 }
 
 /// The latest session is the one updated last, not the one a pin puts at the head of a listing,

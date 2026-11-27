@@ -45,8 +45,9 @@ use uuid::Uuid;
 use super::{
     arrivals::{PutBack, Take},
     event::{
-        CheckpointCall, CompactionEvent, Event, InboxChange, LiveExtras, MessageRef, Notice,
-        NoticeKind, PartDelta, PartEvent, PartKind, PartRef, Preview, Recorded, Row, RowPosition,
+        CheckpointCall, CompactionEvent, Event, HistoryChange, InboxChange, LiveExtras, MessageRef,
+        Notice, NoticeKind, PartDelta, PartEvent, PartKind, PartRef, Preview, Recorded, Row,
+        RowPosition,
     },
     history::{HistoryEdge, history},
     prompt::{Ask, Asks},
@@ -1149,6 +1150,7 @@ impl Intake {
                 // highest: history is to be read again up to the log's end.
                 Ok(end) => out.push(Taken::publish(Event::HistoryChanged {
                     position: RowPosition(end.unwrap_or(0)),
+                    because: HistoryChange::Swept,
                 })),
                 Err(error) => {
                     tracing::warn!("failed to read the log's end after a turn sweep: {error}");
@@ -1181,7 +1183,10 @@ impl Intake {
                 // Given up as live rows: history says them, and a host reads it again.
                 Err(error) => {
                     tracing::warn!("failed again to read back what the turn wrote: {error}");
-                    out.push(Taken::publish(Event::HistoryChanged { position: through }));
+                    out.push(Taken::publish(Event::HistoryChanged {
+                        position: through,
+                        because: HistoryChange::Unread,
+                    }));
                     self.floor = self.floor.max(through);
                     self.published_through = self.published_through.max(through);
                 }
@@ -1323,7 +1328,10 @@ impl Intake {
             match shown {
                 // Shown before as something else: what an earlier event said of it changed.
                 Some(row) if row != entry.row => {
-                    out.push(Taken::publish(Event::HistoryChanged { position }));
+                    out.push(Taken::publish(Event::HistoryChanged {
+                        position,
+                        because: HistoryChange::Resettled,
+                    }));
                 }
                 Some(_) => {}
                 None => self.publish(entry, out),
@@ -1345,12 +1353,16 @@ impl Intake {
             .written
             .get(&entry.position)
             .and_then(|row| row.preview.clone());
-        let changes_history = matches!(entry.row, Row::Rewind { .. } | Row::Compaction { .. });
+        let changed = match entry.row {
+            Row::Rewind { .. } => Some(HistoryChange::Rewound),
+            Row::Compaction { .. } => Some(HistoryChange::Compacted),
+            Row::Message { .. } | Row::CompactionFailed { .. } | Row::Join { .. } => None,
+        };
         let position = entry.position;
         let row = Taken::publish(Event::Recorded(Recorded { preview, ..entry }));
         out.push(row);
-        if changes_history {
-            out.push(Taken::publish(Event::HistoryChanged { position }));
+        if let Some(because) = changed {
+            out.push(Taken::publish(Event::HistoryChanged { position, because }));
         }
     }
 }

@@ -1003,7 +1003,13 @@ async fn a_compaction_inside_the_turn_is_published_as_history_reads_it_back() {
         })
         .expect("its row stands under the id it was announced under");
     assert!(
-        matches!(published.get(row + 1), Some(Event::HistoryChanged { .. })),
+        matches!(
+            published.get(row + 1),
+            Some(Event::HistoryChanged {
+                because: HistoryChange::Compacted,
+                ..
+            })
+        ),
         "a compaction changes what earlier rows mean"
     );
 }
@@ -1154,7 +1160,10 @@ async fn a_rewind_afterwards_is_published_as_history_reads_it_back() {
     assert!(
         matches!(
             published.get(rewind + 1),
-            Some(Event::HistoryChanged { .. })
+            Some(Event::HistoryChanged {
+                because: HistoryChange::Rewound,
+                ..
+            })
         ),
         "a rewind changes what earlier rows mean"
     );
@@ -1916,7 +1925,9 @@ fn event_said(event: &Event) -> String {
             };
             format!("{kind} {}", recorded.position.0)
         }
-        Event::HistoryChanged { position } => format!("history changed {}", position.0),
+        Event::HistoryChanged { position, because } => {
+            format!("history changed {} {because:?}", position.0)
+        }
         Event::Part(part) => {
             let PartRef { message, index, .. } = part_of(part);
             let kind = match part {
@@ -2003,14 +2014,14 @@ async fn a_row_published_that_the_row_after_it_changes_says_history_changed() {
         said(&intake.take(wrote(session, rewind, true)).await),
         vec![
             format!("rewind {rewind}"),
-            format!("history changed {rewind}")
+            format!("history changed {rewind} Rewound")
         ]
     );
     let joined = save(&store, session, &user(&["look", "and this"]), Some(turn)).await;
     assert_eq!(
         said(&intake.take(wrote(session, joined, false)).await),
         vec![
-            format!("history changed {rewind}"),
+            format!("history changed {rewind} Resettled"),
             format!("message {joined}")
         ],
         "the rewind brought straight back is a join now, which its row's earlier event cannot say"
@@ -2087,7 +2098,7 @@ async fn a_turn_sweep_that_deleted_rows_says_history_changed_at_the_logs_end() {
         .await
         .expect("the intake opens");
     assert_eq!(said(&intake.take(Report::Swept { session }).await), vec![
-        format!("history changed {end}")
+        format!("history changed {end} Swept")
     ]);
     let (sink, mut reports) = Sink::new(
         store.clone(),
@@ -2133,7 +2144,7 @@ async fn an_intake_opened_on_a_rewind_the_next_row_makes_a_join_says_history_cha
     assert_eq!(
         said(&intake.take(wrote(session, joined, false)).await),
         vec![
-            format!("history changed {rewind}"),
+            format!("history changed {rewind} Resettled"),
             format!("message {joined}")
         ]
     );
@@ -2181,7 +2192,7 @@ async fn rows_that_failed_to_read_back_twice_are_given_up_at_the_turns_end() {
     let ended: Vec<String> = intake.finish_turn().await.iter().map(event_said).collect();
     assert_eq!(
         ended,
-        vec![format!("history changed {last}")],
+        vec![format!("history changed {last} Unread")],
         "history holds what could not be read back, and says so"
     );
     restore_reads(&store).await;

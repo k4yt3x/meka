@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::runtime::{
-    event::{PartKind, Published, ReadFrom},
+    event::{HistoryChange, PartKind, Published, ReadFrom},
     handle::TurnInput,
     process::WeakRuntime,
     prompt::{AllowingAsks, Asking, Asks},
@@ -110,6 +110,9 @@ pub(in crate::runtime) struct Setup {
     dies_at_the_put_back: bool,
     /// How the process states an error on an inbox item it puts off or gives up on.
     item_error_text: Option<ItemErrorText>,
+    /// How the process words the error in the reason an item keeps once it is given up on for
+    /// that error.
+    item_reason_text: Option<ItemErrorText>,
 }
 
 /// A session opened in a test, and what the test reads beside it.
@@ -215,12 +218,19 @@ impl Setup {
             arriving: false,
             dies_at_the_put_back: false,
             item_error_text: None,
+            item_reason_text: None,
         }
     }
 
     /// Stating an error on an inbox item it puts off or gives up on as `text` does.
     fn stating(mut self, text: ItemErrorText) -> Self {
         self.item_error_text = Some(text);
+        self
+    }
+
+    /// Wording the error in a given-up item's reason as `text` does.
+    fn wording(mut self, text: ItemErrorText) -> Self {
+        self.item_reason_text = Some(text);
         self
     }
 
@@ -653,6 +663,7 @@ impl Setup {
             reattach_grace: GRACE,
             inbox_retry_ceiling: CEILING,
             item_error_text: self.item_error_text,
+            item_reason_text: self.item_reason_text,
             opens_turns: self.opens_turns,
             intake,
             reports,
@@ -4717,6 +4728,62 @@ async fn an_item_put_off_or_given_up_keeps_its_error_as_the_process_states_it() 
     assert_eq!((put_off.attempts, put_off.last_error), (1, None));
 }
 
+/// The reason an item given up on for a turn that failed for good keeps, in its row and in the
+/// change told, words the error as the process words it; a process that words none has the error's
+/// own sentence there.
+#[tokio::test(start_paused = true)]
+async fn an_item_given_up_on_keeps_its_reason_as_the_process_words_the_error() {
+    let followup = meka_base::conversation::InboxClass::Followup;
+    let given_up_with = async |setup: Setup| {
+        let session = setup.open().await;
+        let row = session.row.expect("the row");
+        let id = left_for(&session.store, row, followup).await;
+        let mut events = watch(&session.handle).await;
+        session.handle.wake();
+        let (seen, ended) = until_ended(&mut events).await;
+        let told = seen
+            .iter()
+            .rev()
+            .find_map(|event| match &**event {
+                Event::Inbox(change)
+                    if change.item.id == id && change.item.state() == InboxState::Withdrawn =>
+                {
+                    Some(change.item.failure.clone())
+                }
+                _ => None,
+            })
+            .expect("told given up");
+        let recorded = item(&session.store, id).await.failure;
+        assert_eq!(told, recorded, "told as the row keeps it");
+        (recorded.expect("a reason"), ended)
+    };
+    let failing = || {
+        Setup::new(vec![vec![MockEvent::Fail {
+            message: "no".to_string(),
+        }]])
+    };
+
+    let (reason, _) = given_up_with(failing().wording(Arc::new(|error: &MekaError| {
+        format!("worded: {}", error.to_string().len())
+    })))
+    .await;
+    assert!(
+        reason.starts_with(
+            "the turn opened on it failed, and waiting would not change that: worded: "
+        ),
+        "{reason}"
+    );
+    let (reason, ended) = given_up_with(failing()).await;
+    let error = ended.failure.expect("the turn's error");
+    assert_eq!(
+        reason,
+        format!(
+            "the turn opened on it failed, and waiting would not change that: {}",
+            error.sentence()
+        )
+    );
+}
+
 /// The mailbox is not read while a turn a wake opened waits for the engine's admission, as it is
 /// not for a start.
 #[tokio::test(start_paused = true)]
@@ -6862,7 +6929,10 @@ async fn a_resident_rewind_cuts_what_the_next_turn_sends() {
         .iter()
         .filter_map(|event| match &**event {
             Event::Recorded(recorded) if recorded.position == rewound.position => Some("rewind"),
-            Event::HistoryChanged { position } if *position == rewound.position => Some("history"),
+            Event::HistoryChanged {
+                position,
+                because: HistoryChange::Rewound,
+            } if *position == rewound.position => Some("history"),
             Event::Session(_) => Some("record"),
             _ => None,
         })
@@ -6940,7 +7010,10 @@ async fn a_compaction_between_turns_is_a_turn_with_both_events() {
                 row: Row::Compaction { .. },
                 ..
             }) => Some("boundary"),
-            Event::HistoryChanged { .. } => Some("history"),
+            Event::HistoryChanged {
+                because: HistoryChange::Compacted,
+                ..
+            } => Some("history"),
             Event::Turn(TurnEvent::Ended(_)) => Some("ended"),
             _ => None,
         })

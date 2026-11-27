@@ -22,8 +22,9 @@ use meka_store::Store;
 use super::*;
 use crate::runtime::{
     event::{
-        Answer, ApprovalAnswer, MessageRef, OpenedOn, PartEvent, PartRef, ProfileFit, PromptId,
-        PromptOutcome, Recorded, Row, RowPosition, SessionSettings, TurnOpening,
+        Answer, ApprovalAnswer, HistoryChange, MessageRef, OpenedOn, PartEvent, PartRef,
+        ProfileFit, PromptId, PromptOutcome, Recorded, Row, RowPosition, SessionSettings,
+        TurnOpening,
     },
     handle::{SettingChange, Undelivered},
     observer::Observer,
@@ -364,6 +365,7 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
         (
             Event::HistoryChanged {
                 position: RowPosition(1),
+                because: HistoryChange::Rewound,
             },
             None,
         ),

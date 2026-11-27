@@ -45,6 +45,8 @@ request, so a test can change what the server does between two requests to it. T
                                             the request too
       "progress": true,                     tools/call sends one notifications/progress first
       "prompts": ["p"],                     prompts advertised; each renders one user message
+      "prompt_arguments": {"p": ["topic"]}, the arguments a prompt declares, by its name
+      "fail_prompts_list": -32603,          answer prompts/list with this JSON-RPC error code
       "elicit_reads": true,                 resources/read asks `elicit` once, as tools/call does
       "elicit_prompts": true,               prompts/get asks `elicit` once, as tools/call does
       "notify": {"seq": 1, "tools_list_changed": true, "resources_updated": ["file:///a"]},
@@ -261,8 +263,18 @@ class Server:
                 result["ttlMs"] = 60000
                 result["cacheScope"] = "private"
             reply(message_id, self.result(result))
+        elif method == "prompts/list" and current.get("fail_prompts_list") is not None:
+            fail(message_id, current["fail_prompts_list"], "listing refused")
         elif method == "prompts/list":
-            result = {"prompts": [{"name": name, "description": f"stub {name}"} for name in current.get("prompts", [])]}
+            declared = current.get("prompt_arguments", {})
+
+            def advertised(name):
+                prompt = {"name": name, "description": f"stub {name}"}
+                if name in declared:
+                    prompt["arguments"] = [{"name": argument} for argument in declared[name]]
+                return prompt
+
+            result = {"prompts": [advertised(name) for name in current.get("prompts", [])]}
             if self.era == MODERN:
                 result["ttlMs"] = 60000
                 result["cacheScope"] = "private"

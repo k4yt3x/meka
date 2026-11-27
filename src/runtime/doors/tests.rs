@@ -1425,7 +1425,7 @@ fn a_failed_reconnect_carries_its_state_and_its_reason() {
     let refusal = super::reconnect_refusal(
         "remote",
         &failed,
-        &MekaError::Internal("connection refused".to_string()),
+        MekaError::Internal("connection refused".to_string()),
     );
     assert_eq!(
         refusal.to_string(),
@@ -1438,9 +1438,40 @@ fn a_failed_reconnect_carries_its_state_and_its_reason() {
     assert_eq!(refusal.kind(), meka_base::error::ErrorKind::Provider);
 }
 
+/// An attempt that failed for a login the server lacks keeps that cause as it is, for a surface
+/// with a login of its own to word, and reads as every failed attempt reads.
+#[test]
+fn a_reconnect_that_needs_a_login_keeps_its_cause_typed_and_its_words() {
+    let failed = meka_mcp::ServerState::Failed {
+        error: "no OAuth credentials for its URL".to_string(),
+        at: std::time::Instant::now(),
+        needs: Some(meka_mcp::CredentialNeed::Login),
+    };
+    let refusal = super::reconnect_refusal("remote", &failed, MekaError::McpLoginRequired {
+        server_name: "remote".to_string(),
+    });
+    let MekaError::McpReconnectFailed { cause, .. } = &refusal else {
+        panic!("a failed attempt: {refusal:?}");
+    };
+    assert!(
+        matches!(&**cause, MekaError::McpLoginRequired { server_name } if server_name == "remote"),
+        "{cause:?}"
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "MCP server 'remote' did not reconnect: MCP server 'remote' has no OAuth credentials for \
+         its URL; log in with `meka mcp login remote`"
+    );
+    assert_eq!(
+        refusal.sentence(),
+        "MCP server 'remote' did not reconnect; it is failed; the reason is in the Meka log"
+    );
+    assert_eq!(refusal.kind(), meka_base::error::ErrorKind::Provider);
+}
+
 /// A name the client has no entry for is refused by name, with the ones it has.
 #[tokio::test(start_paused = true)]
-async fn an_mcp_server_the_client_lacks_is_unknown_to_its_tools_and_its_reconnect() {
+async fn an_mcp_server_the_client_lacks_is_unknown_to_its_tools_its_reconnect_and_its_prompts() {
     let installation = Installation::with(
         true,
         "[[mcp.servers]]\nname = \"known\"\ntransport = \"stdio\"\ncommand = \
@@ -1459,6 +1490,235 @@ async fn an_mcp_server_the_client_lacks_is_unknown_to_its_tools_and_its_reconnec
     match doors.mcp.reconnect("absent").await {
         Err(error @ MekaError::UnknownMcpServer { .. }) => assert_eq!(error.to_string(), expected),
         other => panic!("refused as unknown: {:?}", other.map(|state| state.label())),
+    }
+    match doors.mcp.prompt("absent", "p", &[]).await {
+        Err(error @ MekaError::UnknownMcpServer { .. }) => assert_eq!(error.to_string(), expected),
+        other => panic!("refused as unknown: {other:?}"),
+    }
+}
+
+/// An installation whose one MCP server is the stub fixture on `state`, and the doors over it with
+/// that server connected; the requests the stub was sent are logged in `log`, one a line.
+struct Stub {
+    _state: tempfile::TempDir,
+    _installation: Installation,
+    doors: Doors,
+    log: PathBuf,
+}
+
+impl Stub {
+    async fn connected(mut state: serde_json::Value) -> Self {
+        let directory = tempfile::tempdir().expect("a directory");
+        let log = directory.path().join("requests.jsonl");
+        state["log"] = serde_json::Value::String(log.display().to_string());
+        let state_file = directory.path().join("state.json");
+        std::fs::write(&state_file, state.to_string()).expect("the stub's state");
+        let fixture = format!(
+            "{}/tests/fixtures/mcp_stub_server.py",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let installation = Installation::with(
+            true,
+            &format!(
+                "[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = \"python3\"\n\
+                 args = ['{fixture}', '{}']\n",
+                state_file.display()
+            ),
+        )
+        .await;
+        let manager = crate::runtime::assembly::prepare_mcp_client(
+            &installation.assembly.config,
+            installation.assembly.store.token_store(),
+        )
+        .await
+        .expect("a client");
+        let entry = manager.server_entry("stub").expect("its entry");
+        meka_mcp::testing::connect_one(
+            entry,
+            Arc::clone(&manager),
+            std::time::Duration::from_secs(20),
+        )
+        .await;
+        let doors = Doors::new(&SharedDeps::over(
+            Assembly {
+                mcp_manager: Some(manager),
+                ..installation.assembly.clone()
+            },
+            false,
+            None,
+        ));
+        Self {
+            _state: directory,
+            _installation: installation,
+            doors,
+            log,
+        }
+    }
+
+    /// The methods of the requests the stub was sent, each with its params, in order.
+    fn requests(&self) -> Vec<(String, serde_json::Value)> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let request: serde_json::Value = serde_json::from_str(line).expect("a request");
+                (
+                    request["method"].as_str().unwrap_or_default().to_string(),
+                    request["params"].clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// A server's prompt is rendered as the invocation a turn is opened on: its text messages, a line
+/// of their role's, under the server's and the prompt's names, the arguments typed its directive;
+/// a prompt that declares no argument is asked for with none. A real child process, so the clock
+/// runs.
+#[tokio::test]
+async fn an_mcp_prompt_is_rendered_as_the_invocation_a_turn_is_opened_on() {
+    let stub = Stub::connected(serde_json::json!({"prompts": ["p"]})).await;
+    let invocation = stub
+        .doors
+        .mcp
+        .prompt("stub", "p", &["one".to_string(), "two".to_string()])
+        .await
+        .expect("rendered");
+    assert_eq!(
+        invocation,
+        meka_base::conversation::ContentBlock::Invocation {
+            kind: meka_base::conversation::InvocationKind::McpPrompt,
+            name: "stub:p".to_string(),
+            directive: "one two".to_string(),
+            text: "user: prompt p".to_string(),
+        }
+    );
+    let asked: Vec<serde_json::Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|(method, _)| method == "prompts/get")
+        .map(|(_, params)| params)
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["name"], "p");
+    assert!(asked[0].get("arguments").is_none(), "{asked:?}");
+}
+
+/// A prompt that declares arguments is asked for with what was typed under the names it declares,
+/// its own among the server's prompts, and what is typed past the last is not sent. A real child
+/// process, so the clock runs.
+#[tokio::test]
+async fn an_mcp_prompt_is_asked_for_with_the_typed_arguments_under_the_names_it_declares() {
+    let stub = Stub::connected(serde_json::json!({
+        "prompts": ["other", "p"],
+        "prompt_arguments": {"other": ["wrong"], "p": ["topic", "tone"]},
+    }))
+    .await;
+    let typed = ["rust", "brief", "extra"].map(str::to_string);
+    stub.doors
+        .mcp
+        .prompt("stub", "p", &typed)
+        .await
+        .expect("rendered");
+    let asked: Vec<serde_json::Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|(method, _)| method == "prompts/get")
+        .map(|(_, params)| params)
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["name"], "p");
+    assert_eq!(
+        asked[0]["arguments"],
+        serde_json::json!({"topic": "rust", "tone": "brief"})
+    );
+}
+
+/// A server that cannot list its prompts has its prompt refused with the listing's own error, and
+/// the prompt is never asked for.
+#[tokio::test]
+async fn an_mcp_prompt_whose_server_cannot_list_its_prompts_is_refused_before_it_is_asked_for() {
+    let stub =
+        Stub::connected(serde_json::json!({"prompts": ["p"], "fail_prompts_list": -32603})).await;
+    let refused = stub
+        .doors
+        .mcp
+        .prompt("stub", "p", &[])
+        .await
+        .expect_err("the listing fails");
+    assert!(
+        matches!(&refused, MekaError::McpConnection { message, .. }
+            if message.starts_with("failed to list prompts")),
+        "{refused:?}"
+    );
+    let methods: Vec<String> = stub
+        .requests()
+        .into_iter()
+        .map(|(method, _)| method)
+        .collect();
+    assert!(
+        methods.iter().any(|method| method == "prompts/list"),
+        "{methods:?}"
+    );
+    assert!(
+        !methods.iter().any(|method| method == "prompts/get"),
+        "{methods:?}"
+    );
+}
+
+/// The arguments typed for a prompt are named in the order it declares its own, those past the
+/// last declared dropped; a prompt that declares none is sent none.
+#[test]
+fn typed_arguments_are_named_as_the_prompt_declares_them_and_extras_dropped() {
+    let names = |declared: &[&str]| -> Vec<String> {
+        declared.iter().map(|name| (*name).to_string()).collect()
+    };
+    let typed = names(&["rust", "brief", "extra"]);
+    let named = super::named_arguments(&names(&["topic", "tone"]), &typed).expect("declared");
+    assert_eq!(
+        serde_json::Value::Object(named),
+        serde_json::json!({"topic": "rust", "tone": "brief"})
+    );
+    let named = super::named_arguments(&names(&["topic", "tone"]), &typed[..1]).expect("declared");
+    assert_eq!(
+        serde_json::Value::Object(named),
+        serde_json::json!({"topic": "rust"})
+    );
+    assert!(super::named_arguments(&[], &typed).is_none());
+}
+
+/// A rendering says each text message as a line of its role's and leaves out what is not text;
+/// one with nothing to say is refused as an empty prompt.
+#[test]
+fn a_rendered_prompt_says_each_text_message_by_its_role_and_one_with_no_text_is_refused() {
+    let rendered = |messages: serde_json::Value| -> rmcp::model::GetPromptResult {
+        serde_json::from_value(serde_json::json!({"messages": messages})).expect("a rendering")
+    };
+    let image = serde_json::json!({
+        "role": "user",
+        "content": {"type": "image", "data": "aGk=", "mimeType": "image/png"}
+    });
+    let said = super::prompt_invocation(
+        "s",
+        "p",
+        &[],
+        &rendered(serde_json::json!([
+            {"role": "user", "content": {"type": "text", "text": "look at this"}},
+            image.clone(),
+            {"role": "assistant", "content": {"type": "text", "text": "I see it"}},
+        ])),
+    )
+    .expect("said");
+    assert_eq!(said, meka_base::conversation::ContentBlock::Invocation {
+        kind: meka_base::conversation::InvocationKind::McpPrompt,
+        name: "s:p".to_string(),
+        directive: String::new(),
+        text: "user: look at this\nassistant: I see it".to_string(),
+    });
+    for nothing in [serde_json::json!([image]), serde_json::json!([])] {
+        let refused = super::prompt_invocation("s", "p", &[], &rendered(nothing))
+            .expect_err("nothing to say");
+        assert!(matches!(refused, MekaError::EmptyPrompt), "{refused:?}");
     }
 }
 
@@ -1628,6 +1888,7 @@ async fn a_runtime_hands_out_the_doors_it_made_as_it_opened() {
         mcp_without_servers: true,
         serving: None,
         item_error_text: None,
+        item_reason_text: None,
         config,
         clock: Clock::following_tokio_for_test("2030-01-01T00:00:00Z".parse().expect("a time")),
         serves: crate::runtime::process::Serves::Nothing,

@@ -206,6 +206,9 @@ pub(crate) struct SessionParts {
     pub(crate) inbox_retry_ceiling: Duration,
     /// How the process states an error on an inbox item it puts off or gives up on.
     pub(crate) item_error_text: Option<ItemErrorText>,
+    /// How the process words the error in the reason an item keeps once it is given up on for
+    /// that error: none, the error's own sentence.
+    pub(crate) item_reason_text: Option<ItemErrorText>,
     /// Whether the session opens turns on its own for the work that waits for it: the process
     /// serves it.
     pub(crate) opens_turns: bool,
@@ -814,6 +817,7 @@ struct Session {
     reattach_grace: Duration,
     inbox_retry_ceiling: Duration,
     item_error_text: Option<ItemErrorText>,
+    item_reason_text: Option<ItemErrorText>,
     opens_turns: bool,
     /// When the held turn in flight is stopped as abandoned, while no observer whose attachment
     /// holds it is attached.
@@ -892,6 +896,7 @@ impl Session {
             reattach_grace,
             inbox_retry_ceiling,
             item_error_text,
+            item_reason_text,
             opens_turns,
             intake,
             reports,
@@ -938,6 +943,7 @@ impl Session {
             reattach_grace,
             inbox_retry_ceiling,
             item_error_text,
+            item_reason_text,
             opens_turns,
             abandon_at: None,
             title_told: false,
@@ -1380,6 +1386,8 @@ impl Session {
             tasks_running: self.runs.unstopped(),
             children_at_work: self.children.count(),
             spend: self.agent.session_stats_snapshot(),
+            effort: self.agent.resolved_effort(),
+            instructions_files: self.agent.user_instructions_count(),
         })
     }
 
@@ -2157,7 +2165,7 @@ impl Session {
         if !inbox_retry_can_help(error) {
             let reason = format!(
                 "the turn opened on it failed, and waiting would not change that: {}",
-                error.sentence()
+                self.worded(error)
             );
             for item in &waiting {
                 self.give_up(item, reason.clone(), Some(error)).await;
@@ -2227,6 +2235,15 @@ impl Session {
     /// it states none.
     fn stated(&self, error: &MekaError) -> Option<String> {
         self.item_error_text.as_ref().map(|text| text(error))
+    }
+
+    /// `error` as the process words it in the reason of an item given up on for it: its own
+    /// sentence when the process words none.
+    fn worded(&self, error: &MekaError) -> String {
+        match &self.item_reason_text {
+            Some(text) => text(error),
+            None => error.sentence(),
+        }
     }
 
     /// Withdraw the waiting item `id` for `reason`, recording `error` as why, and publish it when

@@ -91,6 +91,7 @@ impl Fixture {
             },
             serving: None,
             item_error_text: None,
+            item_reason_text: None,
             one_shot: false,
             mcp_without_servers: false,
             providers: None,

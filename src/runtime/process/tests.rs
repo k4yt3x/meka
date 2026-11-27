@@ -154,7 +154,7 @@ impl Install {
             scripts,
             (serves, settings, tools),
             CliOverrides::default(),
-            (None, None),
+            (None, None, None),
         )
         .await
     }
@@ -172,9 +172,25 @@ impl Install {
             scripts,
             (serves, settings, Vec::new()),
             CliOverrides::default(),
-            (None, Some(text)),
+            (None, Some(text), None),
         )
         .await
+    }
+
+    /// A runtime that words an error with `text` in the reason an item it gives up on keeps.
+    pub(in crate::runtime) async fn runtime_wording(
+        &self,
+        scripts: &Arc<Scripts>,
+        text: ItemErrorText,
+    ) -> Runtime {
+        self.open_as(
+            scripts,
+            (Serves::Held, settings(), Vec::new()),
+            CliOverrides::default(),
+            (None, None, Some(text)),
+        )
+        .await
+        .runtime
     }
 
     /// A runtime that serves nothing on its own, started on the command line `overrides`, with
@@ -189,7 +205,7 @@ impl Install {
             scripts,
             (Serves::Nothing, settings(), Vec::new()),
             overrides,
-            (serving, None),
+            (serving, None, None),
         )
         .await
         .runtime
@@ -200,7 +216,11 @@ impl Install {
         scripts: &Arc<Scripts>,
         (serves, settings, tools): (Serves, RuntimeSettings, Vec<Arc<dyn meka_tools::Tool>>),
         overrides: CliOverrides,
-        (serving, item_error_text): (Option<Box<dyn HostServing>>, Option<ItemErrorText>),
+        (serving, item_error_text, item_reason_text): (
+            Option<Box<dyn HostServing>>,
+            Option<ItemErrorText>,
+            Option<ItemErrorText>,
+        ),
     ) -> Opened {
         let config = ResolvedConfig::resolve(overrides, &Environment::default(), &self.directories);
         Runtime::open(RuntimeSetup {
@@ -208,6 +228,7 @@ impl Install {
             mcp_without_servers: true,
             serving,
             item_error_text,
+            item_reason_text,
             config,
             clock: Clock::following_tokio_for_test(start_of_the_tests()),
             serves,
@@ -217,6 +238,31 @@ impl Install {
         })
         .await
         .expect("the runtime opens")
+    }
+
+    /// A runtime whose sessions run on the providers its profiles configure, not on a script.
+    pub(in crate::runtime) async fn runtime_on_its_profiles(&self) -> Runtime {
+        let config = ResolvedConfig::resolve(
+            CliOverrides::default(),
+            &Environment::default(),
+            &self.directories,
+        );
+        Runtime::open(RuntimeSetup {
+            one_shot: false,
+            mcp_without_servers: true,
+            serving: None,
+            item_error_text: None,
+            item_reason_text: None,
+            config,
+            clock: Clock::following_tokio_for_test(start_of_the_tests()),
+            serves: Serves::Held,
+            settings: settings(),
+            providers: None,
+            tools: Vec::new(),
+        })
+        .await
+        .expect("the runtime opens")
+        .runtime
     }
 
     /// The store file, opened again as a process that starts after this one would.
@@ -259,6 +305,7 @@ impl Install {
             project: None,
             directory: self.root.path().join("work"),
             roots: Vec::new(),
+            run_roots: Vec::new(),
             readable_roots: Vec::new(),
             answers: ClientAnswers::default(),
             write_row: WriteRow::Now,
@@ -460,6 +507,23 @@ async fn opened(runtime: &Runtime, id: Uuid, options: OpenOptions) -> Result<Ses
         .opening()
         .stored(id, options, None, handed)
         .await
+}
+
+/// What the session `new` asks for is created with, as its opening hands its task the parts, behind
+/// a handle whose task never takes them.
+async fn created(runtime: &Runtime, new: NewSession) -> Result<SessionParts> {
+    let (handle, task) = session::open(None, std::future::pending());
+    let key = runtime.process.registry.lock().key();
+    let parts = runtime
+        .process
+        .opening()
+        .create(new, &handle, Residence {
+            registry: Arc::clone(&runtime.process.registry),
+            key,
+        })
+        .await;
+    task.abort();
+    parts
 }
 
 /// A reply that takes its time to stop: a stop waits it out.
@@ -1327,6 +1391,358 @@ async fn a_session_s_roots_are_the_run_s_else_the_row_s() {
     assert_eq!(parts.settings.roots, vec![given]);
 }
 
+/// A new session's tools reach the run's roots beside the ones asked of it, and only those asked
+/// are its settings' and its row's, whenever its row is written: the row written now records them,
+/// and the row its first turn writes records none.
+#[tokio::test(start_paused = true)]
+async fn a_new_session_records_its_roots_and_reaches_the_run_s_beside_them() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let asked = install.root.path().join("asked");
+    let run = install.root.path().join("run");
+    let new = NewSession {
+        roots: vec![asked.clone()],
+        run_roots: vec![run.clone()],
+        ..install.session()
+    };
+
+    let parts = within(created(&runtime, new.clone()))
+        .await
+        .expect("created");
+    assert_eq!(parts.agent.cells().roots.get(), vec![
+        asked.clone(),
+        run.clone()
+    ]);
+    assert_eq!(parts.settings.roots, vec![asked.clone()]);
+    let id = parts.agent.session_id().expect("its row is written now");
+    assert_eq!(row(&store, id).await.additional_roots, vec![asked.clone()]);
+    drop(parts);
+
+    let handle = within(runtime.create(new.clone())).await.expect("created");
+    let record = within(handle.status()).await.expect("serves").record;
+    assert_eq!(record.settings.roots, vec![asked.clone()]);
+    assert_eq!(record.row.expect("written now").additional_roots, vec![
+        asked.clone()
+    ]);
+
+    scripts.give_unwritten(vec![text_round("done")]);
+    let unwritten = within(runtime.create(NewSession {
+        write_row: WriteRow::AtFirstTurn,
+        ..new
+    }))
+    .await
+    .expect("created");
+    run_a_turn(&unwritten, "hello").await;
+    let record = within(unwritten.status()).await.expect("serves").record;
+    assert_eq!(record.settings.roots, vec![asked]);
+    assert_eq!(
+        record
+            .row
+            .expect("written at its first turn")
+            .additional_roots,
+        Vec::<PathBuf>::new()
+    );
+}
+
+/// A stored session's tools reach the run's roots beside the recorded ones or those given in
+/// their place, and neither its settings nor its row hold the run's.
+#[tokio::test(start_paused = true)]
+async fn an_opened_session_reaches_the_run_s_roots_and_records_none() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let recorded = install.root.path().join("recorded");
+    let given = install.root.path().join("given");
+    let run = install.root.path().join("run");
+    store
+        .update_session(id, SessionPatch {
+            roots: Some(vec![recorded.clone()]),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("recorded");
+
+    let parts = within(opened(&runtime, id, OpenOptions {
+        run_roots: vec![run.clone()],
+        ..OpenOptions::default()
+    }))
+    .await
+    .expect("opens");
+    assert_eq!(parts.agent.cells().roots.get(), vec![
+        recorded.clone(),
+        run.clone()
+    ]);
+    assert_eq!(parts.settings.roots, vec![recorded.clone()]);
+    drop(parts);
+    let parts = within(opened(&runtime, id, OpenOptions {
+        roots: Some(vec![given.clone()]),
+        run_roots: vec![run.clone()],
+        ..OpenOptions::default()
+    }))
+    .await
+    .expect("opens");
+    assert_eq!(parts.agent.cells().roots.get(), vec![given.clone(), run]);
+    assert_eq!(parts.settings.roots, vec![given]);
+    drop(parts);
+    assert_eq!(row(&store, id).await.additional_roots, vec![recorded]);
+}
+
+/// An opening with a workspace runs in it whatever the row and the fallback say, and records it;
+/// roots given too stand in for its roots in this run alone, and the run's are added to those.
+#[tokio::test(start_paused = true)]
+async fn an_opening_runs_in_the_workspace_it_records() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let elsewhere = install.root.path().join("elsewhere");
+    let fallback = install.root.path().join("fallback");
+    for directory in [&elsewhere, &fallback] {
+        std::fs::create_dir_all(directory).expect("a directory");
+    }
+    let elsewhere = elsewhere.canonicalize().expect("canonical");
+    let recorded = install.root.path().join("recorded");
+    let workspace = Workspace {
+        directory: elsewhere.clone(),
+        roots: vec![recorded.clone()],
+    };
+
+    let handle = runtime.session_with(id, OpenOptions {
+        workspace: Some(workspace.clone()),
+        fallback_directory: Some(fallback.clone()),
+        ..OpenOptions::default()
+    });
+    let settings = within(handle.status())
+        .await
+        .expect("opens")
+        .record
+        .settings;
+    assert_eq!(settings.directory, elsewhere);
+    assert_eq!(settings.roots, vec![recorded.clone()]);
+    let written = row(&store, id).await;
+    assert_eq!(written.cwd.as_ref(), Some(&elsewhere));
+    assert_eq!(written.additional_roots, vec![recorded.clone()]);
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+
+    let given = install.root.path().join("given");
+    let run = install.root.path().join("run");
+    let moved = Workspace {
+        directory: fallback.canonicalize().expect("canonical"),
+        roots: vec![install.root.path().join("moved")],
+    };
+    let parts = within(opened(&runtime, id, OpenOptions {
+        workspace: Some(moved.clone()),
+        roots: Some(vec![given.clone()]),
+        run_roots: vec![run.clone()],
+        ..OpenOptions::default()
+    }))
+    .await
+    .expect("opens");
+    assert_eq!(parts.settings.directory, moved.directory);
+    assert_eq!(parts.settings.roots, vec![given.clone()]);
+    assert_eq!(parts.agent.cells().roots.get(), vec![given, run]);
+    drop(parts);
+    let written = row(&store, id).await;
+    assert_eq!(written.cwd, Some(moved.directory));
+    assert_eq!(written.additional_roots, moved.roots);
+}
+
+/// An opening its engine's build refuses writes neither the workspace nor the level it asked for.
+/// The intake opened after the build can refuse too, which nothing here can make it do.
+#[tokio::test(start_paused = true)]
+async fn a_refused_opening_writes_no_workspace() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let before = row(&store, id).await;
+    let elsewhere = install.root.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("a directory");
+    // Two tools of one name: every engine this runtime builds is refused as it registers them.
+    let refusing = install
+        .open_with_tools(&scripts, Serves::Held, settings(), vec![
+            Arc::new(crate::runtime::session::tests::Echo),
+            Arc::new(crate::runtime::session::tests::Echo),
+        ])
+        .await
+        .runtime;
+
+    let refused = within(
+        refusing
+            .session_with(id, OpenOptions {
+                level: Some(Permission::Workspace),
+                workspace: Some(Workspace {
+                    directory: elsewhere,
+                    roots: vec![install.root.path().join("recorded")],
+                }),
+                ..OpenOptions::default()
+            })
+            .status(),
+    )
+    .await
+    .expect_err("its engine is refused");
+    assert!(
+        matches!(refused, MekaError::ToolRegistration { .. }),
+        "{refused:?}"
+    );
+    let after = row(&store, id).await;
+    assert_eq!(after.cwd, before.cwd);
+    assert_eq!(after.additional_roots, before.additional_roots);
+    assert_eq!(after.permission, before.permission);
+}
+
+/// A workspace whose directory is not one is refused before the session's lock is asked for: as
+/// itself while another process holds the session, and with nothing written.
+#[tokio::test(start_paused = true)]
+async fn a_workspace_that_is_no_directory_is_refused_before_the_lock() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let holder = install.runtime(&scripts).await;
+    let store = holder.store_for_test();
+    let id = stored(&install, &holder).await;
+    within(holder.session(id).status()).await.expect("held");
+    let before = row(&store, id).await;
+    let other = install.runtime(&scripts).await;
+
+    let refused = within(
+        other
+            .session_with(id, OpenOptions {
+                workspace: Some(Workspace {
+                    directory: install.root.path().join("gone"),
+                    roots: Vec::new(),
+                }),
+                ..OpenOptions::default()
+            })
+            .status(),
+    )
+    .await
+    .expect_err("no directory");
+    assert!(
+        matches!(&refused, MekaError::Usage(message) if message.contains("does not exist")),
+        "{refused:?}"
+    );
+    let after = row(&store, id).await;
+    assert_eq!(after.cwd, before.cwd);
+    assert_eq!(after.updated_at, before.updated_at);
+}
+
+/// A workspace and a level the row already records are not written again, so the opening does
+/// not move the session in a listing.
+#[tokio::test(start_paused = true)]
+async fn a_workspace_the_row_already_records_writes_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let before = row(&store, id).await;
+    tokio::time::advance(Duration::from_secs(60)).await;
+
+    let handle = runtime.session_with(id, OpenOptions {
+        level: Some(before.permission.expect("a level")),
+        workspace: Some(Workspace {
+            directory: before.cwd.clone().expect("a directory"),
+            roots: before.additional_roots.clone(),
+        }),
+        ..OpenOptions::default()
+    });
+    within(handle.status()).await.expect("opens");
+    assert_eq!(row(&store, id).await.updated_at, before.updated_at);
+}
+
+/// A session already resident here is handed out as it is: the workspace an opening would record
+/// is asked of nothing.
+#[tokio::test(start_paused = true)]
+async fn a_session_resident_here_is_handed_out_whatever_workspace_is_asked() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let resident = runtime.session(id);
+    let directory = within(resident.status())
+        .await
+        .expect("opens")
+        .record
+        .settings
+        .directory;
+    let elsewhere = install.root.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("a directory");
+
+    let handle = runtime.session_with(id, OpenOptions {
+        workspace: Some(Workspace {
+            directory: elsewhere,
+            roots: vec![install.root.path().join("recorded")],
+        }),
+        ..OpenOptions::default()
+    });
+    let settings = within(handle.status())
+        .await
+        .expect("serves")
+        .record
+        .settings;
+    assert_eq!(settings.directory, directory);
+    assert!(settings.roots.is_empty());
+    assert_eq!(row(&store, id).await.cwd, Some(directory));
+}
+
+/// A session's status says the reasoning effort its requests carry, read as it is asked, so a
+/// change of profile shows, and how many instructions files it was built with.
+#[tokio::test(start_paused = true)]
+async fn a_session_s_status_says_its_effort_and_its_instructions_files() {
+    let install = Install::configured(
+        "default_profile = \"test-profile\"\n\n[accounts.test]\nbackend = \
+         \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\n\
+         [profiles.test-profile]\naccount = \"test\"\nmodel = \"test-model\"\neffort = \"high\"\n\n\
+         [profiles.other-profile]\naccount = \"test\"\nmodel = \"other-model\"\neffort = \"low\"\n\n\
+         [permissions]\ndefault = \"read\"\nenabled = [\"read\", \"workspace\"]\n\n\
+         [instructions]\nfiles = [\"NOTES.md\", \"RULES.md\", \"ABSENT.md\"]\n",
+    );
+    for file in ["NOTES.md", "RULES.md"] {
+        std::fs::write(install.work().join(file), "Be brief.\n").expect("an instructions file");
+    }
+    let runtime = install.runtime_on_its_profiles().await;
+    runtime
+        .store_for_test()
+        .token_store()
+        .save_account_credential("test", &meka_store::AuthCredential::ApiKey("k".into()))
+        .await
+        .expect("a credential");
+
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let status = within(handle.status()).await.expect("serves");
+    assert_eq!(status.effort.as_deref(), Some("high"));
+    assert_eq!(status.instructions_files, 2);
+    within(handle.set(SettingChange::Profile("other-profile".to_string())))
+        .await
+        .expect("moved");
+    let status = within(handle.status()).await.expect("serves");
+    assert_eq!(status.effort.as_deref(), Some("low"));
+    assert_eq!(status.instructions_files, 2);
+
+    let elsewhere = install.root.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("a directory");
+    std::fs::write(elsewhere.join("RULES.md"), "Be brief.\n").expect("an instructions file");
+    let handle = within(runtime.create(NewSession {
+        directory: elsewhere,
+        ..install.session()
+    }))
+    .await
+    .expect("created");
+    let status = within(handle.status()).await.expect("serves");
+    assert_eq!(status.instructions_files, 1);
+}
+
 /// Who answers a session's prompts is what the run says, when it says it, and is never written to
 /// the row; else what the row records.
 #[tokio::test(start_paused = true)]
@@ -1739,6 +2155,7 @@ async fn opened_as(
         mcp_without_servers,
         serving: None,
         item_error_text: None,
+        item_reason_text: None,
         config,
         clock: Clock::following_tokio_for_test(start_of_the_tests()),
         serves: Serves::Nothing,
@@ -2337,6 +2754,48 @@ async fn a_refused_wake_puts_off_then_gives_up_recording_each_refusal_as_the_pro
             Event::Inbox(change) if change.item.id == left.id
                 && change.withdrawal == Some(crate::runtime::event::Withdrawal::GivenUp))),
         "told as given up"
+    );
+}
+
+/// How the process was set up to word an error in a given-up item's reason reaches a session it
+/// opens from its row: the item a failed turn gives up on keeps its reason worded so.
+#[tokio::test(start_paused = true)]
+async fn a_session_the_process_opens_words_a_given_up_item_s_reason_as_the_process_does() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_wording(
+            &scripts,
+            Arc::new(|error: &MekaError| format!("worded: {}", error.to_string().len())),
+        )
+        .await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![vec![MockEvent::Fail {
+        message: "no".to_string(),
+    }]]);
+    let handle = runtime.session(id);
+    let mut watching = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let left = within(handle.enqueue(item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    next_end(&mut watching).await;
+    let given_up = store
+        .inbox_store()
+        .get(left.id)
+        .await
+        .expect("read")
+        .expect("the item");
+    assert_eq!(given_up.state(), InboxState::Withdrawn);
+    assert!(
+        given_up
+            .failure
+            .as_deref()
+            .is_some_and(|reason| reason.contains(": worded: ")),
+        "{given_up:?}"
     );
 }
 

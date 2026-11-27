@@ -83,6 +83,10 @@ pub(crate) struct RuntimeSetup {
     /// row keeps it: none, and a put-off records nothing while a give-up keeps what an earlier
     /// attempt recorded.
     pub(crate) item_error_text: Option<ItemErrorText>,
+    /// How the process words the error in the reason an inbox item keeps once it is given up on
+    /// for that error, after the account of the give-up: none, the error's own sentence
+    /// ([`MekaError::sentence`]).
+    pub(crate) item_reason_text: Option<ItemErrorText>,
     /// The process ends with one turn's answer: its sessions, and the sub-agents they spawn, tell
     /// their model that nothing is approved and nothing delivered later.
     pub(crate) one_shot: bool,
@@ -145,8 +149,11 @@ pub(crate) struct NewSession {
     pub(crate) project: Option<String>,
     /// The working directory.
     pub(crate) directory: PathBuf,
-    /// The workspace roots beyond the directory.
+    /// The workspace roots beyond the directory, asked of the session: written on its row, when
+    /// the row is written now.
     pub(crate) roots: Vec<PathBuf>,
+    /// The roots this run reaches beside `roots`, which no row records.
+    pub(crate) run_roots: Vec<PathBuf>,
     /// What the session reads beyond its workspace.
     pub(crate) readable_roots: Vec<PathBuf>,
     /// Who answers its prompts: stored on its row, when the row is written now.
@@ -166,27 +173,44 @@ pub(crate) enum WriteRow {
     AtFirstTurn,
 }
 
-/// What one run asks of a session it opens. The level, the profile and the project are written to
-/// the session's row, as `-r --permission`, `-r --profile` and `-r --project` write them: the
-/// profile and the project before the engine is built, the level after. The directory and the
-/// roots are this run's alone.
+/// What one run asks of a session it opens. The level, the profile, the project and the workspace
+/// are written to the session's row, as `-r --permission`, `-r --profile` and `-r --project`
+/// write them: the profile and the project before the engine is built, the level and the
+/// workspace after. With a workspace, its directory is the session's whatever the row records and
+/// whatever `fallback_directory` says, and its roots are what the row then records; `roots`, when
+/// given too, stands in for the recorded ones in this run alone, and `run_roots` are added to
+/// whichever the session runs with. The rest is this run's alone. A session already resident here
+/// is handed out as it is, and none of it is asked of it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OpenOptions {
     /// None: the recorded level, as `[permissions].enabled` admits it.
     pub(crate) level: Option<Permission>,
     pub(crate) profile: Option<String>,
     pub(crate) project: Option<String>,
-    /// Where the session opens when its row records no directory, or one that is gone, which is
-    /// warned about. None: the recorded one as it is, and for a row with none the process's
-    /// default directory, a row with none refused without one.
+    /// The directory the session runs in and the roots it records, written to its row once
+    /// nothing can refuse the opening, and only where the row differs. None: the row's.
+    pub(crate) workspace: Option<Workspace>,
+    /// Where a session given no workspace opens when its row records no directory, or one that is
+    /// gone, which is warned about. None: the recorded one as it is, and for a row with none the
+    /// process's default directory, a row with none refused without one.
     pub(crate) fallback_directory: Option<PathBuf>,
-    /// None: the roots the row records.
+    /// The roots this run has in place of the recorded ones, which no row records. None: the
+    /// recorded ones, a workspace's when one is given.
     pub(crate) roots: Option<Vec<PathBuf>>,
+    /// The roots this run reaches beside the others, which no row records.
+    pub(crate) run_roots: Vec<PathBuf>,
     /// None: nothing beyond the workspace.
     pub(crate) readable_roots: Option<Vec<PathBuf>>,
     /// Who answers the session's prompts in this run, never written to the row. None: what the
     /// row records.
     pub(crate) answers: Option<ClientAnswers>,
+}
+
+/// A directory a session runs in and the workspace roots beyond it, as its row records them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Workspace {
+    pub(crate) directory: PathBuf,
+    pub(crate) roots: Vec<PathBuf>,
 }
 
 /// What a shutdown did: what each session it released stopped, and the sessions that had not ended
@@ -245,6 +269,9 @@ struct Process {
     serves: Serves,
     /// How the process states an error on an inbox item it puts off or gives up on.
     item_error_text: Option<ItemErrorText>,
+    /// How the process words the error in the reason an item keeps once it is given up on for
+    /// that error.
+    item_reason_text: Option<ItemErrorText>,
     /// The highest event id issued, which every session's publisher numbers on from.
     mark: HighWaterMark,
     /// What this process did, which each session's tee and each announcement publish on.
@@ -317,6 +344,7 @@ impl Runtime {
             settings,
             serving,
             item_error_text,
+            item_reason_text,
             one_shot,
             mcp_without_servers,
             #[cfg(test)]
@@ -371,6 +399,7 @@ impl Runtime {
                     settings,
                     serves,
                     item_error_text,
+                    item_reason_text,
                     mark: HighWaterMark::default(),
                     stream,
                     registry: Arc::new(Registry::default()),
@@ -812,6 +841,7 @@ impl Process {
             assembly: self.assembly.clone(),
             settings: self.settings.clone(),
             item_error_text: self.item_error_text.clone(),
+            item_reason_text: self.item_reason_text.clone(),
             opens_turns: self.serves != Serves::Nothing,
             mark: self.mark.clone(),
             stream: Arc::clone(&self.stream),
@@ -1189,7 +1219,9 @@ impl Runtime {
             intake,
             wiring,
         } = engine;
-        let mut settings = settings_held(&agent);
+        // A sub-agent's roots are what its spawn handed it, all of which its cell holds: with
+        // its parent's scope, what a run added beside the parent's too.
+        let mut settings = settings_held(&agent, &agent.cells().roots.get());
         let labels = settings_of(&row, &opening.assembly.config);
         settings.title = labels.title;
         settings.pinned = labels.pinned;
@@ -1212,6 +1244,7 @@ impl Runtime {
             reattach_grace: opening.settings.reattach_grace,
             inbox_retry_ceiling: opening.settings.inbox_retry_ceiling,
             item_error_text: opening.item_error_text.clone(),
+            item_reason_text: opening.item_reason_text.clone(),
             opens_turns: false,
             intake,
             reports: wiring.reports,
@@ -1510,6 +1543,7 @@ struct Opening {
     assembly: Assembly,
     settings: RuntimeSettings,
     item_error_text: Option<ItemErrorText>,
+    item_reason_text: Option<ItemErrorText>,
     opens_turns: bool,
     mark: HighWaterMark,
     stream: Arc<ProcessStream>,
@@ -1554,13 +1588,14 @@ struct Built {
 impl Opening {
     /// Open the stored session `id`, once it is handed its place in the registry and the session
     /// before it is gone, in this order: what `options` asks for that the installation does not
-    /// have is refused, and a sub-agent's session; the lock is taken and the row read; the
-    /// directory is decided, a row that records none refused when there is no fallback; what the
-    /// previous holder left is retired; the conversation is read; the profile and the project
-    /// `options` name are written to the row; the session's settings are read from the row as they
-    /// left it, and from what this run decided; the engine is built, with the lock in its slot; and
-    /// the level `options` asks for is written to the row, last, once nothing can refuse the
-    /// opening. Every refusal drops what was taken with it, and nothing before the lock writes.
+    /// have is refused, a workspace directory that is not one, and a sub-agent's session; the lock
+    /// is taken and the row read; the directory is decided, a row that records none refused when
+    /// there is no workspace and no fallback; what the previous holder left is retired; the
+    /// conversation is read; the profile and the project `options` name are written to the row;
+    /// the session's settings are read from the row as they left it, and from what this run
+    /// decided; the engine is built, with the lock in its slot; and the level and the workspace
+    /// `options` asks for are written to the row, last, once nothing can refuse the opening. Every
+    /// refusal drops what was taken with it, and nothing before the lock writes.
     async fn stored(
         self,
         id: Uuid,
@@ -1583,18 +1618,29 @@ impl Opening {
         if let Some(project) = &options.project {
             store.require_project(project).await?;
         }
+        // Its roots are taken as a new session's are.
+        let workspace = match &options.workspace {
+            Some(workspace) => Some(Workspace {
+                directory: meka_base::workspace::accept_cwd(&workspace.directory)?,
+                roots: workspace.roots.clone(),
+            }),
+            None => None,
+        };
         // Before the lock is taken: a parent holds its sub-agent's lock while it drives it, so the
         // refusal that is true arrives ahead of `SessionLocked`.
         refuse_a_spawned_session(store, Some(id)).await?;
         residence.unless_shut_down()?;
         let (lock, row) = store.open_session_row(id).await?;
         // Needs only the row, and refuses before anything is written.
-        let directory = opening_directory(
-            id,
-            row.cwd.clone(),
-            options.fallback_directory.as_deref(),
-            self.settings.default_directory.as_deref(),
-        )?;
+        let directory = match &workspace {
+            Some(workspace) => workspace.directory.clone(),
+            None => opening_directory(
+                id,
+                row.cwd.clone(),
+                options.fallback_directory.as_deref(),
+                self.settings.default_directory.as_deref(),
+            )?,
+        };
         retire_what_was_left(store, id).await;
         // Read before the repins, so a conversation that cannot be read refuses the opening with
         // the row as it was.
@@ -1615,6 +1661,9 @@ impl Opening {
             }
         }
         settings.directory = directory;
+        if let Some(workspace) = &workspace {
+            settings.roots.clone_from(&workspace.roots);
+        }
         if let Some(roots) = &options.roots {
             settings.roots.clone_from(roots);
         }
@@ -1627,7 +1676,7 @@ impl Opening {
                 level: settings.level,
                 approvals: settings.approvals,
                 directory: settings.directory.clone(),
-                roots: settings.roots.clone(),
+                roots: reached(&settings.roots, &options.run_roots),
                 readable_roots: options.readable_roots.clone().unwrap_or_default(),
                 project: None,
                 resolved,
@@ -1637,17 +1686,26 @@ impl Opening {
         *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
         engine.agent.hydrate_checklist(&conversation).await;
         let intake = Intake::open(store.clone(), Some(id)).await?;
-        // Last: an opening refused at any step before leaves the row at the level it had.
-        if let Some(level) = options.level
-            && row.permission != Some(level)
-            && let Err(error) = store
-                .update_session(id, SessionPatch {
-                    permission: Some(level),
-                    ..SessionPatch::default()
-                })
-                .await
+        // Last: an opening refused at any step before leaves the row at the level and in the
+        // workspace it had. What the row already says is not written again, so an opening that
+        // changes nothing does not move the session in a listing.
+        let recorded = SessionPatch {
+            permission: options.level.filter(|level| row.permission != Some(*level)),
+            cwd: workspace
+                .as_ref()
+                .map(|workspace| workspace.directory.clone())
+                .filter(|directory| row.cwd.as_ref() != Some(directory)),
+            roots: workspace
+                .map(|workspace| workspace.roots)
+                .filter(|roots| row.additional_roots != *roots),
+            ..SessionPatch::default()
+        };
+        if !recorded.is_empty()
+            && let Err(error) = store.update_session(id, recorded).await
         {
-            tracing::warn!("failed to record level {level} for session {id}: {error}");
+            tracing::warn!(
+                "failed to record the level and the workspace asked for session {id}: {error}"
+            );
         }
         Ok(self.parts(
             engine,
@@ -1734,7 +1792,7 @@ impl Opening {
                     level: new.level,
                     approvals: new.approvals,
                     directory,
-                    roots: new.roots.clone(),
+                    roots: reached(&new.roots, &new.run_roots),
                     readable_roots: new.readable_roots.clone(),
                     project: new.project.clone(),
                     resolved,
@@ -1763,7 +1821,7 @@ impl Opening {
         if let Some((_, lock)) = written {
             *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
         }
-        let settings = settings_held(&engine.agent);
+        let settings = settings_held(&engine.agent, &new.roots);
         let entering = match row {
             Some(row) => Entering::Created(Box::new(SessionRecord {
                 profile: profiles.fit(&settings.profile),
@@ -1909,6 +1967,7 @@ impl Opening {
             reattach_grace: self.settings.reattach_grace,
             inbox_retry_ceiling: self.settings.inbox_retry_ceiling,
             item_error_text: self.item_error_text,
+            item_reason_text: self.item_reason_text,
             opens_turns: self.opens_turns,
             intake,
             reports,
@@ -2010,8 +2069,9 @@ pub(super) async fn session_row(store: &Store, id: Uuid) -> Result<SessionSummar
         .ok_or(MekaError::SessionNotFound(id))
 }
 
-/// What a new session's engine holds, as its settings: it has no title and no pin yet.
-fn settings_held(agent: &Agent) -> SessionSettings {
+/// What a new session's engine holds, as its settings, with the roots asked of it: its cell
+/// reaches the run's too. It has no title and no pin yet.
+fn settings_held(agent: &Agent, roots: &[PathBuf]) -> SessionSettings {
     let cells = agent.cells();
     SessionSettings {
         level: cells.permission.get(),
@@ -2019,10 +2079,15 @@ fn settings_held(agent: &Agent) -> SessionSettings {
         profile: agent.profile(),
         project: agent.project(),
         directory: cells.cwd.get(),
-        roots: cells.roots.get(),
+        roots: roots.to_vec(),
         title: None,
         pinned: false,
     }
+}
+
+/// The roots a session reaches in this run: those asked of it, then the run's own.
+fn reached(asked: &[PathBuf], run: &[PathBuf]) -> Vec<PathBuf> {
+    asked.iter().chain(run).cloned().collect()
 }
 
 /// The directory a session opens in: the one its row records, or `fallback` when the row records

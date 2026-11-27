@@ -846,6 +846,14 @@ pub(crate) struct SessionStatus {
     pub(crate) children_at_work: usize,
     /// What its tree has spent, by the counters the tree shares: its turns and their tokens.
     pub(crate) spend: meka_base::stats::SessionStatsSnapshot,
+    /// The reasoning effort its requests carry now, as the provider settled it: the fallback's
+    /// while one serves, else its profile's; none when they carry none.
+    pub(crate) effort: Option<String>,
+    /// How many instructions files the session was built with: each file that contributed to its
+    /// standing instructions, those `[instructions].files` names in its directory included, or one
+    /// for text given whole. None for a sub-agent, whatever its spawn has it inherit of its
+    /// parent's.
+    pub(crate) instructions_files: usize,
 }
 
 /// A change of one of a session's settings.

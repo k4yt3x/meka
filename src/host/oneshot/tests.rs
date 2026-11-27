@@ -704,6 +704,7 @@ async fn a_resumed_session_s_prompts_are_this_run_s_whatever_its_row_says() {
         project: None,
         directory: fixture.root.path().to_path_buf(),
         roots: Vec::new(),
+        run_roots: Vec::new(),
         readable_roots: Vec::new(),
         answers: ClientAnswers {
             approvals: true,

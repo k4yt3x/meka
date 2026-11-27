@@ -93,10 +93,11 @@ pub(crate) enum Event {
     },
     Prompt(PromptEvent),
     Notice(Notice),
-    /// A rewind, a compaction or a derived title changed what earlier rows mean: history read
-    /// before this position is to be read again.
+    /// What earlier rows mean changed, or rows were left unsaid: history read before this
+    /// position is to be read again.
     HistoryChanged {
         position: RowPosition,
+        because: HistoryChange,
     },
     /// Said to one observer: events it was owed are lost to it, this many when that can be
     /// counted. It reads its snapshot and history again.
@@ -124,6 +125,23 @@ impl Event {
                 })
         )
     }
+}
+
+/// What happened to a session's history that [`Event::HistoryChanged`] tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryChange {
+    /// A rewind took rows back: the rows it names are no longer history.
+    Rewound,
+    /// A compaction summarized the rows before it.
+    Compacted,
+    /// The retention sweep deleted turns that had ended, and the rows only they named.
+    Swept,
+    /// Rows a turn wrote could not be read back, so they were never published: history holds
+    /// them.
+    Unread,
+    /// A row published as one thing settled as another once the row after it was written, as an
+    /// empty repair does when the row after it joins what it took back.
+    Resettled,
 }
 
 /// What a publisher numbers and hands out: a session's events, or the process's. Each vocabulary
@@ -548,7 +566,9 @@ pub(crate) struct SessionSettings {
     pub(crate) project: Option<String>,
     /// The working directory.
     pub(crate) directory: PathBuf,
-    /// The workspace roots beyond the directory, as the session was opened with them.
+    /// The workspace roots beyond the directory asked of the session as it was opened, without
+    /// those a run adds beside them. A sub-agent's are all its spawn handed it, which with its
+    /// parent's scope is all its parent reaches, a run's among them.
     pub(crate) roots: Vec<PathBuf>,
     /// The title a person set; none for a session its row labels by its first words.
     pub(crate) title: Option<String>,

@@ -65,6 +65,10 @@ pub(crate) struct Page {
     pub(crate) limit: Option<NonZeroU32>,
     /// Where the page before it ended.
     pub(crate) after: Option<SessionCursor>,
+    /// How many characters of a title derived from a session's first words are kept: none, the
+    /// width every wire carries ([`meka_base::conversation::TITLE_CHARS`]). A title a person set
+    /// is kept whole.
+    pub(crate) title_chars: Option<usize>,
 }
 
 /// Where a listing goes on, as the page before it answered: opaque, and refused when it is not one
@@ -205,10 +209,12 @@ impl Catalog {
             let filter = canonical(filter);
             let (rows, next) = catalog
                 .store()
-                .list_sessions(
+                .list_sessions_titled_within(
                     page.limit.map_or(0, NonZeroU32::get),
                     page.after.as_ref().map(|after| after.0.as_str()),
                     &filter,
+                    page.title_chars
+                        .unwrap_or(meka_base::conversation::TITLE_CHARS),
                 )
                 .await?;
             Ok(SessionPage {

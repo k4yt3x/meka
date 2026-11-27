@@ -10,6 +10,7 @@ use std::{path::PathBuf, sync::Arc};
 use chrono::{DateTime, Utc};
 use meka_base::{
     config::ResolvedConfig,
+    conversation::{ContentBlock, InvocationKind},
     error::{MekaError, Result},
     memory::{ImportedMemory, Memory},
     skills::{DeletedSkill, SavedSkill, Skill, SkillCache, SkillIndex, SkillWrite},
@@ -554,8 +555,9 @@ impl Installation {
     }
 }
 
-/// The process's MCP client, as hosts show its servers and act on them. A server's prompts and
-/// resources are not here: only a turn's input and the tools read them.
+/// The process's MCP client, as hosts show its servers and act on them, and render a server's
+/// prompt into a turn's input. A server's resources and its listings of prompts are not here: only
+/// the tools read them.
 #[derive(Clone)]
 pub(crate) struct Mcp {
     manager: Option<Arc<meka_mcp::McpClientManager>>,
@@ -633,7 +635,41 @@ impl Mcp {
         manager
             .reconnect_server(name, self.connect_timeout)
             .await
-            .map_err(|error| reconnect_refusal(name, &before, &error))
+            .map_err(|error| reconnect_refusal(name, &before, error))
+    }
+
+    /// Prompt `name` of server `server`, rendered with `arguments` and answered as the invocation a
+    /// turn is opened on. The arguments are given in the order the prompt declares its own, and
+    /// those past the last it declares are dropped. A server that cannot list its prompts is
+    /// refused with the listing's own error before the prompt is asked for; a rendering with no
+    /// text is [`MekaError::EmptyPrompt`].
+    pub(crate) async fn prompt(
+        &self,
+        server: &str,
+        name: &str,
+        arguments: &[String],
+    ) -> Result<ContentBlock> {
+        let manager = self.known(server)?;
+        let Some(entry) = manager.server_entry(server) else {
+            return Err(self.unknown(server));
+        };
+        // Bounded by the client's own request timeout, as every request of it is.
+        let unstopped = tokio_util::sync::CancellationToken::new();
+        let declared: Vec<String> = meka_mcp::list_prompts(&entry, &unstopped)
+            .await?
+            .into_iter()
+            .find(|prompt| prompt.name == name)
+            .and_then(|prompt| prompt.arguments)
+            .map(|declared| declared.into_iter().map(|argument| argument.name).collect())
+            .unwrap_or_default();
+        let rendered = meka_mcp::get_prompt(
+            &entry,
+            name.to_string(),
+            named_arguments(&declared, arguments),
+            &unstopped,
+        )
+        .await?;
+        prompt_invocation(server, name, arguments, &rendered)
     }
 
     /// The client, when it has an entry for `name`.
@@ -656,8 +692,58 @@ impl Mcp {
     }
 }
 
-/// What a reconnect that did not connect is answered with, by the state it was attempted from.
-fn reconnect_refusal(name: &str, before: &meka_mcp::ServerState, error: &MekaError) -> MekaError {
+/// `given`, in order, under the names `declared` gives the prompt's arguments, those past the last
+/// declared dropped: none for a prompt that declares no argument.
+fn named_arguments(
+    declared: &[String],
+    given: &[String],
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if declared.is_empty() {
+        return None;
+    }
+    Some(
+        declared
+            .iter()
+            .zip(given)
+            .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+            .collect(),
+    )
+}
+
+/// The invocation of prompt `name` of server `server` that `rendered` is, `arguments` its
+/// directive: each text message a line of its role's, what is not text left out. Refused as
+/// [`MekaError::EmptyPrompt`] when no message says anything.
+fn prompt_invocation(
+    server: &str,
+    name: &str,
+    arguments: &[String],
+    rendered: &rmcp::model::GetPromptResult,
+) -> Result<ContentBlock> {
+    let mut text = String::new();
+    for message in &rendered.messages {
+        let role = match message.role {
+            rmcp::model::Role::User => "user",
+            rmcp::model::Role::Assistant => "assistant",
+        };
+        if let rmcp::model::ContentBlock::Text(said) = &message.content {
+            text.push_str(&format!("{role}: {}\n", said.text));
+        }
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(MekaError::EmptyPrompt);
+    }
+    Ok(ContentBlock::Invocation {
+        kind: InvocationKind::McpPrompt,
+        name: format!("{server}:{name}"),
+        directive: arguments.join(" "),
+        text: text.to_string(),
+    })
+}
+
+/// What a reconnect that did not connect is answered with, by the state it was attempted from: what
+/// the attempt failed on is kept as it is, so a credential the server lacks stays one.
+fn reconnect_refusal(name: &str, before: &meka_mcp::ServerState, error: MekaError) -> MekaError {
     tracing::warn!("failed to reconnect MCP server '{name}': {error}");
     match before {
         meka_mcp::ServerState::Disabled => MekaError::McpServerDisabled {
@@ -666,7 +752,7 @@ fn reconnect_refusal(name: &str, before: &meka_mcp::ServerState, error: &MekaErr
         before => MekaError::McpReconnectFailed {
             name: name.to_string(),
             was: before.label(),
-            reason: error.to_string(),
+            cause: Box::new(error),
         },
     }
 }
