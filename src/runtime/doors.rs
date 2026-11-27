@@ -744,7 +744,7 @@ fn prompt_invocation(
 /// What a reconnect that did not connect is answered with, by the state it was attempted from: what
 /// the attempt failed on is kept as it is, so a credential the server lacks stays one.
 fn reconnect_refusal(name: &str, before: &meka_mcp::ServerState, error: MekaError) -> MekaError {
-    tracing::warn!("failed to reconnect MCP server '{name}': {error}");
+    tracing::debug!("failed to reconnect MCP server '{name}': {error}");
     match before {
         meka_mcp::ServerState::Disabled => MekaError::McpServerDisabled {
             name: name.to_string(),
@@ -879,6 +879,12 @@ impl Recall {
         Ok(Self {
             store: Arc::new(std::sync::Mutex::new(recall)),
         })
+    }
+
+    /// The recall entries `store` keeps, for a test of what reads them.
+    #[cfg(test)]
+    pub(crate) fn open_for_test(store: &meka_store::Store) -> Result<Self> {
+        Self::open(store)
     }
 
     /// The newest entry, which a new one is compared against before it is kept.

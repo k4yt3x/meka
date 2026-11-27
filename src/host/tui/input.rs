@@ -1,16 +1,20 @@
 //! The composer and the keys: the text area the user types into, its recall, slash completion,
 //! and the one table that says what a key does.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use meka_store::recall::{CommandLineMatch, RecallFilter, RecallOrder, RecallStore};
 use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
 };
 use ratatui_textarea::{CursorMove, TextArea, WrapMode};
+
+use crate::runtime::doors::Recall;
 
 /// The composer's background: a dark block that reads as "type here" on a dark theme and stays
 /// quiet on a light one.
@@ -234,12 +238,7 @@ pub(crate) struct Completer {
 impl Completer {
     /// What fits the token under `pos` in `line`; a `/cd` argument completes against `cwd`, the
     /// directory of the session on screen.
-    pub(crate) fn suggestions(
-        &self,
-        line: &str,
-        pos: usize,
-        cwd: &meka_base::workspace::SharedCwd,
-    ) -> Vec<Suggestion> {
+    pub(crate) fn suggestions(&self, line: &str, pos: usize, cwd: &Path) -> Vec<Suggestion> {
         let Some(after_slash) = line.strip_prefix('/') else {
             return Vec::new();
         };
@@ -372,23 +371,18 @@ fn terminal_suggestions(
 
 /// Complete a `/cd` argument to matching subdirectories. Only directories are offered, and each
 /// value ends in `/` so Tab can keep drilling into nested directories.
-fn complete_cd_path(
-    cwd: &meka_base::workspace::SharedCwd,
-    token: &str,
-    token_start: usize,
-    pos: usize,
-) -> Vec<Suggestion> {
+fn complete_cd_path(cwd: &Path, token: &str, token_start: usize, pos: usize) -> Vec<Suggestion> {
     let (parent_portion, partial) = match token.rfind('/') {
         Some(index) => (&token[..=index], &token[index + 1..]),
         None => ("", token),
     };
     let scan_dir = if parent_portion.is_empty() {
-        cwd.get()
+        cwd.to_path_buf()
     } else {
         let Some(expanded) = meka_base::paths::expand_user_path(parent_portion) else {
             return Vec::new();
         };
-        meka_base::workspace::resolve_against_cwd(cwd, expanded)
+        cwd.join(expanded)
     };
     let Ok(entries) = std::fs::read_dir(&scan_dir) else {
         return Vec::new();
@@ -500,7 +494,7 @@ pub(crate) struct Composer {
     /// Backspace on the empty composer. The `!` is the text's again in [`Self::text`], so the
     /// command runs, is remembered and is recalled as `!cmd`.
     shell_mode: bool,
-    recall: Option<RecallStore>,
+    recall: Option<Recall>,
     walk: Option<Walk>,
     pub(crate) search: Option<Search>,
     pub(crate) completion: Option<Completion>,
@@ -513,7 +507,7 @@ pub(crate) struct Composer {
 }
 
 impl Composer {
-    pub(crate) fn new(recall: Option<RecallStore>) -> Self {
+    pub(crate) fn new(recall: Option<Recall>) -> Self {
         let mut area = TextArea::default();
         area.set_wrap_mode(WrapMode::WordOrGlyph);
         area.set_cursor_line_style(Style::default());
@@ -1074,17 +1068,8 @@ impl Composer {
             search.matches.clear();
             return;
         };
-        let filter = RecallFilter {
-            command_line: (!search.query.is_empty())
-                .then(|| CommandLineMatch::Substring(search.query.clone())),
-            ..RecallFilter::default()
-        };
-        search.matches = match recall.search(
-            &filter,
-            RecallOrder::NewestFirst,
-            Some(RECALL_SEARCH_MATCHES),
-        ) {
-            Ok(rows) => rows.into_iter().map(|(_, line)| line).collect(),
+        search.matches = match recall.search(&search.query, RECALL_SEARCH_MATCHES) {
+            Ok(lines) => lines,
             Err(error) => {
                 tracing::warn!("failed to search the recall entries: {error}");
                 Vec::new()
@@ -1151,7 +1136,7 @@ impl Composer {
     /// Open, narrow or close the list for the line as it now stands: there as soon as `/` is
     /// typed, gone when nothing fits. The pick follows its value, so narrowing keeps what the
     /// user moved to.
-    pub(crate) fn suggest(&mut self, completer: &Completer, cwd: &meka_base::workspace::SharedCwd) {
+    pub(crate) fn suggest(&mut self, completer: &Completer, cwd: &Path) {
         let Some((line, pos)) = self.line_at_cursor() else {
             self.completion = None;
             return;
@@ -1177,11 +1162,7 @@ impl Composer {
 
     /// Tab: fill in the picked row and offer what comes next, or open the list again after Esc
     /// closed it.
-    pub(crate) fn complete(
-        &mut self,
-        completer: &Completer,
-        cwd: &meka_base::workspace::SharedCwd,
-    ) {
+    pub(crate) fn complete(&mut self, completer: &Completer, cwd: &Path) {
         if self.completion.is_none() {
             self.dismissed = None;
             self.suggest(completer, cwd);
@@ -1285,9 +1266,10 @@ fn expand_cd_target(launch_cwd: &std::path::Path, target: &str) -> Option<PathBu
     meka_base::paths::expand_user_path(target)
 }
 
-/// Move the session's working directory, returning where it landed or the failure to report.
+/// Where `/cd` moves a session whose working directory is `cwd`, in the one spelling every door
+/// records, or the failure to report.
 pub(crate) fn handle_cd(
-    cwd: &meka_base::workspace::SharedCwd,
+    cwd: &Path,
     launch_cwd: &std::path::Path,
     target: &str,
 ) -> Result<PathBuf, String> {
@@ -1297,11 +1279,9 @@ pub(crate) fn handle_cd(
     // Relative inputs resolve against the session's own directory, so `/cd subdir` lands inside
     // the agent's current view; the acceptor then puts the result in the one spelling every door
     // records.
-    let resolved = meka_base::workspace::resolve_against_cwd(cwd, &raw);
-    let canonical = meka_base::workspace::accept_cwd(&resolved)
-        .map_err(|error| format!("Cannot change the working directory: {error}"))?;
-    cwd.set(canonical.clone());
-    Ok(canonical)
+    let resolved = cwd.join(&raw);
+    meka_base::workspace::accept_cwd(&resolved)
+        .map_err(|error| format!("Cannot change the working directory: {error}"))
 }
 
 /// Rows `line` takes at `width` under the composer's wrap: a row breaks at a word boundary

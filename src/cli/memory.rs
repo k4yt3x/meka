@@ -208,6 +208,11 @@ pub(crate) async fn run_get(
 /// Sanitized, because this is a display path and a note may hold an escape sequence the terminal
 /// would act on. `meka memory export` is the door that hands back exactly what is stored, and
 /// `meka memory edit` is the one that round-trips it.
+#[allow(
+    dead_code,
+    reason = "no surface calls it: \
+              the screen shows a memory through the runtime's memories door; step 4.9 removes it"
+)]
 pub(crate) async fn run_show(store: &MemoryStore, name: &str, view: &MemoryView) -> Result<()> {
     show(
         store,

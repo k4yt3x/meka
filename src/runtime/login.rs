@@ -435,8 +435,10 @@ impl Flow {
                     &directories,
                 )
                 .await
+                // The failure is the login's end, handed whole to who asked, who says it: a
+                // warning here is a second telling on a screen that draws warnings as rows.
                 .inspect_err(|error| {
-                    tracing::warn!("the login for MCP server '{name}' failed: {error}");
+                    tracing::debug!("the login for MCP server '{name}' failed: {error}");
                 })?;
                 Ok(LoginCommit::Server {
                     name,

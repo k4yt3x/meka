@@ -842,6 +842,14 @@ impl Runtime {
         }
     }
 
+    /// The store, lent to the screen's `/export` for the one read its Markdown is rendered from,
+    /// which no door of the runtime answers yet: nothing writes through it and nothing else calls
+    /// it, as `tests/layering.rs` holds. Step 4.9 removes it, once the Markdown is rendered from
+    /// what [`super::catalog::Catalog::export`] answers.
+    pub(crate) fn store_lent_for_export(&self) -> &Store {
+        &self.process.assembly.store
+    }
+
     /// The store, for a test that reads what the runtime wrote.
     #[cfg(test)]
     pub(crate) fn store_for_test(&self) -> Store {

@@ -511,9 +511,9 @@ async fn async_main(
                 provider_fields: None,
             })
     });
-    // The one-shot runs on the runtime, which opens the store and the MCP client itself; the
-    // other hosts take both from here until they move. The run's way out is the host's to its
-    // end, the runtime's shutdown included.
+    // The one-shot and the screen run on the runtime, which opens the store and the MCP client
+    // itself; the other hosts take both from here until they move. The run's way out is the
+    // host's to its end, the runtime's shutdown included.
     if config.request.oneshot {
         // Startup already refused `--oneshot` without a prompt or `--skill`; this is the same
         // refusal for a request that arrived by another route, in place of a panic.
@@ -541,6 +541,21 @@ async fn async_main(
         let opened = runtime::process::Runtime::open(setup).await?;
         return host::acp::next::run(opened, serving).await;
     }
+    if !serve_mode && !acp_mode {
+        // The screen's log queue is attached by its setup, ahead of the runtime, so what opening
+        // the runtime warns of is a row on the screen; a failure to open hands what was queued
+        // back to stderr ahead of its own line.
+        let (setup, launching) = host::tui::setup(config)?;
+        let opened = match runtime::process::Runtime::open(setup).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                launching.release_logs();
+                return Err(error.into());
+            }
+        };
+        let interruptions = host::terminal::Interruptions::of_the_process();
+        return host::tui::run(opened, launching, opening, interruptions).await;
+    }
 
     // The file's default rather than this run's level: a row the migration stamps is read by every
     // later process, and a `--permission` given once must not become what old sessions run at.
@@ -555,11 +570,9 @@ async fn async_main(
     let token_store = store.token_store();
 
     // The long-lived hosts sweep here: neither resumes one particular session at startup, so there
-    // is no target to protect. The screen and `--oneshot` sweep only once `resolve_session_resume`
-    // holds the lock on the session they were asked for; see `sweep_expired_sessions`.
-    if serve_mode || acp_mode {
-        host::sweep_expired(host::RetentionWindows::from_config(&config), &store).await?;
-    }
+    // is no target to protect. The screen and `--oneshot` sweep only once they hold the session
+    // they were asked for, whose lock is what spares it.
+    host::sweep_expired(host::RetentionWindows::from_config(&config), &store).await?;
 
     // `meka serve` holds a manager with no servers too: a server added over its API joins the
     // running manager, which has to exist for that.
@@ -581,11 +594,7 @@ async fn async_main(
             anyhow::bail!("this Meka was built without the `serve` feature, so it has no HTTP API");
         }
     }
-    if acp_mode {
-        return host::acp::run_acp(config, store, mcp_manager).await;
-    }
-
-    host::tui::run_interactive(config, store, token_store, opening, mcp_manager).await
+    host::acp::run_acp(config, store, mcp_manager).await
 }
 
 #[cfg(test)]

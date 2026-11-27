@@ -1570,8 +1570,8 @@ impl Agent {
                 cwd: Some(self.cells.cwd.get()),
                 // The level this session starts at. The row is the one answer every process
                 // reads for a scheduled gate, and a row with no level runs nothing; the screen
-                // keeps it current through `HostEvent::PermissionChanged`, ACP through
-                // `session/set_mode`. The approvals switch travels beside it for a resume.
+                // keeps it current through its session's change of level in the runtime, ACP
+                // through `session/set_mode`. The approvals switch travels beside it for a resume.
                 permission: self.cells.permission.get(),
                 approvals: self.cells.permission.approvals(),
                 profile: self.profile(),

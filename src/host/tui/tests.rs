@@ -11,3 +11,13 @@ fn the_send_classes_spell_the_inbox_classes() {
         meka_base::conversation::InboxClass::ALL.len()
     );
 }
+
+/// The screen's session tries an inbox item again for as long as the old path's driver did: the
+/// default every host's item was given.
+#[test]
+fn the_screen_retries_an_inbox_item_as_long_as_every_host_does() {
+    assert_eq!(
+        INBOX_RETRY_CEILING,
+        crate::host::scheduler::DEFAULT_INBOX_RETRY_CEILING
+    );
+}

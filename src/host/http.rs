@@ -2,8 +2,8 @@
 //! clients (bots, scripts, web UIs). See the HTTP API docs for the full wire
 //! specification; this module owns the implementation.
 //!
-//! The HTTP transport is a third [`meka_base::frontend::Frontend`] impl alongside
-//! [`crate::host::tui::frontend::TuiFrontend`] and [`crate::host::acp::frontend::AcpFrontend`].
+//! The HTTP transport is a [`meka_base::frontend::Frontend`] impl alongside
+//! [`crate::host::acp::frontend::AcpFrontend`] and the runtime's own, which the screen draws from.
 //! The agent core, MCP plumbing, session DB, permission model, and tool dispatch are all reused
 //! unchanged.
 

@@ -1,40 +1,19 @@
 use super::*;
 
-/// A URL question answers the server before it hands the URL back to be opened, and hands
-/// it back for the one pick that opens it; one nobody waits on any more opens nothing.
+/// A pick of the URL picker answers the server with what was picked, and only the first opens
+/// the URL; that it opens once the session has taken the answer is the holder's
+/// (`an_answer_opens_its_link_once_the_session_has_taken_it`).
 #[test]
-fn a_url_question_is_answered_before_its_url_is_opened() {
-    let question = || {
-        let (responder, answer) = tokio::sync::oneshot::channel();
-        let question = UrlQuestion {
-            url: "https://example.test/login".to_string(),
-            responder,
-        };
-        (question, answer)
-    };
-    let (asked, mut answer) = question();
-    assert_eq!(
-        asked.answer(0).as_deref(),
-        Some("https://example.test/login")
-    );
-    assert!(
-        matches!(
-            answer.try_recv(),
-            Ok(ElicitationResponse::Accept { content: None })
-        ),
-        "the answer is in hand when the URL comes back"
-    );
+fn a_url_pick_answers_the_server_and_only_the_first_opens() {
+    assert!(matches!(
+        url_pick(0),
+        (ElicitationResponse::Accept { content: None }, true)
+    ));
     for (index, declines) in [(1, false), (2, true)] {
-        let (asked, mut answer) = question();
-        assert_eq!(asked.answer(index), None, "only the first pick opens");
-        assert_eq!(
-            matches!(answer.try_recv(), Ok(ElicitationResponse::Decline)),
-            declines
-        );
+        let (answer, opens) = url_pick(index);
+        assert!(!opens, "only the first pick opens");
+        assert_eq!(matches!(answer, ElicitationResponse::Decline), declines);
     }
-    let (asked, answer) = question();
-    drop(answer);
-    assert_eq!(asked.answer(0), None, "nobody waits on the answer");
 }
 
 /// A whole number typed for an `integer` field goes to the server as a JSON integer, which a
@@ -69,35 +48,29 @@ fn an_integer_field_s_whole_number_is_sent_as_an_integer() {
 /// A sub-agent's approval prompt reaches the screen with the sub-agent asking, and the
 /// panel's heading names it ahead of the tool; the session's own prompt is headed by the
 /// call's row alone.
-#[tokio::test]
-async fn an_approval_panel_names_the_sub_agent_asking() {
-    use meka_base::frontend::{Frontend, PermissionRequest};
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let frontend = std::sync::Arc::new(super::super::frontend::TuiFrontend::new(
-        super::super::frontend::Ui::new(sender),
-    ));
+#[test]
+fn an_approval_panel_names_the_sub_agent_asking() {
+    let session = uuid::Uuid::parse_str("9d0c0000-0000-4000-8000-000000000000").expect("id");
     let worker = uuid::Uuid::parse_str("3e9b51d0-0000-4000-8000-000000000000").expect("id");
-    for (subagent_id, expected) in [
-        (Some(worker), "Sub-agent 3e9b51d0: file_write"),
-        (None, "file_write"),
+    for (asked_by, subagent_id, expected) in [
+        (worker, Some(worker), "Sub-agent 3e9b51d0: file_write"),
+        (session, None, "file_write"),
     ] {
-        let asking = tokio::spawn({
-            let frontend = std::sync::Arc::clone(&frontend);
-            async move {
-                frontend
-                    .request_permission(PermissionRequest {
-                        tool_name: "file_write".to_string(),
-                        primary_param: None,
-                        input: serde_json::json!({ "path": "notes.txt" }),
-                        cancellation: tokio_util::sync::CancellationToken::new(),
-                        tool_call: None,
-                        subagent_id,
-                    })
-                    .await
-            }
-        });
-        let Some(UiEvent::Approval(request)) = receiver.recv().await else {
-            panic!("the screen is asked");
+        let prompt = crate::runtime::event::Prompt {
+            id: PromptId(uuid::Uuid::new_v4()),
+            asked_by,
+            turn_id: None,
+            opened_at: chrono::Utc::now(),
+            expires_at: None,
+            kind: PromptKind::Approval {
+                tool_name: "file_write".to_string(),
+                input: serde_json::json!({ "path": "notes.txt" }),
+                primary_param: None,
+                call: None,
+            },
+        };
+        let Question::Approval(request) = question_of(prompt, Some(session)) else {
+            panic!("the screen is asked an approval");
         };
         let heading: String = approval_title(&request, 80)
             .spans
@@ -109,7 +82,6 @@ async fn an_approval_panel_names_the_sub_agent_asking() {
             format!("{:<TEXT_EDGE$}{expected}", draw::ACT_GLYPH),
             "the heading of a prompt asked by {subagent_id:?}"
         );
-        asking.abort();
     }
 }
 
@@ -118,14 +90,12 @@ async fn an_approval_panel_names_the_sub_agent_asking() {
 #[test]
 fn a_sub_agent_s_heading_draws_the_tool_s_name_as_the_session_s_own_does() {
     let title = |subagent_id| {
-        let (responder, _answer) = tokio::sync::oneshot::channel();
         approval_title(
             &ApprovalRequest {
                 tool_name: "mcp__exa__web_search".to_string(),
                 input: serde_json::Value::Null,
                 subagent_id,
-                cancellation: tokio_util::sync::CancellationToken::new(),
-                responder,
+                prompt: PromptId(uuid::Uuid::new_v4()),
             },
             80,
         )
@@ -362,9 +332,19 @@ fn a_log_line_becomes_the_row_its_level_asks_for() {
 /// decodes each, so the screen draws a resumed session's images as the live one did.
 #[tokio::test]
 async fn a_page_s_pictures_are_read_from_the_store() {
-    let store = meka_store::Store::for_test().await;
+    let (_root, runtime) = super::super::model::rows::runtime_for_test(
+        "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \"openai-chat-completions\"\n\
+         base_url = \"http://127.0.0.1:9/\"\n\n[profiles.mock]\naccount = \"mock\"\nmodel = \
+         \"mock-model\"\n",
+        meka_base::clock::Clock::system(),
+        crate::runtime::process::Serves::Nothing,
+        None,
+        Vec::new(),
+    )
+    .await;
+    let store = runtime.store_for_test();
     let session = store
-        .create_session(None, "test-profile".to_string())
+        .create_session(None, "mock".to_string())
         .await
         .expect("session");
     let mut png = Vec::new();
@@ -389,11 +369,12 @@ async fn a_page_s_pictures_are_read_from_the_store() {
         )
         .await
         .expect("save");
-    let page = store
-        .log_page_before(session, None, 10)
+    let page = runtime
+        .catalog()
+        .history(session, HistoryEdge::Before(None), 10)
         .await
         .expect("page");
-    let pictures = page_pictures(&store, &page).await;
+    let pictures = page_pictures(&runtime, session, &page).await;
     assert_eq!(pictures.into_values().collect::<Vec<_>>(), vec![
         draw::Picture::from_bytes(&png)
     ]);
@@ -443,4 +424,713 @@ fn a_command_s_output_keeps_its_last_lines() {
     let mut text = "a\nb".to_string();
     assert!(!keep_last_lines(&mut text, 5));
     assert_eq!(text, "a\nb");
+}
+
+/// A runtime that serves the sessions a host holds, over a temporary installation whose sessions
+/// a script with no rounds answers; the session held as the screen holds it; and the screen's
+/// channel, which the holder posts to.
+async fn held_for_test() -> (
+    tempfile::TempDir,
+    Held,
+    Box<Snapshot>,
+    meka_base::sandbox::SandboxState,
+    tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    UiSender,
+) {
+    held_on_for_test(false).await
+}
+
+/// [`held_for_test`], holding a stored session whose history holds one prompt when `stored`, and
+/// a new one otherwise.
+async fn held_on_for_test(
+    stored: bool,
+) -> (
+    tempfile::TempDir,
+    Held,
+    Box<Snapshot>,
+    meka_base::sandbox::SandboxState,
+    tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    UiSender,
+) {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let config_directory = root.path().join("config");
+    std::fs::create_dir_all(&config_directory).expect("the config directory");
+    std::fs::write(
+        config_directory.join("config.toml"),
+        "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \"openai-chat-completions\"\n\
+         base_url = \"http://127.0.0.1:9/\"\n\n[profiles.mock]\naccount = \"mock\"\nmodel = \
+         \"mock-model\"\n",
+    )
+    .expect("config.toml");
+    let directories =
+        meka_base::paths::Directories::new(Some(config_directory), Some(root.path().join("data")));
+    let config = meka_base::config::ResolvedConfig::resolve(
+        meka_base::config::CliOverrides::default(),
+        &meka_base::config::Environment::default(),
+        &directories,
+    );
+    let resolve = |overrides| {
+        meka_base::config::ResolvedConfig::resolve(
+            overrides,
+            &meka_base::config::Environment::default(),
+            &directories,
+        )
+    };
+    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
+    let opened = crate::runtime::process::Runtime::open(crate::runtime::process::RuntimeSetup {
+        config,
+        clock: meka_base::clock::Clock::system(),
+        serves: crate::runtime::process::Serves::Held,
+        settings: crate::runtime::process::RuntimeSettings {
+            idle_release: None,
+            delete_when_idle: false,
+            max_concurrent_turns: None,
+            inbox_retry_ceiling: Duration::from_secs(3600),
+            reattach_grace: Duration::from_secs(5),
+            shutdown_grace: Duration::from_secs(5),
+            replay_events: 0,
+            default_directory: None,
+        },
+        serving: None,
+        item_error_text: None,
+        item_reason_text: None,
+        one_shot: false,
+        mcp_without_servers: false,
+        providers: Some(std::sync::Arc::new(move |_| {
+            std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>
+        })),
+        tools: Vec::new(),
+    })
+    .await
+    .expect("the runtime opens");
+    let mut overrides = meka_base::config::CliOverrides::default();
+    if stored {
+        let store = opened.runtime.store_for_test();
+        let session = store
+            .create_session(None, "mock".to_string())
+            .await
+            .expect("a session");
+        store
+            .save_event(
+                session,
+                &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                    "SAID_BEFORE",
+                )),
+                None,
+            )
+            .await
+            .expect("a prompt saved");
+        overrides.resume = Some(Some(session.to_string()));
+    }
+    let asked = super::super::held::Asked::new(&resolve(overrides), root.path().to_path_buf());
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let post: super::super::held::Post = {
+        let sender = sender.clone();
+        std::sync::Arc::new(move |posted| frontend::send(&sender, UiEvent::Posted(posted)))
+    };
+    let (held, snapshot) = Held::open(opened.runtime, asked, post)
+        .await
+        .expect("the session is held");
+    (root, held, snapshot, opened.sandbox, receiver, sender)
+}
+
+/// The screen over `held`, launched as the screen is on a new session, its log queue `logs`.
+fn screen_for_test<'held>(
+    held: &'held mut Held,
+    snapshot: Box<Snapshot>,
+    sandbox_state: meka_base::sandbox::SandboxState,
+    ui_receiver: tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    sender: UiSender,
+    logs: crate::relay::ScreenLogs,
+) -> Screen<'held> {
+    Screen::new(
+        ScreenLaunch {
+            ui_receiver,
+            sender,
+            logs,
+            transcript: Transcript::new(super::super::model::Settings {
+                show_session_id_on_create: false,
+                turn_end_summary: Default::default(),
+                fold_steps: false,
+                expand_streaming_thinking: false,
+                prompt_padding: PromptPadding::Half,
+            }),
+            snapshot,
+            opening: None,
+            sandbox_state,
+            launch_cwd: std::env::temp_dir(),
+            status_row: Vec::new(),
+            recall: None,
+            completer: Completer {
+                mcp_server_names: Vec::new(),
+                skill_names: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
+                profile_names: Vec::new(),
+                project_names: Vec::new(),
+            },
+            skill_roots: Vec::new(),
+            send_class: InboxClass::Steer,
+            mouse: false,
+            wheel_rows: 3,
+            pick_session: false,
+            pick_project: None,
+        },
+        held,
+    )
+}
+
+/// What a session the screen let go of says late is no news of the one it holds: a read posted
+/// under another generation than the one held is dropped, and one under the held generation is
+/// taken.
+#[tokio::test]
+async fn a_read_of_a_session_let_go_of_is_dropped() {
+    let (_root, mut held, snapshot, sandbox, receiver, sender) = held_for_test().await;
+    let generation = held.generation();
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(&mut held, snapshot, sandbox, receiver, sender, logs);
+    let child_started = |child| {
+        Read::Event(std::sync::Arc::new(SessionEvent::Child(
+            ChildEvent::Started {
+                child,
+                call: "call".to_string(),
+                background: true,
+            },
+        )))
+    };
+    screen.take_posted(Posted::Read {
+        generation: generation + 1,
+        read: child_started(Uuid::new_v4()),
+    });
+    assert!(screen.children.is_empty(), "a late read is dropped");
+    screen.take_posted(Posted::Read {
+        generation,
+        read: child_started(Uuid::new_v4()),
+    });
+    assert_eq!(screen.children.len(), 1, "the held session's read is taken");
+}
+
+/// The three things the screen waits on, each enough to keep it busy: a `Done` owed, a start of
+/// its own until its turn ends, and the turn the session runs. An admission that comes behind its
+/// turn's end leaves nothing waiting, and once no `Done` is owed the ended turns are let go.
+#[test]
+fn the_screen_waits_on_a_done_owed_its_own_start_and_the_turn_in_flight() {
+    let (ours, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut waits = Waits::default();
+    assert!(!waits.is_busy());
+    waits.asked();
+    assert!(waits.is_busy(), "a Done owed");
+    waits.admitted(ours);
+    waits.done();
+    assert!(
+        waits.is_busy(),
+        "a start of its own, admitted, until its turn ends"
+    );
+    waits.started(ours);
+    waits.ended(ours);
+    assert!(!waits.is_busy(), "its turn ended");
+    waits.started(other);
+    assert!(waits.is_busy(), "a turn the session opened itself");
+    waits.ended(other);
+    assert!(!waits.is_busy());
+    // An admission posted behind its own turn's end.
+    waits.asked();
+    waits.started(ours);
+    waits.ended(ours);
+    waits.admitted(ours);
+    waits.done();
+    assert!(
+        !waits.is_busy(),
+        "an admission behind its turn's end waits on nothing"
+    );
+    assert!(waits.ended.is_empty(), "no Done owed, no ended turn kept");
+}
+
+/// The words the screen drew for a start that was refused read as a prompt nothing ran once the
+/// screen is free again: the refusal is said, and the prompt is settled.
+#[tokio::test]
+async fn a_prompt_whose_start_is_refused_is_settled_as_one_nothing_ran() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_for_test().await;
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    // Blank words the holder refuses as it builds the turn.
+    screen.start(Typed::Words("   ".to_string()));
+    assert!(screen.is_busy());
+    while screen.is_busy() {
+        match receiver.recv().await {
+            Some(UiEvent::Posted(posted)) => screen.take_posted(posted),
+            Some(_) => {}
+            None => panic!("the holder answered nothing"),
+        }
+    }
+    let prompt = screen
+        .launch
+        .transcript
+        .tail()
+        .iter()
+        .find_map(|entry| match &entry.item {
+            Item::Prompt { ran_under, .. } => Some(*ran_under),
+            _ => None,
+        });
+    assert_eq!(prompt, Some(super::super::model::RanUnder::Unrecorded));
+}
+
+/// The first page of a session the screen opens on is read up to the snapshot's position and not
+/// past it: a row written after the snapshot arrives as an event, and the page drawing it too would
+/// draw it twice.
+#[tokio::test]
+async fn the_first_page_is_read_up_to_the_snapshot_and_not_past_it() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let store = held.runtime().store_for_test();
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    // Written once the screen asked for its first page, ahead of the read itself, which this task
+    // has not yet let run.
+    store
+        .save_event(
+            session,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "WRITTEN_AFTER",
+            )),
+            None,
+        )
+        .await
+        .expect("a later prompt saved");
+    loop {
+        match receiver.recv().await {
+            Some(event @ UiEvent::Reloaded { .. }) => {
+                screen.handle_ui(event);
+                break;
+            }
+            Some(_) => {}
+            None => panic!("the first page never landed"),
+        }
+    }
+    let drawn: Vec<String> = screen
+        .launch
+        .transcript
+        .drawn()
+        .filter_map(|entry| match &entry.item {
+            Item::Prompt { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(drawn, ["SAID_BEFORE"], "the page stops at the snapshot");
+}
+
+/// A receiving end nothing sends to, for a screen whose events a test hands it itself.
+fn receiver_for_test() -> tokio::sync::mpsc::UnboundedReceiver<UiEvent> {
+    tokio::sync::mpsc::unbounded_channel().1
+}
+
+/// A key's stop withdraws the question on screen and those waiting behind it, which the turn's own
+/// stop may not reach: a login's form behind a form a background run asked, whose asker is told
+/// the safe answer rather than left waiting on a question nobody will be shown.
+#[tokio::test]
+async fn a_stop_withdraws_the_question_on_screen() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let session = held.session().id();
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let form = || ElicitationKind::Form {
+        schema: serde_json::json!({"properties": {"name": {"type": "string"}}}),
+    };
+    screen.prompt_opened(crate::runtime::event::Prompt {
+        id: PromptId(Uuid::new_v4()),
+        asked_by: session.unwrap_or_else(Uuid::new_v4),
+        turn_id: None,
+        opened_at: chrono::Utc::now(),
+        expires_at: None,
+        kind: PromptKind::Elicitation {
+            server: "stub".to_string(),
+            message: "Your name?".to_string(),
+            kind: form(),
+        },
+    });
+    let (responder, mut asker) = tokio::sync::oneshot::channel();
+    screen.handle_ui(UiEvent::LoginQuestion {
+        prompt: ElicitationPrompt {
+            server_name: "stub".to_string(),
+            kind: form(),
+            message: "To authorize, open this URL in your browser".to_string(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(60),
+            subagent_id: None,
+        },
+        responder,
+    });
+    assert!(screen.overlay_is_question());
+    assert_eq!(
+        screen.questions.len(),
+        1,
+        "the login's form waits behind the first"
+    );
+    screen.presses.push_back(false);
+    screen.climb(None);
+    assert!(!screen.overlay_is_question(), "the question is withdrawn");
+    assert!(screen.questions.is_empty(), "and the one behind it");
+    assert!(
+        matches!(asker.try_recv(), Ok(ElicitationResponse::Decline)),
+        "the form's asker is told it was declined"
+    );
+}
+
+/// The words of every row the screen draws that `text` is in, of whatever kind.
+fn drawn_with(screen: &Screen<'_>, text: &str) -> usize {
+    screen
+        .launch
+        .transcript
+        .drawn()
+        .filter(|entry| format!("{:?}", entry.item).contains(text))
+        .count()
+}
+
+/// Hand the screen what reaches its channel until it waits on nothing and reads nothing whole,
+/// keeping back what lands for the whole read of `generation`, which is handed back.
+async fn run_until_settled(
+    screen: &mut Screen<'_>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    generation: u64,
+) -> Option<UiEvent> {
+    let mut kept = None;
+    while screen.is_busy() || screen.reading.is_some() {
+        match receiver.recv().await {
+            Some(
+                event @ UiEvent::Reloaded {
+                    generation: read, ..
+                },
+            ) if read == generation => {
+                kept = Some(event);
+            }
+            Some(event) => screen.handle_ui(event),
+            None => panic!("the screen's channel closed"),
+        }
+    }
+    kept
+}
+
+/// A switch that ends while the opening read is still on its way leaves behind what the session
+/// left said meanwhile: none of it is drawn on the session moved to.
+#[tokio::test]
+async fn a_switch_ended_during_the_opening_read_draws_nothing_of_the_session_left() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let other = store
+        .create_session(None, "mock".to_string())
+        .await
+        .expect("a session");
+    store
+        .save_event(
+            other,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "SAID_ELSEWHERE",
+            )),
+            None,
+        )
+        .await
+        .expect("a prompt saved");
+    let generation = held.generation();
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let opening = screen.history_generation;
+    screen.take_posted(Posted::Read {
+        generation,
+        read: Read::Note("SAID_BY_THE_SESSION_LEFT".to_string()),
+    });
+    screen.switch(SwitchTo::Resume(other.to_string()));
+    let opened = run_until_settled(&mut screen, &mut receiver, opening).await;
+    if let Some(opened) = opened {
+        screen.handle_ui(opened);
+    }
+    assert_eq!(drawn_with(&screen, "SAID_ELSEWHERE"), 1, "the move landed");
+    assert_eq!(drawn_with(&screen, "SAID_BY_THE_SESSION_LEFT"), 0);
+}
+
+/// A rewind and a turn's rows, all told while the opening read is on its way, wait behind the
+/// read the rewind asks for in its turn: the turn's rows are drawn once both reads have landed,
+/// and once.
+#[tokio::test]
+async fn a_rewind_and_a_turn_behind_the_opening_read_leave_the_turn_drawn_once() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let end = history_end(&snapshot).unwrap_or_default();
+    let generation = held.generation();
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let told = |event| Posted::Read {
+        generation,
+        read: Read::Event(std::sync::Arc::new(event)),
+    };
+    screen.take_posted(told(SessionEvent::HistoryChanged {
+        position: RowPosition(end),
+        because: HistoryChange::Rewound,
+    }));
+    let turn = Uuid::new_v4();
+    screen.take_posted(told(SessionEvent::Recorded(Recorded {
+        position: RowPosition(end + 1),
+        turn_id: Some(turn),
+        written_in: Some(turn),
+        at: chrono::Utc::now(),
+        row: Row::Message {
+            body: std::sync::Arc::new(meka_base::conversation::Message::assistant_text(
+                "SAID_BY_THE_TURN",
+            )),
+            reply: None,
+        },
+        preview: None,
+    })));
+    assert!(
+        run_until_settled(&mut screen, &mut receiver, u64::MAX)
+            .await
+            .is_none()
+    );
+    assert_eq!(drawn_with(&screen, "SAID_BY_THE_TURN"), 1);
+}
+
+/// The status row counts the work the session it attached to was doing once the opening read has
+/// landed, with nothing told after it.
+#[tokio::test]
+async fn the_work_at_attach_is_counted_once_the_opening_read_lands() {
+    let (_root, mut held, mut snapshot, sandbox, mut receiver, sender) =
+        held_on_for_test(true).await;
+    snapshot.children_at_work = vec![Uuid::new_v4()];
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    assert!(
+        run_until_settled(&mut screen, &mut receiver, u64::MAX)
+            .await
+            .is_none()
+    );
+    assert_eq!(screen.work.subagents, 1);
+}
+
+/// An item a whole read drew waiting is drawn once when the words' `Queued` comes behind it, as
+/// Enter during a read under way and the words held through a switch both have it come.
+#[tokio::test]
+async fn a_followup_a_whole_read_drew_is_drawn_once_when_its_queued_comes_behind() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let end = history_end(&snapshot);
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let item = meka_base::inbox::InboxItem {
+        id: Uuid::new_v4(),
+        session_id: session,
+        class: InboxClass::Followup,
+        origin: meka_base::inbox::InboxOrigin::Sent {
+            source: Some("terminal".to_string()),
+        },
+        body: "WAITING_WORDS".to_string(),
+        created_at: chrono::Utc::now(),
+        attempts: 0,
+        not_before: None,
+        last_error: None,
+        appended_at: None,
+        delivered_at: None,
+        withdrawn_at: None,
+        failure: None,
+    };
+    let generation = screen.history_generation;
+    screen.handle_ui(UiEvent::Reloaded {
+        log_end: end,
+        page: empty_page(),
+        turns: Vec::new(),
+        tasks: Vec::new(),
+        pictures: std::collections::HashMap::new(),
+        waiting: vec![item.clone()],
+        generation,
+    });
+    assert_eq!(drawn_with(&screen, "WAITING_WORDS"), 1, "drawn waiting");
+    screen.take_posted(Posted::Queued(Box::new(item)));
+    assert_eq!(drawn_with(&screen, "WAITING_WORDS"), 1);
+}
+
+/// What a login says as it ends with its form still up is what the screen shows once the next
+/// tick has passed: the form closes for the sentence, and is not said to be withdrawn.
+#[tokio::test]
+async fn a_login_that_lapses_with_its_form_up_leaves_its_sentence_on_screen() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let (responder, asker) = tokio::sync::oneshot::channel();
+    screen.handle_ui(UiEvent::LoginQuestion {
+        prompt: ElicitationPrompt {
+            server_name: "stub".to_string(),
+            kind: ElicitationKind::Form {
+                schema: serde_json::json!({"properties": {"callback_url": {"type": "string"}}}),
+            },
+            message: "To authorize, open this URL in your browser".to_string(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(60),
+            subagent_id: None,
+        },
+        responder,
+    });
+    assert!(screen.overlay_is_question());
+    // The login lapsed: its flow, and the form's answer with it, are gone.
+    drop(asker);
+    for posted in
+        super::super::commands::login_ended("stub", crate::runtime::login::LoginEnd::Lapsed)
+    {
+        screen.take_posted(posted);
+    }
+    screen.withdraw_stopped_questions();
+    assert!(
+        screen
+            .hint
+            .as_ref()
+            .is_none_or(|(hint, _)| hint != QUESTION_WITHDRAWN_HINT),
+        "{:?}",
+        screen.hint
+    );
+    let Some(Overlay::Panel {
+        panel,
+        kind: PanelKind::Info,
+    }) = screen.overlay.as_mut()
+    else {
+        panic!("the sentence is a panel");
+    };
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 8)).expect("a terminal");
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()))
+        .expect("drawn");
+    let shown: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+    assert!(
+        shown.contains("Login to 'stub' was not completed in time"),
+        "{shown}"
+    );
+}
+
+/// A command the holder answers keeps the screen busy until its `Done` is taken, and leaves it
+/// free after: a `/compact` or a `/rewind` typed meanwhile would meet the busy refusal.
+#[tokio::test]
+async fn a_command_the_holder_answers_keeps_the_screen_busy_until_its_done() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_for_test().await;
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.ask_command(SlashCommand::Status, "/status".to_string());
+    loop {
+        assert!(screen.is_busy(), "busy until the Done is taken");
+        let event = receiver.recv().await.expect("the holder answers");
+        let done = matches!(event, UiEvent::Posted(Posted::Done));
+        screen.handle_ui(event);
+        if done {
+            break;
+        }
+    }
+    assert!(!screen.is_busy());
+}
+
+/// `/task cancel` of a task that has finished says it had already finished, and not that it is
+/// canceling it.
+#[tokio::test]
+async fn a_cancel_of_a_finished_task_says_it_had_already_finished() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let tasks = held.runtime().store_for_test().background_store();
+    let task = meka_base::task::BackgroundTask {
+        id: Uuid::new_v4().to_string(),
+        session_id: session,
+        tool: "shell_execute".to_string(),
+        label: "cargo test".to_string(),
+        status: meka_base::task::TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    tasks
+        .start_background_task(&task)
+        .await
+        .expect("a task started");
+    tasks
+        .finish_background_task(
+            &task.id,
+            meka_base::task::TaskStatus::Completed,
+            Some("ok".to_string()),
+            None,
+        )
+        .await
+        .expect("the task finished");
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.cancel_tasks(session, Some(task.id.clone())).await;
+    assert_eq!(drawn_with(&screen, "had already finished"), 1);
+    assert_eq!(drawn_with(&screen, "Canceling"), 0);
 }

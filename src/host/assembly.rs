@@ -11,6 +11,11 @@ pub(crate) use crate::runtime::assembly::{
 pub(crate) use crate::runtime::assembly::{
     HostServing, InstallationFailure, InstructionsFailure, ServeFailure, ServedServers, Unservable,
 };
+#[allow(
+    unused_imports,
+    reason = "no host names `resume_working_directory` or `shutdown_mcp_manager` through this \
+              module; step 5.1 removes them with the old path"
+)]
 pub(crate) use crate::runtime::assembly::{
     RetentionWindows, SessionSpec, SharedDeps, build_session_agent, build_shared_deps,
     hydrate_conversation, refuse_a_spawned_session, resolve_profile_switch,
@@ -263,6 +268,10 @@ pub(crate) async fn record_project_switch(
 /// Stamped delivered *before* the turn runs, matching the scheduler's own claim and for the same
 /// reason: an outcome that reliably wedges the process would otherwise be redelivered on every
 /// restart, turning one bad result into a boot loop. Losing one report is the cheaper failure.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn collect_background_outcomes(
     agent: &meka_agent::Agent,
     store: &Store,
@@ -274,6 +283,10 @@ pub(crate) async fn collect_background_outcomes(
     crate::host::claim_undelivered_outcomes(agent, store, session_id).await
 }
 /// What `meka -c` / `-r` resolved to, and the settings the resumed session brings with it.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) struct ResumedSession {
     pub(crate) session_id: Option<uuid::Uuid>,
     pub(crate) messages: meka_base::conversation::Conversation,
@@ -319,6 +332,10 @@ pub(crate) struct ResumedSession {
     /// first prompt on a stream, or as the first item on a screen.
     pub(crate) announce: Option<uuid::Uuid>,
 }
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn resolve_session_resume(
     store: &Store,
     config: &ResolvedConfig,
@@ -445,6 +462,10 @@ pub(crate) async fn resolve_session_resume(
 /// The directory has already moved in this process, so a failed write is warned about and the
 /// screen continues; [`record_session_change`] states the policy. The consequence is real: this
 /// session's next resume, and any scheduled gate it holds, still read the old directory.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn record_session_cwd(
     store: &Store,
     session_id: Option<uuid::Uuid>,
@@ -472,6 +493,10 @@ pub(crate) async fn record_session_cwd(
 /// level it never ran at. Written together ahead of the build, a resume whose own profile could
 /// not produce a provider had moved the level while refusing to run, and a `meka serve` sharing the
 /// store authorized the session's gates at the new level.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn commit_resume_repin(
     store: &Store,
     providers: &meka_provider::ProviderRegistry,
@@ -490,6 +515,10 @@ pub(crate) async fn commit_resume_repin(
 
 /// Record a resume's `--permission` on the row, once the agent has been built and the run is
 /// known to start. See [`commit_resume_repin`] for why the two halves are split.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn record_resume_permission(
     store: &Store,
     session_id: Option<uuid::Uuid>,
@@ -515,6 +544,10 @@ pub(crate) async fn record_resume_permission(
 /// it had is nowhere in the output, so the next plain resume fails the same way with nothing left
 /// to name the previous profile. Both other surfaces that offer this switch build the provider
 /// before they write: `PATCH /v1/sessions/{id}` and ACP's `session/set_config_option`.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn apply_session_repin(
     store: &Store,
     providers: &meka_provider::ProviderRegistry,

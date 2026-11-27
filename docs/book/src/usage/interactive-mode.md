@@ -100,13 +100,17 @@ runs the empty composer names it: `Steer the agent`, `Queue a followup` or `Inte
 | Class | What Enter does |
 |-------|-----------------|
 | `steer` (default) | Posts the message to the session's inbox; the agent reads it at its next round, between two tool calls or after its reply |
-| `followup` | Holds the message and sends it as the next turn once this one ends |
+| `followup` | Posts the message to the session's inbox for the next turn, which opens once this one ends |
 | `interrupt` | Cuts the answer being streamed and hands the agent the message at once |
 
 **Alt+S** cycles the class for this run;
 [`display.send_class`](../configuration/config-file.md#displaysend_class) sets where it starts. The
 prompt appears in the transcript with its class and reads `waiting` until the agent has read it, or
-until it is withdrawn or given up on.
+until it is withdrawn or given up on. Every class is an inbox item, so what waits survives leaving
+Meka: resumed, the session shows it waiting again, and a turn reads it. Several followups typed during
+one turn are read together by the next, and what waits rides on a prompt you type from its opening.
+Words typed at the instant the session opens a turn of its own on what waited become a followup of
+that turn.
 A slash command that would have to wait on the turn is refused while one runs; see
 [Slash commands](#slash-commands).
 
@@ -347,9 +351,11 @@ PgDn and the wheel scroll it, its footer says how many rows are above and below,
 **Enter** closes it, and nothing of it stays on the transcript. What the screen holds the answer to
 works at any time, a turn running or not: the
 listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/help`, `/log`), the
-settings (`/permission`, `/approvals`, `/cd`), `/task cancel` and `/schedule cancel`, and `/exit`.
+settings (`/permission`, `/approvals`, `/title`), `/task cancel` and `/schedule cancel`, and `/exit`.
+A change of level, approvals or title takes effect once the session has served it, a moment after the
+key, and is refused when the session's row cannot record it.
 A command that needs the agent's turn to be over (`/compact`, `/rewind`, `/resume <id>`, `/fork`, `/export`,
-`/title`, `/status`, `/usage`, every `/mcp` verb and prompt, `/skill <name>`,
+`/cd`, `/status`, `/usage`, every `/mcp` verb and prompt, `/skill <name>`,
 `/profile <name>`, `/project open <name>` and `/project close`) is refused while a turn runs, in a panel naming it: stop the turn with Esc
 first, or wait for it to end. `/resume` and `/fork` are refused as well while the session
 still runs a background task or a sub-agent, which reports to the session it started in; the panel
@@ -400,8 +406,10 @@ with their state, and **Enter** offers reconnect, login and logout for the picke
 | `/usage` | Show account rate-limit usage (subscription backends) |
 
 Some of the grammar the table compresses: a bare `/mcp` is `/mcp list`, and the picker shows each
-server's live state (`pending` / `connected` / `failed` / `disabled`); `/task cancel all` is
-accepted for `--all`; `/schedule cancel`, `/task cancel` and the two `show`s take an id or any
+server the session's MCP client holds with its live state (`pending` / `connected` / `failed` /
+`disabled`), and a reconnect of one still pending says its state; `/task cancel all` is
+accepted for `--all`, and cancelling a task that has already finished says so; a schedule's row in
+the `/schedule` picker says `held` when its gate says it cannot fire; `/schedule cancel`, `/task cancel` and the two `show`s take an id or any
 unique prefix; `/cd ~` still goes home; `/export` writes `session-<id>.md` in the working directory
 and prints where it landed; `/skill <name>` prepends anything typed after the name to the skill body,
 and the transcript shows `Running skill '<name>'` with those words under it, live and on a resume,
@@ -549,8 +557,10 @@ You can leave Meka in any of these ways:
 
 Leaving while the agent is working stops the turn first, so nothing keeps running once the screen
 is gone; a `!command` still running is killed, and background tasks are stopped on the way out,
-with how many said. A followup still held is not sent, whether Meka is left this way or ended by a
-hangup or SIGTERM. On Windows, Ctrl+Break and closing the console window end Meka as those do.
+with how many said. What waits in the inbox stays there for the session's next turn, whether Meka
+is left this way or ended by a hangup, SIGTERM, or a terminal that goes away, which ends the turn as
+a hangup does. A turn that ignores its stop does not hold the way out: a press or a signal bounds
+it. On Windows, Ctrl+Break and closing the console window end Meka as those do.
 
 The screen hands the terminal back as it found it. The session's id is printed on the way out
 when [`display.show_session_id_on_exit`](../configuration/config-file.md#displayshow_session_id_on_exit)

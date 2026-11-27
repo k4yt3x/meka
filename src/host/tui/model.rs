@@ -484,6 +484,10 @@ impl Transcript {
 
     /// A compaction's row and its contents: the checkpoint's steps, as the transcript draws a
     /// turn's, then `summary` unless it is blank.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     fn compaction_entries(
         &mut self,
         record: &meka_base::conversation::CompactionRecord,
@@ -571,6 +575,10 @@ impl Transcript {
 
     /// The picture of `source`: decoded from its bytes when they are here, else the one read for
     /// the page it is on.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     fn picture_of(&self, source: &meka_base::image::ImageSource) -> crate::render::tui::Picture {
         match source {
             meka_base::image::ImageSource::Blob { hash, .. } => self
@@ -645,6 +653,10 @@ impl Transcript {
     }
 
     /// What a replayed prompt of `turn` ran under: the level its turn recorded.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     fn ran_under(&self, turn: Option<Uuid>) -> RanUnder {
         turn.and_then(|turn| self.turn_records.get(&turn))
             .map_or(RanUnder::Unrecorded, |record| {
@@ -653,11 +665,19 @@ impl Transcript {
     }
 
     /// What the session's conversation no longer holds of its log, which a replay leaves out.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     pub(crate) fn set_rewound(&mut self, rewound: Vec<meka_store::Rewound>) {
         self.rewound = Some(rewound);
     }
 
     /// Whether the session's rewound stretches have been read since the window was reset.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     pub(crate) fn knows_rewound(&self) -> bool {
         self.rewound.is_some()
     }
@@ -665,6 +685,10 @@ impl Transcript {
     /// `page` without the rows the conversation no longer holds, read before anything else is, so
     /// a rewound turn closes nowhere either, at a page's edge included. The page's span is the
     /// page as read, which is what the next read starts from.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     fn without_rewound(&self, mut page: meka_store::LogPage) -> meka_store::LogPage {
         let rewound = self.rewound.as_deref().unwrap_or_default();
         page.rows
@@ -845,6 +869,10 @@ impl Transcript {
     /// A page read upward from the window's floor (or from the log's end into an empty window),
     /// put above what the window holds. The newest pages go when the window would exceed its
     /// bound, which detaches the tail until scrolling down brings them back.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     pub(crate) fn load_page_above(&mut self, page: meka_store::LogPage) {
         self.more_above = page.more;
         let Some((first_row, last_row)) = page_span(&page) else {
@@ -918,6 +946,10 @@ impl Transcript {
     /// A page read downward from the window's ceiling, put below what the window holds; the
     /// window reattaches to the tail when the page reaches the opening row. The oldest pages go
     /// when the window would exceed its bound.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     pub(crate) fn load_page_below(&mut self, page: meka_store::LogPage) {
         let Some((first_row, last_row)) = page_span(&page) else {
             self.attached = true;
@@ -1225,6 +1257,10 @@ impl Transcript {
     /// Send the followup the screen held for the end of a turn, `id` while it waited: drawn again
     /// at the end of the tail, where the turn it opens begins, as the prompt it now is, its waiting
     /// copy let go wherever it was typed.
+    #[allow(
+        dead_code,
+        reason = "the old loop's followup, which only its test calls; step 4.7g deletes it"
+    )]
     pub(crate) fn send_followup(&mut self, id: u64, text: String) {
         if let Some(index) = self.tail.iter().position(|entry| entry.id == id) {
             self.remove_entry(index);
@@ -1709,6 +1745,10 @@ impl Transcript {
     }
 
     /// Take one event from the agent.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     pub(crate) fn apply(&mut self, event: FrontendEvent) {
         match event {
             FrontendEvent::SessionStarted { id } => self.session_created(id),
@@ -2033,6 +2073,33 @@ impl Transcript {
         }
     }
 
+    /// How many of the session's background tasks run, as the rows held say: a sub-agent run in
+    /// the background, spawned or followed up, is a task row too, and is counted as the sub-agent
+    /// it is, not here.
+    pub(crate) fn background_tasks_running(&self) -> usize {
+        self.background_tasks
+            .iter()
+            .filter(|task| {
+                task.status == meka_base::task::TaskStatus::Running
+                    && !meka_tools::subagent::runs_a_worker(&task.tool)
+            })
+            .count()
+    }
+
+    /// Whether the tail draws the inbox item `id` as a prompt.
+    pub(crate) fn draws_inbox_item(&self, id: Uuid) -> bool {
+        self.tail.iter().any(
+            |entry| matches!(&entry.item, Item::Prompt { inbox_id: Some(drawn), .. } if *drawn == id),
+        )
+    }
+
+    /// Take the item drawn as `id` off the tail, wherever it has moved to.
+    pub(crate) fn remove_item(&mut self, id: u64) {
+        if let Some(index) = self.tail.iter().position(|entry| entry.id == id) {
+            self.remove_entry(index);
+        }
+    }
+
     /// Keep the session's task rows, so a replayed report can say which tasks reported and how
     /// they ended: the block names them by id, and the rows hold the facts. Replaces by id, so a
     /// row read again with a later page or finished live supersedes the one held.
@@ -2053,6 +2120,10 @@ impl Transcript {
     }
 
     /// The stage direction for a replayed report, from the tasks the screen has read.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     fn replayed_report_direction(&self, task_ids: &[String]) -> String {
         meka_tools::background::replayed_report_direction(&self.background_tasks, task_ids)
     }
@@ -2064,6 +2135,10 @@ impl Transcript {
     /// for the older page the call is on: a call precedes its result, so a page read above the
     /// window cannot owe one to it, and a repeated call id must not take a newer call's result.
     /// Besides the items, whether they end on a turn's closing row and where the last turn's begin.
+    #[allow(
+        dead_code,
+        reason = "the old translator, which only its tests call; step 4.7g deletes it"
+    )]
     fn build_entries(
         &mut self,
         rows: &[LogRow],
@@ -2440,12 +2515,20 @@ impl Transcript {
 }
 
 /// The rows a page spans, or `None` for an empty one.
+#[allow(
+    dead_code,
+    reason = "the old translator, which only its tests call; step 4.7g deletes it"
+)]
 fn page_span(page: &meka_store::LogPage) -> Option<(i64, i64)> {
     Some((page.rows.first()?.id, page.rows.last()?.id))
 }
 
 /// The turns of a page's first and last rows, `None` for a row naming none, which was written
 /// between turns.
+#[allow(
+    dead_code,
+    reason = "the old translator, which only its tests call; step 4.7g deletes it"
+)]
 fn edge_turns(page: &meka_store::LogPage) -> (Option<Uuid>, Option<Uuid>) {
     (
         page.rows.first().and_then(|row| row.turn_id),
@@ -2597,6 +2680,10 @@ fn background_row(started: &meka_base::conversation::BackgroundStart) -> String 
 
 /// How late the fire whose block is at `position` among its announcement's blocks ran, when the
 /// announcement says so.
+#[allow(
+    dead_code,
+    reason = "the old translator, which only its tests call; step 4.7g deletes it"
+)]
 fn lateness_of(
     late: &[meka_base::frontend::LateFire],
     position: usize,
@@ -2740,15 +2827,7 @@ pub(crate) fn rewound_note(turns: usize) -> String {
     format!("Rewound {turns} turn{}", if turns == 1 { "" } else { "s" })
 }
 
-#[allow(
-    dead_code,
-    reason = "the screen draws a live turn through apply until step 4.7f calls this"
-)]
 pub(crate) mod events;
-#[allow(
-    dead_code,
-    reason = "the screen draws a resumed session through build_entries until step 4.7f calls this"
-)]
 pub(crate) mod rows;
 #[cfg(test)]
 mod tests;

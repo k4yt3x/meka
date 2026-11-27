@@ -18,7 +18,16 @@ use std::sync::Arc;
 
 pub(crate) use assembly::*;
 use meka_agent::Agent;
+#[allow(
+    unused_imports,
+    reason = "no host names `AlreadyReported` or `SharedPermission` through this module; step 5.1 \
+              removes them with the old path"
+)]
 use meka_base::{config::ResolvedConfig, error::AlreadyReported, permission::SharedPermission};
+#[allow(
+    unused_imports,
+    reason = "no host names `TokenStore` through this module; step 5.1 removes it with the old path"
+)]
 use meka_store::{Store, TokenStore};
 use meka_tools::{ToolRegistry, session::SessionCells};
 pub(crate) use session::*;

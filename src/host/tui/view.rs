@@ -2105,6 +2105,10 @@ impl Activity {
     /// What the agent is doing once `event` has passed: the stream names the thinking, the
     /// answer and the calls as they start, and a call's end or a thinking block's leaves the
     /// agent at work with nothing said yet about what comes next.
+    #[allow(
+        dead_code,
+        reason = "the old translator's working row, which only its tests call; step 4.7g deletes it"
+    )]
     pub(crate) fn note(&mut self, event: &FrontendEvent) {
         match event {
             FrontendEvent::TurnStarted { .. }
@@ -2125,10 +2129,6 @@ impl Activity {
     /// What the agent is doing once the runtime's `event` has passed, as [`Self::note`] reads the
     /// engine's event it stands for: a thought completed with no words is the end of one, and only
     /// a turn that succeeded leaves the agent at work as it ends.
-    #[allow(
-        dead_code,
-        reason = "the working row reads the engine's events through note until step 4.7f calls this"
-    )]
     pub(crate) fn take(&mut self, event: &crate::runtime::event::Event) {
         use meka_base::conversation::ContentBlock;
 

@@ -363,9 +363,9 @@ differently by design.
   the id. A `PATCH` naming only `permission` or `approvals` writes the cells and the row without
   waiting, the same three steps ACP takes below. `POST /v1/sessions/{id}/inbox` never refuses for a turn in flight: it writes an
   `inbox_items` row (`crates/meka-store/src/inbox.rs`) and wakes the driver (`host::scheduler::spawn_inbox_driver`,
-  which `meka serve` and `meka acp` spawn; the screen's host loop drains its one session's inbox
-  itself, through `TuiHooks::drain_inbox`, when its watcher or a fire wakes it and after a typed
-  turn, a skill, an MCP prompt or a compaction). The row reaches
+  which `meka serve` and `meka acp` spawn; the screen's runtime serves the one session it holds,
+  whose watcher (`runtime/watcher.rs`) wakes the session when something waits for it and whose own
+  loop opens the turn on it, as it does once each turn ends). The row reaches
   the model at one of four places, all in `Agent::run_attributed_turn` so no host door can forget
   one: a `steer` or an `interrupt` at a round boundary, after a tool round's results or after a
   reply that would have ended the turn, in the same user message or the one that follows the reply,
@@ -430,15 +430,14 @@ differently by design.
 
 ## Frontends
 
-Seven things implement or stand in for `Frontend`: `TuiFrontend` (`host/tui/frontend.rs`, the
-screen), `AcpFrontend` (`host/acp/frontend.rs`), `HttpFrontend` (`host/http/http_frontend.rs`,
+Six things implement or stand in for `Frontend`: `AcpFrontend` (`host/acp/frontend.rs`), `HttpFrontend` (`host/http/http_frontend.rs`,
 which records for the blocking response and broadcasts to SSE through `host/http/sse.rs`),
 `SilentFrontend` and `PermissionForwardingFrontend`
 (`crates/meka-base/src/frontend.rs`; the latter forwards notices and approval prompts to the
 parent's frontend and drops the rest), and the runtime's `Sink` (`src/runtime/sink.rs`) and
 `ChildFrontend` (`src/runtime/tree.rs`, a sub-agent's: its own sink, and its parent's frontend
-wrapped as a sub-agent's for what a parent is shown). The one-shot implements none: it draws from
-the runtime's events what its column below says of the event each stands for. Where the hosts'
+wrapped as a sub-agent's for what a parent is shown). The screen and the one-shot implement none:
+each draws from the runtime's events what its column below says of the event each stands for. Where the hosts'
 frontends differ:
 
 | Event | Screen | ACP | HTTP stream | HTTP blocking | One-shot JSON | Silent |
@@ -459,9 +458,10 @@ frontends differ:
 | `MessageAppended` (the message a turn opens with, whoever opened it, or one appended whole after a reply or an interrupt) | a dim `• Schedule <id> fired: …` (with the lateness the event's `late` carries) or `• Background task <id> …` row per fire or report block; an inbox item another client posted is drawn as a prompt with its `(steer)` note, one the screen enqueued itself is already drawn; the person's words are drawn as typed | `UserMessageChunk` per `scheduled` or `inbox` block; a `background_report` block is a finished tool call for each task, the task under `_meta.background`; the editor's own words are not echoed | `message.appended` event (`MessageBody`), re-issued with `resumed: true` to a client joining mid-turn | the opening, first in `messages[]` | a paragraph break | dropped |
 | Inbox turn failure (a turn the host opened on inbox items, a fire's included) | a red `■` row, `! Interrupted` on a cancel; then `• Trying … again at …` while its items wait for another try, `! Gave up on …` for each one given up on | warn notice `Schedule '<id>' failed: ...` (one schedule's fires), `The scheduled turn failed: ...` (several), `The inbox turn failed: ...`; info `… was interrupted.`; then info `Trying … again at …` or warn `Gave up on …` | the turn's terminal; `inbox.deferred` or `inbox.failed` on the feed and the webhooks; the `turn.finished` or `turn.failed` webhook | same webhooks | no inbox driver | n/a |
 
-The inbox-turn failure row comes from each host's `HostHooks` (`finished`, `inbox_deferred`,
-`inbox_given_up`) rather than its `Frontend`, in `host/tui.rs`, `host/acp/schedule.rs` and
-`host/http/schedule.rs`, worded by `render::deferral_notice` and `give_up_notice`. A fire
+The inbox-turn failure row comes from the host's `HostHooks` (`finished`, `inbox_deferred`,
+`inbox_given_up`) rather than its `Frontend`, in `host/acp/schedule.rs` and
+`host/http/schedule.rs`, and on the screen from the runtime's inbox events at the turn's end
+(`host/tui/model/events.rs`), all worded by `render::deferral_notice` and `give_up_notice`. A fire
 takes no hook of its own: the agent emits `InboxAppended` or `MessageAppended` where it appends one,
 which is the one place every door passes, so a fire a client's turn reads is announced as one that
 opens a turn is.

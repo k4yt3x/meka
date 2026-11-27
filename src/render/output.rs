@@ -41,7 +41,11 @@ pub(crate) fn write_stdout_line(line: impl std::fmt::Display) -> io::Result<()> 
 pub(crate) enum Stream {
     /// The data a command was invoked to obtain.
     Stdout,
-    /// Everything else, including a screen slash command's output.
+    /// Everything else.
+    #[allow(
+        dead_code,
+        reason = "written only by the `show`s no surface calls; step 4.9 removes it with them"
+    )]
     Stderr,
 }
 

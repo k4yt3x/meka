@@ -1420,6 +1420,7 @@ const MOVED_HOSTS: &[&str] = &[
     "src/host/oneshot",
     "src/host/http/next",
     "src/host/acp/next",
+    "src/host/tui",
 ];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
@@ -1442,14 +1443,58 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
     (
         "src/host/oneshot.rs",
         "meka_tools",
-        "the background report's wording, `render_outcomes`, printed at exit, until step 5.1 or \
-         7.1 moves it to the runtime",
+        "the background report's wording, `render_outcomes`, printed at exit, until step 5.1 or 7.1 \
+         moves it to the runtime",
     ),
     (
         "src/host/acp/next/updates.rs",
         "meka_tools",
         "a stored call's title, read off the call alone, as the live card's is; until step 5.1 \
          or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/tui.rs",
+        "meka_store",
+        "the memories door's filter and view, which the banner counts the session's memories \
+         through, until step 4.9's door takes them",
+    ),
+    (
+        "src/host/tui/screen.rs",
+        "meka_store",
+        "the memories door's filter and view, which `/memory` lists and shows through, until step \
+         4.9's door takes them",
+    ),
+    (
+        "src/host/tui/commands.rs",
+        "meka_mcp",
+        "the MCP door answers a server's state as the client's `ServerState`, whose variants `/mcp` \
+         words, until step 7.1 makes the screen a crate and decides its dependencies",
+    ),
+    (
+        "src/host/tui/model.rs",
+        "meka_store",
+        "the old translator's pages of the log, which only its tests read, until step 4.7g deletes \
+         it",
+    ),
+    (
+        "src/host/tui/model.rs",
+        "meka_tools",
+        "a report's stage direction, worded beside the report, until step 5.1 or 7.1 moves it to \
+         the runtime; and the table of what a call changes, which drawing the call reads, and \
+         which tools run a worker, which the status row counts as sub-agents, until step 7.1 makes \
+         the screen a crate and decides its dependencies",
+    ),
+    (
+        "src/host/tui/model/rows.rs",
+        "meka_tools",
+        "a replayed report's stage direction, worded beside the report, until step 5.1 or 7.1 \
+         moves it to the runtime",
+    ),
+    (
+        "src/host/tui/view.rs",
+        "meka_tools",
+        "the tools' tables of a call's parameters and a command's exit line, which drawing a call \
+         reads, until step 7.1 makes the screen a crate and decides its dependencies",
     ),
 ];
 
@@ -1655,4 +1700,43 @@ fn a_moved_host_that_names_the_store_is_refused() {
             .to_string(),
         "src/host/moved/gone.rs does not name meka_mcp; remove it from the host ledger".to_string(),
     ]);
+}
+
+/// The store the runtime lends the screen's `/export`: the one call that names it, and what it is
+/// handed to, which reads the session's log and writes nothing to the store.
+const LENT_STORE: (&str, &str) = (
+    "src/host/tui/commands.rs",
+    "crate::cli::session::export_session(\n                runtime.store_lent_for_export(),",
+);
+
+/// The runtime lends its store for the screen's `/export` alone: nothing but that call names the
+/// accessor, and the call hands it straight to the export, so nothing writes through it.
+#[test]
+fn the_store_the_runtime_lends_is_read_by_the_screen_s_export_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut named = Vec::new();
+    for path in workspace_production_files(root) {
+        let relative = path
+            .strip_prefix(root)
+            .expect("a path under the manifest directory")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = fs::read_to_string(&path).expect("read a source file");
+        let code = strip_test_code(&source);
+        let uses = code.matches("store_lent_for_export(").count();
+        // The accessor's own definition.
+        let defined = usize::from(code.contains("fn store_lent_for_export("));
+        if uses > defined {
+            named.push((relative, code, uses - defined));
+        }
+    }
+    let (file, call) = LENT_STORE;
+    assert!(
+        matches!(named.as_slice(), [(relative, code, 1)] if relative == file && code.contains(call)),
+        "the lent store is named outside the screen's export, or not handed to it: {:?}",
+        named
+            .iter()
+            .map(|(relative, _, uses)| (relative, uses))
+            .collect::<Vec<_>>()
+    );
 }

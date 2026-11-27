@@ -362,6 +362,11 @@ fn render(
 /// what a schedule actually does (the whole prompt, the whole command a gate runs, the session it
 /// wakes), none of which survives a column. It is also the only place `Held` is explained rather
 /// than encoded, which matters because a withheld schedule is one that will never fire.
+#[allow(
+    dead_code,
+    reason = "no surface calls it: \
+              the screen shows a schedule through the runtime's schedules door; step 4.9 removes it"
+)]
 pub(crate) async fn show(
     store: &Store,
     id_prefix: &str,
@@ -406,6 +411,14 @@ async fn show_schedule(
         return Ok(());
     }
 
+    let withheld = withheld_summary(store.scheduler_memory(), &schedule, level, None);
+    stream.write(show_lines(&schedule, withheld))?;
+    Ok(())
+}
+
+/// `schedule show`'s lines for `schedule`, which `withheld` says in words can fire or not: the
+/// shell's and the screen's alike.
+pub(crate) fn show_lines(schedule: &meka_base::schedule::Schedule, withheld: &str) -> String {
     let mut fields = vec![
         ("id", schedule.id.clone()),
         ("session", schedule.session_id.to_string()),
@@ -431,10 +444,7 @@ async fn show_schedule(
         // Every value below is model-authored or server-chosen, so all of it is sanitized.
         // Untruncated is the point of this command; `sanitize_to_line` still collapses anything
         // that could forge a line, which is the part that was never about width.
-        (
-            "withheld",
-            withheld_summary(store.scheduler_memory(), &schedule, level, None).to_string(),
-        ),
+        ("withheld", withheld.to_string()),
     ];
     match &schedule.gate {
         Some(gate) => {
@@ -461,8 +471,7 @@ async fn show_schedule(
         out.push('\n');
     }
 
-    stream.write(&out)?;
-    Ok(())
+    out
 }
 
 /// A schedule as `--format json` prints it. The operator at this terminal can read every schedule
@@ -493,7 +502,19 @@ fn withheld_summary(
     level: Option<meka_base::permission::Permission>,
     tools: Option<&dyn meka_base::schedule::GateTools>,
 ) -> &'static str {
-    match meka_base::schedule::schedule_withheld(memory, schedule, level, tools) {
+    withheld_words(
+        &meka_base::schedule::schedule_withheld(memory, schedule, level, tools),
+        level,
+    )
+}
+
+/// [`withheld_summary`] for what a reader answered of whether the schedule can fire, at its
+/// session's `level` when that could be read.
+pub(crate) fn withheld_words(
+    withheld: &meka_base::schedule::Withheld,
+    level: Option<meka_base::permission::Permission>,
+) -> &'static str {
+    match withheld {
         meka_base::schedule::Withheld::Yes(_) => "yes: this schedule cannot fire",
         // `Undetermined` has two causes and they send an operator to different places, so the one
         // this reader is in is named rather than the commoner one guessed at. A missing level is

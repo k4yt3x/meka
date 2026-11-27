@@ -1,18 +1,11 @@
-//! What reaches the screen: the events the agent emits, the questions it asks, and what the host
-//! loop has to say, all as one stream the UI task drains. The [`TuiFrontend`] is the agent's end
-//! of it; [`Ui`] is the host's.
+//! What reaches the screen: what the session it holds tells and what the holder answers, the pages
+//! of history it reads, and what its own work off the screen's task comes back with, all as one
+//! stream the screen's loop drains.
 
-use async_trait::async_trait;
-use meka_base::frontend::{
-    Frontend, FrontendEvent, Notice, PermissionOutcome, PermissionRequest, StickyApprovals,
-};
-
-use super::model::Item;
+use super::held::Posted;
+use crate::runtime::event::{ApprovalAnswer, PromptId};
 
 /// What the user decided at an approval prompt.
-///
-/// The two sticky variants answer for the tool rather than the call, so the frontend records them
-/// before mapping the decision to a [`PermissionOutcome`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApprovalDecision {
     Allow,
@@ -27,6 +20,16 @@ impl ApprovalDecision {
     pub(crate) fn allows(self) -> bool {
         matches!(self, Self::Allow | Self::AllowAlways)
     }
+
+    /// The answer the session is given for it.
+    pub(crate) fn answer(self) -> ApprovalAnswer {
+        match self {
+            Self::Allow => ApprovalAnswer::Allow,
+            Self::AllowAlways => ApprovalAnswer::AllowForTheSession,
+            Self::Deny => ApprovalAnswer::Deny,
+            Self::DenyAlways => ApprovalAnswer::DenyForTheSession,
+        }
+    }
 }
 
 /// A tool call waiting on the user's answer.
@@ -37,9 +40,8 @@ pub(crate) struct ApprovalRequest {
     pub(crate) input: serde_json::Value,
     /// The sub-agent whose call this is, which the heading names; `None` for the session's own.
     pub(crate) subagent_id: Option<uuid::Uuid>,
-    /// Fires when the turn is stopped, which withdraws the question.
-    pub(crate) cancellation: tokio_util::sync::CancellationToken,
-    pub(crate) responder: tokio::sync::oneshot::Sender<ApprovalDecision>,
+    /// The session's prompt the answer goes to.
+    pub(crate) prompt: PromptId,
 }
 
 /// One configured MCP server as the picker lists it.
@@ -50,73 +52,46 @@ pub(crate) struct McpServerRow {
     pub(crate) state: String,
 }
 
-/// What the UI task receives.
+/// What the screen's loop receives.
 pub(crate) enum UiEvent {
-    Agent(FrontendEvent),
-    Approval(ApprovalRequest),
-    Elicitation {
+    /// What the holder of the session posts: what its reader read, and what the commands the
+    /// screen asked of it answered; the screen's own setting changes post their answers this way
+    /// too.
+    Posted(Posted),
+    /// The screen's MCP login asks for a pasted callback, as a form in the composer's place.
+    LoginQuestion {
         prompt: meka_base::frontend::ElicitationPrompt,
         responder: tokio::sync::oneshot::Sender<meka_base::frontend::ElicitationResponse>,
     },
-    /// Something the host has to say, as the item it is.
-    Item(Item),
-    /// The host has finished answering the last thing the UI sent it.
-    Done,
-    /// Something waits in the inbox, a schedule's fire or a message, or a background task has an
-    /// outcome to report; the UI hands the host a wake when it is idle.
-    Wake,
-    /// The inbox gave up on these items or took them back, so no turn will read them.
-    InboxWithdrawn {
-        item_ids: Vec<uuid::Uuid>,
-    },
-    /// The host loop has ended.
-    Leave,
-    /// The log changed under the screen (a rewind, a fork): what is shown is to be read again
-    /// from the log's end.
-    Reload,
-    /// The screen now shows another session: what it showed of the last one goes, ahead of the
-    /// reload that reads the new one.
-    Switched,
-    /// The log's end and its last page, read for a reload.
+    /// Each MCP server with its state, for the picker a bare `/mcp` opens.
+    McpServers(Vec<McpServerRow>),
+    /// History read whole, as the screen opens a session, moves to one or reads one again: the
+    /// newest page up to `log_end`, and what its rows are drawn with.
     Reloaded {
         log_end: Option<i64>,
-        page: meka_store::LogPage,
+        page: crate::runtime::history::HistoryPage,
         /// The session's recorded turns, which close each turn's rows on the replay.
         turns: Vec<meka_base::turn::TurnRecord>,
         /// The session's task rows, as on [`Self::HistoryPage`].
         tasks: Vec<meka_base::task::BackgroundTask>,
-        /// The stretches of the log the session's conversation no longer holds, which the replay
-        /// leaves out.
-        rewound: Vec<meka_store::Rewound>,
         /// The pictures of the images the page holds, by the hash they rest under.
         pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
+        /// What waits in the session's inbox for a turn to read it, which no row holds yet.
+        waiting: Vec<meka_base::inbox::InboxItem>,
         /// The window it was read for; the screen drops a read for a window it has let go of.
         generation: u64,
     },
-    /// A page of the log the screen asked for, above the window or below it.
+    /// A page of history the screen asked for, above the window or below it.
     HistoryPage {
         above: bool,
-        page: meka_store::LogPage,
+        page: crate::runtime::history::HistoryPage,
         /// The session's task rows as of the read, for the direction a replayed report says.
         tasks: Vec<meka_base::task::BackgroundTask>,
-        /// The stretches of the log the session's conversation no longer holds, read with the
-        /// first page after the window was reset and with no other: they change only by a
-        /// reload, which reads them again.
-        rewound: Option<Vec<meka_store::Rewound>>,
         /// The pictures of the images the page holds, as on [`Self::Reloaded`].
         pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
         /// The window it was read for, as on [`Self::Reloaded`].
         generation: u64,
     },
-    /// Each configured MCP server with its state, for the picker a bare `/mcp` opens.
-    McpServers(Vec<McpServerRow>),
-    /// What a command the host answered says in Meka's voice: a refusal, a failure, an empty
-    /// list. Shown as the screen shows its own answers, nothing on the transcript; see
-    /// [`Ui::reply`].
-    Reply(String),
-    /// What a command the host answered shows as it is: a title, a status, what a command
-    /// printed. Shown where a [`Self::Reply`] is, word for word.
-    Show(String),
     /// An image read for the composer off the screen's thread, under the id its chip holds, or
     /// why it would not read.
     Attached {
@@ -143,251 +118,10 @@ pub(crate) struct ShellOutput {
 
 pub(crate) type UiSender = tokio::sync::mpsc::UnboundedSender<UiEvent>;
 
-/// What the screen sends the host loop.
-pub(crate) enum HostEvent {
-    /// A prompt from the composer, or the run's own from `--prompt` or `--skill`, as the blocks
-    /// the turn's message carries, with the images attached to it.
-    UserInput {
-        parts: Vec<meka_base::conversation::ContentBlock>,
-        images: Vec<meka_base::image::ImageSource>,
-    },
-    Command(super::commands::SlashCommand),
-    /// Something out-of-band wants a turn: an item waits in the inbox, or a background task has an
-    /// outcome to report. Carries no payload; the host re-reads both, because between the watcher
-    /// noticing and this arriving the item could have been withdrawn.
-    Wake,
-    /// The user moved the permission level of the session whose id cell is `session`, to be
-    /// recorded on its row: a scheduled gate is re-checked at fire time against the row, so the
-    /// withdrawal has to reach the database without waiting for a turn. The session's own cell
-    /// rather than the loop's id, so a change made just before a `/resume` is recorded on the
-    /// session it was made on.
-    PermissionChanged {
-        session: meka_tools::session::SharedSessionId,
-        level: meka_base::permission::Permission,
-    },
-    /// The user toggled whether calls above the level are submitted for approval, on `session`
-    /// as for [`Self::PermissionChanged`].
-    ApprovalsChanged {
-        session: meka_tools::session::SharedSessionId,
-        approvals: bool,
-    },
-    /// The user moved the working directory of `session`, as for [`Self::PermissionChanged`],
-    /// which is where the next resume opens and where a scheduled tool gate is re-checked.
-    CwdChanged {
-        session: meka_tools::session::SharedSessionId,
-        path: std::path::PathBuf,
-    },
-    /// Leave. `interrupted` marks the ladder's third press, which exits 130 as an interrupted run
-    /// does, after the same teardown as any other exit.
-    Exit {
-        interrupted: bool,
-    },
-}
-
-/// The host's handle on the screen: every row, panel, question and answer the host wants shown
-/// goes through it, as an event the screen applies between frames.
-#[derive(Clone)]
-pub(crate) struct Ui {
-    sender: UiSender,
-}
-
-impl Ui {
-    pub(crate) fn new(sender: UiSender) -> Self {
-        Self { sender }
-    }
-
-    pub(crate) fn sender(&self) -> &UiSender {
-        &self.sender
-    }
-
-    /// Hand the screen an event; a screen that has gone is not an error for the host, which is
-    /// about to find out on its own channel.
-    pub(crate) fn send(&self, event: UiEvent) {
-        if self.sender.send(event).is_err() {
-            tracing::trace!("the screen has gone");
-        }
-    }
-
-    pub(crate) fn item(&self, item: Item) {
-        self.send(UiEvent::Item(item));
-    }
-
-    /// A note beside the conversation, in the dim register: a command's outcome, a stage
-    /// direction, a fact of the session said in passing.
-    pub(crate) fn note(&self, note: impl Into<String>) {
-        self.item(Item::note(note));
-    }
-
-    pub(crate) fn error(&self, error: &dyn std::fmt::Display) {
-        self.item(Item::Error(error.to_string()));
-    }
-
-    /// The log changed under the screen; it reads the end again.
-    pub(crate) fn reload(&self) {
-        self.send(UiEvent::Reload);
-    }
-
-    /// The screen now shows another session; see [`UiEvent::Switched`].
-    pub(crate) fn switched(&self) {
-        self.send(UiEvent::Switched);
-    }
-
-    /// What a command says in Meka's voice: a refusal, a failure, an empty list. In a panel until
-    /// Esc, or as a hint above a question while one is open, and nothing on the transcript; a line
-    /// that ends in a period loses it, as every line on the screen does.
-    pub(crate) fn reply(&self, message: impl Into<String>) {
-        self.send(UiEvent::Reply(message.into()));
-    }
-
-    /// What a command shows as it is: a title, a status, what a command printed. Where a
-    /// [`Self::reply`] goes, word for word.
-    pub(crate) fn show(&self, text: impl Into<String>) {
-        self.send(UiEvent::Show(text.into()));
-    }
-
-    /// The configured MCP servers with their states, for the picker.
-    pub(crate) fn mcp_servers(&self, servers: Vec<McpServerRow>) {
-        self.send(UiEvent::McpServers(servers));
-    }
-
-    pub(crate) fn session_id(&self, label: &str, id: &str) {
-        self.item(Item::SessionId {
-            label: label.to_string(),
-            id: id.to_string(),
-        });
-    }
-
-    /// Say how a turn, or a `/compact`, ended when it did not succeed. An interrupt is the user's
-    /// own act, marked rather than reported as an error.
-    pub(crate) fn report_failure(&self, error: &meka_base::error::MekaError) {
-        match error {
-            meka_base::error::MekaError::Interrupted => self.item(Item::interrupted()),
-            error => self.error(error),
-        }
-    }
-
-    pub(crate) fn done(&self) {
-        self.send(UiEvent::Done);
+/// Hand the screen `event`; a screen that has gone is not an error for what sends it, which is
+/// about to end with it.
+pub(crate) fn send(sender: &UiSender, event: UiEvent) {
+    if sender.send(event).is_err() {
+        tracing::trace!("the screen has gone");
     }
 }
-
-/// The agent's [`Frontend`] for the terminal UI: every event goes to the screen, and every
-/// question comes back answered from it.
-pub(crate) struct TuiFrontend {
-    ui: Ui,
-    /// The `always` and `never` answers given at the approval prompt. One frontend serves every
-    /// session a run moves through, so these are cleared when a new session starts rather than
-    /// with the frontend.
-    sticky: StickyApprovals,
-}
-
-impl TuiFrontend {
-    pub(crate) fn new(ui: Ui) -> Self {
-        Self {
-            ui,
-            sticky: StickyApprovals::default(),
-        }
-    }
-
-    /// Forget the `always` and `never` answers given so far, for a host that has moved this
-    /// frontend onto another session.
-    pub(crate) fn forget_session_answers(&self) {
-        self.sticky.clear();
-    }
-}
-
-#[async_trait]
-impl Frontend for TuiFrontend {
-    /// Reasoning is kept on the transcript whether or not it is shown, so a retried attempt would
-    /// deliver it twice.
-    fn retains_reasoning(&self) -> bool {
-        true
-    }
-
-    async fn emit(&self, event: FrontendEvent) {
-        if let FrontendEvent::SessionStarted { .. } = &event {
-            // A sticky answer is "for the rest of the session", and a first turn creating one
-            // arrives here before any call it could be asked about.
-            self.forget_session_answers();
-        }
-        self.ui.send(UiEvent::Agent(event));
-    }
-
-    async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
-        if let Some(remembered) = self.sticky.remembered(&request.tool_name) {
-            return remembered;
-        }
-        let (responder, receiver) = tokio::sync::oneshot::channel::<ApprovalDecision>();
-        let tool_name = request.tool_name.clone();
-        let cancellation = request.cancellation.clone();
-        if self
-            .ui
-            .sender()
-            .send(UiEvent::Approval(ApprovalRequest {
-                tool_name: request.tool_name,
-                input: request.input,
-                subagent_id: request.subagent_id,
-                cancellation: cancellation.clone(),
-                responder,
-            }))
-            .is_err()
-        {
-            // The screen is gone, so there is no human to ask. Denied rather than canceled,
-            // because nothing stopped the turn: the call was refused, and the result should say so.
-            self.emit(FrontendEvent::Notice(
-                Notice::approval_refused_without_asking(&tool_name),
-            ))
-            .await;
-            return PermissionOutcome::Deny;
-        }
-        // Raced against the turn's own stop: otherwise a Ctrl+C at the prompt does nothing
-        // visible, and the next keystroke approves the call the user has just tried to stop.
-        tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => PermissionOutcome::Canceled,
-            response = receiver => match response {
-                Ok(decision) => {
-                    match decision {
-                        ApprovalDecision::AllowAlways => self.sticky.remember_allow(&tool_name),
-                        ApprovalDecision::DenyAlways => self.sticky.remember_deny(&tool_name),
-                        ApprovalDecision::Allow | ApprovalDecision::Deny => {}
-                    }
-                    if decision.allows() {
-                        PermissionOutcome::Allow
-                    } else {
-                        PermissionOutcome::Deny
-                    }
-                }
-                Err(_) => PermissionOutcome::Canceled,
-            },
-        }
-    }
-
-    async fn handle_elicitation(
-        &self,
-        prompt: meka_base::frontend::ElicitationPrompt,
-    ) -> meka_base::frontend::ElicitationResponse {
-        let (responder, receiver) =
-            tokio::sync::oneshot::channel::<meka_base::frontend::ElicitationResponse>();
-        let server_name = prompt.server_name.clone();
-        if self
-            .ui
-            .sender()
-            .send(UiEvent::Elicitation { prompt, responder })
-            .is_err()
-        {
-            self.emit(FrontendEvent::Notice(Notice::elicitation_declined(
-                &server_name,
-                "no interactive prompt is available here",
-            )))
-            .await;
-            return meka_base::frontend::ElicitationResponse::Decline;
-        }
-        receiver
-            .await
-            .unwrap_or(meka_base::frontend::ElicitationResponse::Decline)
-    }
-}
-
-#[cfg(test)]
-mod tests;

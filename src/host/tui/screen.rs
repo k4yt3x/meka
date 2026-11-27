@@ -3,10 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -17,7 +14,6 @@ use meka_base::{
     config::PromptPadding,
     conversation::InboxClass,
     frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
-    streams::capture,
 };
 use ratatui::{
     DefaultTerminal, Frame,
@@ -26,12 +22,14 @@ use ratatui::{
     text::{Line, Span, Text},
     widgets::Paragraph,
 };
+use uuid::Uuid;
 
 use super::{
     commands::{Answerer, SlashCommand, parse_slash_command, unknown_command_message},
-    frontend::{ApprovalDecision, ApprovalRequest, HostEvent, UiEvent},
+    frontend::{self, ApprovalDecision, ApprovalRequest, UiEvent, UiSender},
+    held::{Held, Posted, Read, SwitchTo, Typed},
     input::{
-        Action, Completer, Composer, ComposerState, DrawnText, Focus, action_for, handle_cd,
+        Action, Completer, Composer, ComposerState, DrawnText, Focus, action_for,
         shorten_path_with_tilde,
     },
     model::{Item, Transcript},
@@ -39,8 +37,18 @@ use super::{
     view::{self, StatusFacts, Viewport},
 };
 use crate::{
-    host::terminal::{Escalation, INTERRUPT_RELAY, escalation_for},
+    host::terminal::{Escalation, Interruption, Interruptions},
     render::tui::{self as draw, TEXT_EDGE, gray},
+    runtime::{
+        event::{
+            Answer, ChildEvent, CompactionEvent, Event as SessionEvent, HistoryChange, PromptEvent,
+            PromptId, PromptKind, PromptOutcome, Recorded, Row, RowPosition, SessionRecord,
+            Snapshot, TurnEvent,
+        },
+        handle::{SettingChange, TurnInput},
+        history::{HistoryEdge, HistoryPage},
+        tree::TaskFilter,
+    },
 };
 
 /// Log lines kept for `/log`: enough to read back a turn's worth, little enough to hold.
@@ -84,8 +92,6 @@ impl Selection {
 const QUESTION_WITHDRAWN_HINT: &str = "The question was withdrawn";
 /// The hint while Enter waits on an image being read; it goes when the image lands.
 const IMAGE_READING_HINT: &str = "An image is still being read";
-/// How often the status row's count of running work is read back from the store.
-const WORK_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// The sessions the picker offers: the newest, since an older one is reached by `/resume <id>`.
 const SESSION_PICKER_ROWS: u32 = 50;
 /// The columns a session's title keeps on a picker row however wide what follows it is.
@@ -125,48 +131,43 @@ fn held_by_question_grace(
 /// that can run to its 64 MiB bound.
 const PANEL_TEXT_KEEP_BYTES: usize = meka_base::text::MIB;
 
-/// Everything the screen is launched with. Built by the host loop from the session it has just
-/// assembled; the screen owns nothing here that the host does not also hold a handle to.
+/// Everything the screen is launched with: the session it holds as it attached, and what the run
+/// asks of the screen, read off the configuration before the runtime took it.
 pub(crate) struct ScreenLaunch {
     pub(crate) ui_receiver: tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
-    /// The screen's own sending half, for the pages of the log it reads for itself.
-    pub(crate) ui: super::frontend::Ui,
-    /// The log's last row as the screen opens, which the first page is read down from; `None`
-    /// for a session with no rows yet.
-    pub(crate) log_end: Option<i64>,
-    pub(crate) host: tokio::sync::mpsc::UnboundedSender<HostEvent>,
+    /// The screen's own sending half, for the reads and the answers it awaits off its task.
+    pub(crate) sender: UiSender,
     /// `tracing` lines, routed here by the relay so none lands on the terminal.
     pub(crate) logs: crate::relay::ScreenLogs,
     pub(crate) transcript: Transcript,
+    /// The session held, as the screen attached to it: taken once the history it is read up to
+    /// is drawn.
+    pub(crate) snapshot: Box<Snapshot>,
+    /// What `--prompt` or `--skill` opens the first turn on.
+    pub(crate) opening: Option<Typed>,
     pub(crate) sandbox_state: meka_base::sandbox::SandboxState,
     /// Where Meka was started, which is what a bare `/cd` returns to.
     pub(crate) launch_cwd: PathBuf,
     /// What the status row shows, in order.
     pub(crate) status_row: Vec<meka_base::config::StatusFact>,
-    pub(crate) recall: Option<meka_store::recall::RecallStore>,
+    pub(crate) recall: Option<crate::runtime::doors::Recall>,
     pub(crate) completer: Completer,
     pub(crate) skill_roots: Vec<PathBuf>,
-    pub(crate) configured_profiles: Vec<meka_base::config::ProfileSummary>,
-    pub(crate) schedule: meka_base::config::ResolvedScheduleConfig,
-    pub(crate) store: meka_store::Store,
-    /// The session on screen, whose cells the status row, the pickers and the commands the screen
-    /// answers read and move.
-    pub(crate) agent: super::SharedAgent,
-    /// The sub-agents running in this process, for the status row.
-    pub(crate) running_subagents: meka_tools::session::RunningSubagents,
-    pub(crate) cancel: crate::host::CancelCell,
     pub(crate) send_class: InboxClass,
     pub(crate) mouse: bool,
     /// Resolved `[display].wheel_rows`: rows a wheel event moves the transcript, a panel or a
     /// composer scrolled inside.
     pub(crate) wheel_rows: usize,
-    /// Whether a turn is already running when the screen opens: a prompt given on the command
-    /// line is the first turn's input.
-    pub(crate) busy: bool,
     /// Open on the session picker: `meka -r` with no session named.
     pub(crate) pick_session: bool,
     /// `--project` beside a bare `-r`: the picker opens over that project's sessions.
     pub(crate) pick_project: Option<String>,
+}
+
+/// The newest row history holds of the session `snapshot` was taken of, which its first page is
+/// read up to; none for a session with nothing recorded yet.
+pub(crate) fn history_end(snapshot: &Snapshot) -> Option<i64> {
+    (snapshot.session.id().is_some() && snapshot.position.0 > 0).then_some(snapshot.position.0)
 }
 
 /// What a panel's pick does.
@@ -192,37 +193,28 @@ enum PanelKind {
     OpenUrl(UrlQuestion),
 }
 
-/// A URL a server wants opened, and whom to tell what was done with it.
+/// A URL a server wants opened, and the session's prompt that asks it.
 struct UrlQuestion {
     url: String,
-    responder: tokio::sync::oneshot::Sender<ElicitationResponse>,
+    prompt: PromptId,
 }
 
-impl UrlQuestion {
-    /// Answer the server with what was picked, and hand back the URL when the pick was to open
-    /// it. The answer goes first, since the server's call waits on it and a launcher can take as
-    /// long as the browser it starts; a question nobody waits on any more opens nothing.
-    fn answer(self, index: usize) -> Option<String> {
-        let (response, opens) = match index {
-            0 => (ElicitationResponse::Accept { content: None }, true),
-            1 => (ElicitationResponse::Cancel, false),
-            _ => (ElicitationResponse::Decline, false),
-        };
-        if self.responder.send(response).is_err() {
-            tracing::trace!("the turn that asked has already moved on");
-            return None;
-        }
-        opens.then_some(self.url)
+/// What the `index`th pick of the URL picker answers the server with, and whether it opens the URL.
+fn url_pick(index: usize) -> (ElicitationResponse, bool) {
+    match index {
+        0 => (ElicitationResponse::Accept { content: None }, true),
+        1 => (ElicitationResponse::Cancel, false),
+        _ => (ElicitationResponse::Decline, false),
     }
 }
 
-/// Hand `url` to the system's opener, off the calling task and detached from this process: the
+/// Hand `link` to the system's opener, off the calling task and detached from this process: the
 /// screen neither waits for a launcher that runs the browser itself nor takes the browser down
 /// with its terminal.
-fn open_in_browser(url: String) {
+pub(super) fn open_in_browser(link: String) {
     tokio::task::spawn_blocking(move || {
         // A launch failure on a headless host is expected noise.
-        if let Err(error) = open::that_detached(&url) {
+        if let Err(error) = open::that_detached(&link) {
             tracing::debug!("failed to open the browser: {error}");
         }
     });
@@ -235,6 +227,58 @@ const URL_CHOICES: [(&str, Option<char>); 3] = [
     ("Decline", Some('n')),
 ];
 
+/// Who hears what a form is answered with: the session, for a prompt its work opened, or the
+/// screen's own MCP login, which asks for a pasted callback.
+enum Responder {
+    Prompt(PromptId),
+    Login(tokio::sync::oneshot::Sender<ElicitationResponse>),
+}
+
+impl Responder {
+    /// Tell whoever asked `response`.
+    fn answer(self, held: &Held, response: ElicitationResponse) {
+        match self {
+            Self::Prompt(prompt) => held.answer_prompt(prompt, Answer::Elicitation(response), None),
+            Self::Login(responder) => {
+                if responder.send(response).is_err() {
+                    tracing::trace!("the login that asked has already ended");
+                }
+            }
+        }
+    }
+
+    /// Answer the safe way without asking, for a question a stop withdraws.
+    fn withdraw(self, held: &Held) {
+        match self {
+            Self::Prompt(prompt) => {
+                held.withdraw_prompt(prompt, Answer::Elicitation(ElicitationResponse::Decline))
+            }
+            Self::Login(responder) => {
+                if responder.send(ElicitationResponse::Decline).is_err() {
+                    tracing::trace!("the login that asked has already ended");
+                }
+            }
+        }
+    }
+
+    /// The session's prompt this answers, if it is one.
+    fn prompt(&self) -> Option<PromptId> {
+        match self {
+            Self::Prompt(prompt) => Some(*prompt),
+            Self::Login(_) => None,
+        }
+    }
+
+    /// Whether nobody waits on the answer any more: a login that has ended. A prompt that closes
+    /// is told by its session.
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Prompt(_) => false,
+            Self::Login(responder) => responder.is_closed(),
+        }
+    }
+}
+
 /// A question from the agent's side waiting for the one on screen to be answered: two tool calls
 /// dispatched together can both ask, and a form can arrive while an approval is open, and an
 /// answer meant for one must not land on another.
@@ -242,32 +286,65 @@ enum Question {
     Approval(ApprovalRequest),
     Elicitation {
         prompt: ElicitationPrompt,
-        responder: tokio::sync::oneshot::Sender<ElicitationResponse>,
+        responder: Responder,
     },
 }
 
 impl Question {
     /// Answer the question the safe way without putting it, for a turn the user has stopped.
-    fn withdraw(self) {
-        let answered = match self {
-            Question::Approval(request) => request.responder.send(ApprovalDecision::Deny).is_ok(),
-            Question::Elicitation { responder, .. } => {
-                responder.send(ElicitationResponse::Decline).is_ok()
-            }
-        };
-        if !answered {
-            tracing::trace!("the turn that asked has already moved on");
+    fn withdraw(self, held: &Held) {
+        match self {
+            Question::Approval(request) => held.withdraw_prompt(
+                request.prompt,
+                Answer::Approval(ApprovalDecision::Deny.answer()),
+            ),
+            Question::Elicitation { responder, .. } => responder.withdraw(held),
         }
     }
 
-    /// Whether the turn that asked has moved on, so the question is not worth putting.
+    /// Whether whoever asked has moved on, so the question is not worth putting.
     fn is_withdrawn(&self) -> bool {
         match self {
-            Question::Approval(request) => {
-                request.cancellation.is_cancelled() || request.responder.is_closed()
-            }
+            Question::Approval(_) => false,
             Question::Elicitation { responder, .. } => responder.is_closed(),
         }
+    }
+
+    /// The session's prompt the question is, if it is one.
+    fn prompt(&self) -> Option<PromptId> {
+        match self {
+            Question::Approval(request) => Some(request.prompt),
+            Question::Elicitation { responder, .. } => responder.prompt(),
+        }
+    }
+}
+
+/// The question a prompt of `session`'s puts to the person: a sub-agent's asks under its name.
+fn question_of(prompt: crate::runtime::event::Prompt, session: Option<Uuid>) -> Question {
+    let subagent_id = (session != Some(prompt.asked_by)).then_some(prompt.asked_by);
+    match prompt.kind {
+        PromptKind::Approval {
+            tool_name, input, ..
+        } => Question::Approval(ApprovalRequest {
+            tool_name,
+            input,
+            subagent_id,
+            prompt: prompt.id,
+        }),
+        PromptKind::Elicitation {
+            server,
+            message,
+            kind,
+        } => Question::Elicitation {
+            prompt: ElicitationPrompt {
+                server_name: server,
+                kind,
+                message,
+                deadline: tokio::time::Instant::now(),
+                subagent_id,
+            },
+            responder: Responder::Prompt(prompt.id),
+        },
     }
 }
 
@@ -320,7 +397,7 @@ struct Field {
 
 /// A server's form, asked one field at a time in the composer's place.
 struct Elicitation {
-    responder: tokio::sync::oneshot::Sender<ElicitationResponse>,
+    responder: Responder,
     /// Who asks, on a row of its own that stays whatever the length of what is asked.
     attribution: Line<'static>,
     /// What the server asks, as it said it.
@@ -430,20 +507,125 @@ fn approval_title(request: &ApprovalRequest, width: usize) -> Line<'static> {
     title
 }
 
+/// What the screen waits on, which is what makes it busy: the answers it is owed by the holder,
+/// a start of its own until its turn ends, and the turn the session runs.
+#[derive(Default)]
+struct Waits {
+    /// The [`Posted::Done`]s owed for what the screen asked of the holder.
+    done: usize,
+    /// The turn a start of the screen's was admitted as, until it ends.
+    ours: Option<Uuid>,
+    /// The turns that ended while a `Done` was owed: an admission posted off the reader's task can
+    /// come behind its own turn's end, and none can come once nothing is owed.
+    ended: Vec<Uuid>,
+    /// The turn the session runs, from its start to its end, whoever opened it.
+    flight: Option<Uuid>,
+}
+
+impl Waits {
+    fn is_busy(&self) -> bool {
+        self.done > 0 || self.ours.is_some() || self.flight.is_some()
+    }
+
+    /// The screen asked the holder something that posts a `Done`.
+    fn asked(&mut self) {
+        self.done += 1;
+    }
+
+    fn done(&mut self) {
+        self.done = self.done.saturating_sub(1);
+        if self.done == 0 {
+            self.ended.clear();
+        }
+    }
+
+    fn admitted(&mut self, turn: Uuid) {
+        if !self.ended.contains(&turn) {
+            self.ours = Some(turn);
+        }
+    }
+
+    fn started(&mut self, turn: Uuid) {
+        self.flight = Some(turn);
+    }
+
+    fn ended(&mut self, turn: Uuid) {
+        if self.flight == Some(turn) {
+            self.flight = None;
+        }
+        if self.ours == Some(turn) {
+            self.ours = None;
+        }
+        if self.done > 0 {
+            self.ended.push(turn);
+        }
+    }
+}
+
+/// History read whole, and why: what the read does once it lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WholeRead {
+    /// The session the screen opened on: the rows the screen drew as it opened stay.
+    Opening,
+    /// The session a switch moved to, the one left let go of already.
+    Moving,
+    /// The session held, read again under a rewind or a row that could not be read back: what a
+    /// turn said is drawn again from the record.
+    Again,
+}
+
+/// A whole read of history on its way, and what waits for it: the snapshot to take once the page
+/// it was read up to is drawn, and what the reader posted meanwhile, in order.
+struct Reading {
+    generation: u64,
+    kind: WholeRead,
+    attach: Option<Box<Snapshot>>,
+    waiting: std::collections::VecDeque<Read>,
+}
+
+/// History read whole, as it lands.
+struct Landed {
+    generation: u64,
+    log_end: Option<i64>,
+    page: HistoryPage,
+    turns: Vec<meka_base::turn::TurnRecord>,
+    tasks: Vec<meka_base::task::BackgroundTask>,
+    pictures: Option<std::collections::HashMap<String, crate::render::tui::Picture>>,
+    /// What waits in the session's inbox.
+    waiting: Vec<meka_base::inbox::InboxItem>,
+}
+
 /// The screen's state between frames.
-struct Screen {
+struct Screen<'held> {
     launch: ScreenLaunch,
+    /// The session the screen holds, and what is asked of it.
+    held: &'held mut Held,
     viewport: Viewport,
     composer: Composer,
     overlay: Option<Overlay>,
     skill_watch: meka_base::skills::SkillNameWatch,
     /// What was logged lately, at every level the screen's layer keeps, for `/log`.
     log_ring: std::collections::VecDeque<crate::relay::LogLine>,
-    /// Whether the host is answering something the screen sent it, and since when.
-    busy: Option<Instant>,
-    /// The host is answering a `/resume` that names a session: until it is done, the session on
-    /// screen may be the one being let go, so a prompt sent now waits for the answer.
+    /// What makes the screen busy.
+    waits: Waits,
+    /// Since when the screen has been busy, which a turn's start sets anew: the working row's
+    /// clock.
+    since: Option<Instant>,
+    /// A switch or an invocation's render is under way: the words said meanwhile, which the holder
+    /// holds for what it ends with, each with the row it waits as.
+    holding: Option<Vec<(u64, String)>>,
+    /// A switch is under way.
     switching: bool,
+    /// The prompt row a start of the screen's draws its words as, until the start is answered.
+    typed: Option<(u64, String)>,
+    /// Where each press not yet answered came from: a signal's or a key's.
+    presses: std::collections::VecDeque<bool>,
+    /// The session held, as it last told its record.
+    record: SessionRecord,
+    /// The sub-agents of the session held at work, for the status row.
+    children: std::collections::HashSet<Uuid>,
+    /// The level Shift+Tab last asked for, until the session tells it served.
+    asked_level: Option<meka_base::permission::Permission>,
     /// What the agent is doing, as the stream last said; the working row's word.
     activity: view::Activity,
     /// A compaction is running: the word while the stream says nothing more specific, since the
@@ -452,17 +634,13 @@ struct Screen {
     compacting: bool,
     /// The seconds and the spinner frame the working row last showed, so a change redraws it.
     shown_working: (u64, usize),
-    /// A wake arrived while the host was busy; handed over when it is not.
-    wake_pending: bool,
     /// The questions waiting behind the one on screen.
     questions: std::collections::VecDeque<Question>,
     /// The `!command` running, if one is.
     shell: Option<ShellRun>,
     next_shell_run: u64,
-    /// Followups typed during a turn, each with the id of the prompt item it is shown as.
-    followups: std::collections::VecDeque<(u64, String)>,
-    /// The images an invocation took from the composer, until its turn starts: a host that refuses
-    /// the invocation first hands them back to the composer.
+    /// The images an invocation took from the composer, until its turn starts: an invocation
+    /// refused before its turn hands them back to the composer.
     invoked_with: Vec<super::input::Attachment>,
     /// The hint on the row above the composer, and when it was given.
     hint: Option<(String, Instant)>,
@@ -496,17 +674,12 @@ struct Screen {
     /// click in the block puts the cursor in the text, and the wheel over it scrolls a text that
     /// has rows out of view.
     composer_drawn: Option<(Rect, DrawnText)>,
-    /// A page of the log is on its way; one read at a time, so two scrolls do not ask twice.
+    /// A page of history is on its way; one read at a time, so two scrolls do not ask twice.
     history_loading: bool,
-    /// The generation of the reload whose read is on its way, if one is: the command that asked
-    /// for it is not done until it lands, so no turn starts under a transcript about to be
-    /// replaced.
-    reloading: Option<u64>,
-    /// Whether the host said a command was done while its reload was still on its way.
-    done_waiting: bool,
-    /// The background tasks and sub-agents running for this session, as last read.
+    /// History read whole, on its way.
+    reading: Option<Reading>,
+    /// The background tasks and sub-agents running for this session, as last counted.
     work: view::RunningWork,
-    work_polled: Option<Instant>,
     /// Where the last frame drew multi-column emoji, so the next frame rewrites the cells after
     /// them; see [`view::wide_symbols`].
     wide_cells: Vec<(u16, u16, u16)>,
@@ -514,28 +687,35 @@ struct Screen {
     leaving: bool,
 }
 
-impl Screen {
-    fn new(mut launch: ScreenLaunch) -> Self {
+impl<'held> Screen<'held> {
+    fn new(mut launch: ScreenLaunch, held: &'held mut Held) -> Self {
         let skill_watch = meka_base::skills::SkillNameWatch::new(launch.skill_roots.clone());
         let recall = launch.recall.take();
-        let busy = launch.busy.then(Instant::now);
+        let opening = launch.opening.take();
+        let snapshot = launch.snapshot.clone();
         let mut screen = Self {
+            record: snapshot.session.clone(),
             launch,
+            held,
             viewport: Viewport::new(),
             composer: Composer::new(recall),
             overlay: None,
             skill_watch,
             log_ring: std::collections::VecDeque::with_capacity(LOG_RING_LINES),
-            busy,
+            waits: Waits::default(),
+            since: None,
+            holding: None,
+            switching: false,
+            typed: None,
+            presses: std::collections::VecDeque::new(),
+            children: std::collections::HashSet::new(),
+            asked_level: None,
             activity: view::Activity::Working,
             compacting: false,
             shown_working: (0, 0),
-            wake_pending: false,
             questions: std::collections::VecDeque::new(),
             shell: None,
             next_shell_run: 0,
-            followups: std::collections::VecDeque::new(),
-            switching: false,
             invoked_with: Vec::new(),
             hint: None,
             question_opened: None,
@@ -550,236 +730,285 @@ impl Screen {
             pill: None,
             overlay_area: None,
             history_loading: false,
-            reloading: None,
-            done_waiting: false,
+            reading: None,
             work: view::RunningWork::default(),
-            work_polled: None,
             wide_cells: Vec::new(),
             dirty: true,
             leaving: false,
         };
-        let log_end = screen.launch.log_end;
-        screen.launch.transcript.set_log_end(log_end);
         screen.refresh_skill_names();
-        // The last page of the log is what the screen opens on.
-        screen.request_page_above();
+        // The history the session holds up to the snapshot is what the screen opens on.
+        screen.read_whole(WholeRead::Opening, Some(snapshot));
+        if let Some(opening) = opening {
+            screen.start(opening);
+        }
         screen
     }
 
-    /// Read the page of the log above the window, or its last page into an empty window.
+    /// Read the page of history above the window.
     fn request_page_above(&mut self) {
-        if self.history_loading || !self.launch.transcript.has_more_above() {
+        if self.history_loading
+            || self.reading.is_some()
+            || !self.launch.transcript.has_more_above()
+        {
             return;
         }
-        let Some(session_id) = self.launch.agent.get().session_id() else {
+        let Some(session_id) = self.held.session().id() else {
             return;
         };
-        let before = match self.launch.transcript.window_floor() {
-            Some(floor) => Some(floor),
-            None => self.launch.transcript.log_end().map(|end| end + 1),
+        let Some(before) = self
+            .launch
+            .transcript
+            .window_floor()
+            .or_else(|| self.launch.transcript.log_end().map(|end| end + 1))
+        else {
+            return;
         };
-        let read_rewound = !self.launch.transcript.knows_rewound();
         self.history_loading = true;
         let generation = self.history_generation;
-        let store = self.launch.store.clone();
-        let ui = self.launch.ui.clone();
+        let runtime = self.held.runtime().clone();
+        let sender = self.launch.sender.clone();
         tokio::spawn(async move {
-            let page = match store
-                .log_page_before(session_id, before, super::model::HISTORY_PAGE_ROWS)
-                .await
-            {
-                Ok(page) => page,
-                Err(error) => {
-                    tracing::warn!("failed to read the log: {error}");
-                    meka_store::LogPage::default()
-                }
-            };
-            let tasks = match store
-                .background_store()
-                .list_background_tasks(session_id)
-                .await
-            {
-                Ok(tasks) => tasks,
-                Err(error) => {
-                    tracing::warn!("failed to read the background tasks for the log: {error}");
-                    Vec::new()
-                }
-            };
-            // Read here, off the screen's path, since a log a rewind is in is read whole for it.
-            let rewound = if read_rewound {
-                Some(store.rewound(session_id).await.unwrap_or_else(|error| {
-                    tracing::warn!("failed to read what the session's rewinds took: {error}");
-                    Vec::new()
-                }))
-            } else {
-                None
-            };
-            let pictures = page_pictures(&store, &page).await;
-            ui.send(UiEvent::HistoryPage {
+            let page = read_page(
+                &runtime,
+                session_id,
+                HistoryEdge::Before(Some(RowPosition(before))),
+            )
+            .await;
+            let tasks = read_tasks(&runtime, session_id).await;
+            let pictures = page_pictures(&runtime, session_id, &page).await;
+            frontend::send(&sender, UiEvent::HistoryPage {
                 above: true,
                 page,
                 tasks,
-                rewound,
                 pictures,
                 generation,
             });
         });
     }
 
-    /// Read the page of the log below the window, toward the row the screen opened at.
+    /// Read the page of history below the window, toward the row the screen opened at.
     fn request_page_below(&mut self) {
-        if self.history_loading || self.launch.transcript.is_attached() {
+        if self.history_loading || self.reading.is_some() || self.launch.transcript.is_attached() {
             return;
         }
-        let (Some(session_id), Some(ceiling), Some(through)) = (
-            self.launch.agent.get().session_id(),
+        let (Some(session_id), Some(ceiling)) = (
+            self.held.session().id(),
             self.launch.transcript.window_ceiling(),
-            self.launch.transcript.log_end(),
         ) else {
             return;
         };
         self.history_loading = true;
         let generation = self.history_generation;
-        let store = self.launch.store.clone();
-        let ui = self.launch.ui.clone();
+        let runtime = self.held.runtime().clone();
+        let sender = self.launch.sender.clone();
         tokio::spawn(async move {
-            let page = match store
-                .log_page_after(
-                    session_id,
-                    ceiling,
-                    through,
-                    super::model::HISTORY_PAGE_ROWS,
-                )
-                .await
-            {
-                Ok(page) => page,
-                Err(error) => {
-                    tracing::warn!("failed to read the log: {error}");
-                    meka_store::LogPage::default()
-                }
-            };
-            let tasks = match store
-                .background_store()
-                .list_background_tasks(session_id)
-                .await
-            {
-                Ok(tasks) => tasks,
-                Err(error) => {
-                    tracing::warn!("failed to read the background tasks for the log: {error}");
-                    Vec::new()
-                }
-            };
-            let pictures = page_pictures(&store, &page).await;
-            ui.send(UiEvent::HistoryPage {
+            let page = read_page(
+                &runtime,
+                session_id,
+                HistoryEdge::After(RowPosition(ceiling)),
+            )
+            .await;
+            let tasks = read_tasks(&runtime, session_id).await;
+            let pictures = page_pictures(&runtime, session_id, &page).await;
+            frontend::send(&sender, UiEvent::HistoryPage {
                 above: false,
                 page,
                 tasks,
-                rewound: None,
                 pictures,
                 generation,
             });
         });
     }
 
-    /// What the host's word that a turn or a command is done does: the screen is free again, and a
-    /// wake or a followup that waited for it is handed over.
+    /// Read the session's history whole, as `kind` asks: its newest page up to where the stream
+    /// has handed over, or, for a session just attached to, up to `attach`'s position, and the
+    /// snapshot taken once that page is drawn. What the reader posts meanwhile waits behind it.
+    fn read_whole(&mut self, kind: WholeRead, attach: Option<Box<Snapshot>>) {
+        self.history_generation += 1;
+        self.history_loading = false;
+        let generation = self.history_generation;
+        let through = match &attach {
+            Some(snapshot) => history_end(snapshot),
+            None => self
+                .launch
+                .transcript
+                .handed_through()
+                .map(|position| position.0)
+                .or_else(|| self.launch.transcript.log_end()),
+        };
+        // What waited behind the read this one replaces follows this one, but for a move: what
+        // waited then is the session left's.
+        let waiting = match (kind, self.reading.take()) {
+            (WholeRead::Opening | WholeRead::Again, Some(replaced)) => replaced.waiting,
+            (WholeRead::Moving, _) | (_, None) => std::collections::VecDeque::new(),
+        };
+        self.reading = Some(Reading {
+            generation,
+            kind,
+            attach,
+            waiting,
+        });
+        let (Some(session_id), Some(end)) = (self.held.session().id(), through) else {
+            self.landed(Landed {
+                generation,
+                log_end: None,
+                page: empty_page(),
+                turns: Vec::new(),
+                tasks: Vec::new(),
+                pictures: None,
+                waiting: Vec::new(),
+            });
+            return;
+        };
+        let runtime = self.held.runtime().clone();
+        let sender = self.launch.sender.clone();
+        tokio::spawn(async move {
+            let turns = match runtime.catalog().turns(session_id, None, usize::MAX).await {
+                Ok(turns) => turns.turns,
+                Err(error) => {
+                    tracing::warn!("failed to read the session's turns: {error}");
+                    Vec::new()
+                }
+            };
+            let page = read_page(
+                &runtime,
+                session_id,
+                HistoryEdge::Before(Some(RowPosition(end + 1))),
+            )
+            .await;
+            let tasks = read_tasks(&runtime, session_id).await;
+            let pictures = page_pictures(&runtime, session_id, &page).await;
+            let waiting = match runtime.catalog().inbox(session_id).await {
+                Ok(waiting) => waiting,
+                Err(error) => {
+                    tracing::warn!("failed to read what waits in the session's inbox: {error}");
+                    Vec::new()
+                }
+            };
+            frontend::send(&sender, UiEvent::Reloaded {
+                log_end: Some(end),
+                page,
+                turns,
+                tasks,
+                pictures,
+                waiting,
+                generation,
+            });
+        });
+    }
+
+    /// History read whole has landed: drawn, then the snapshot it was read for taken, then what
+    /// waited for it, and the work beside the turn counted again.
+    fn landed(&mut self, landed: Landed) {
+        let Landed {
+            generation,
+            log_end,
+            page,
+            turns,
+            tasks,
+            pictures,
+            waiting,
+        } = landed;
+        if self
+            .reading
+            .as_ref()
+            .is_none_or(|reading| reading.generation != generation)
+        {
+            return;
+        }
+        let Some(reading) = self.reading.take() else {
+            return;
+        };
+        let transcript = &mut self.launch.transcript;
+        match reading.kind {
+            WholeRead::Again => transcript.reset(log_end),
+            WholeRead::Opening | WholeRead::Moving => transcript.set_log_end(log_end),
+        }
+        transcript.set_turn_records(turns);
+        transcript.remember_background_tasks(tasks);
+        if let Some(pictures) = pictures {
+            transcript.set_pictures(pictures);
+        }
+        transcript.load_history_above(page);
+        self.viewport.scroll_to_bottom();
+        if let Some(snapshot) = reading.attach {
+            self.attached(*snapshot);
+        }
+        // What waits for a turn to read it is drawn waiting, as the words typed during a turn
+        // are, whoever left it and whenever: no row holds it until a turn reads it.
+        for item in waiting {
+            if item.state() == meka_base::inbox::InboxState::Pending
+                && matches!(item.origin, meka_base::inbox::InboxOrigin::Sent { .. })
+                && !self.launch.transcript.draws_inbox_item(item.id)
+            {
+                self.launch.transcript.push(Item::Prompt {
+                    text: item.body.trim().to_string(),
+                    class: Some(item.class),
+                    inbox_id: Some(item.id),
+                    delivered: false,
+                    ran_under: super::model::RanUnder::Pending,
+                });
+            }
+        }
+        // A read that asks for history again holds the rest behind it.
+        for read in reading.waiting {
+            self.take_or_hold(read);
+        }
+        self.count_work();
+        self.settle();
+        self.dirty = true;
+    }
+
+    /// Take the session as the screen attached to it, once the history it is read up to is drawn.
+    fn attached(&mut self, snapshot: Snapshot) {
+        self.record = snapshot.session.clone();
+        self.children = snapshot.children_at_work.iter().copied().collect();
+        if let Some(turn) = &snapshot.turn {
+            self.waits.started(turn.opening.turn_id);
+            self.mark_busy();
+        }
+        let prompts = snapshot.prompts.clone();
+        let event = SessionEvent::Attached(Box::new(snapshot));
+        self.activity.take(&event);
+        self.launch.transcript.take(&event);
+        for prompt in prompts {
+            self.prompt_opened(prompt);
+        }
+    }
+
+    /// What the screen does once nothing it waits on is left: it is free again.
     fn finish(&mut self) {
-        // An invocation the host refused ahead of its turn hands its images back.
+        // An invocation refused ahead of its turn hands its images back.
         let refused = std::mem::take(&mut self.invoked_with);
         if !refused.is_empty() {
             self.composer.give_back(refused);
         }
         self.launch.transcript.flush_turn_end();
-        // Before a followup is handed over, which is sent for the next turn.
         self.launch.transcript.settle_unopened_prompts();
-        self.busy = None;
-        self.switching = false;
-        self.launch.transcript.settle_switch();
+        self.typed = None;
         self.activity = view::Activity::Working;
         self.compacting = false;
-        if self.wake_pending {
-            self.wake_pending = false;
-            self.ask_host(HostEvent::Wake);
-        } else if let Some((id, text)) = self.followups.pop_front() {
-            self.launch.transcript.send_followup(id, text.clone());
-            self.ask_host(HostEvent::UserInput {
-                parts: vec![meka_base::conversation::ContentBlock::Text {
-                    text,
-                    provider_fields: None,
-                }],
-                images: Vec::new(),
-            });
+    }
+
+    /// Whether the screen has gone free since it was last busy, which it then settles.
+    fn settle(&mut self) {
+        if self.since.is_some() && !self.is_busy() {
+            self.since = None;
+            self.finish();
         }
     }
 
-    /// The log changed under the screen: read its end again and show the last page.
+    /// The screen is busy from now, if it was not.
+    fn mark_busy(&mut self) {
+        if self.since.is_none() {
+            self.since = Some(Instant::now());
+        }
+    }
+
+    /// History changed under the screen: read it again, up to where the stream has handed over.
     fn reload(&mut self) {
-        let Some(session_id) = self.launch.agent.get().session_id() else {
-            self.launch.transcript.reset(None);
-            self.viewport.scroll_to_bottom();
-            return;
-        };
-        self.history_generation += 1;
-        self.history_loading = true;
-        let generation = self.history_generation;
-        self.reloading = Some(generation);
-        let store = self.launch.store.clone();
-        let ui = self.launch.ui.clone();
-        tokio::spawn(async move {
-            let (log_end, page) = match store.last_log_row(session_id).await {
-                Ok(end) => {
-                    let page = store
-                        .log_page_before(
-                            session_id,
-                            end.map(|end| end + 1),
-                            super::model::HISTORY_PAGE_ROWS,
-                        )
-                        .await
-                        .unwrap_or_else(|error| {
-                            tracing::warn!("failed to read the log: {error}");
-                            meka_store::LogPage::default()
-                        });
-                    (end, page)
-                }
-                Err(error) => {
-                    tracing::warn!("failed to read the log's end: {error}");
-                    (None, meka_store::LogPage::default())
-                }
-            };
-            let turns = store
-                .turn_store()
-                .load_turns(session_id)
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!("failed to read the session's turns: {error}");
-                    Vec::new()
-                });
-            let tasks = match store
-                .background_store()
-                .list_background_tasks(session_id)
-                .await
-            {
-                Ok(tasks) => tasks,
-                Err(error) => {
-                    tracing::warn!("failed to read the background tasks for the log: {error}");
-                    Vec::new()
-                }
-            };
-            let rewound = store.rewound(session_id).await.unwrap_or_else(|error| {
-                tracing::warn!("failed to read what the session's rewinds took: {error}");
-                Vec::new()
-            });
-            let pictures = page_pictures(&store, &page).await;
-            ui.send(UiEvent::Reloaded {
-                log_end,
-                page,
-                turns,
-                tasks,
-                rewound,
-                pictures,
-                generation,
-            });
-        });
+        self.read_whole(WholeRead::Again, None);
     }
 
     /// Ask for the page the view is about to need, if any.
@@ -817,8 +1046,8 @@ impl Screen {
         if self.composer.text().starts_with("/skill") {
             self.refresh_skill_names();
         }
-        self.composer
-            .suggest(&self.launch.completer, &self.launch.agent.get().cells().cwd);
+        let directory = self.directory();
+        self.composer.suggest(&self.launch.completer, &directory);
     }
 
     /// What a command has to say back in Meka's voice that is not a fact of the session: a
@@ -834,8 +1063,10 @@ impl Screen {
 
     /// An answer a command gives: a panel until Esc, and nothing on the transcript. A question on
     /// the screen is never taken away by it, since closing an approval prompt or a form answers
-    /// it: what is said then is a hint above the question.
+    /// it: what is said then is a hint above the question. A question nobody waits on any more is
+    /// closed first, so what its asker said as it went is said in its place.
     fn answer(&mut self, text: String) {
+        self.close_stopped_question();
         if self.overlay_is_question() {
             self.show_hint(text.lines().next().unwrap_or_default().to_string());
             return;
@@ -872,29 +1103,36 @@ impl Screen {
             0 => crossterm::terminal::size().map_or(80, |(columns, _)| columns),
             width => width,
         } as usize;
-        let sessions = match self
-            .launch
-            .store
-            .list_sessions_titled_within(
-                SESSION_PICKER_ROWS,
-                None,
-                &meka_store::SessionFilter {
+        let listed = self
+            .held
+            .runtime()
+            .catalog()
+            .list(
+                crate::runtime::catalog::SessionFilter {
                     project,
                     ..Default::default()
                 },
-                width,
+                crate::runtime::catalog::Page {
+                    limit: std::num::NonZeroU32::new(SESSION_PICKER_ROWS),
+                    after: None,
+                    title_chars: Some(width),
+                },
             )
-            .await
-        {
-            Ok((sessions, _)) => sessions,
+            .await;
+        let sessions: Vec<_> = match listed {
+            Ok(page) => page
+                .sessions
+                .into_iter()
+                .filter_map(|listed| listed.record.row)
+                .collect(),
             Err(error) => {
                 self.reply(format!("Failed to list sessions: {error}"));
                 return;
             }
         };
-        let current = self.launch.agent.get().session_id();
+        let current = self.held.session().id();
         let now = chrono::Utc::now();
-        let offered: Vec<(&meka_store::SessionSummary, String, String, String)> = sessions
+        let offered: Vec<(_, String, String, String)> = sessions
             .iter()
             .filter(|session| Some(session.id) != current)
             .map(|session| {
@@ -1000,35 +1238,39 @@ impl Screen {
         self.dirty = true;
     }
 
-    fn send_host(&mut self, event: HostEvent) {
-        if self.launch.host.send(event).is_err() {
-            // The host loop is gone, so there is nothing left to answer anything.
-            self.push(Item::Error("The agent stopped; leaving".to_string()));
-            self.leaving = true;
-        }
-    }
-
-    /// Hand the host something to answer, and wait for its `Done` before sending the next.
-    fn ask_host(&mut self, event: HostEvent) {
-        if self.busy.is_none() {
-            self.busy = Some(Instant::now());
-        }
-        self.send_host(event);
-    }
-
     fn is_busy(&self) -> bool {
-        self.busy.is_some()
+        self.waits.is_busy()
+            || self
+                .reading
+                .as_ref()
+                .is_some_and(|reading| reading.kind != WholeRead::Opening)
+    }
+
+    /// The session held, as it runs now.
+    fn live(&self) -> crate::runtime::handle::Live {
+        self.held.session().live()
+    }
+
+    /// The working directory of the session held, or where the screen was started while it opens.
+    fn directory(&self) -> PathBuf {
+        self.live()
+            .settings
+            .map(|settings| settings.directory)
+            .unwrap_or_else(|| self.record.settings.directory.clone())
     }
 
     fn context_gauge(&self) -> Option<String> {
-        let (tokens, window) = self.launch.agent.get().context_usage();
-        super::view::context_gauge_text(tokens, window)
+        let gauge = self.live().gauge;
+        super::view::context_gauge_text(gauge.used.unwrap_or(0), gauge.window.unwrap_or(0))
     }
 
     /// The name of the profile the session on screen names, whether or not a fallback serves in
     /// its place.
     fn profile_name(&self) -> String {
-        self.launch.agent.get().cells().profile.named().profile
+        self.live()
+            .settings
+            .map(|settings| settings.profile)
+            .unwrap_or_else(|| self.record.settings.profile.clone())
     }
 
     /// The profile the session runs on, by name, for the status row.
@@ -1041,10 +1283,12 @@ impl Screen {
     /// model the config leaves to the backend.
     fn model_fact(&self) -> Option<String> {
         let name = self.profile_name();
-        self.launch
-            .configured_profiles
-            .iter()
-            .find(|profile| profile.name == name)
+        self.held
+            .runtime()
+            .installation()
+            .profiles()
+            .profiles
+            .get(&name)
             .and_then(|profile| profile.model.clone())
     }
 
@@ -1068,7 +1312,8 @@ impl Screen {
     /// Since when something the screen started has been running: the host's answer, or a
     /// `!command`. What the status row counts and what Esc stops.
     fn working_since(&self) -> Option<Instant> {
-        self.busy
+        self.since
+            .filter(|_| self.is_busy())
             .or_else(|| self.shell.as_ref().map(|run| run.started))
     }
 
@@ -1120,34 +1365,12 @@ impl Screen {
     fn handle_ui(&mut self, event: UiEvent) {
         self.dirty = true;
         match event {
-            UiEvent::Agent(event) => {
-                match &event {
-                    meka_base::frontend::FrontendEvent::CompactionStarted { .. } => {
-                        self.compacting = true;
-                    }
-                    meka_base::frontend::FrontendEvent::Compacted { .. }
-                    | meka_base::frontend::FrontendEvent::CompactionFailed { .. } => {
-                        self.compacting = false;
-                    }
-                    // The turn took the images; its opening draws them as the composer did.
-                    meka_base::frontend::FrontendEvent::TurnStarted { .. } => {
-                        let pictures = std::mem::take(&mut self.invoked_with)
-                            .into_iter()
-                            .map(|attachment| attachment.picture)
-                            .collect();
-                        self.launch.transcript.offer_pictures(pictures);
-                    }
-                    _ => {}
-                }
-                self.activity.note(&event);
-                self.launch.transcript.apply(event);
-            }
-            UiEvent::Approval(request) => self.ask(Question::Approval(request)),
-            UiEvent::Elicitation { prompt, responder } => {
-                self.ask(Question::Elicitation { prompt, responder });
-            }
+            UiEvent::Posted(posted) => self.take_posted(posted),
+            UiEvent::LoginQuestion { prompt, responder } => self.ask(Question::Elicitation {
+                prompt,
+                responder: Responder::Login(responder),
+            }),
             UiEvent::ShellFinished { run, output } => self.finish_shell(run, output),
-            UiEvent::Item(item) => self.push(item),
             // An image read for the composer takes its chip's place, unless the chip has gone.
             UiEvent::Attached { id, attached } => {
                 match attached {
@@ -1185,60 +1408,27 @@ impl Screen {
                     PanelKind::McpServers(names),
                 );
             }
-            UiEvent::Reply(message) => self.reply(message),
-            UiEvent::Show(text) => self.answer(text),
-            UiEvent::Done if self.reloading.is_some() => self.done_waiting = true,
-            UiEvent::Done => self.finish(),
-            UiEvent::Wake => {
-                if self.is_busy() {
-                    self.wake_pending = true;
-                } else {
-                    self.ask_host(HostEvent::Wake);
-                }
-            }
-            UiEvent::InboxWithdrawn { item_ids } => {
-                self.launch.transcript.mark_withdrawn(&item_ids);
-            }
-            UiEvent::Leave => self.leaving = true,
-            UiEvent::Reload => self.reload(),
-            // A page read for the session let go of is no page of this one.
-            UiEvent::Switched => {
-                self.history_generation += 1;
-                self.history_loading = false;
-                self.launch.transcript.forget_session();
-            }
             UiEvent::Reloaded {
                 log_end,
                 page,
                 turns,
                 tasks,
-                rewound,
                 pictures,
+                waiting,
                 generation,
-            } => {
-                if self.reloading != Some(generation) {
-                    return;
-                }
-                self.reloading = None;
-                // What any page read meanwhile holds, this page holds as it is now.
-                self.history_generation += 1;
-                self.history_loading = false;
-                self.launch.transcript.reset(log_end);
-                self.launch.transcript.set_turn_records(turns);
-                self.launch.transcript.remember_background_tasks(tasks);
-                self.launch.transcript.set_rewound(rewound);
-                self.launch.transcript.set_pictures(pictures);
-                self.launch.transcript.load_page_above(page);
-                self.viewport.scroll_to_bottom();
-                if std::mem::take(&mut self.done_waiting) {
-                    self.finish();
-                }
-            }
+            } => self.landed(Landed {
+                generation,
+                log_end,
+                page,
+                turns,
+                tasks,
+                pictures: Some(pictures),
+                waiting,
+            }),
             UiEvent::HistoryPage {
                 above,
                 page,
                 tasks,
-                rewound,
                 pictures,
                 generation,
             } => {
@@ -1247,17 +1437,239 @@ impl Screen {
                 }
                 self.history_loading = false;
                 self.launch.transcript.remember_background_tasks(tasks);
-                if let Some(rewound) = rewound {
-                    self.launch.transcript.set_rewound(rewound);
-                }
                 self.launch.transcript.set_pictures(pictures);
                 if above {
-                    self.launch.transcript.load_page_above(page);
+                    self.launch.transcript.load_history_above(page);
                 } else {
-                    self.launch.transcript.load_page_below(page);
+                    self.launch.transcript.load_history_below(page);
                 }
             }
         }
+    }
+
+    /// Take what the holder posted.
+    fn take_posted(&mut self, posted: Posted) {
+        match posted {
+            // What a session let go of says late is no news of the one held.
+            Posted::Read { generation, read } if generation == self.held.generation() => {
+                self.take_or_hold(read);
+            }
+            Posted::Read { .. } => {}
+            Posted::Admitted(turn) => {
+                // The words drawn for the start are the turn's now, whose opening row takes them.
+                self.typed = None;
+                self.waits.admitted(turn);
+            }
+            Posted::Queued(item) => self.queued(*item),
+            Posted::Stopped(found) => self.climb(found),
+            Posted::Done => self.waits.done(),
+            Posted::Reply(text) => self.reply(text),
+            Posted::Show(text) => self.answer(text),
+            Posted::Hint(text) => self.show_hint(text),
+            Posted::Item(item) => self.push(*item),
+            Posted::SwitchEnded(moved) => self.switch_ended(moved),
+            Posted::Rendered(rendered) => self.rendered(rendered),
+        }
+        self.settle();
+    }
+
+    /// Take what the reader of the session held posted, or hold it behind the whole read on its
+    /// way, which it follows: the one door a read passes, whether it arrives or waited.
+    fn take_or_hold(&mut self, read: Read) {
+        match self.reading.as_mut() {
+            Some(reading) => reading.waiting.push_back(read),
+            None => self.take_read(read),
+        }
+    }
+
+    /// Take what the reader of the session held posted, in the order it read it.
+    fn take_read(&mut self, read: Read) {
+        match read {
+            Read::Note(note) => self.push(Item::note(note)),
+            Read::Event(event) => self.take_event(&event),
+        }
+    }
+
+    /// Take one event the session held told: drawn, and what it says of the work the screen
+    /// waits on, the questions it asks and the work beside the turn.
+    fn take_event(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::Turn(TurnEvent::Started(opening)) => {
+                // The turn took the images; its opening draws them as the composer did.
+                let pictures = std::mem::take(&mut self.invoked_with)
+                    .into_iter()
+                    .map(|attachment| attachment.picture)
+                    .collect();
+                self.launch.transcript.offer_pictures(pictures);
+                self.waits.started(opening.turn_id);
+                // Each turn's clock starts at its own start.
+                self.since = Some(Instant::now());
+                if opening.source == meka_base::turn::TurnSource::Compaction {
+                    self.compacting = true;
+                }
+            }
+            SessionEvent::Compaction(CompactionEvent::Started { .. }) => self.compacting = true,
+            SessionEvent::Recorded(Recorded {
+                row: Row::Compaction { .. } | Row::CompactionFailed { .. },
+                ..
+            }) => self.compacting = false,
+            SessionEvent::Prompt(PromptEvent::Opened(prompt)) => self.prompt_opened(prompt.clone()),
+            SessionEvent::Prompt(PromptEvent::Closed { id, outcome, .. }) => {
+                self.prompt_closed(*id, outcome);
+            }
+            SessionEvent::Child(ChildEvent::Started { child, .. }) => {
+                self.children.insert(*child);
+            }
+            SessionEvent::Child(ChildEvent::Ended { child }) => {
+                self.children.remove(child);
+            }
+            SessionEvent::Session(record) => {
+                if self
+                    .asked_level
+                    .is_some_and(|level| level == record.settings.level)
+                {
+                    self.asked_level = None;
+                }
+                self.record = SessionRecord::clone(record);
+            }
+            _ => {}
+        }
+        self.activity.take(event);
+        self.launch.transcript.take(event);
+        match event {
+            SessionEvent::Turn(TurnEvent::Ended(closing)) => {
+                self.waits.ended(closing.turn_id);
+                // The word the turn left, whatever it streamed last, goes with it.
+                self.activity = view::Activity::Working;
+                self.compacting = false;
+            }
+            // Rows the stream did not hand over, or taken back: read again up to where it has.
+            SessionEvent::HistoryChanged {
+                because: HistoryChange::Rewound | HistoryChange::Unread,
+                ..
+            } => self.reload(),
+            _ => {}
+        }
+        self.count_work();
+    }
+
+    /// The work beside the turn, for the status row: the session's background tasks, a sub-agent
+    /// run in the background counted as the sub-agent it is, and its sub-agents at work.
+    fn count_work(&mut self) {
+        let work = view::RunningWork {
+            tasks: self.launch.transcript.background_tasks_running(),
+            subagents: self.children.len(),
+        };
+        if work != self.work {
+            self.work = work;
+            self.dirty = true;
+        }
+    }
+
+    /// A question the session's work asks, put to the person.
+    fn prompt_opened(&mut self, prompt: crate::runtime::event::Prompt) {
+        let question = question_of(prompt, self.held.session().id());
+        self.ask(question);
+    }
+
+    /// A question the session closed: one answered goes without a word, and one that expired or
+    /// whose work was stopped is said to be withdrawn while it was on screen.
+    fn prompt_closed(&mut self, id: PromptId, outcome: &PromptOutcome) {
+        self.questions
+            .retain(|question| question.prompt() != Some(id));
+        let on_screen = match &self.overlay {
+            Some(Overlay::Panel {
+                kind: PanelKind::Approval(request),
+                ..
+            }) => request.prompt == id,
+            Some(Overlay::Panel {
+                kind: PanelKind::OpenUrl(question),
+                ..
+            }) => question.prompt == id,
+            Some(Overlay::Elicitation(elicitation)) => elicitation.responder.prompt() == Some(id),
+            _ => false,
+        };
+        if on_screen {
+            self.close_overlay();
+            if !matches!(outcome, PromptOutcome::Answered(_)) {
+                self.show_hint(QUESTION_WITHDRAWN_HINT);
+            }
+        }
+    }
+
+    /// The followup the session's inbox took words as, drawn where it waits: in place of the
+    /// words a start drew, when a turn the session opened itself took that start's place. An item
+    /// a whole read already drew waiting is drawn once.
+    fn queued(&mut self, item: meka_base::inbox::InboxItem) {
+        if let Some((row, _)) = self.typed.take_if(|(_, words)| *words == item.body) {
+            self.launch.transcript.remove_item(row);
+        }
+        if self.launch.transcript.draws_inbox_item(item.id) {
+            return;
+        }
+        self.push(Item::Prompt {
+            text: item.body.trim().to_string(),
+            class: Some(item.class),
+            inbox_id: Some(item.id),
+            delivered: false,
+            ran_under: super::model::RanUnder::Pending,
+        });
+    }
+
+    /// The words held through a switch or a render, now that the holder has left them for what
+    /// it ended with: their waiting rows go, the first drawn as the prompt it now opens a turn on
+    /// when `first_starts`, and the rest drawn from the inbox's answers as the followups they are.
+    fn let_go_of_held_words(&mut self, first_starts: bool) {
+        let mut held = self.holding.take().unwrap_or_default().into_iter();
+        let first = first_starts.then(|| held.next()).flatten();
+        for (row, _) in held {
+            self.launch.transcript.remove_item(row);
+        }
+        if let Some((row, words)) = first {
+            self.launch.transcript.remove_item(row);
+            let row = self.launch.transcript.push(Item::Prompt {
+                text: words.clone(),
+                class: None,
+                inbox_id: None,
+                delivered: true,
+                ran_under: super::model::RanUnder::Pending,
+            });
+            self.typed = Some((row, words));
+        }
+    }
+
+    /// A switch has ended, on the session it moved to or, refused, on the one held.
+    fn switch_ended(&mut self, moved: Option<Box<super::held::Switched>>) {
+        self.switching = false;
+        let snapshot = moved.as_ref().map(|moved| moved.snapshot.clone());
+        let words_start = self.held.switch_ended(moved);
+        if words_start {
+            self.waits.asked();
+        }
+        if let Some(snapshot) = snapshot {
+            // The session let go of closed what it asked, and says nothing more of it here.
+            self.questions.clear();
+            if self.overlay_is_question() {
+                self.close_overlay();
+            }
+            self.children.clear();
+            self.waits.flight = None;
+            self.waits.ours = None;
+            self.launch.transcript.forget_session();
+            self.read_whole(WholeRead::Moving, Some(snapshot));
+        }
+        self.launch.transcript.settle_switch();
+        self.let_go_of_held_words(words_start);
+    }
+
+    /// An invocation's render has ended: its turn started, the words said meanwhile behind it, or,
+    /// refused, those words started as a switch refused starts them.
+    fn rendered(&mut self, rendered: Option<Box<Typed>>) {
+        let invoked = rendered.is_some();
+        if self.held.rendered(rendered) {
+            self.waits.asked();
+        }
+        self.let_go_of_held_words(!invoked);
     }
 
     /// The approval prompt as a panel: the call's row as its heading, its arguments under it, the
@@ -1285,11 +1697,7 @@ impl Screen {
         );
     }
 
-    fn open_elicitation(
-        &mut self,
-        prompt: ElicitationPrompt,
-        responder: tokio::sync::oneshot::Sender<ElicitationResponse>,
-    ) {
+    fn open_elicitation(&mut self, prompt: ElicitationPrompt, responder: Responder) {
         // Who asks stands on a row of its own, which neither a panel nor a question scrolls
         // away, so a message of any length is read under the name of the server that sent it.
         // The message is flattened to one line before it wraps: a newline in it could paint rows
@@ -1340,9 +1748,14 @@ impl Screen {
                         description: None,
                     })
                     .collect();
+                let Some(prompt) = responder.prompt() else {
+                    // Only a session's prompt asks a link to be visited.
+                    responder.answer(self.held, ElicitationResponse::Decline);
+                    return;
+                };
                 self.open_panel(
                     Panel::with_choices(body, choices, 0).with_heading(attribution),
-                    PanelKind::OpenUrl(UrlQuestion { url, responder }),
+                    PanelKind::OpenUrl(UrlQuestion { url, prompt }),
                 );
                 return;
             }
@@ -1379,9 +1792,7 @@ impl Screen {
                 // A form with nothing to fill in asks the user nothing, so there is no answer to
                 // send back and accepting it would consent on the user's behalf.
                 if fields.is_empty() {
-                    if responder.send(ElicitationResponse::Decline).is_err() {
-                        tracing::trace!("the turn that asked has already moved on");
-                    }
+                    responder.answer(self.held, ElicitationResponse::Decline);
                     return;
                 }
                 fields
@@ -1420,22 +1831,22 @@ impl Screen {
             return;
         }
         let content = serde_json::Value::Object(std::mem::take(&mut elicitation.filled));
-        if elicitation
+        elicitation
             .responder
-            .send(ElicitationResponse::Accept {
+            .answer(self.held, ElicitationResponse::Accept {
                 content: Some(content),
-            })
-            .is_err()
-        {
-            tracing::trace!("the turn that asked has already moved on");
-        }
+            });
     }
 
-    /// What was picked for a URL a server wants opened.
-    fn answer_url(question: UrlQuestion, index: usize) {
-        if let Some(url) = question.answer(index) {
-            open_in_browser(url);
-        }
+    /// What was picked for a URL a server wants opened: the server is answered, and the URL opened
+    /// once the session has taken the answer.
+    fn answer_url(&self, question: UrlQuestion, index: usize) {
+        let (response, opens) = url_pick(index);
+        self.held.answer_prompt(
+            question.prompt,
+            Answer::Elicitation(response),
+            opens.then_some(question.url),
+        );
     }
 
     /// Enter on a panel: apply the pick, or close what is only there to be read.
@@ -1491,45 +1902,45 @@ impl Screen {
                     self.open_mcp_actions(name.clone());
                 }
             }
-            PanelKind::OpenUrl(question) => Self::answer_url(question, index),
+            PanelKind::OpenUrl(question) => self.answer_url(question, index),
         }
     }
 
     fn set_permission(&mut self, level: meka_base::permission::Permission) {
-        let agent = self.launch.agent.get();
-        match agent.cells().permission.try_set(level) {
-            Ok(()) => {
-                self.push(Item::note(format!("Permission level set to: {level}")));
-                self.send_host(HostEvent::PermissionChanged {
-                    session: agent.cells().session_id.clone(),
-                    level,
-                });
-            }
-            Err(error) => self.reply(error.to_string()),
-        }
+        self.change(
+            SettingChange::Level(level),
+            Some(format!("Permission level set to: {level}")),
+        );
     }
 
     fn set_approvals(&mut self, approvals: bool) {
-        let agent = self.launch.agent.get();
-        agent.cells().permission.set_approvals(approvals);
-        self.push(Item::note(format!(
-            "Approvals set to: {}",
-            if approvals { "on" } else { "off" }
-        )));
-        self.send_host(HostEvent::ApprovalsChanged {
-            session: agent.cells().session_id.clone(),
-            approvals,
+        self.change(
+            SettingChange::Approvals(approvals),
+            Some(format!(
+                "Approvals set to: {}",
+                if approvals { "on" } else { "off" }
+            )),
+        );
+    }
+
+    /// Change a setting of the session held, sent now so that what is sent after it is served
+    /// after it, and answered off the screen's task with `note`, or why it was refused. The screen
+    /// is not busy with it: it waits on nothing the session does.
+    fn change(&mut self, change: SettingChange, note: Option<String>) {
+        let changed = self.held.session().set(change);
+        let sender = self.launch.sender.clone();
+        tokio::spawn(async move {
+            let posted = match changed.await {
+                Ok(_) => note.map(|note| Posted::Item(Box::new(Item::note(note)))),
+                Err(error) => super::held::refusal(&error, "").map(Posted::Reply),
+            };
+            if let Some(posted) = posted {
+                frontend::send(&sender, UiEvent::Posted(posted));
+            }
         });
     }
 
     fn decide(&mut self, request: ApprovalRequest, decision: ApprovalDecision) {
-        // The frontend drops its receiver when the turn is stopped mid-prompt, so an answer typed
-        // after that is to a question nobody is asking any more. Said rather than swallowed,
-        // because the user just typed something and is owed an account of where it went.
-        if request.responder.is_closed() {
-            self.show_hint("Discarded: the turn had already been stopped");
-            return;
-        }
         self.push(Item::note(meka_base::frontend::approval_answered(
             &one_line(&request.tool_name, 64),
             decision.allows(),
@@ -1538,9 +1949,8 @@ impl Screen {
                 ApprovalDecision::AllowAlways | ApprovalDecision::DenyAlways
             ),
         )));
-        if request.responder.send(decision).is_err() {
-            tracing::warn!("failed to send the approval answer: the agent is gone");
-        }
+        self.held
+            .answer_prompt(request.prompt, Answer::Approval(decision.answer()), None);
     }
 
     /// Esc while a filter is being typed: the keys are the panel's again, and what was typed
@@ -1567,17 +1977,11 @@ impl Screen {
             Overlay::Panel {
                 kind: PanelKind::OpenUrl(question),
                 ..
-            } => Self::answer_url(question, 2),
+            } => self.answer_url(question, 2),
             Overlay::Panel { .. } => {}
-            Overlay::Elicitation(elicitation) => {
-                if elicitation
-                    .responder
-                    .send(ElicitationResponse::Decline)
-                    .is_err()
-                {
-                    tracing::trace!("the turn that asked has already moved on");
-                }
-            }
+            Overlay::Elicitation(elicitation) => elicitation
+                .responder
+                .answer(self.held, ElicitationResponse::Decline),
         }
     }
 
@@ -1642,7 +2046,7 @@ impl Screen {
     }
 
     /// Every question open or waiting is withdrawn with its safe answer: what a stop does for
-    /// the questions the turn's own cancellation does not reach, an MCP form or URL among them.
+    /// the questions the turn's own stop does not reach, an MCP form or URL among them.
     fn withdraw_questions(&mut self) {
         if self.overlay_is_question()
             && let Some(overlay) = self.overlay.take()
@@ -1652,51 +2056,42 @@ impl Screen {
                 Overlay::Panel {
                     kind: PanelKind::Approval(request),
                     ..
-                } => Question::Approval(request).withdraw(),
+                } => Question::Approval(request).withdraw(self.held),
                 Overlay::Panel {
                     kind: PanelKind::OpenUrl(question),
                     ..
-                } => Self::answer_url(question, 2),
-                Overlay::Elicitation(elicitation) => Question::Elicitation {
-                    prompt: ElicitationPrompt {
-                        server_name: String::new(),
-                        kind: ElicitationKind::Form {
-                            schema: serde_json::Value::Null,
-                        },
-                        message: String::new(),
-                        deadline: tokio::time::Instant::now(),
-                        subagent_id: None,
-                    },
-                    responder: elicitation.responder,
-                }
-                .withdraw(),
+                } => self.held.withdraw_prompt(
+                    question.prompt,
+                    Answer::Elicitation(ElicitationResponse::Decline),
+                ),
+                Overlay::Elicitation(elicitation) => elicitation.responder.withdraw(self.held),
                 Overlay::Panel { .. } => {}
             }
             self.show_hint(QUESTION_WITHDRAWN_HINT);
         }
         while let Some(question) = self.questions.pop_front() {
-            question.withdraw();
+            question.withdraw(self.held);
         }
     }
 
-    /// A question whose turn has been stopped is withdrawn.
+    /// A question whose asker has gone is withdrawn, and said to be when nothing else was said
+    /// of it: the screen's login, which ended. A prompt of the session's is closed by its own word.
     fn withdraw_stopped_questions(&mut self) {
-        let withdrawn = match &self.overlay {
-            Some(Overlay::Panel {
-                kind: PanelKind::Approval(request),
-                ..
-            }) => request.cancellation.is_cancelled() || request.responder.is_closed(),
-            Some(Overlay::Panel {
-                kind: PanelKind::OpenUrl(question),
-                ..
-            }) => question.responder.is_closed(),
+        if self.close_stopped_question() {
+            self.show_hint(QUESTION_WITHDRAWN_HINT);
+        }
+    }
+
+    /// Close the question on screen whose asker has gone, if it is one: answers whether it was.
+    fn close_stopped_question(&mut self) -> bool {
+        let gone = match &self.overlay {
             Some(Overlay::Elicitation(elicitation)) => elicitation.responder.is_closed(),
             _ => false,
         };
-        if withdrawn {
+        if gone {
             self.close_overlay();
-            self.show_hint(QUESTION_WITHDRAWN_HINT);
         }
+        gone
     }
 
     async fn handle_key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) {
@@ -1734,7 +2129,7 @@ impl Screen {
                 if !self.is_busy() && matches!(self.overlay, Some(Overlay::Panel { .. })) {
                     self.dismiss_overlay();
                 } else {
-                    self.interrupt().await;
+                    self.interrupt();
                 }
             }
             Action::Leave => self.leave(),
@@ -1757,8 +2152,8 @@ impl Screen {
             Action::PasteImage => self.attach_clipboard_image(),
             Action::Complete => {
                 self.refresh_skill_names();
-                self.composer
-                    .complete(&self.launch.completer, &self.launch.agent.get().cells().cwd);
+                let directory = self.directory();
+                self.composer.complete(&self.launch.completer, &directory);
             }
             Action::PickPrevious => match self.overlay.as_mut() {
                 Some(Overlay::Panel { panel, .. }) => panel.pick_previous(),
@@ -1880,16 +2275,19 @@ impl Screen {
     }
 
     fn cycle_permission(&mut self) {
-        let agent = self.launch.agent.get();
-        let level = agent.cells().permission.cycle();
-        tracing::debug!("permission cycled to {level}");
-        // Recorded on the row, not just in this process's cell: a scheduled gate is re-checked at
-        // fire time against the row, so a `meka serve` sharing the data directory would keep
-        // firing a gate the user has just withdrawn here.
-        self.send_host(HostEvent::PermissionChanged {
-            session: agent.cells().session_id.clone(),
-            level,
+        let current = self.asked_level.unwrap_or_else(|| {
+            self.live()
+                .settings
+                .map_or(self.record.settings.level, |settings| settings.level)
         });
+        let levels = self.held.runtime().installation().levels();
+        let level = meka_base::permission::SharedPermission::new(current, levels.enabled).cycle();
+        tracing::debug!("permission cycled to {level}");
+        self.asked_level = Some(level);
+        // On the row, not just in this process: a scheduled gate is re-checked at fire time
+        // against the row, so a `meka serve` sharing the data directory would keep firing a gate
+        // the user has just withdrawn here.
+        self.change(SettingChange::Level(level), None);
         // Re-said at the moment the user enters the read level, so a misconfigured sandbox
         // surfaces now instead of at the first `shell_execute` failure.
         if level == meka_base::permission::Permission::Read {
@@ -1903,7 +2301,7 @@ impl Screen {
     /// Esc or Ctrl+C while something runs: climb the ladder a turn climbs, so the second press
     /// stops the background tasks and the third leaves. Ctrl+C when idle clears a composer with
     /// text in it.
-    async fn interrupt(&mut self) {
+    fn interrupt(&mut self) {
         // A running command is the first thing a stop reaches; the ladder is the turn's.
         if let Some(mut run) = self.shell.take() {
             run.kill();
@@ -1913,62 +2311,55 @@ impl Screen {
             self.composer.clear();
             return;
         }
-        let press = INTERRUPT_RELAY.count_press(&self.launch.cancel);
-        match escalation_for(press) {
-            // `count_press` has already fired the turn's token, when there was one; the
-            // questions go with it, since the token reaches the approval prompt alone.
-            Escalation::CancelTurn => {
+        self.press(false);
+    }
+
+    /// A press, from a key or a signal: the stop is sent now, and the ladder climbed on what it
+    /// found once it is answered.
+    fn press(&mut self, signaled: bool) {
+        self.held.press();
+        self.presses.push_back(signaled);
+    }
+
+    /// Climb the ladder on what a press's stop found.
+    fn climb(&mut self, found: Option<Uuid>) {
+        let signaled = self.presses.pop_front().unwrap_or(false);
+        match self.held.stopped(found) {
+            // A key's stop withdraws the questions, which a turn's stop does not all reach.
+            Escalation::CancelTurn if !signaled => {
                 self.withdraw_questions();
                 // Nothing ran, so the press stopped nothing; what the next ones do is said.
-                if !self.is_busy() {
+                if found.is_none() && !self.is_busy() {
                     self.show_hint("Ctrl+C again stops background tasks, a third leaves");
                 }
             }
-            Escalation::CancelBackgroundTasks => {
-                let agent = self.launch.agent.get();
-                let stopped = agent
-                    .background_tasks()
-                    .stop_all(
-                        &agent.store().background_store(),
-                        meka_base::task::TaskStatus::Canceled,
-                    )
-                    .await;
-                if let Some(notice) = crate::host::terminal::background_cancellation_notice(stopped)
-                {
-                    self.push(Item::note(notice));
+            Escalation::CancelTurn | Escalation::CancelBackgroundTasks => {}
+            Escalation::Leave => {
+                if signaled {
+                    self.push(Item::note("Interrupted"));
                 }
+                self.leave();
             }
-            Escalation::Leave => self.leave_with(true),
         }
     }
 
-    /// Every way out. A turn still running is stopped first: the host reads the exit only between
-    /// turns, and once the screen is gone nothing shows what the turn is doing.
+    /// Every way out. A `!command` still running is killed: nothing shows it once the screen is
+    /// gone, and the process is about to exit. A turn still running is stopped by the way out.
     fn leave(&mut self) {
-        self.leave_with(false);
-    }
-
-    /// The terminal is gone, noticed by a read or a write that failed rather than by the signal
-    /// the host listens for: macOS reports a closed pty to the write first, and a terminal held
-    /// through another process sends no signal at all. Every way of noticing ends the same way,
-    /// as the signal does: the process marked as leaving before the turn is stopped, so the inbox
-    /// items a stopped turn was opened on wait for the next start, and the interrupted status.
-    fn hang_up(&mut self) {
-        INTERRUPT_RELAY.tell_to_leave();
-        self.leave_with(true);
-    }
-
-    /// Leave, as an interrupt when the ladder's last press asked. A `!command` still running is
-    /// killed too: nothing shows it once the screen is gone, and the process is about to exit.
-    fn leave_with(&mut self, interrupted: bool) {
-        self.launch
-            .cancel
-            .cancel(meka_base::turn::CancelReason::Client);
         if let Some(mut run) = self.shell.take() {
             run.kill();
         }
-        self.send_host(HostEvent::Exit { interrupted });
         self.leaving = true;
+    }
+
+    /// A hangup or a termination, or the terminal found gone, noticed by a read or a write that
+    /// failed rather than by the signal the screen listens for: macOS reports a closed pty to the
+    /// write first, and a terminal held through another process sends no signal at all. Every way
+    /// of noticing ends the same way, as the signal does: the process begins leaving before the
+    /// turn is stopped, so the inbox items a stopped turn was opened on wait for the next start.
+    async fn hang_up(&mut self) {
+        self.held.hear(Interruption::Signal).await;
+        self.leave();
     }
 
     /// Enter on the composer.
@@ -2052,7 +2443,7 @@ impl Screen {
         // Not echoed here, as no command line is: the appended message says it.
         if let Some(command) = routed {
             self.invoked_with = attachments;
-            self.ask_host(HostEvent::Command(command));
+            self.ask_command(command, trimmed);
             return;
         }
         if leaves {
@@ -2079,20 +2470,22 @@ impl Screen {
             for attachment in &attachments {
                 self.push(Item::Image(attachment.picture.clone()));
             }
-            self.ask_host(HostEvent::UserInput {
-                parts: if trimmed.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![meka_base::conversation::ContentBlock::Text {
-                        text: trimmed,
-                        provider_fields: None,
-                    }]
-                },
-                images: attachments
-                    .into_iter()
-                    .map(|attachment| attachment.source)
-                    .collect(),
-            });
+            let parts = if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![meka_base::conversation::ContentBlock::Text {
+                    text: trimmed,
+                    provider_fields: None,
+                }]
+            };
+            let images = attachments
+                .into_iter()
+                .map(|attachment| attachment.source)
+                .collect();
+            match TurnInput::sent(parts, images) {
+                Ok(input) => self.start(Typed::Images(input)),
+                Err(empty) => self.push(Item::Error(empty.to_string())),
+            }
             return;
         }
 
@@ -2101,31 +2494,103 @@ impl Screen {
             return;
         }
         if self.is_busy() {
-            self.send_while_busy(trimmed).await;
+            self.send_while_busy(trimmed);
             return;
         }
-        self.push(Item::Prompt {
-            text: trimmed.clone(),
-            class: None,
-            inbox_id: None,
-            delivered: true,
-            ran_under: super::model::RanUnder::Pending,
-        });
-        self.ask_host(HostEvent::UserInput {
-            parts: vec![meka_base::conversation::ContentBlock::Text {
-                text: trimmed,
-                provider_fields: None,
-            }],
-            images: Vec::new(),
-        });
+        self.start(Typed::Words(trimmed));
+    }
+
+    /// Open a turn on what the person typed: words are drawn as the prompt they are before the
+    /// start is asked, and the turn's opening row takes them once it lands.
+    fn start(&mut self, typed: Typed) {
+        if let Typed::Words(words) = &typed {
+            let row = self.launch.transcript.push(Item::Prompt {
+                text: words.clone(),
+                class: None,
+                inbox_id: None,
+                delivered: true,
+                ran_under: super::model::RanUnder::Pending,
+            });
+            self.typed = Some((row, words.clone()));
+            self.dirty = true;
+        }
+        self.held.start(typed);
+        self.waits.asked();
+        self.mark_busy();
+    }
+
+    /// Ask the holder for what a command typed as `line` does: a change of session and an
+    /// invocation are the holder's own to run, and the rest is answered off the screen's task, its
+    /// answer posted and then its `Done`.
+    fn ask_command(&mut self, command: SlashCommand, line: String) {
+        let runtime = self.held.runtime().clone();
+        match command {
+            SlashCommand::Resume(Some(value)) => self.switch(SwitchTo::Resume(value)),
+            SlashCommand::Fork => self.switch(SwitchTo::Fork),
+            SlashCommand::SkillInvoke {
+                name,
+                extra,
+                images,
+            } => self.invoke(
+                line,
+                super::commands::render_skill(runtime, name, extra, images),
+            ),
+            SlashCommand::McpPrompt {
+                server,
+                prompt,
+                args,
+                images,
+            } => self.invoke(
+                line,
+                super::commands::render_mcp_prompt(runtime, server, prompt, args, images),
+            ),
+            command => {
+                let asking = super::commands::Asking {
+                    runtime,
+                    session: self.held.session().clone(),
+                    sender: self.launch.sender.clone(),
+                    launch_cwd: self.launch.launch_cwd.clone(),
+                    directory: self.directory(),
+                };
+                self.held.answer(super::commands::answer(command, asking));
+                self.waits.asked();
+                self.mark_busy();
+            }
+        }
+    }
+
+    /// Move to another session: words said until the switch ends wait for the session it ends on.
+    fn switch(&mut self, to: SwitchTo) {
+        self.switching = true;
+        self.holding = Some(Vec::new());
+        // What opening the session says may be drawn before the switch.
+        self.launch.transcript.expect_switch();
+        self.held.switch(to);
+        self.waits.asked();
+        self.mark_busy();
+    }
+
+    /// Open a turn on an invocation once `render` has rendered it: words said until then wait
+    /// behind it.
+    fn invoke(
+        &mut self,
+        line: String,
+        render: impl std::future::Future<Output = std::result::Result<TurnInput, Option<String>>>
+        + Send
+        + 'static,
+    ) {
+        self.holding = Some(Vec::new());
+        self.held.invoke(line, render);
+        self.waits.asked();
+        self.mark_busy();
     }
 
     /// A slash command line, typed or picked. Not echoed as a prompt: a command is not something
     /// said to the agent, and what it shows or does is its own record. The door every command line
     /// passes but an invocation typed with an image, which `submit` routes after the same busy
-    /// check, so the rule for a busy host is asked here: a command the host answers would wait on
-    /// the turn, and a wait that ran a `/rewind` after the turn it was typed during is a surprise,
-    /// so it is refused instead.
+    /// check, so the rule for a busy screen is asked here: a command the holder answers would wait
+    /// on the turn, and a wait that ran a `/rewind` after the turn it was typed during is a
+    /// surprise, so it is refused instead.
     async fn run_command_line(&mut self, line: String) {
         match parse_slash_command(&line) {
             Some(command) => match command.answered_by() {
@@ -2133,68 +2598,32 @@ impl Screen {
                 Answerer::Host if self.is_busy() => {
                     self.reply(SlashCommand::busy_refusal(&line));
                 }
-                Answerer::Host => {
-                    self.switching = matches!(command, SlashCommand::Resume(Some(_)));
-                    if self.switching {
-                        // What opening the session says may be drawn before the switch.
-                        self.launch.transcript.expect_switch();
-                    }
-                    self.ask_host(HostEvent::Command(command));
-                }
+                Answerer::Host => self.ask_command(command, line),
             },
             None => self.reply(unknown_command_message(&line)),
         }
     }
 
-    /// Enter while a turn runs: a steer or an interrupt goes to the inbox, where the loop reads
-    /// it; a followup waits here for the turn to end. During a switch to another session nothing
-    /// runs to steer, and the inbox the words would go to may be the session's being let go, so
-    /// they wait here too and open a turn on the session the switch ends on.
-    async fn send_while_busy(&mut self, text: String) {
-        let class = if self.switching {
-            InboxClass::Followup
-        } else {
-            self.launch.send_class
-        };
-        if class == InboxClass::Followup {
-            let id = self.launch.transcript.push(Item::Prompt {
+    /// Enter while a turn runs: the words are left for the session, of the class the screen sends,
+    /// where the turn reads them, and drawn from the item the inbox answers with. During a switch
+    /// or a render nothing runs to steer, and the inbox the words would go to may be the session's
+    /// being let go, so the holder holds them, and they wait here as followups, for what it ends
+    /// with.
+    fn send_while_busy(&mut self, text: String) {
+        if let Some(holding) = &mut self.holding {
+            let row = self.launch.transcript.push(Item::Prompt {
                 text: text.clone(),
-                class: Some(class),
+                class: Some(InboxClass::Followup),
                 inbox_id: None,
                 delivered: false,
                 ran_under: super::model::RanUnder::Pending,
             });
-            self.followups.push_back((id, text));
+            holding.push((row, text.clone()));
+            self.held.enqueue(InboxClass::Followup, text);
+            self.dirty = true;
             return;
         }
-        let Some(session_id) = self.launch.agent.get().session_id() else {
-            self.reply("No active session yet");
-            return;
-        };
-        let item = match meka_store::inbox::NewInboxItem::from_parts(
-            session_id,
-            class,
-            Some("terminal".to_string()),
-            text.as_str(),
-        ) {
-            Ok(item) => item,
-            Err(error) => {
-                self.reply(error.to_string());
-                return;
-            }
-        };
-        match self.launch.store.inbox_store().enqueue(item).await {
-            Ok(enqueued) => {
-                self.push(Item::Prompt {
-                    text,
-                    class: Some(class),
-                    inbox_id: Some(enqueued.id),
-                    delivered: false,
-                    ran_under: super::model::RanUnder::Pending,
-                });
-            }
-            Err(error) => self.reply(error.to_string()),
-        }
+        self.held.enqueue(self.launch.send_class, text);
     }
 
     /// A listing a CLI handler prints, as a panel titled with the command that asked for it. A
@@ -2220,10 +2649,10 @@ impl Screen {
         self.answer(body);
     }
 
-    /// The commands the screen answers itself: what it holds the answer to, and the lists the
-    /// store answers, which are reachable mid-turn because the host is not needed for them.
+    /// The commands the screen answers itself: what it holds the answer to, and the listings and
+    /// cancels it awaits, which are reachable mid-turn because nothing waits on the turn for them.
     async fn answer_locally(&mut self, command: SlashCommand) {
-        let session_id = self.launch.agent.get().session_id();
+        let session_id = self.held.session().id();
         match command {
             SlashCommand::Exit => self.leave(),
             SlashCommand::Log => self.open_log_panel(),
@@ -2238,72 +2667,19 @@ impl Screen {
                 });
             }
             SlashCommand::Resume(None) => self.open_session_picker(None).await,
-            SlashCommand::Profile(None) => {
-                let current = self.profile_name();
-                let names: Vec<String> = self
-                    .launch
-                    .configured_profiles
-                    .iter()
-                    .map(|profile| profile.name.clone())
-                    .collect();
-                let choices = self
-                    .launch
-                    .configured_profiles
-                    .iter()
-                    .map(|profile| Choice {
-                        label: profile.name.clone(),
-                        key: None,
-                        description: Some(format!(
-                            "{} on {}",
-                            profile.model.as_deref().unwrap_or("-"),
-                            profile.account
-                        )),
-                    })
-                    .collect();
-                let picked = names.iter().position(|name| *name == current).unwrap_or(0);
-                self.open_panel(
-                    Panel::with_choices(Vec::new(), choices, picked),
-                    PanelKind::Profile(names),
-                );
-            }
-            SlashCommand::Project(super::commands::ProjectVerb::Picker) => {
-                let current = self.launch.agent.get().project();
-                // The first row leaves the project: a row rather than a name, since no project is
-                // named by nothing. Read from the store now, so a project added since the screen
-                // opened is offered.
-                let mut names = vec![String::new()];
-                match self.launch.store.project_names().await {
-                    Ok(projects) => names.extend(projects),
-                    Err(error) => {
-                        self.reply(error.to_string());
-                        return;
-                    }
-                }
-                let choices = names
-                    .iter()
-                    .map(|name| Choice {
-                        label: if name.is_empty() {
-                            "No project".to_string()
-                        } else {
-                            name.clone()
-                        },
-                        key: None,
-                        description: None,
-                    })
-                    .collect();
-                let picked = current
-                    .and_then(|current| names.iter().position(|name| *name == current))
-                    .unwrap_or(0);
-                self.open_panel(
-                    Panel::with_choices(Vec::new(), choices, picked),
-                    PanelKind::Project(names),
-                );
-            }
             SlashCommand::Permission(None) => {
-                let permission = self.launch.agent.get().cells().permission.clone();
-                let current = permission.get();
-                let levels: Vec<meka_base::permission::Permission> =
-                    permission.enabled().iter().collect();
+                let current = self
+                    .live()
+                    .settings
+                    .map_or(self.record.settings.level, |settings| settings.level);
+                let levels: Vec<meka_base::permission::Permission> = self
+                    .held
+                    .runtime()
+                    .installation()
+                    .levels()
+                    .enabled
+                    .iter()
+                    .collect();
                 let choices = levels
                     .iter()
                     .map(|level| Choice {
@@ -2329,11 +2705,13 @@ impl Screen {
             }
             SlashCommand::Approvals(argument) => match argument.as_deref().map(str::trim) {
                 None | Some("") => {
-                    let picked = if self.launch.agent.get().cells().permission.approvals() {
-                        0
-                    } else {
-                        1
-                    };
+                    let approvals = self
+                        .live()
+                        .settings
+                        .map_or(self.record.settings.approvals, |settings| {
+                            settings.approvals
+                        });
+                    let picked = if approvals { 0 } else { 1 };
                     let choices = vec![
                         Choice {
                             label: "on".to_string(),
@@ -2356,25 +2734,83 @@ impl Screen {
                     "'{other}' is not a setting: `/approvals` takes on or off"
                 )),
             },
-            SlashCommand::Cd(argument) => {
-                let agent = self.launch.agent.get();
-                match handle_cd(
-                    &agent.cells().cwd,
-                    &self.launch.launch_cwd,
-                    argument.as_deref().unwrap_or(""),
-                ) {
-                    Ok(moved) => {
-                        self.push(Item::note(format!(
-                            "Working directory set to: {}",
-                            shorten_path_with_tilde(&moved)
-                        )));
-                        self.send_host(HostEvent::CwdChanged {
-                            session: agent.cells().session_id.clone(),
-                            path: moved,
-                        });
-                    }
-                    Err(message) => self.reply(message),
+            SlashCommand::Title(text) => {
+                let Some(id) = session_id else {
+                    self.reply("No active session yet");
+                    return;
+                };
+                match text {
+                    Some(text) => self.retitle(text),
+                    None => match self.held.runtime().catalog().show(id).await {
+                        Ok(listed) => match listed.record.row {
+                            Some(row) if !row.title.is_empty() => self
+                                .answer(meka_base::text::sanitize_to_line(&row.title, usize::MAX)),
+                            _ => self.reply("No title yet"),
+                        },
+                        Err(error) => self.reply(format!("Cannot read the title: {error}")),
+                    },
                 }
+            }
+            SlashCommand::Profile(None) => {
+                let current = self.profile_name();
+                let profiles = self.held.runtime().installation().profiles();
+                let names: Vec<String> = profiles.profiles.keys().cloned().collect();
+                let choices = profiles
+                    .profiles
+                    .iter()
+                    .map(|(name, profile)| Choice {
+                        label: name.clone(),
+                        key: None,
+                        description: Some(format!(
+                            "{} on {}",
+                            profile.model.as_deref().unwrap_or("-"),
+                            profile.account
+                        )),
+                    })
+                    .collect();
+                let picked = names.iter().position(|name| *name == current).unwrap_or(0);
+                self.open_panel(
+                    Panel::with_choices(Vec::new(), choices, picked),
+                    PanelKind::Profile(names),
+                );
+            }
+            SlashCommand::Project(super::commands::ProjectVerb::Picker) => {
+                let current = self
+                    .live()
+                    .settings
+                    .map_or(self.record.settings.project.clone(), |settings| {
+                        settings.project
+                    });
+                // The first row leaves the project: a row rather than a name, since no project is
+                // named by nothing. Read now, so a project added since the screen opened is
+                // offered.
+                let mut names = vec![String::new()];
+                match self.held.runtime().installation().projects().await {
+                    Ok(projects) => names.extend(projects.into_iter().map(|project| project.name)),
+                    Err(error) => {
+                        self.reply(error.to_string());
+                        return;
+                    }
+                }
+                let choices = names
+                    .iter()
+                    .map(|name| Choice {
+                        label: if name.is_empty() {
+                            "No project".to_string()
+                        } else {
+                            name.clone()
+                        },
+                        key: None,
+                        description: None,
+                    })
+                    .collect();
+                let picked = current
+                    .and_then(|current| names.iter().position(|name| *name == current))
+                    .unwrap_or(0);
+                self.open_panel(
+                    Panel::with_choices(Vec::new(), choices, picked),
+                    PanelKind::Project(names),
+                );
             }
             // Pickers rather than listings: what each thing is, in a row, and the pick runs or
             // shows it, which is what a person who typed the command is there for. The columns a
@@ -2399,14 +2835,14 @@ impl Screen {
                 }
             }
             SlashCommand::MemoryList => {
-                let store = Arc::clone(self.launch.agent.get().memories());
-                let view = meka_store::memory::MemoryView::for_session(
-                    self.launch.agent.get().project().as_deref(),
-                );
-                match store.index(&view).await {
-                    Ok(index) if index.is_empty() => self.reply("No memories"),
-                    Ok(index) => {
-                        let rows = index
+                let filter = meka_store::memory::MemoryFilter {
+                    view: self.memory_view(),
+                    ..Default::default()
+                };
+                match self.held.runtime().memories().list(&filter).await {
+                    Ok(memories) if memories.is_empty() => self.reply("No memories"),
+                    Ok(memories) => {
+                        let rows = memories
                             .iter()
                             .map(|memory| {
                                 (
@@ -2422,38 +2858,36 @@ impl Screen {
                 }
             }
             SlashCommand::MemoryShow { name } => {
-                let store = Arc::clone(self.launch.agent.get().memories());
-                let view = meka_store::memory::MemoryView::for_session(
-                    self.launch.agent.get().project().as_deref(),
-                );
-                let (outcome, printed) =
-                    capture(crate::cli::memory::run_show(&store, &name, &view)).await;
-                self.listing_panel(printed, outcome);
+                let view = self.memory_view();
+                match self.held.runtime().memories().show(&name, &view).await {
+                    Ok(shown) => {
+                        let mut body = meka_base::memory::render_for_model(
+                            &shown.memory.body.unwrap_or_default(),
+                        );
+                        if !body.ends_with('\n') {
+                            body.push('\n');
+                        }
+                        self.listing_panel(body, Ok::<(), String>(()));
+                    }
+                    Err(error) => self.listing_panel(String::new(), Err(error)),
+                }
             }
             SlashCommand::ScheduleList => match session_id {
-                Some(id) => match self.launch.store.schedule_store().list_schedules(id).await {
+                Some(id) => match self.held.runtime().schedules().list(Some(id)).await {
                     Ok(schedules) if schedules.is_empty() => self.reply("No schedules"),
                     Ok(schedules) => {
                         let shown = meka_base::text::unique_prefix_len(
-                            schedules.iter().map(|schedule| schedule.id.as_str()),
+                            schedules.iter().map(|listed| listed.schedule.id.as_str()),
                         );
-                        let schedules = crate::cli::schedule::with_levels(
-                            &self.launch.store,
-                            &self.launch.schedule,
-                            schedules,
-                        )
-                        .await;
-                        let memory = self.launch.store.scheduler_memory();
                         let rows = schedules
                             .iter()
-                            .map(|(schedule, level)| {
+                            .map(|listed| {
+                                let schedule = &listed.schedule;
                                 let id =
                                     schedule.id.get(..shown).unwrap_or(&schedule.id).to_string();
                                 // The one fact a row carries beyond what the schedule is: whether
                                 // it can fire, since a schedule that cannot is the one to look at.
-                                let held = match meka_base::schedule::schedule_withheld(
-                                    memory, schedule, *level, None,
-                                ) {
+                                let held = match listed.withheld {
                                     meka_base::schedule::Withheld::Yes(_) => "  held",
                                     meka_base::schedule::Withheld::Undetermined => "  held?",
                                     meka_base::schedule::Withheld::No => "",
@@ -2476,24 +2910,58 @@ impl Screen {
                 None => self.reply("No active session yet"),
             },
             SlashCommand::ScheduleShow { id } => match session_id {
+                Some(session) => match self
+                    .held
+                    .runtime()
+                    .schedules()
+                    .show(&id, Some(session))
+                    .await
+                {
+                    Ok(listed) => self.listing_panel(
+                        crate::cli::schedule::show_lines(
+                            &listed.schedule,
+                            crate::cli::schedule::withheld_words(&listed.withheld, listed.level),
+                        ),
+                        Ok::<(), String>(()),
+                    ),
+                    Err(error) => self.listing_panel(
+                        String::new(),
+                        Err(super::held::refusal(&error, "").unwrap_or_default()),
+                    ),
+                },
+                None => self.reply("No active session yet"),
+            },
+            SlashCommand::ScheduleCancel { id } => match session_id {
                 Some(session) => {
-                    let (outcome, printed) = capture(crate::cli::schedule::show(
-                        &self.launch.store,
-                        &id,
-                        &self.launch.schedule,
-                        Some(session),
-                    ))
-                    .await;
-                    self.listing_panel(printed, outcome);
+                    match self
+                        .held
+                        .runtime()
+                        .schedules()
+                        .cancel(&id, Some(session))
+                        .await
+                    {
+                        Ok(canceled) => self.push(Item::note(format!(
+                            "Canceled schedule {}",
+                            &canceled.id[..8.min(canceled.id.len())]
+                        ))),
+                        Err(error) => {
+                            if let Some(sentence) = super::held::refusal(&error, "") {
+                                self.reply(sentence);
+                            }
+                        }
+                    }
                 }
                 None => self.reply("No active session yet"),
             },
             SlashCommand::TaskList => match session_id {
                 Some(id) => match self
-                    .launch
-                    .store
-                    .background_store()
-                    .list_background_tasks(id)
+                    .held
+                    .runtime()
+                    .tasks()
+                    .list(TaskFilter {
+                        session: Some(id),
+                        status: None,
+                    })
                     .await
                 {
                     Ok(tasks) if tasks.is_empty() => self.reply("No background tasks"),
@@ -2523,77 +2991,101 @@ impl Screen {
                 },
                 None => self.reply("No active session yet"),
             },
-            SlashCommand::ScheduleCancel { id } => match session_id {
-                Some(session) => {
-                    match self
-                        .launch
-                        .store
-                        .schedule_store()
-                        .cancel_schedule(session, &id)
-                        .await
-                    {
-                        Ok(Some(canceled)) => self.push(Item::note(format!(
-                            "Canceled schedule {}",
-                            &canceled.id[..8.min(canceled.id.len())]
-                        ))),
-                        Ok(None) => self.reply(format!("No schedule matching '{id}'")),
-                        Err(error) => self.reply(error.to_string()),
-                    }
-                }
-                None => self.reply("No active session yet"),
-            },
-            // Recorded first, then signaled: `finish_background_task` only overwrites a `running`
-            // row, so a task finishing in the same instant cannot report success after the user
-            // was told it stopped. Answered here so a build can be stopped while a turn runs.
+            // Answered here, awaited, so a build can be stopped while a turn runs, and a command
+            // typed behind it is served behind it.
             SlashCommand::TaskCancel { id } => match session_id {
-                Some(session) => {
-                    match crate::cli::background::cancel(&self.launch.store, session, id.as_deref())
-                        .await
-                    {
-                        Ok(canceled) if canceled.is_empty() => {
-                            self.reply("No running background tasks");
-                        }
-                        Ok(canceled) => {
-                            for task_id in &canceled {
-                                self.launch
-                                    .agent
-                                    .get()
-                                    .background_tasks()
-                                    .cancel(task_id)
-                                    .await;
-                            }
-                            self.push(Item::note(format!(
-                                "Canceling {}",
-                                meka_base::text::counted(
-                                    canceled.len() as u64,
-                                    "background task",
-                                    "background tasks"
-                                )
-                            )));
-                        }
-                        Err(error) => self.reply(error.to_string()),
-                    }
-                }
+                Some(session) => self.cancel_tasks(session, id).await,
                 None => self.reply("No active session yet"),
             },
             SlashCommand::TaskShow { id } => match session_id {
-                Some(session) => {
-                    let (outcome, printed) = capture(crate::cli::background::show(
-                        &self.launch.store,
-                        session,
-                        &id,
-                        crate::render::Stream::Stderr,
-                    ))
-                    .await;
-                    self.listing_panel(printed, outcome);
-                }
+                Some(session) => match self.held.runtime().tasks().resolve(session, &id).await {
+                    Ok(task) => self.listing_panel(
+                        crate::cli::background::show_lines(&task, chrono::Utc::now()),
+                        Ok::<(), String>(()),
+                    ),
+                    Err(error) => self.listing_panel(
+                        String::new(),
+                        Err(super::held::refusal(&error, "").unwrap_or_default()),
+                    ),
+                },
                 None => self.reply("No active session yet"),
             },
             other => {
                 debug_assert!(
                     other.answered_by() == Answerer::Screen,
-                    "the host answers this command"
+                    "the holder answers this command"
                 );
+            }
+        }
+    }
+
+    /// The tiers of memories the session held sees.
+    fn memory_view(&self) -> meka_store::memory::MemoryView {
+        let project = self
+            .live()
+            .settings
+            .map_or(self.record.settings.project.clone(), |settings| {
+                settings.project
+            });
+        meka_store::memory::MemoryView::for_session(project.as_deref())
+    }
+
+    /// Set the title of the session held to `text`, answered off the screen's task.
+    fn retitle(&mut self, text: String) {
+        let changed = self.held.session().set(SettingChange::Title(Some(text)));
+        let sender = self.launch.sender.clone();
+        tokio::spawn(async move {
+            let posted = match changed.await {
+                Ok(record) => Posted::Item(Box::new(Item::note(format!(
+                    "Title set to: {}",
+                    meka_base::text::sanitize_to_line(
+                        record.settings.title.as_deref().unwrap_or_default(),
+                        usize::MAX
+                    )
+                )))),
+                // The title itself refused, as the store refuses one.
+                Err(error @ meka_base::error::MekaError::Usage(_)) => {
+                    Posted::Reply(error.to_string())
+                }
+                Err(error) => Posted::Reply(format!("Cannot set the title: {error}")),
+            };
+            frontend::send(&sender, UiEvent::Posted(posted));
+        });
+    }
+
+    /// `/task cancel <prefix>`, or every running task with none: each recorded canceled, then its
+    /// run told to stop.
+    async fn cancel_tasks(&mut self, session: Uuid, prefix: Option<String>) {
+        let tasks = self.held.runtime().tasks();
+        let Some(prefix) = prefix else {
+            match tasks.cancel_every(session).await {
+                Ok(0) => self.reply("No running background tasks"),
+                Ok(canceled) => self.push(Item::note(format!(
+                    "Canceling {}",
+                    meka_base::text::counted(
+                        canceled as u64,
+                        "background task",
+                        "background tasks"
+                    )
+                ))),
+                Err(error) => self.reply(error.to_string()),
+            }
+            return;
+        };
+        let canceled = match tasks.resolve(session, &prefix).await {
+            Ok(task) => tasks.cancel(&task.id).await,
+            Err(error) => Err(error),
+        };
+        match canceled {
+            Ok(meka_base::task::Canceled::Finished(task)) => self.push(Item::note(format!(
+                "Background task {} had already finished",
+                task.short_id()
+            ))),
+            Ok(_) => self.push(Item::note("Canceling 1 background task")),
+            Err(error) => {
+                if let Some(sentence) = super::held::refusal(&error, "") {
+                    self.reply(sentence);
+                }
             }
         }
     }
@@ -2615,7 +3107,7 @@ impl Screen {
             delivered: true,
             ran_under: super::model::RanUnder::Shell,
         });
-        let child = match spawn_shell_command(command, &self.launch.agent.get().cells().cwd.get()) {
+        let child = match spawn_shell_command(command, &self.directory()) {
             Ok(child) => child,
             Err(error) => {
                 self.reply(format!("Failed to execute command: {error}"));
@@ -2632,10 +3124,10 @@ impl Screen {
             pid: child.id(),
             ended: false,
         });
-        let ui = self.launch.ui.clone();
+        let sender = self.launch.sender.clone();
         tokio::spawn(async move {
             let output = wait_for_shell_command(child, stop).await;
-            ui.send(UiEvent::ShellFinished { run, output });
+            frontend::send(&sender, UiEvent::ShellFinished { run, output });
         });
     }
 
@@ -2923,14 +3415,15 @@ impl Screen {
     /// longer than a frame to read, to encode and to draw; its chip, `label` until the read says
     /// better, holds its place, marked as being read, until the read answers.
     fn attach_image(&mut self, origin: ImageOrigin, label: String) {
-        if !self.launch.agent.get().cells().profile.current().vision {
+        // As the session's own profile is fit to, whatever fallback serves in its place.
+        if !self.record.profile.reads_images {
             self.reply(format!(
                 "The profile '{}' does not accept images",
                 self.profile_name()
             ));
             return;
         }
-        let ui = self.launch.ui.clone();
+        let sender = self.launch.sender.clone();
         self.next_attachment += 1;
         let id = self.next_attachment;
         self.composer.attach_reading(id, label.clone());
@@ -2967,7 +3460,7 @@ impl Screen {
                 tracing::warn!("failed to read an attached image: {error}");
                 Err("Failed to read the image".to_string())
             });
-            ui.send(UiEvent::Attached { id, attached });
+            frontend::send(&sender, UiEvent::Attached { id, attached });
         });
     }
 
@@ -3065,53 +3558,12 @@ impl Screen {
         }
     }
 
-    /// Read back how much work runs beside the turn, once a second: the session's background
-    /// tasks from the store, the sub-agents from the process. A change is a reason to draw.
-    async fn poll_work(&mut self) {
-        if self
-            .work_polled
-            .is_some_and(|at| at.elapsed() < WORK_POLL_INTERVAL)
-        {
-            return;
-        }
-        self.work_polled = Some(Instant::now());
-        let tasks = match self.launch.agent.get().session_id() {
-            Some(session_id) => match self
-                .launch
-                .store
-                .background_store()
-                .list_running_background_tasks(session_id)
-                .await
-            {
-                // A sub-agent run in the background is a task row too; it is counted as the
-                // sub-agent it is.
-                Ok(rows) => rows
-                    .iter()
-                    .filter(|task| task.tool != "agent_spawn")
-                    .count(),
-                Err(error) => {
-                    tracing::debug!("failed to count the running tasks: {error}");
-                    self.work.tasks
-                }
-            },
-            None => 0,
-        };
-        let work = view::RunningWork {
-            tasks,
-            subagents: self.launch.running_subagents.running_ids().len(),
-        };
-        if work != self.work {
-            self.work = work;
-            self.dirty = true;
-        }
-    }
-
     /// The status row counts the seconds of work; a new second is a reason to draw.
     /// The working row's word and how long the work has run, while something runs: the turn's
     /// activity, stilled to a wait while a question is open, or the `!command`.
     fn working_row(&self) -> Option<(view::Activity, Duration)> {
         let since = self.working_since()?;
-        let activity = if self.busy.is_none() {
+        let activity = if !self.is_busy() {
             view::Activity::Shell
         } else if self.overlay_is_question() {
             view::Activity::Waiting
@@ -3298,12 +3750,15 @@ impl Screen {
                     height: status_height,
                     ..bottom_area
                 };
-                let agent = self.launch.agent.get();
+                let settings = self
+                    .live()
+                    .settings
+                    .unwrap_or_else(|| self.record.settings.clone());
                 let facts = StatusFacts {
                     shown: &self.launch.status_row,
-                    permission: agent.cells().permission.get(),
-                    path: Some(shorten_path_with_tilde(&agent.cells().cwd.get())),
-                    project: agent.project(),
+                    permission: settings.level,
+                    path: Some(shorten_path_with_tilde(&settings.directory)),
+                    project: settings.project,
                     profile: self.profile_fact(),
                     model: self.model_fact(),
                     context: self.context_gauge(),
@@ -3364,7 +3819,7 @@ impl Screen {
                 } else {
                     // While the agent works, the empty composer says what Enter does with the
                     // next message, which is where a person about to type looks.
-                    self.composer.set_placeholder(if self.busy.is_some() {
+                    self.composer.set_placeholder(if self.is_busy() {
                         send_class_placeholder(self.launch.send_class)
                     } else {
                         ""
@@ -3551,19 +4006,69 @@ fn text_between(rows: &[(Vec<String>, draw::RowCopy)], from: usize, to: usize) -
     text
 }
 
-/// The pictures of the images a page of the log holds, by the hash they rest under: a page holds
-/// an image as a reference into the store, so its bytes are read here, and decoded off the
-/// screen's thread, since a decode takes longer than a frame. One at a time: each decode may take
-/// the whole ceiling an image's decode is held to, and a page can hold hundreds.
+/// A page of the session's history at `edge`; an empty one, said in the log, when it cannot be
+/// read.
+async fn read_page(
+    runtime: &crate::runtime::process::Runtime,
+    session: Uuid,
+    edge: HistoryEdge,
+) -> HistoryPage {
+    match runtime
+        .catalog()
+        .history(session, edge, super::model::HISTORY_PAGE_ROWS)
+        .await
+    {
+        Ok(page) => page,
+        Err(error) => {
+            tracing::warn!("failed to read the session's history: {error}");
+            empty_page()
+        }
+    }
+}
+
+/// A page of history with nothing on it.
+fn empty_page() -> HistoryPage {
+    HistoryPage {
+        entries: Vec::new(),
+        more: false,
+        position: RowPosition(0),
+    }
+}
+
+/// The session's task rows, which a replayed report names its tasks by.
+async fn read_tasks(
+    runtime: &crate::runtime::process::Runtime,
+    session: Uuid,
+) -> Vec<meka_base::task::BackgroundTask> {
+    match runtime
+        .tasks()
+        .list(TaskFilter {
+            session: Some(session),
+            status: None,
+        })
+        .await
+    {
+        Ok(tasks) => tasks,
+        Err(error) => {
+            tracing::warn!("failed to read the background tasks for the history: {error}");
+            Vec::new()
+        }
+    }
+}
+
+/// The pictures of the images a page of history holds as references, read from the session's
+/// blobs and decoded off the screen's thread, so a resumed session draws its images as the live
+/// one did.
 async fn page_pictures(
-    store: &meka_store::Store,
-    page: &meka_store::LogPage,
+    runtime: &crate::runtime::process::Runtime,
+    session: Uuid,
+    page: &HistoryPage,
 ) -> std::collections::HashMap<String, draw::Picture> {
     let hashes: std::collections::BTreeSet<String> = page
-        .rows
+        .entries
         .iter()
-        .filter_map(|row| match &row.event {
-            meka_base::conversation::Event::Append(message) => Some(message),
+        .filter_map(|entry| match &entry.row {
+            Row::Message { body, .. } => Some(body),
             _ => None,
         })
         .flat_map(|message| &message.content)
@@ -3574,30 +4079,27 @@ async fn page_pictures(
             _ => None,
         })
         .collect();
-    if hashes.is_empty() {
+    let mut blobs = Vec::new();
+    for hash in hashes {
+        match runtime.catalog().blob(session, &hash).await {
+            Ok(blob) => blobs.push((hash, blob.bytes)),
+            Err(error) => tracing::warn!("failed to read an image of the history: {error}"),
+        }
+    }
+    if blobs.is_empty() {
         return std::collections::HashMap::new();
     }
-    let blobs = match store.load_blobs(hashes.into_iter().collect()).await {
-        Ok(blobs) => blobs,
-        Err(error) => {
-            tracing::warn!("failed to read the images of the log: {error}");
-            return std::collections::HashMap::new();
-        }
-    };
     let decoded = tokio::task::spawn_blocking(move || {
         blobs
             .into_iter()
-            .map(|blob| {
-                let picture = draw::Picture::from_bytes(&blob.bytes);
-                (blob.hash, picture)
-            })
+            .map(|(hash, bytes)| (hash, draw::Picture::from_bytes(&bytes)))
             .collect()
     })
     .await;
     match decoded {
         Ok(pictures) => pictures,
         Err(error) => {
-            tracing::warn!("failed to decode the images of the log: {error}");
+            tracing::warn!("failed to decode the images of the history: {error}");
             std::collections::HashMap::new()
         }
     }
@@ -3785,8 +4287,9 @@ static MOUSE_TAKEN: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
 /// Draw the screen as one frame, inside a synchronized update, so a terminal that honors one shows
-/// the whole redraw at once rather than tearing between the rows.
-fn draw_screen(screen: &mut Screen, terminal: &mut DefaultTerminal) {
+/// the whole redraw at once rather than tearing between the rows: whether the terminal took it,
+/// which one that is gone does not.
+fn draw_screen(screen: &mut Screen<'_>, terminal: &mut DefaultTerminal) -> bool {
     screen.dirty = false;
     // Ahead of the layout, so the frame in which a thinking block ends draws it folded; and only
     // while the view follows the bottom, so a block a reader scrolled up to stays under them.
@@ -3797,9 +4300,7 @@ fn draw_screen(screen: &mut Screen, terminal: &mut DefaultTerminal) {
     // the update opens. At a new size ratatui clears the terminal ahead of the frame, inside the
     // update, and a terminal holds an update only so long before it shows what it has, which
     // would be the cleared screen while the layout ran.
-    screen
-        .viewport
-        .set_working_directory(screen.launch.agent.get().cells().cwd.get());
+    screen.viewport.set_working_directory(screen.directory());
     match terminal.size() {
         Ok(size) => screen
             .viewport
@@ -3818,13 +4319,16 @@ fn draw_screen(screen: &mut Screen, terminal: &mut DefaultTerminal) {
     {
         tracing::debug!("failed to end the synchronized update: {error}");
     }
-    if let Err(error) = drawn {
-        tracing::error!("failed to draw the screen: {error}");
-        screen.hang_up();
-    }
     // After the draw, so the page asked for is the one the frame on screen is next to, not the
     // one a stale layout would have named.
     screen.pump_history();
+    match drawn {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!("failed to draw the screen: {error}");
+            false
+        }
+    }
 }
 
 /// Give back what [`enter_terminal`] took beyond what ratatui restores. Safe to call twice: a
@@ -3931,9 +4435,13 @@ fn leave_terminal(mut terminal: std::mem::ManuallyDrop<DefaultTerminal>) {
 }
 
 /// Run the screen until the user leaves or the host loop ends.
-pub(crate) async fn run_screen(launch: ScreenLaunch) -> anyhow::Result<()> {
+pub(crate) async fn run_screen(
+    launch: ScreenLaunch,
+    held: &mut Held,
+    interruptions: &mut Interruptions,
+) -> anyhow::Result<()> {
     let mouse = launch.mouse;
-    let mut screen = Screen::new(launch);
+    let mut screen = Screen::new(launch, held);
     let mut terminal = enter_terminal(mouse)?;
     // `meka -r` with no session named: the picker is the first thing on the screen.
     if screen.launch.pick_session {
@@ -3957,16 +4465,24 @@ pub(crate) async fn run_screen(launch: ScreenLaunch) -> anyhow::Result<()> {
                 // drag sends one event a step, and a step it has moved past is left to the tick.
                 Some(Ok(Event::Resize(columns, rows))) => {
                     screen.dirty = true;
-                    if crossterm::terminal::size().is_ok_and(|size| size == (columns, rows)) {
-                        draw_screen(&mut screen, &mut terminal);
+                    if crossterm::terminal::size().is_ok_and(|size| size == (columns, rows))
+                        && !draw_screen(&mut screen, &mut terminal)
+                    {
+                        screen.hang_up().await;
                     }
                 }
                 Some(Ok(_)) => {}
                 Some(Err(error)) => {
                     tracing::error!("failed to read the terminal: {error}");
-                    screen.hang_up();
+                    screen.hang_up().await;
                 }
-                None => screen.hang_up(),
+                None => screen.hang_up().await,
+            },
+            // In raw mode Ctrl+C is a key; a SIGINT is sent from outside, and climbs the same
+            // ladder. A hangup or a termination leaves.
+            heard = interruptions.next() => match heard {
+                Interruption::Press => screen.press(true),
+                Interruption::Signal => screen.hang_up().await,
             },
             event = screen.launch.ui_receiver.recv() => match event {
                 Some(event) => screen.handle_ui(event),
@@ -3977,11 +4493,10 @@ pub(crate) async fn run_screen(launch: ScreenLaunch) -> anyhow::Result<()> {
                 screen.expire_hint();
                 screen.rest_pointer();
                 screen.tick_working();
-                screen.poll_work().await;
                 screen.withdraw_stopped_questions();
                 screen.open_pending_question();
-                if screen.dirty {
-                    draw_screen(&mut screen, &mut terminal);
+                if screen.dirty && !draw_screen(&mut screen, &mut terminal) {
+                    screen.hang_up().await;
                 }
             }
         }

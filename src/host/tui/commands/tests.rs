@@ -120,3 +120,34 @@ fn the_project_grammar_parses_every_shape_to_a_verb() {
         );
     }
 }
+
+/// A login from the screen that ends other than done or failed says how, where a failed one is
+/// said: not completed in time, with how to start it again; no address to open; its server
+/// removed. One a newer login replaced, or that leaving cut, says nothing.
+#[test]
+fn a_login_s_ending_is_said_where_a_failed_one_is() {
+    let said = |ended| -> Vec<String> {
+        login_ended("stub", ended)
+            .into_iter()
+            .map(|posted| match posted {
+                Posted::Reply(text) => text,
+                _ => panic!("a login's ending is a reply"),
+            })
+            .collect()
+    };
+    assert_eq!(said(LoginEnd::Lapsed), [
+        "Login to 'stub' was not completed in time; run `/mcp login stub` again"
+    ]);
+    assert_eq!(said(LoginEnd::NoAddress), [
+        "Login to 'stub' did not start: no address to open within a minute"
+    ]);
+    assert_eq!(said(LoginEnd::SubjectRemoved), [
+        "Login to 'stub' ended: the server is no longer configured"
+    ]);
+    assert!(said(LoginEnd::Replaced).is_empty());
+    assert!(said(LoginEnd::ShutDown).is_empty());
+    assert_eq!(
+        said(LoginEnd::Failed(MekaError::Usage("refused".to_string()))),
+        ["refused"]
+    );
+}

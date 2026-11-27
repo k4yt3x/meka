@@ -19,6 +19,7 @@ use meka_base::{
     turn::{CancelReason, TurnStatus},
 };
 use tokio::{sync::oneshot, time::Instant};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{commands::SlashCommand, model::Item};
@@ -62,11 +63,12 @@ pub(crate) enum Posted {
     Read { generation: u64, read: Read },
     /// A start was admitted as the turn with this id.
     Admitted(Uuid),
-    /// Words became the inbox item with this id: a followup, for a start a turn the session opened
-    /// an instant earlier took the place of.
-    Queued(Uuid),
-    /// A press's stop was answered with the turn it found running, if any, which the screen hands
-    /// to [`Held::stopped`].
+    /// Words became this inbox item, as the session's inbox holds it: what Enter left during a
+    /// turn, a followup held through a switch or a render, or a followup for a start a turn the
+    /// session opened an instant earlier took the place of.
+    Queued(Box<InboxItem>),
+    /// A press's stop was answered with the turn it found running, or the render it stopped, if
+    /// any, which the screen hands to [`Held::stopped`].
     Stopped(Option<Uuid>),
     /// The holder has answered the last thing the screen asked of it.
     Done,
@@ -81,6 +83,9 @@ pub(crate) enum Posted {
     /// A switch has ended: on the session it moved to, which the screen hands to
     /// [`Held::switch_ended`], or, refused, on the session held.
     SwitchEnded(Option<Box<Switched>>),
+    /// An invocation's render has ended: what it opens a turn on, which the screen hands to
+    /// [`Held::rendered`], or, refused, nothing.
+    Rendered(Option<Box<Typed>>),
 }
 
 /// What a reader posts.
@@ -92,6 +97,9 @@ pub(crate) enum Read {
 
 /// Where the holder posts: the screen's channel.
 pub(crate) type Post = Arc<dyn Fn(Posted) + Send + Sync>;
+
+/// What opens a link: the system's opener, or a test's record of what was opened.
+pub(crate) type Opens = Arc<dyn Fn(String) + Send + Sync>;
 
 /// The session a switch moved to.
 pub(crate) struct Switched {
@@ -122,8 +130,8 @@ impl SwitchTo {
 
 /// What the screen opens a turn on.
 pub(crate) enum Typed {
-    /// Words alone: held while a switch is under way, and a followup when a turn the session
-    /// opened itself takes the start's place.
+    /// Words alone: held while a switch or a render is under way, and a followup when a turn the
+    /// session opened itself takes the start's place.
     Words(String),
     /// Words with the images attached to them.
     Images(TurnInput),
@@ -135,6 +143,14 @@ pub(crate) enum Typed {
 enum IfBusy {
     Queue(String),
     Refuse(String),
+}
+
+/// Why the session a run asks for could not be held, and the stored session it named, when it
+/// named one: the session a refusal of its recorded profile is about.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) error: anyhow::Error,
+    pub(crate) resumed: Option<Uuid>,
 }
 
 /// What the run asks of the sessions the screen opens, read off the configuration before the
@@ -173,8 +189,14 @@ pub(crate) struct Held {
     generation: u64,
     asked: Arc<Asked>,
     post: Post,
-    /// A switch is under way: the words said meanwhile, for the session it ends on.
+    /// A switch or an invocation's render is under way: the words said meanwhile, for the session
+    /// the switch ends on, or for the turn behind the invocation.
     switching: Option<Vec<String>>,
+    /// An invocation's render under way: what a press finds to stop in place of the turn it would
+    /// open, and the stop that ends it.
+    rendering: Option<(Uuid, CancellationToken)>,
+    /// What opens a link an elicitation asks to be visited.
+    opens: Opens,
     ladder: Ladder,
     /// The turn whose start a reader read last, which the ladder's count starts over for.
     started: Arc<Mutex<Option<Uuid>>>,
@@ -196,17 +218,25 @@ impl Held {
         runtime: Runtime,
         asked: Asked,
         post: Post,
-    ) -> anyhow::Result<(Self, Box<Snapshot>)> {
-        let (session, _) = asked
+    ) -> std::result::Result<(Self, Box<Snapshot>), Refused> {
+        let (session, resumed) = asked
             .opening
             .open(
                 &runtime,
                 asked.resume.as_ref(),
                 asked.launch_directory.clone(),
             )
-            .await?;
-        let (subscription, snapshot) = attach(&session).await?;
-        runtime.sweep_expired().await?;
+            .await
+            .map_err(|error| Refused {
+                error,
+                resumed: None,
+            })?;
+        let refused = |error: MekaError| Refused {
+            error: error.into(),
+            resumed,
+        };
+        let (subscription, snapshot) = attach(&session).await.map_err(refused)?;
+        runtime.sweep_expired().await.map_err(refused)?;
         let held = Self {
             runtime,
             session,
@@ -215,6 +245,8 @@ impl Held {
             asked: Arc::new(asked),
             post,
             switching: None,
+            rendering: None,
+            opens: Arc::new(super::screen::open_in_browser),
             ladder: Ladder::default(),
             started: Arc::default(),
             last_press: None,
@@ -230,6 +262,18 @@ impl Held {
         &self.session
     }
 
+    /// The process the session is held in, whose doors the screen reads and edits through.
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
+    /// Open the links an elicitation asks to be visited with `opens`, for a test that sees what
+    /// is opened.
+    #[cfg(test)]
+    pub(crate) fn opening_links_with_for_test(&mut self, opens: Opens) {
+        self.opens = opens;
+    }
+
     /// The generation of the session held: what the screen takes a [`Posted::Read`] under.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
@@ -237,8 +281,8 @@ impl Held {
 
     /// Start a turn on what the screen typed, posting what became of it, then [`Posted::Done`]:
     /// the turn admitted; words a turn the session opened itself took the place of, queued as a
-    /// followup; or the refusal. Words said while a switch is under way wait for the session it
-    /// ends on, and anything else is refused then as it is while a turn runs.
+    /// followup; or the refusal. Words said while a switch or a render is under way wait for what
+    /// it ends with, and anything else is refused then as it is while a turn runs.
     pub(crate) fn start(&mut self, typed: Typed) {
         self.start_then(typed, Vec::new());
     }
@@ -312,8 +356,8 @@ impl Held {
     }
 
     /// Leave words for the session of `class`, as Enter does while a turn runs: posts the item they
-    /// became, or the refusal. Words said while a switch is under way wait for the session it ends
-    /// on, as a start's do.
+    /// became, or the refusal. Words said while a switch or a render is under way wait for what it
+    /// ends with, as a start's do.
     pub(crate) fn enqueue(&mut self, class: InboxClass, words: String) {
         if let Some(said) = &mut self.switching {
             said.push(words);
@@ -324,16 +368,40 @@ impl Held {
         tokio::spawn(async move { say_queued(queued.await, &post) });
     }
 
-    /// Answer the session's prompt `prompt` as the screen: posts why the answer was not taken.
-    pub(crate) fn answer_prompt(&self, prompt: PromptId, answer: Answer) {
+    /// Answer the session's prompt `prompt` as the screen: posts why the answer was not taken, and
+    /// opens `link`, the link an elicitation asked to be visited, once the session has taken the
+    /// answer: the asker hears what was picked before a browser can take its time starting.
+    pub(crate) fn answer_prompt(&self, prompt: PromptId, answer: Answer, link: Option<String>) {
+        let answered = self.session.answer(self.observer, prompt, answer);
+        let post = Arc::clone(&self.post);
+        let opens = Arc::clone(&self.opens);
+        tokio::spawn(async move {
+            match answered.await {
+                Ok(()) => {
+                    if let Some(link) = link {
+                        opens(link);
+                    }
+                }
+                Err(MekaError::PromptGone { .. }) => {
+                    post(Posted::Hint(ANSWER_DISCARDED.to_string()))
+                }
+                Err(error) => {
+                    if let Some(sentence) = refusal(&error, "") {
+                        post(Posted::Reply(sentence));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Answer the session's prompt `prompt` the safe way, as a stop withdraws the question: a
+    /// prompt the stop closed meanwhile was never the person's to answer, so nothing is said of it.
+    pub(crate) fn withdraw_prompt(&self, prompt: PromptId, answer: Answer) {
         let answered = self.session.answer(self.observer, prompt, answer);
         let post = Arc::clone(&self.post);
         tokio::spawn(async move {
             match answered.await {
-                Ok(()) => {}
-                Err(MekaError::PromptGone { .. }) => {
-                    post(Posted::Hint(ANSWER_DISCARDED.to_string()))
-                }
+                Ok(()) | Err(MekaError::PromptGone { .. }) => {}
                 Err(error) => {
                     if let Some(sentence) = refusal(&error, "") {
                         post(Posted::Reply(sentence));
@@ -353,6 +421,86 @@ impl Held {
                 post(posted);
             }
         });
+    }
+
+    /// Open a turn on an invocation typed as `line` whose input takes a wait to render, `render`,
+    /// as `/skill` and `/mcp <server>:<prompt>` do, awaited on a task of its own: words said
+    /// meanwhile are held as during a switch, and left behind the invocation as followups, in their
+    /// order, once its start is answered. Posts what refused the render, [`Posted::Rendered`], then
+    /// [`Posted::Done`]. A press meanwhile stops the render, which posts the row of a turn stopped
+    /// before it said anything and ends as refused. Asked while a switch or another render is under
+    /// way, it is refused as a busy session refuses it.
+    pub(crate) fn invoke(
+        &mut self,
+        line: String,
+        render: impl Future<Output = std::result::Result<TurnInput, Option<String>>> + Send + 'static,
+    ) {
+        if self.switching.is_some() {
+            (self.post)(Posted::Reply(SlashCommand::busy_refusal(&line)));
+            (self.post)(Posted::Done);
+            return;
+        }
+        self.switching = Some(Vec::new());
+        let stop = CancellationToken::new();
+        self.rendering = Some((Uuid::new_v4(), stop.clone()));
+        let post = Arc::clone(&self.post);
+        tokio::spawn(async move {
+            let mut owed = Owed::ending(&post, Posted::Rendered(None));
+            let rendered = tokio::select! {
+                biased;
+                () = stop.cancelled() => {
+                    post(Posted::Item(Box::new(Item::interrupted())));
+                    None
+                }
+                rendered = render => match rendered {
+                    Ok(input) => Some(Box::new(Typed::Invocation { input, line })),
+                    Err(reply) => {
+                        if let Some(reply) = reply {
+                            post(Posted::Reply(reply));
+                        }
+                        None
+                    }
+                },
+            };
+            owed.ended = None;
+            post(Posted::Rendered(rendered));
+        });
+    }
+
+    /// Take what a render posted as it ended: the invocation, started on the session held with the
+    /// words said meanwhile left behind it as followups, or none for a render refused, after which
+    /// those words start as they do after a switch refused. A render a press stopped after it had
+    /// ended is refused here, as one stopped before. Answers whether a start was asked, which posts
+    /// its [`Posted::Done`].
+    pub(crate) fn rendered(&mut self, rendered: Option<Box<Typed>>) -> bool {
+        let said = self.switching.take().unwrap_or_default();
+        let stopped = self
+            .rendering
+            .take()
+            .is_some_and(|(_, stop)| stop.is_cancelled());
+        match rendered {
+            Some(typed) if !stopped => {
+                self.start_then(*typed, said);
+                true
+            }
+            Some(_) => {
+                (self.post)(Posted::Item(Box::new(Item::interrupted())));
+                self.start_said(said)
+            }
+            None => self.start_said(said),
+        }
+    }
+
+    /// Start words held through a switch or a render on the session held: the first as a turn, the
+    /// rest as followups once its start is answered, which a turn reads once the one before it has
+    /// ended. Answers whether a start was asked.
+    fn start_said(&mut self, said: Vec<String>) -> bool {
+        let mut said = said.into_iter();
+        let Some(first) = said.next() else {
+            return false;
+        };
+        self.start_then(Typed::Words(first), said.collect());
+        true
     }
 
     /// Move the screen to another session, as `/resume <id>` and `/fork` ask, on a task of its own:
@@ -375,7 +523,7 @@ impl Held {
         let started = Arc::clone(&self.started);
         let generation = self.generation + 1;
         tokio::spawn(async move {
-            let mut owed = Owed::switch(&post);
+            let mut owed = Owed::ending(&post, Posted::SwitchEnded(None));
             match moved_to(&runtime, &held, to, &asked).await {
                 Err(reply) => {
                     if let Some(reply) = reply {
@@ -388,7 +536,7 @@ impl Held {
                     snapshot,
                     said,
                 }) => {
-                    owed.switch_ended = false;
+                    owed.ended = None;
                     post(Posted::SwitchEnded(Some(Box::new(Switched {
                         session: session.clone(),
                         observer: subscription.id(),
@@ -423,8 +571,7 @@ impl Held {
 
     /// Take what a switch posted as it ended: the session it moved to, held from now on under the
     /// next generation, or none for a switch refused. The words said meanwhile then start on the
-    /// session held: the first as a turn, the rest as followups once its start is answered, which
-    /// a turn reads once the one before it has ended. Answers whether a start was asked, which
+    /// session held, as [`Self::start_said`] starts them. Answers whether a start was asked, which
     /// posts its [`Posted::Done`].
     pub(crate) fn switch_ended(&mut self, moved: Option<Box<Switched>>) -> bool {
         if let Some(moved) = moved {
@@ -438,24 +585,25 @@ impl Held {
             self.observer = observer;
             self.generation = generation;
         }
-        let mut said = self.switching.take().unwrap_or_default().into_iter();
-        let Some(first) = said.next() else {
-            return false;
-        };
-        self.start_then(Typed::Words(first), said.collect());
-        true
+        let said = self.switching.take().unwrap_or_default();
+        self.start_said(said)
     }
 
     /// Ctrl+C while the screen runs: the stop is sent now and its answer awaited off the screen's
     /// task, posted as [`Posted::Stopped`] in the order the presses were made, which the screen
-    /// hands to [`Self::stopped`].
+    /// hands to [`Self::stopped`]. A render under way is stopped too, and found in place of the
+    /// turn it would have opened when the session runs none.
     pub(crate) fn press(&mut self) {
         let stopping = self.session.stop(None, CancelReason::Client);
+        let render = self.rendering.as_ref().map(|(render, stop)| {
+            stop.cancel();
+            *render
+        });
         let (posted, after) = oneshot::channel();
         let before = self.last_press.replace(after);
         let post = Arc::clone(&self.post);
         tokio::spawn(async move {
-            let found = terminal::stopped(stopping.await);
+            let found = terminal::stopped(stopping.await).or(render);
             if let Some(before) = before
                 && before.await.is_err()
             {
@@ -619,33 +767,35 @@ impl Held {
     }
 }
 
-/// What a task of the holder's owes the screen as it ends, however it ends, a panic included:
-/// [`Posted::SwitchEnded`] for a switch that has not said where it ended, then [`Posted::Done`].
+/// What a task of the holder's owes the screen as it ends, however it ends, a panic included: the
+/// end of a switch or a render that has not said how it ended, as refused, then [`Posted::Done`].
 struct Owed {
     post: Post,
-    switch_ended: bool,
+    /// What the task posts as it ends, until it has posted its own.
+    ended: Option<Posted>,
 }
 
 impl Owed {
     fn done(post: &Post) -> Self {
         Self {
             post: Arc::clone(post),
-            switch_ended: false,
+            ended: None,
         }
     }
 
-    fn switch(post: &Post) -> Self {
+    /// Owing `ended` ahead of [`Posted::Done`].
+    fn ending(post: &Post, ended: Posted) -> Self {
         Self {
             post: Arc::clone(post),
-            switch_ended: true,
+            ended: Some(ended),
         }
     }
 }
 
 impl Drop for Owed {
     fn drop(&mut self) {
-        if self.switch_ended {
-            (self.post)(Posted::SwitchEnded(None));
+        if let Some(ended) = self.ended.take() {
+            (self.post)(ended);
         }
         (self.post)(Posted::Done);
     }
@@ -690,7 +840,10 @@ async fn moved_to(
                 .fork(Fork::default())
                 .await
                 .map_err(|error| match error {
-                    MekaError::ChildrenAtWork { .. } => refusal(&error, command),
+                    // A turn the session opened since it was asked is the busy refusal.
+                    MekaError::ChildrenAtWork { .. } | MekaError::TurnInFlight { .. } => {
+                        refusal(&error, command)
+                    }
                     error => Some(format!("Failed to fork session: {error}")),
                 })?;
             let id = copy.id().ok_or_else(|| {
@@ -877,7 +1030,7 @@ fn item_typed(class: InboxClass, words: String) -> NewInboxItem {
 /// Post what an enqueue answered: the item, or the refusal.
 fn say_queued(queued: Result<Enqueued>, post: &Post) {
     match queued {
-        Ok(enqueued) => post(Posted::Queued(enqueued.item.id)),
+        Ok(enqueued) => post(Posted::Queued(Box::new(enqueued.item))),
         Err(error) => {
             if let Some(sentence) = refusal(&error, "") {
                 post(Posted::Reply(sentence));
@@ -906,6 +1059,7 @@ pub(crate) fn refusal(error: &MekaError, line: &str) -> Option<String> {
         MekaError::TurnInFlight { .. } => SlashCommand::busy_refusal(line),
         MekaError::SessionNotStored => "No active session yet".to_string(),
         MekaError::ScheduleNotFound { id } => format!("No schedule matching '{id}'"),
+        MekaError::TaskNotFound { task } => format!("No background task matching '{task}'"),
         MekaError::UnknownMcpServer { known, .. } if known.is_empty() => {
             "No MCP servers".to_string()
         }

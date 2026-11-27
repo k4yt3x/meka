@@ -533,8 +533,8 @@ fn a_background_outcome_is_stamped_only_once_its_turn_can_run() {
     );
 }
 
-/// The prompt is admitted before any outcome is claimed to ride on it, in both places that
-/// fold a batch into a prompt. Asserted against the source for the reason the test above is:
+/// The prompt is admitted before any outcome is claimed to ride on it, where a drain folds a
+/// batch into a prompt. Asserted against the source for the reason the test above is:
 /// neither a drain nor the editor can produce an empty prompt today, so the refusal is
 /// unreachable and a behavioral test cannot see the order. The claim is one-way, so the order
 /// is what stops a refused prompt from leaving a batch stamped and never delivered.
@@ -556,25 +556,6 @@ fn a_prompt_is_admitted_before_the_outcomes_that_ride_it_are_claimed() {
     assert!(
         admitted < claimed,
         "an inbox turn must admit its prompt before claiming outcomes; found \
-             admit@{admitted} claim@{claimed}"
-    );
-
-    let typed = include_str!("../tui.rs")
-        .split("HostEvent::UserInput { parts, images } => {")
-        .nth(1)
-        .expect("the screen's typed-prompt arm")
-        .split("HostEvent::Command(command) => {")
-        .next()
-        .expect("splitting always yields a first part");
-    let admitted = typed
-        .find("TurnInput::sent(")
-        .expect("the host admits the typed prompt");
-    let claimed = typed
-        .find("collect_background_outcomes(")
-        .expect("the host claims the outcomes that ride it");
-    assert!(
-        admitted < claimed,
-        "the host must admit a typed prompt before claiming outcomes; found \
              admit@{admitted} claim@{claimed}"
     );
 }

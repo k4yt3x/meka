@@ -12,7 +12,10 @@ use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::runtime::process::{NewSession, RuntimeSettings, RuntimeSetup, Serves, WriteRow};
+use crate::runtime::{
+    event::PromptEvent,
+    process::{NewSession, RuntimeSettings, RuntimeSetup, Serves, WriteRow},
+};
 
 /// How long the runtime's watcher waits between its passes over the store, in this installation.
 const POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -347,6 +350,8 @@ fn describe(posted: &Posted) -> String {
         },
         Posted::SwitchEnded(Some(_)) => "moved".to_string(),
         Posted::SwitchEnded(None) => "stayed".to_string(),
+        Posted::Rendered(Some(_)) => "rendered".to_string(),
+        Posted::Rendered(None) => "render refused".to_string(),
     }
 }
 
@@ -539,6 +544,50 @@ async fn a_switch_is_refused_while_the_session_held_is_busy() {
     assert_eq!(held.session().id(), Some(first));
 }
 
+/// A command the holder answers that meets a turn the session opened an instant before it is
+/// refused as busy, by its own name, whatever door the session refuses it through; and
+/// `/compact` with nothing stored says there is no session yet. Asked of the holder directly:
+/// the screen's own check of a busy screen is not what is held here.
+#[tokio::test(start_paused = true)]
+async fn a_command_that_meets_a_turn_in_flight_is_refused_by_its_name() {
+    let gate = CancellationToken::new();
+    let fixture = Fixture::new(vec![held_reply(&gate)], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    let asked = |held: &Held| super::super::commands::Asking {
+        runtime: held.runtime().clone(),
+        session: held.session().clone(),
+        sender: tokio::sync::mpsc::unbounded_channel().0,
+        launch_cwd: fixture.root.path().to_path_buf(),
+        directory: fixture.root.path().to_path_buf(),
+    };
+    let answered = |posted: Vec<Posted>| posted.iter().map(describe).collect::<Vec<_>>();
+    held.start(words("go"));
+    screen.saw("0: started").await;
+    for (command, word) in [
+        (SlashCommand::Rewind(None), "/rewind"),
+        (SlashCommand::Compact(None), "/compact"),
+    ] {
+        let posted = within(super::super::commands::answer(command, asked(&held))).await;
+        assert_eq!(answered(posted), [format!(
+            "reply: {}",
+            SlashCommand::busy_refusal(word)
+        )]);
+    }
+    held.switch(SwitchTo::Fork);
+    assert!(screen.switch_ended().await.is_none());
+    let refusal = format!("reply: {}", SlashCommand::busy_refusal("/fork"));
+    assert!(screen.seen.contains(&refusal), "{:#?}", screen.seen);
+    gate.cancel();
+    let (new, _screen) = fixture.hold(None).await;
+    let posted = within(super::super::commands::answer(
+        SlashCommand::Compact(None),
+        asked(&new),
+    ))
+    .await;
+    assert_eq!(answered(posted), ["reply: No active session yet"]);
+}
+
 /// A switch is refused while a run of the held session's runs, in today's sentence, and the run
 /// goes on.
 #[tokio::test(start_paused = true)]
@@ -667,6 +716,150 @@ async fn the_second_thing_said_during_a_switch_is_a_followup_of_the_first() {
     assert!(fixture.request(0).contains("the first"));
     assert!(fixture.request(0).contains("the second"));
     assert!(fixture.waiting(other).await.is_empty());
+}
+
+/// Words said while an invocation renders ride behind it: the invocation is the turn, and the
+/// words, left once its start is admitted, a followup that turn reads.
+#[tokio::test(start_paused = true)]
+async fn words_said_during_a_render_ride_behind_the_invocation() {
+    let fixture = Fixture::new(vec![text_round("Invoked.")], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    let (render, rendering) = oneshot::channel::<()>();
+    held.invoke("/skill brief".to_string(), async move {
+        rendering.await.ok();
+        Ok(sent("the invocation"))
+    });
+    held.start(words("said meanwhile"));
+    render.send(()).expect("the render waits");
+    let rendered = match screen
+        .until(|posted| matches!(posted, Posted::Rendered(_)))
+        .await
+    {
+        Posted::Rendered(rendered) => rendered,
+        _ => unreachable!("until hands back what it waited for"),
+    };
+    assert!(held.rendered(rendered));
+    let admitted = screen.saw("admitted").await;
+    assert!(admitted < screen.saw("queued").await, "{:#?}", screen.seen);
+    screen.saw("0: ended Succeeded").await;
+    screen.saw_times("done", 2).await;
+    assert!(fixture.request(0).contains("the invocation"));
+    assert!(fixture.request(0).contains("said meanwhile"));
+    assert!(fixture.waiting(first).await.is_empty());
+}
+
+/// Words said while an invocation renders that is then refused start on the session held, as
+/// after a switch refused: the refusal is said, and the words are the turn.
+#[tokio::test(start_paused = true)]
+async fn words_said_during_a_refused_render_start_on_the_session_held() {
+    let fixture = Fixture::new(vec![text_round("Said.")], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    let (render, rendering) = oneshot::channel::<()>();
+    held.invoke("/skill brief".to_string(), async move {
+        rendering.await.ok();
+        Err(Some("No skill named 'brief'".to_string()))
+    });
+    held.start(words("said meanwhile"));
+    render.send(()).expect("the render waits");
+    screen.saw("reply: No skill named 'brief'").await;
+    let rendered = match screen
+        .until(|posted| matches!(posted, Posted::Rendered(_)))
+        .await
+    {
+        Posted::Rendered(rendered) => rendered,
+        _ => unreachable!("until hands back what it waited for"),
+    };
+    assert!(rendered.is_none());
+    assert!(held.rendered(rendered));
+    screen.saw("admitted").await;
+    screen.saw("0: ended Succeeded").await;
+    assert!(fixture.request(0).contains("said meanwhile"));
+}
+
+/// A press while an invocation renders stops the render, as it stops a turn: the press found
+/// something to stop, no turn is opened on the invocation once its render would have ended, and
+/// the screen is told as of a turn stopped before it said anything, then of a render refused.
+#[tokio::test(start_paused = true)]
+async fn a_press_while_an_invocation_renders_stops_the_render() {
+    let fixture = Fixture::new(vec![text_round("Invoked.")], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    let gate = CancellationToken::new();
+    let render = gate.clone();
+    held.invoke("/skill brief".to_string(), async move {
+        render.cancelled().await;
+        Ok(sent("the invocation"))
+    });
+    held.press();
+    gate.cancel();
+    let (mut rendered, mut found) = (None, None);
+    while rendered.is_none() || found.is_none() {
+        match screen
+            .until(|posted| matches!(posted, Posted::Rendered(_) | Posted::Stopped(_)))
+            .await
+        {
+            Posted::Rendered(ended) => rendered = Some(ended),
+            Posted::Stopped(stopped) => found = Some(stopped),
+            _ => unreachable!("until hands back what it waited for"),
+        }
+    }
+    let found = found.flatten();
+    assert!(found.is_some(), "the press found the render to stop");
+    assert_eq!(held.stopped(found), Escalation::CancelTurn);
+    let rendered = rendered.flatten();
+    assert!(rendered.is_none(), "{:#?}", screen.seen);
+    assert!(!held.rendered(rendered), "nothing is started");
+    let done = screen.saw("done").await;
+    let interrupted = screen.at("notice: Interrupted").expect("the stop is said");
+    let refused = screen
+        .at("render refused")
+        .expect("the render ends refused");
+    assert!(
+        interrupted < refused && refused < done,
+        "{:#?}",
+        screen.seen
+    );
+    let turns = within(fixture.runtime.catalog().turns(first, None, usize::MAX))
+        .await
+        .expect("the turns read");
+    assert!(turns.turns.is_empty(), "no turn opened");
+    assert!(
+        fixture.provider.streams().is_empty(),
+        "the provider was asked nothing"
+    );
+}
+
+/// A press after a render has ended and before the screen took what it rendered stops it all the
+/// same: the render was under way for as long as the screen waited on it.
+#[tokio::test(start_paused = true)]
+async fn a_press_before_the_screen_takes_a_render_stops_it() {
+    let fixture = Fixture::new(vec![text_round("Invoked.")], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    held.invoke("/skill brief".to_string(), async move {
+        Ok(sent("the invocation"))
+    });
+    let rendered = match screen
+        .until(|posted| matches!(posted, Posted::Rendered(_)))
+        .await
+    {
+        Posted::Rendered(rendered) => rendered,
+        _ => unreachable!("until hands back what it waited for"),
+    };
+    assert!(rendered.is_some());
+    held.press();
+    assert!(!held.rendered(rendered), "nothing is started");
+    screen.saw("notice: Interrupted").await;
+    assert!(
+        screen.stopped().await.is_some(),
+        "the press found the render to stop"
+    );
+    let turns = within(fixture.runtime.catalog().turns(first, None, usize::MAX))
+        .await
+        .expect("the turns read");
+    assert!(turns.turns.is_empty(), "no turn opened");
 }
 
 /// Words held through a switch keep the order they were said in, when the first's start meets a
@@ -914,10 +1107,128 @@ async fn an_answer_to_a_prompt_gone_is_said_to_be_discarded() {
     held.answer_prompt(
         PromptId(Uuid::new_v4()),
         Answer::Approval(crate::runtime::event::ApprovalAnswer::Allow),
+        None,
     );
     screen
         .saw("hint: Discarded: the turn had already been stopped")
         .await;
+}
+
+/// The screen attaches as the person at the terminal: one who misses nothing of what the session
+/// tells, answers approvals and lets none expire, is shown both kinds of elicitation and the
+/// reasoning as it streams, and keeps the session loaded while it holds it.
+#[test]
+fn the_screen_attaches_as_a_person_who_misses_nothing() {
+    let observer = the_screen();
+    assert!(observer.misses_nothing);
+    assert!(observer.keeps_loaded);
+    assert!(observer.shows_reasoning);
+    assert_eq!(observer.attends, Some(None));
+    assert_eq!(observer.elicits, Some(ElicitationKinds::BOTH));
+    assert!(!observer.holds_no_turn);
+}
+
+/// What a command answers is posted ahead of its `Done`, in its order: the screen is busy with the
+/// command until it has taken all of it, so a command typed behind it is served behind it.
+#[tokio::test(start_paused = true)]
+async fn a_command_s_answer_comes_ahead_of_its_done() {
+    let fixture = Fixture::new(Vec::new(), true).await;
+    let (held, mut screen) = fixture.hold(None).await;
+    held.answer(async {
+        vec![
+            Posted::Reply("one".to_string()),
+            Posted::Reply("two".to_string()),
+        ]
+    });
+    screen.saw("done").await;
+    assert_eq!(screen.seen, ["reply: one", "reply: two", "done"]);
+}
+
+/// A prompt a stop withdraws is answered the safe way, and one already gone meanwhile is said
+/// nothing of: the person never answered it.
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_prompt_that_is_already_gone_says_nothing() {
+    let fixture = Fixture::new(Vec::new(), true).await;
+    let (held, mut screen) = fixture.hold(None).await;
+    held.withdraw_prompt(
+        PromptId(Uuid::new_v4()),
+        Answer::Approval(crate::runtime::event::ApprovalAnswer::Deny),
+    );
+    // Asked behind the withdrawal, so what the withdrawal posts comes ahead of it.
+    held.answer(async { vec![Posted::Reply("after".to_string())] });
+    screen.saw("done").await;
+    assert_eq!(screen.seen, ["reply: after", "done"]);
+}
+
+/// A link an answer opens is opened once the session has taken the answer, and not before: an
+/// answer the session has not served opens nothing, and one to a prompt gone opens nothing ever.
+#[tokio::test(start_paused = true)]
+async fn an_answer_opens_its_link_once_the_session_has_taken_it() {
+    let fixture = Fixture::new(
+        vec![
+            tool_round(vec![call(
+                "w1",
+                "file_write",
+                serde_json::json!({"path": "noted.txt", "content": "noted"}),
+            )]),
+            text_round("Written."),
+        ],
+        true,
+    )
+    .await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    held.opening_links_with_for_test({
+        let opened = Arc::clone(&opened);
+        Arc::new(move |link| meka_base::sync::lock(&opened).push(link))
+    });
+    within(
+        held.session()
+            .set(crate::runtime::handle::SettingChange::Approvals(true)),
+    )
+    .await
+    .expect("approvals on");
+    held.answer_prompt(
+        PromptId(Uuid::new_v4()),
+        Answer::Approval(crate::runtime::event::ApprovalAnswer::Allow),
+        Some("https://example.test/gone".to_string()),
+    );
+    held.start(words("write it"));
+    let asked = screen
+        .until(|posted| {
+            matches!(posted, Posted::Read { read: Read::Event(event), .. }
+                if matches!(&**event, Event::Prompt(PromptEvent::Opened(_))))
+        })
+        .await;
+    let Posted::Read {
+        read: Read::Event(event),
+        ..
+    } = asked
+    else {
+        unreachable!("until hands back what it waited for");
+    };
+    let Event::Prompt(PromptEvent::Opened(prompt)) = &*event else {
+        unreachable!("until hands back what it waited for");
+    };
+    let go_on = held.session().stall_for_test();
+    held.answer_prompt(
+        prompt.id,
+        Answer::Approval(crate::runtime::event::ApprovalAnswer::Allow),
+        Some("https://example.test/login".to_string()),
+    );
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        meka_base::sync::lock(&opened).is_empty(),
+        "nothing is opened before the session takes the answer"
+    );
+    go_on.send(()).expect("the session is stalled");
+    screen.saw("0: ended Succeeded").await;
+    assert_eq!(*meka_base::sync::lock(&opened), [
+        "https://example.test/login".to_string()
+    ]);
 }
 
 // Presses, stops and wakes.
@@ -1267,6 +1578,28 @@ async fn a_schedule_not_found_is_worded_as_the_show_door_words_it() {
     .expect_err("no schedule");
     assert_eq!(
         refusal(&MekaError::ScheduleNotFound { id: "abc".into() }, ""),
+        Some(crate::render::tui::screen_voice(&today.to_string()).into_owned())
+    );
+}
+
+/// A task no prefix names is worded as the task doors the screen called word it.
+#[tokio::test]
+async fn a_task_not_found_is_worded_as_the_task_doors_word_it() {
+    let store = meka_store::Store::for_test().await;
+    let session = store
+        .create_session(None, "mock".to_string())
+        .await
+        .expect("a session");
+    let today = crate::cli::background::cancel(&store, session, Some("zzzzzzzz"))
+        .await
+        .expect_err("no task");
+    assert_eq!(
+        refusal(
+            &MekaError::TaskNotFound {
+                task: "zzzzzzzz".into()
+            },
+            ""
+        ),
         Some(crate::render::tui::screen_voice(&today.to_string()).into_owned())
     );
 }

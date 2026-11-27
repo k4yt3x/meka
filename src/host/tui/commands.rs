@@ -1,691 +1,299 @@
 //! The slash commands: parsed on the screen, answered by whichever side holds what they need.
 //!
-//! The commands that need something only the host loop has: the live `Agent`, the conversation,
-//! the session id that `/fork` moves, are forwarded and answered in [`answer`], and refused while
-//! the host is busy. The rest the screen answers itself, the store's listings and the cancels
-//! included, which is what lets them run while a turn does. What a command has to show goes to a
-//! panel; what it did is one row on the transcript.
+//! The commands that open a turn or act on the session as a whole are asked of the holder of the
+//! session, which answers them off the screen's task, and are refused while the screen is busy.
+//! The rest the screen answers itself, its listings and the cancels included, which is what lets
+//! them run while a turn does. What a command has to show goes to a panel; what it did is one row
+//! on the transcript.
 //!
-//! **One owner, checked by the compiler.** [`SlashCommand::answered_by`] and [`answer`] are both
-//! exhaustive, so a new variant fails to compile until both have said which side owns it.
+//! **One owner, checked by the compiler.** [`SlashCommand::answered_by`] is exhaustive, so a new
+//! variant fails to compile until it has said which side owns it.
 
-use std::sync::Arc;
+use std::{num::NonZeroUsize, path::PathBuf, sync::Arc};
 
-use meka_base::{conversation, skills, streams::capture};
-use meka_store::Store;
+use meka_base::error::MekaError;
 
-use super::frontend::Ui;
-use crate::{cli, render};
+use super::{
+    frontend::{McpServerRow, UiEvent, UiSender},
+    held::{Posted, refusal},
+    model::Item,
+};
+use crate::runtime::{
+    edits::{Compact, RewindTo},
+    handle::{SessionHandle, SettingChange, TurnInput},
+    login::{LoginEnd, LoginSubject},
+    process::Runtime,
+};
 
-/// What answering a command needs from the host loop.
-pub(crate) struct HostCommandContext<'a> {
-    pub(crate) agent: &'a meka_agent::Agent,
-    /// What a `/profile` switch resolves against.
-    pub(crate) shared: &'a crate::host::SharedDeps,
-    /// Where a turn this command runs publishes its token for Ctrl+C.
-    pub(crate) cancel: &'a crate::host::CancelCell,
-    /// Sampled when the command arrived, for the turn or the compaction it opens: what it fetches
-    /// first can wait, and a cancel meanwhile is that turn's.
-    pub(crate) admission: crate::host::Admission,
-    pub(crate) config: &'a meka_base::config::ResolvedConfig,
-    pub(crate) ui: &'a Ui,
-    pub(crate) mcp_manager: &'a Option<Arc<meka_mcp::McpClientManager>>,
-    pub(crate) messages: &'a mut conversation::Conversation,
-    pub(crate) providers: &'a Arc<meka_provider::ProviderRegistry>,
-    /// `/fork` moves the session the loop is serving, so this is the loop's own cell.
-    pub(crate) session_id: &'a mut Option<uuid::Uuid>,
-    pub(crate) session_lock: &'a meka_store::SessionLockSlot,
-    pub(crate) store: &'a Store,
-    pub(crate) token_store: &'a meka_store::TokenStore,
-    /// Where the shell was, for a resumed session whose recorded directory is gone.
-    pub(crate) launch_cwd: &'a std::path::Path,
+/// What a command the holder answers is asked with: the process, the session held, where the
+/// screen's own events go, and what a `/cd` resolves against.
+pub(crate) struct Asking {
+    pub(crate) runtime: Runtime,
+    pub(crate) session: SessionHandle,
+    pub(crate) sender: UiSender,
+    /// Where the shell was, which a bare `/cd` returns to.
+    pub(crate) launch_cwd: PathBuf,
+    /// The session's working directory, which a relative `/cd` resolves against.
+    pub(crate) directory: PathBuf,
 }
 
-/// Refuse moving the screen to another session, by `/resume` or `/fork`, while the session on
-/// screen still runs background work. `/resume` lets the session go as leaving the screen does,
-/// which stops its tasks, and a switch stops nothing; after `/fork` a task would report to the
-/// original, which nobody is in. A sub-agent shares the session's counters and its list of tools
-/// called, which `/fork` hands to the copy in place, so it would go on writing into that one. The
-/// remedy for a sub-agent is the screen's second Ctrl+C, which stops every background task of the
-/// process; `/task cancel --all` reaches only this session's, not one a sub-agent started.
-async fn refuse_a_switch_while_background_work_runs(
-    agent: &meka_agent::Agent,
-    shared: &crate::host::SharedDeps,
-) -> anyhow::Result<()> {
-    let running = shared.running_subagents.running_ids().len();
-    if running > 0 {
-        anyhow::bail!(
-            "{running} sub-agent(s) still running; press Ctrl+C twice to stop them before \
-             switching sessions"
-        );
-    }
-    // One already told to stop is not waited for: the remedy below has been taken, and its row
-    // says how it ended.
-    let running = agent.background_tasks().unstopped_count_all().await;
-    if running > 0 {
-        anyhow::bail!(
-            "{running} background task(s) still running; stop them with `/task cancel --all` \
-             before switching sessions"
-        );
-    }
-    Ok(())
+/// A note on the transcript.
+fn note(text: impl Into<String>) -> Posted {
+    Posted::Item(Box::new(Item::note(text)))
 }
 
-/// Open the session `value` names for `/resume` as `meka serve` and `meka acp` open a stored
-/// session, through [`crate::host::open_session`]: its lock, its row's level, approvals and
-/// directory in cells of its own, and an agent built for it. Everything is refused or built here,
-/// before anything of the session on screen is let go, so a failure leaves the screen where it was
-/// and the new lock drops with it. `None` when `value` names the session on screen.
-async fn open_resumed_session(
-    value: &str,
-    agent: &meka_agent::Agent,
-    shared: &crate::host::SharedDeps,
-    session_id: Option<uuid::Uuid>,
-    cancel: &crate::host::CancelCell,
-    launch_cwd: &std::path::Path,
-    ui: &Ui,
-) -> anyhow::Result<Option<crate::host::ResidentSession>> {
-    let store = &shared.store;
-    let config = &shared.config;
-    let id = store.resolve_session_id(value).await?;
-    if session_id == Some(id) {
-        ui.reply("Already on this session");
-        return Ok(None);
-    }
-    refuse_a_switch_while_background_work_runs(agent, shared).await?;
-    crate::host::refuse_a_spawned_session(store, Some(id)).await?;
-    // Locked, then read, so the row this run moves to is the one it now owns.
-    let (lock, recorded) = store.open_session_row(id).await?;
-    // The row's level, clamped to what the configuration still allows, as every resume reads it.
-    let level = config
-        .enabled_permissions
-        .admit_recorded(recorded.permission, &format!("session {id}"))
-        .unwrap_or(config.permission);
-    let cells = agent.cells();
-    let spec = crate::host::SessionSpec {
-        session_id: Some(id),
-        permission: meka_base::permission::SharedPermission::new(level, config.enabled_permissions)
-            .with_approvals(recorded.approvals),
-        frontend: Arc::clone(&cells.frontend),
-        cwd: meka_base::workspace::SharedCwd::new(crate::host::resume_working_directory(
-            recorded.cwd,
-            launch_cwd,
-            Some(id),
-        )),
-        // The run's, which every session it opens is handed.
-        roots: cells.roots.clone(),
-        read_only_roots: cells.read_only_roots.clone(),
-        context_tokens: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        context_window: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        // The build reads the row's.
-        project: None,
-        resolved: None,
-    };
-    let opened = crate::host::open_session(
-        shared,
-        id,
-        spec,
-        crate::host::Opening::Hydrate,
-        lock,
-        cancel.clone(),
-    )
-    .await?;
-    // As the launch seeds the gauge: an estimate of the conversation where the row recorded no
-    // measurement, so the gauge is not blank until the first turn measures.
-    if !matches!(store.load_context_tokens(id).await, Ok(Some(_))) {
-        let estimate =
-            meka_base::tokens::estimate_messages(opened.conversation.lock().await.as_slice());
-        opened
-            .cells()
-            .context_tokens
-            .store(estimate, std::sync::atomic::Ordering::Relaxed);
-    }
-    Ok(Some(opened))
+/// What a refusal of `command` says, as the screen says it; nothing for one it says nothing of.
+fn refused(error: &MekaError, command: &str) -> Vec<Posted> {
+    refusal(error, command)
+        .map(Posted::Reply)
+        .into_iter()
+        .collect()
 }
 
-/// Answer one forwarded command, handing back the session `/resume` opened, for the loop to move
-/// to. Exhaustive over [`SlashCommand`] on purpose; see the module docs.
-pub(crate) async fn answer(
-    command: SlashCommand,
-    context: HostCommandContext<'_>,
-) -> Option<crate::host::ResidentSession> {
-    let HostCommandContext {
-        agent,
-        shared,
-        cancel,
-        admission,
-        config,
-        ui,
-        mcp_manager,
-        messages,
-        providers,
-        session_id,
-        session_lock,
-        store,
-        token_store,
+/// Answer one command the holder awaits off the screen's task, with what it posts: what it did, or
+/// why it did not. Exhaustive over the commands [`SlashCommand::answered_by`] gives the holder but
+/// the change of session and the invocations, which the holder runs itself.
+pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted> {
+    let Asking {
+        runtime,
+        session,
+        sender,
         launch_cwd,
-    } = context;
-    let session_id_cell = session_id;
-    let mut session_id = *session_id_cell;
-    let mut opened = None;
+        directory,
+    } = asking;
     match command {
-        SlashCommand::Title(text) => match (&session_id, text) {
-            (None, _) => ui.reply("No active session yet"),
-            (Some(id), Some(text)) => match meka_store::normalize_title(&text) {
-                Ok(title) => {
-                    let shown = title.clone().unwrap_or_default();
-                    match crate::host::record_session_change(store, *id, meka_store::SessionPatch {
-                        title: Some(title),
-                        ..Default::default()
-                    })
-                    .await
-                    {
-                        Ok(()) => ui.note(format!(
-                            "Title set to: {}",
-                            meka_base::text::sanitize_to_line(&shown, usize::MAX)
-                        )),
-                        Err(error) => ui.reply(format!("Cannot set the title: {error}")),
-                    }
-                }
-                Err(error) => ui.reply(error.to_string()),
-            },
-            (Some(id), None) => match store.session_info(*id).await {
-                Ok(Some(info)) if !info.title.is_empty() => {
-                    ui.show(meka_base::text::sanitize_to_line(&info.title, usize::MAX));
-                }
-                Ok(_) => ui.reply("No title yet"),
-                Err(error) => ui.reply(format!("Cannot read the title: {error}")),
-            },
-        },
         SlashCommand::Compact(instructions) => {
-            let request = meka_tools::session::CompactRequest {
-                trigger: meka_base::conversation::CompactionTrigger::Manual,
-                instructions: instructions
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string),
-                keep_recent: None,
-                request_in_flight: None,
+            let compacted = session
+                .compact(Compact {
+                    instructions: instructions
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string),
+                    ..Compact::default()
+                })
+                .await;
+            match compacted {
+                // The row is the compaction's own, drawn from the event every compaction emits.
+                Ok(_) => Vec::new(),
+                // An interrupt is the user's own act, marked rather than reported as an error.
+                Err(MekaError::Interrupted) => vec![Posted::Item(Box::new(Item::interrupted()))],
+                Err(
+                    error @ (MekaError::Leaving
+                    | MekaError::TurnInFlight { .. }
+                    | MekaError::SessionNotStored),
+                ) => refused(&error, "/compact"),
+                Err(error) => vec![Posted::Item(Box::new(Item::Error(error.to_string())))],
+            }
+        }
+        SlashCommand::RewindInvalid(argument) => vec![Posted::Reply(format!(
+            "/rewind takes a turn count of 1 or more, not '{argument}'"
+        ))],
+        SlashCommand::Rewind(turns) => {
+            let turns = turns.unwrap_or(1);
+            let Some(count) = NonZeroUsize::new(turns) else {
+                return vec![Posted::Reply(
+                    "Nothing to rewind: /rewind takes a turn count of 1 or more".to_string(),
+                )];
             };
-            match crate::host::terminal::compact_interruptible(
-                cancel,
-                admission,
-                agent,
-                &mut session_id,
-                messages,
-                request,
+            match session.rewind(RewindTo::Turns(count), None).await {
+                // The rewind's row says so, and the screen reads history again behind it.
+                Ok(_) => Vec::new(),
+                Err(MekaError::TooFewTurns { .. } | MekaError::SessionNotStored) => {
+                    vec![Posted::Reply(format!(
+                        "Nothing to rewind: the conversation has fewer than {turns} turn(s)"
+                    ))]
+                }
+                Err(error) => refused(&error, "/rewind"),
+            }
+        }
+        SlashCommand::Export => {
+            let Some(id) = session.id() else {
+                return vec![Posted::Reply("No active session to export".to_string())];
+            };
+            match crate::cli::session::export_session(
+                runtime.store_lent_for_export(),
+                id,
+                None,
+                crate::cli::SessionExportFormat::Markdown,
             )
             .await
             {
-                // The row is the compaction's own, drawn from the event every compaction emits.
-                Ok(_) => {}
-                Err(error) => ui.report_failure(&error),
-            }
-        }
-        SlashCommand::RewindInvalid(argument) => {
-            ui.reply(format!(
-                "/rewind takes a turn count of 1 or more, not '{argument}'"
-            ));
-        }
-        SlashCommand::Rewind(turns) => {
-            let turns = turns.unwrap_or(1);
-            if turns == 0 {
-                // `rewind(0)` returns `None` unconditionally; the count is what is wrong, not the
-                // conversation.
-                ui.reply("Nothing to rewind: /rewind takes a turn count of 1 or more");
-            } else if let Some(id) = session_id {
-                match agent
-                    .rewind_resident(id, messages, meka_agent::RewindCut::Turns(turns))
-                    .await
-                {
-                    // The log's own rewind row says so once the screen reads it again.
-                    Ok(meka_agent::ResidentRewind { event: Some(_), .. }) => ui.reload(),
-                    Ok(meka_agent::ResidentRewind {
-                        event: None,
-                        matched,
-                    }) => {
-                        // What the screen drew of a round memory let go goes too.
-                        if matched {
-                            ui.reload();
-                        }
-                        ui.reply(format!(
-                            "Nothing to rewind: the conversation has fewer than {turns} turn(s)"
-                        ));
-                    }
-                    Err(error) => {
-                        ui.reply(error.to_string());
-                        ui.reload();
-                    }
+                // Shown absolute: `/cd` moves the session's directory while the export lands in
+                // the process's, so a bare filename would point at the wrong one.
+                Ok(Some(path)) => {
+                    let shown = std::env::current_dir()
+                        .map(|dir| dir.join(&path))
+                        .unwrap_or(path);
+                    vec![note(format!("Exported session to {}", shown.display()))]
                 }
-            } else if messages.rewind(turns).is_some() {
-                // No session means nothing was ever persisted, so the in-memory rewind is the
-                // whole story.
-                agent.reset_conversation_markers(messages).await;
-                ui.note(super::model::rewound_note(turns));
-                ui.reload();
-            } else {
-                ui.reply(format!(
-                    "Nothing to rewind: the conversation has fewer than {turns} turn(s)"
-                ));
+                Ok(None) => Vec::new(),
+                Err(error) => vec![Posted::Reply(error.to_string())],
             }
         }
-        SlashCommand::Export => match &session_id {
-            Some(id) => {
-                match crate::cli::session::export_session(
-                    store,
-                    *id,
-                    None,
-                    cli::SessionExportFormat::Markdown,
-                )
+        SlashCommand::Cd(argument) => {
+            let moved = match super::input::handle_cd(
+                &directory,
+                &launch_cwd,
+                argument.as_deref().unwrap_or(""),
+            ) {
+                Ok(moved) => moved,
+                Err(message) => return vec![Posted::Reply(message)],
+            };
+            match session.set(SettingChange::Directory(moved.clone())).await {
+                Ok(_) => vec![note(format!(
+                    "Working directory set to: {}",
+                    super::input::shorten_path_with_tilde(&moved)
+                ))],
+                Err(error) => refused(&error, "/cd"),
+            }
+        }
+        SlashCommand::Profile(Some(name)) => {
+            match session.set(SettingChange::Profile(name.clone())).await {
+                Ok(_) => vec![note(format!("Profile set to: {name}"))],
+                Err(error) => refused(&error, "/profile"),
+            }
+        }
+        SlashCommand::Project(ProjectVerb::Open(name)) => {
+            match session
+                .set(SettingChange::Project(Some(name.clone())))
                 .await
-                {
-                    // Shown absolute: `/cd` moves the session's directory while the export lands
-                    // in the process's, so a bare filename would point at the wrong one.
-                    Ok(Some(path)) => {
-                        let shown = std::env::current_dir()
-                            .map(|dir| dir.join(&path))
-                            .unwrap_or(path);
-                        ui.note(format!("Exported session to {}", shown.display()));
-                    }
-                    Ok(None) => {}
-                    Err(error) => ui.reply(error.to_string()),
-                }
-            }
-            None => ui.reply("No active session to export"),
-        },
-        SlashCommand::Fork => match session_id {
-            Some(_)
-                if let Err(error) =
-                    refuse_a_switch_while_background_work_runs(agent, shared).await =>
             {
-                ui.reply(error.to_string());
+                Ok(record) => vec![note(format!(
+                    "Project set to: {}",
+                    record.settings.project.unwrap_or(name)
+                ))],
+                Err(error) => refused(&error, "/project"),
             }
-            Some(id) => match crate::host::fork_and_lock(store, id).await {
-                Ok(crate::host::ForkHandoff::Switched { id, lock }) => {
-                    // Replacing the slot's contents drops the original guard only now that the new
-                    // one is held; see `crate::host::fork_and_lock`.
-                    crate::host::terminal::hold_session_lock(session_lock, Some(lock));
-                    session_id = Some(id);
-                    // The agent's cell is what every tool reads, so the copy has to move it too.
-                    agent.cells().session_id.set(id);
-                    // `messages` is deliberately untouched, so the branch happens at the current
-                    // head and the next turn continues in the copy.
-                    ui.session_id("Forked session", &id.to_string());
-                    ui.reload();
-                }
-                Ok(crate::host::ForkHandoff::LockFailed { id, error }) => {
-                    ui.reply(format!(
-                        "{error}\nStaying in the original. The copy exists: {id}"
-                    ));
-                }
-                Ok(crate::host::ForkHandoff::SourceGone) => {
-                    ui.reply(meka_base::error::MekaError::SessionNotFound(id).to_string());
-                }
-                Err(error) => ui.reply(format!("Failed to fork session: {error}")),
-            },
-            None => ui.reply("No active session to fork"),
-        },
+        }
+        SlashCommand::Project(ProjectVerb::Close) => {
+            match session.set(SettingChange::Project(None)).await {
+                Ok(_) => vec![note("Project set to: none")],
+                Err(error) => refused(&error, "/project"),
+            }
+        }
+        SlashCommand::Project(ProjectVerb::Unknown(_)) => {
+            vec![Posted::Reply(
+                "Usage: /project [open <name>|close]".to_string(),
+            )]
+        }
+        SlashCommand::Status => status(&runtime, &session).await,
+        SlashCommand::Usage => {
+            let profile = session
+                .live()
+                .settings
+                .map(|settings| settings.profile)
+                .unwrap_or_default();
+            let account = match runtime.installation().profile_settings(&profile) {
+                Ok(settings) => settings.account,
+                Err(error) => return vec![Posted::Reply(error.to_string())],
+            };
+            match runtime.accounts().usage(&account).await {
+                Ok(Some(usage)) => vec![Posted::Show(crate::render::format_account_usage(&usage))],
+                Ok(None) => vec![Posted::Reply(
+                    "Account usage is not available for this backend".to_string(),
+                )],
+                Err(error) => vec![Posted::Reply(error.to_string())],
+            }
+        }
         // A picker rather than a table: each server with its state, and the pick offers the
-        // three verbs below for it. The credential orphans `meka mcp list` reports are the CLI's.
+        // three verbs below for it.
         SlashCommand::McpList => {
-            let served = served_servers(config, mcp_manager.as_deref());
-            if served.is_empty() {
-                ui.reply("No MCP servers");
-            } else {
-                let mut servers = Vec::with_capacity(served.len());
-                for server in &served {
-                    let entry = mcp_manager
-                        .as_ref()
-                        .and_then(|manager| manager.server_entry(&server.name));
-                    let state = match entry {
-                        Some(entry) => match entry.state().await {
-                            meka_mcp::ServerState::Failed {
-                                needs: Some(need), ..
-                            } => {
-                                format!("failed: {}", screen_sentence(&need.refusal(&server.name)))
+            let servers = runtime.mcp().servers().await;
+            if servers.is_empty() {
+                return vec![Posted::Reply("No MCP servers".to_string())];
+            }
+            let rows = servers
+                .into_iter()
+                .map(|server| McpServerRow {
+                    state: match server.state {
+                        Some(meka_mcp::ServerState::Failed {
+                            needs: Some(need), ..
+                        }) => {
+                            format!("failed: {}", screen_sentence(&need.refusal(&server.name)))
+                        }
+                        Some(meka_mcp::ServerState::Failed { error, .. }) => format!(
+                            "failed: {}",
+                            meka_base::text::sanitize_to_line(&error, usize::MAX)
+                        ),
+                        Some(state @ meka_mcp::ServerState::Connected { .. }) => {
+                            match server.protocol_version {
+                                Some(version) => format!("{}, MCP {version}", state.label()),
+                                None => state.label().to_string(),
                             }
-                            meka_mcp::ServerState::Failed { error, .. } => format!(
-                                "failed: {}",
-                                meka_base::text::sanitize_to_line(&error, usize::MAX)
-                            ),
-                            state @ meka_mcp::ServerState::Connected { .. } => {
-                                match entry.protocol_version().await {
-                                    Some(version) => format!("{}, MCP {version}", state.label()),
-                                    None => state.label().to_string(),
-                                }
-                            }
-                            state => state.label().to_string(),
-                        },
+                        }
+                        Some(state) => state.label().to_string(),
                         None => "(unknown)".to_string(),
-                    };
-                    servers.push(super::frontend::McpServerRow {
-                        name: server.name.clone(),
-                        state,
-                    });
-                }
-                ui.mcp_servers(servers);
-            }
+                    },
+                    name: server.name,
+                })
+                .collect();
+            super::frontend::send(&sender, UiEvent::McpServers(rows));
+            Vec::new()
         }
-        // These three report success at `info!` and print nothing, which is right for the CLI
-        // (the exit code carries it) and wrong here, where silence is indistinguishable from the
-        // command never having run.
-        SlashCommand::McpReconnect { server } => {
-            // The session's own connection when this process runs one: a reconnect is asked for
-            // to replace it, which is what runs a `headers_helper` again. With no manager there
-            // is no connection to replace, and a connect on a throwaway client says whether one
-            // would succeed.
-            if let Some(manager) = mcp_manager.as_ref() {
-                match manager
-                    .reconnect_server(&server, config.mcp_connect_timeout)
-                    .await
-                {
-                    Ok(meka_mcp::ServerState::Connected { .. }) => {
-                        ui.note(format!("Connected to '{server}'"));
-                    }
-                    Ok(state) => ui.reply(format!(
-                        "MCP server '{server}' {}",
-                        state
-                            .unavailable_reason()
-                            .unwrap_or_else(|| "is unavailable".to_string())
-                    )),
-                    Err(error) => ui.reply(screen_sentence(&error)),
-                }
-            } else {
-                let (outcome, printed) = capture(crate::cli::mcp::run_reconnect(
-                    &served_servers(config, None),
-                    &config.mcp_overlay,
-                    token_store,
-                    &server,
-                    &config.directories,
-                ))
-                .await;
-                if !printed.trim().is_empty() {
-                    ui.show(printed);
-                }
-                match outcome {
-                    Ok(()) => ui.note(format!("Connected to '{server}'")),
-                    Err(error) => ui.reply(screen_sentence(&error)),
-                }
+        // The CLI says these at `info!` and prints nothing; here silence would be
+        // indistinguishable from the command never having run.
+        SlashCommand::McpReconnect { server } => match runtime.mcp().reconnect(&server).await {
+            Ok(meka_mcp::ServerState::Connected { .. }) => {
+                vec![note(format!("Connected to '{server}'"))]
             }
-        }
+            Ok(state) => vec![Posted::Reply(format!(
+                "MCP server '{server}' {}",
+                state
+                    .unavailable_reason()
+                    .unwrap_or_else(|| "is unavailable".to_string())
+            ))],
+            Err(MekaError::McpReconnectFailed { cause, .. })
+                if matches!(*cause, MekaError::McpLoginRequired { .. }) =>
+            {
+                vec![Posted::Reply(screen_sentence(&cause))]
+            }
+            Err(error) => refused(&error, "/mcp"),
+        },
         SlashCommand::McpLogin { server } => {
-            let (outcome, printed) = capture(log_in_and_serve(
-                shared,
-                &config.mcp_overlay,
-                token_store,
-                &server,
-                Arc::new(ScreenLogin::new(ui.clone(), server.clone())),
-            ))
-            .await;
-            if !printed.trim().is_empty() {
-                ui.show(printed);
-            }
-            match outcome {
-                Ok(()) => ui.note(format!("Authorized '{server}'")),
-                Err(error) => ui.reply(error.to_string()),
+            let prompt = Arc::new(ScreenLogin::new(sender, server.clone()));
+            let logins = runtime.logins();
+            let login = match logins
+                .begin(LoginSubject::Server(server.clone()), prompt)
+                .await
+            {
+                Ok(login) => login,
+                Err(error) => return refused(&error, "/mcp"),
+            };
+            match logins.ended(login).await {
+                Ok(ended) => login_ended(&server, ended),
+                Err(error) => refused(&error, "/mcp"),
             }
         }
         SlashCommand::McpLogout { server } => {
             // Served after, so the server restarts without the credentials it held.
-            let (outcome, printed) = capture(async {
-                let (revocation, served) = shared
-                    .write_installation(async |config_file| {
-                        crate::installation::mcp::logout_server(
-                            &config_file.mcp_servers(),
-                            token_store,
-                            &server,
-                        )
-                        .await
-                    })
-                    .await
-                    .map_err(meka_base::error::MekaError::from)?;
-                revocation.send().await;
-                Ok::<_, meka_base::error::MekaError>(served)
-            })
-            .await;
-            if !printed.trim().is_empty() {
-                ui.show(printed);
-            }
-            match outcome {
-                Ok(_) => ui.note(format!("Cleared credentials for '{server}'")),
-                Err(error) => ui.reply(error.to_string()),
+            match runtime
+                .apply(crate::runtime::apply::InstallationEdit::LogoutServer {
+                    name: server.clone(),
+                })
+                .await
+            {
+                Ok(_) => vec![note(format!("Cleared credentials for '{server}'"))],
+                Err(error) => refused(&error, "/mcp"),
             }
         }
         SlashCommand::McpMissingServer { verb } => {
-            ui.reply(format!("/mcp {verb} takes a server name"));
+            vec![Posted::Reply(format!("/mcp {verb} takes a server name"))]
         }
-        SlashCommand::McpUnknownVerb { verb } => {
-            ui.reply(format!(
-                "'{verb}' is not an `/mcp` verb: `/mcp` takes {} or <server>:<prompt>",
-                super::input::MCP_SUBCOMMANDS.join(", ")
-            ));
-        }
-        SlashCommand::McpPrompt {
-            server,
-            prompt: prompt_name,
-            args,
-            images,
-        } => 'prompt: {
-            let Some(manager) = mcp_manager.as_ref() else {
-                ui.reply("No MCP servers");
-                break 'prompt;
-            };
-            let Some(entry) = manager.server_entry(&server) else {
-                ui.reply(meka_base::text::unknown_name(
-                    "MCP server",
-                    &server,
-                    manager.server_names(),
-                ));
-                break 'prompt;
-            };
-            // Map positional args to the declared prompt argument names.
-            let arg_names =
-                match meka_mcp::list_prompts(&entry, &tokio_util::sync::CancellationToken::new())
-                    .await
-                {
-                    Ok(prompts) => prompts
-                        .into_iter()
-                        .find(|prompt| prompt.name == prompt_name)
-                        .and_then(|prompt| prompt.arguments)
-                        .map(|declared| {
-                            declared
-                                .into_iter()
-                                .map(|argument| argument.name)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default(),
-                    Err(error) => {
-                        ui.reply(error.to_string());
-                        Vec::new()
-                    }
-                };
-            let mut arguments: Option<serde_json::Map<String, serde_json::Value>> = None;
-            if !arg_names.is_empty() {
-                let mut map = serde_json::Map::new();
-                for (index, name) in arg_names.iter().enumerate() {
-                    if let Some(value) = args.get(index) {
-                        map.insert(name.clone(), serde_json::Value::String(value.clone()));
-                    }
-                }
-                arguments = Some(map);
-            }
-            match meka_mcp::get_prompt(
-                &entry,
-                prompt_name.clone(),
-                arguments,
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            {
-                Ok(result) => {
-                    // The prompt's messages as one user turn, the shape `mcp_prompt_get` produces.
-                    let mut body = String::new();
-                    for message in &result.messages {
-                        let role = match message.role {
-                            rmcp::model::Role::User => "user",
-                            rmcp::model::Role::Assistant => "assistant",
-                        };
-                        if let rmcp::model::ContentBlock::Text(text) = &message.content {
-                            body.push_str(&format!("{}: {}\n", role, text.text));
-                        }
-                    }
-                    let user_input = body.trim().to_string();
-                    if user_input.is_empty() {
-                        ui.reply(format!("'{server}:{prompt_name}' rendered an empty prompt"));
-                    } else {
-                        let invocation = meka_base::conversation::ContentBlock::Invocation {
-                            kind: meka_base::conversation::InvocationKind::McpPrompt,
-                            name: format!("{server}:{prompt_name}"),
-                            directive: args.join(" "),
-                            text: user_input,
-                        };
-                        let Ok(input) = meka_agent::TurnInput::sent(vec![invocation], images)
-                        else {
-                            ui.reply("Nothing to send");
-                            break 'prompt;
-                        };
-                        match crate::host::terminal::run_turn_interruptible(
-                            shared,
-                            cancel,
-                            admission,
-                            agent,
-                            &mut session_id,
-                            messages,
-                            input,
-                        )
-                        .await
-                        {
-                            Ok(_) => {}
-                            Err(error) => ui.report_failure(&error),
-                        }
-                    }
-                }
-                Err(error) => ui.reply(error.to_string()),
-            }
-        }
-        // The row moves first. If recording the change failed but the agent had already
-        // switched, the next `meka -c` would silently go back to the old profile.
-        SlashCommand::Profile(Some(name)) => 'switch: {
-            let resolved = match crate::host::resolve_profile_switch(shared, &name).await {
-                Ok(resolved) => resolved,
-                Err(error) => {
-                    ui.reply(error.to_string());
-                    break 'switch;
-                }
-            };
-            if let Some(id) = session_id
-                && let Err(error) = crate::host::record_profile_switch(store, id, &resolved).await
-            {
-                ui.reply(error.to_string());
-                break 'switch;
-            }
-            agent.set_provider(resolved);
-            ui.note(format!("Profile set to: {name}"));
-        }
-        // The row moves first, for the reason the profile's does: the row is where every other
-        // process reads which tier this session's memories are in.
-        SlashCommand::Project(ProjectVerb::Open(name)) => 'open: {
-            let project = match crate::host::resolve_project_switch(shared, &name).await {
-                Ok(project) => project,
-                Err(error) => {
-                    ui.reply(error.to_string());
-                    break 'open;
-                }
-            };
-            if let Some(id) = session_id
-                && let Err(error) =
-                    crate::host::record_project_switch(store, id, Some(&project)).await
-            {
-                ui.reply(error.to_string());
-                break 'open;
-            }
-            agent.set_project(Some(project.clone()));
-            ui.note(format!("Project set to: {project}"));
-        }
-        SlashCommand::Project(ProjectVerb::Close) => 'close: {
-            if let Some(id) = session_id
-                && let Err(error) = crate::host::record_project_switch(store, id, None).await
-            {
-                ui.reply(error.to_string());
-                break 'close;
-            }
-            agent.set_project(None);
-            ui.note("Project set to: none");
-        }
-        SlashCommand::Project(ProjectVerb::Unknown(_)) => {
-            ui.reply("Usage: /project [open <name>|close]");
-        }
-        SlashCommand::Resume(Some(value)) => {
-            match open_resumed_session(&value, agent, shared, session_id, cancel, launch_cwd, ui)
-                .await
-            {
-                Ok(resumed) => opened = resumed,
-                Err(error) => ui.reply(error.to_string()),
-            }
-        }
-        SlashCommand::SkillInvoke {
-            name,
-            extra,
-            images,
-        } => 'invoke: {
-            let installed = agent.skills().current().await;
-            let Some(skill) = installed.find(&name) else {
-                let message = match installed.skip_reason(&name) {
-                    // A file that is there and unreadable is not a missing skill.
-                    Some(_) => installed.unavailable(&name),
-                    None => meka_base::text::unknown_name(
-                        "skill",
-                        &name,
-                        installed.skills.iter().map(|skill| skill.name.as_str()),
-                    ),
-                };
-                ui.reply(message);
-                break 'invoke;
-            };
-            let body = match skills::load_skill_body(skill, agent.skills().root()).await {
-                Ok(body) => body,
-                Err(error) => {
-                    ui.reply(format!("Failed to load skill '{name}': {error}"));
-                    break 'invoke;
-                }
-            };
-            // The body is the model's to read; the screen says what the person did when the
-            // message is appended, as a replay does.
-            let invocation = skills::invocation(&name, extra, body);
-            let Ok(input) = meka_agent::TurnInput::sent(vec![invocation], images) else {
-                ui.reply("Nothing to send");
-                break 'invoke;
-            };
-            match crate::host::terminal::run_turn_interruptible(
-                shared,
-                cancel,
-                admission,
-                agent,
-                &mut session_id,
-                messages,
-                input,
-            )
-            .await
-            {
-                Ok(_) => {}
-                Err(error) => ui.report_failure(&error),
-            }
-        }
-        SlashCommand::Status => {
-            ui.show(crate::host::format_status(agent, providers, messages.len()).await);
-        }
-        SlashCommand::Usage => match agent.fetch_usage().await {
-            Ok(Some(usage)) => ui.show(render::format_account_usage(&usage)),
-            Ok(None) => ui.reply("Account usage is not available for this backend"),
-            Err(error) => ui.reply(error.to_string()),
-        },
+        SlashCommand::McpUnknownVerb { verb } => vec![Posted::Reply(format!(
+            "'{verb}' is not an `/mcp` verb: `/mcp` takes {} or <server>:<prompt>",
+            super::input::MCP_SUBCOMMANDS.join(", ")
+        ))],
+        // The holder runs these itself; the screen hands them to it rather than here.
+        SlashCommand::Resume(Some(_))
+        | SlashCommand::Fork
+        | SlashCommand::McpPrompt { .. }
+        | SlashCommand::SkillInvoke { .. } => Vec::new(),
         // The screen answers these itself, listed rather than swept into a wildcard, so adding a
         // variant fails here until someone has decided which side owns it.
-        SlashCommand::Cd(_)
-        | SlashCommand::Exit
+        SlashCommand::Exit
         | SlashCommand::Help
+        | SlashCommand::Title(_)
         | SlashCommand::Permission(_)
         | SlashCommand::Approvals(_)
         | SlashCommand::Profile(None)
@@ -704,12 +312,132 @@ pub(crate) async fn answer(
         | SlashCommand::TaskCancel { .. } => {
             debug_assert!(
                 false,
-                "`answered_by` says the screen answers this, so it should not have been forwarded"
+                "`answered_by` says the screen answers this, so it should not have been asked"
             );
+            Vec::new()
         }
     }
-    *session_id_cell = session_id;
-    opened
+}
+
+/// `/status`: the session's spend, its profile as it is served, and its context.
+async fn status(runtime: &Runtime, session: &SessionHandle) -> Vec<Posted> {
+    let status = match session.status().await {
+        Ok(status) => status,
+        Err(error) => return refused(&error, "/status"),
+    };
+    let settings = &status.record.settings;
+    let (messages, tokens, window, compactions) = match status.record.id() {
+        Some(id) => match runtime.catalog().context(id).await {
+            Ok(context) => (
+                context.messages.len(),
+                context.gauge.used.unwrap_or(0),
+                context.gauge.window.unwrap_or(0),
+                context.generation,
+            ),
+            Err(error) => return refused(&error, "/status"),
+        },
+        // A first turn has written no row yet, so nothing could have been compacted.
+        None => {
+            let gauge = session.live().gauge;
+            (0, gauge.used.unwrap_or(0), gauge.window.unwrap_or(0), 0)
+        }
+    };
+    let served = runtime
+        .installation()
+        .profile_settings(&settings.profile)
+        .ok();
+    vec![Posted::Show(crate::render::format_session_status(
+        &status.spend,
+        &crate::render::ModelStatus {
+            model: served.as_ref().and_then(|served| served.model.as_deref()),
+            profile: Some(settings.profile.as_str()),
+            project: settings.project.as_deref(),
+            account: served.as_ref().map(|served| served.account.as_str()),
+            backend: served.as_ref().map(|served| served.backend),
+            effort: status.effort.as_deref(),
+            thinking: served
+                .as_ref()
+                .map(|served| served.thinking)
+                .unwrap_or_default(),
+        },
+        messages,
+        tokens,
+        window,
+        compactions,
+    ))]
+}
+
+/// What the screen says of how a login of `server`'s ended: a newer login of the server speaks for
+/// itself, and one cut by leaving goes with the screen.
+pub(super) fn login_ended(server: &str, ended: LoginEnd) -> Vec<Posted> {
+    let said = match ended {
+        LoginEnd::Committed(_) => return vec![note(format!("Authorized '{server}'"))],
+        LoginEnd::Failed(error) => error.to_string(),
+        LoginEnd::Lapsed => format!(
+            "Login to '{server}' was not completed in time; run `/mcp login {server}` again"
+        ),
+        LoginEnd::NoAddress => {
+            format!("Login to '{server}' did not start: no address to open within a minute")
+        }
+        LoginEnd::SubjectRemoved => {
+            format!("Login to '{server}' ended: the server is no longer configured")
+        }
+        LoginEnd::Replaced | LoginEnd::ShutDown => return Vec::new(),
+    };
+    vec![Posted::Reply(said)]
+}
+
+/// The invocation `/skill <name> [extra]` opens a turn on, read for the holder's
+/// [`super::held::Held::invoke`]: the skill's body, with the words typed after the name ahead of
+/// it and the images attached to the line, or why there is none.
+pub(crate) async fn render_skill(
+    runtime: Runtime,
+    name: String,
+    extra: String,
+    images: Vec<meka_base::image::ImageSource>,
+) -> std::result::Result<TurnInput, Option<String>> {
+    let skills = runtime.skills();
+    let installed = skills.list().await;
+    if installed.find(&name).is_none() {
+        return Err(Some(match installed.skip_reason(&name) {
+            // A file that is there and unreadable is not a missing skill.
+            Some(_) => installed.unavailable(&name),
+            None => meka_base::text::unknown_name(
+                "skill",
+                &name,
+                installed.skills.iter().map(|skill| skill.name.as_str()),
+            ),
+        }));
+    }
+    let body = skills
+        .body(&name)
+        .await
+        .map_err(|error| Some(format!("Failed to load skill '{name}': {error}")))?;
+    // The body is the model's to read; the screen says what the person did when the message is
+    // appended, as a replay does.
+    let invocation = meka_base::skills::invocation(&name, extra, body);
+    TurnInput::sent(vec![invocation], images).map_err(|_| Some("Nothing to send".to_string()))
+}
+
+/// The invocation `/mcp <server>:<prompt> [arguments]` opens a turn on: the server's prompt as its
+/// door renders it, with the images attached to the line, or why there is none.
+pub(crate) async fn render_mcp_prompt(
+    runtime: Runtime,
+    server: String,
+    prompt: String,
+    arguments: Vec<String>,
+    images: Vec<meka_base::image::ImageSource>,
+) -> std::result::Result<TurnInput, Option<String>> {
+    let invocation = match runtime.mcp().prompt(&server, &prompt, &arguments).await {
+        Ok(invocation) => invocation,
+        Err(MekaError::EmptyPrompt) => {
+            return Err(Some(format!(
+                "'{server}:{prompt}' rendered an empty prompt"
+            )));
+        }
+        Err(error) => return Err(refusal(&error, "/mcp")),
+    };
+    TurnInput::sent(vec![invocation], images).map_err(|_| Some("Nothing to send".to_string()))
 }
 
 /// The screen's side of an interactive MCP login. The terminal is the screen's, so the URL cannot
@@ -717,16 +445,16 @@ pub(crate) async fn answer(
 /// composer's place, the URL in its message and the paste as its one field, and Esc on it ends
 /// the login.
 struct ScreenLogin {
-    ui: Ui,
+    sender: UiSender,
     server: String,
     url: std::sync::Mutex<Option<String>>,
     seconds: std::sync::atomic::AtomicU64,
 }
 
 impl ScreenLogin {
-    fn new(ui: Ui, server: String) -> Self {
+    fn new(sender: UiSender, server: String) -> Self {
         Self {
-            ui,
+            sender,
             server,
             url: std::sync::Mutex::new(None),
             seconds: std::sync::atomic::AtomicU64::new(0),
@@ -755,7 +483,7 @@ impl meka_base::oauth::LoginPrompt for ScreenLogin {
         let url = meka_base::sync::lock(&self.url).clone().unwrap_or_default();
         let seconds = self.seconds.load(std::sync::atomic::Ordering::Relaxed);
         let (responder, receiver) = tokio::sync::oneshot::channel();
-        self.ui.send(super::frontend::UiEvent::Elicitation {
+        super::frontend::send(&self.sender, UiEvent::LoginQuestion {
             prompt: meka_base::frontend::ElicitationPrompt {
                 server_name: self.server.clone(),
                 kind: meka_base::frontend::ElicitationKind::Form {
@@ -914,7 +642,7 @@ impl SlashCommand {
     /// considered.
     pub(crate) fn answered_by(&self) -> Answerer {
         match self {
-            SlashCommand::Cd { .. } => Answerer::Screen,
+            SlashCommand::Cd { .. } => Answerer::Host,
             SlashCommand::Exit => Answerer::Screen,
             SlashCommand::Help => Answerer::Screen,
             SlashCommand::Permission { .. } => Answerer::Screen,
@@ -938,7 +666,7 @@ impl SlashCommand {
             SlashCommand::MemoryList => Answerer::Screen,
             SlashCommand::MemoryShow { .. } => Answerer::Screen,
             SlashCommand::Rewind { .. } => Answerer::Host,
-            SlashCommand::Title { .. } => Answerer::Host,
+            SlashCommand::Title { .. } => Answerer::Screen,
             SlashCommand::RewindInvalid(_) => Answerer::Host,
             SlashCommand::ScheduleCancel { .. } => Answerer::Screen,
             SlashCommand::ScheduleList => Answerer::Screen,
@@ -1265,56 +993,6 @@ fn screen_sentence(error: &meka_base::error::MekaError) -> String {
         ),
         other => other.to_string(),
     }
-}
-
-/// The MCP servers as this host serves them: the running manager's entries, which serving the
-/// file after a login or a logout brings to the file's, else the entries it started on.
-fn served_servers(
-    config: &meka_base::config::ResolvedConfig,
-    manager: Option<&meka_mcp::McpClientManager>,
-) -> Vec<meka_base::config::McpServerConfig> {
-    match manager {
-        Some(manager) => manager.server_configs(),
-        None => config.mcp_servers.clone(),
-    }
-}
-
-/// `/mcp login`: the flow against the entry as the file states it, its credential committed
-/// through the installation's one write, which then serves the file, so the server restarts on
-/// the credential and on the `auth` block the login wrote.
-async fn log_in_and_serve(
-    shared: &crate::host::SharedDeps,
-    overlay: &meka_base::config::McpOverlay,
-    token_store: &meka_store::TokenStore,
-    server: &str,
-    prompt: Arc<dyn meka_base::oauth::LoginPrompt>,
-) -> meka_base::error::Result<()> {
-    // Refused as the commit would refuse it, before the person spends a browser login on it.
-    let servers = shared
-        .installation_as_written()
-        .map_err(|unservable| crate::installation::refusal(unservable.to_string()))?
-        .mcp_servers();
-    let grant = crate::installation::mcp::obtain_login(
-        &servers,
-        overlay,
-        token_store,
-        server,
-        prompt,
-        &shared.config.directories,
-    )
-    .await?;
-    shared
-        .write_installation(async |config_file| {
-            crate::installation::mcp::commit_login(
-                config_file,
-                grant,
-                token_store,
-                &shared.config.directories,
-            )
-            .await
-        })
-        .await?;
-    Ok(())
 }
 
 #[cfg(test)]

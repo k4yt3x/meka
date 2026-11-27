@@ -14,6 +14,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `inbox.delivered` can be followed by `inbox.withdrawn`, `inbox.deferred` or `inbox.failed`.
 - A schedule id that matches several schedules is refused naming two of them in full.
 - An interrupted `--oneshot --format json` run reports the usage its turn spent.
+- On the screen, what Enter leaves during a turn survives leaving and waits again on resume.
+- Several followups typed during one turn are read by one turn, not a turn each.
+- What waits in the inbox rides on a prompt you type from its opening, not its first pause.
+- The working row's clock starts over with each turn the session opens on what waits.
+- A level, approvals or directory change the session cannot record is refused, not just warned of.
+- A level or approvals change from the screen takes effect once the session serves it.
+- A terminal that goes away ends the turn as a hangup does, leaving what it was opened on waiting.
+- Ctrl+C and signals bound the way out past a turn, login or usage read that ignores its stop.
+- `/mcp <server>:<prompt>` is refused when the server cannot list its prompts.
+- A followup waiting when a stopped turn ends rides in one turn with what else waits.
+- Words typed as the session opens a turn on what waited become a followup of that turn.
+- `/cd` is refused while a turn runs.
+- `/title` is no longer refused while a turn runs.
+- Canceling a background task that has already finished says so instead of refusing.
+- The `/mcp` picker lists the servers the MCP client holds.
+- The `/profile` picker lists the profiles served now.
+- A schedule's row in the `/schedule` picker says what its gate answers instead of `held?`.
+- `/schedule show`'s `withheld:` line says what a tool gate answers instead of `unknown`.
+- On resume, the screen's context gauge shows the session's last measurement, not an estimate.
+- The screen reports a finished background task at once, not at the next poll.
+- A screen login to an MCP server that times out, finds no address or loses its server says so.
 
 ### Fixed
 

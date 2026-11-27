@@ -2,13 +2,13 @@
 //!
 //! `Agent::run_turn` emits its user-facing output (streamed assistant text, thinking blocks,
 //! tool-call indicators, checklists, token usage) and its tool-approval requests through `Arc<dyn
-//! Frontend>` instead of calling `render::*` and `std::sync::mpsc` directly. The screen today is
-//! one impl (`host::tui::frontend::TuiFrontend`); ACP, a Telegram bridge, or a web UI
+//! Frontend>` instead of calling `render::*` and `std::sync::mpsc` directly. The runtime's sink
+//! is one impl, which the screen and the one-shot draw from; ACP, a Telegram bridge, or a web UI
 //! become additional impls without touching the agent core.
 //!
 //! This module owns the trait, the event/permission types, and the two UI-agnostic impls
 //! ([`SilentFrontend`], [`PermissionForwardingFrontend`]). Concrete UI impls live with their UI
-//! (`TuiFrontend` in `host::tui`, `AcpFrontend` in `host::acp`) so the
+//! (the runtime's `Sink` in `runtime`, `AcpFrontend` in `host::acp`) so the
 //! abstraction layer never depends on a specific frontend by name.
 //!
 //! The event-based shape mirrors ACP's `session/update` notification: one channel for every kind
@@ -177,7 +177,7 @@ pub trait Frontend: Send + Sync {
     ///
     /// Called through the frontend on the tool call's `meka_tools::ToolContext`. Concrete
     /// impls today:
-    /// `host::tui::frontend::TuiFrontend` (asks the screen),
+    /// `runtime::sink::Sink` (opens a prompt the screen answers),
     /// `host::acp::AcpFrontend` (issues ACP `elicitation/create`, declining when the client
     /// doesn't advertise the mode), and [`PermissionForwardingFrontend`] (hands a sub-agent's
     /// elicitation to the parent).

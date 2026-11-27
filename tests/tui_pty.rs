@@ -4238,6 +4238,72 @@ fn the_log_panel_keeps_what_the_transcript_does_not_show() {
     );
 }
 
+/// The banner counts the MCP servers the configuration enables, not one it names disabled.
+#[test]
+fn the_banner_counts_the_mcp_servers_not_disabled() {
+    let install = screen_install(
+        "read",
+        "",
+        "\n[[mcp.servers]]\nname = \"on\"\ntransport = \"stdio\"\ncommand = \"true\"\n\n\
+         [[mcp.servers]]\nname = \"off\"\ntransport = \"stdio\"\ncommand = \"true\"\n\
+         disabled = true\n",
+    );
+    let screens = run_screen(&install, TWO_TURNS, &["/exit"]);
+    let opening = &screens[0];
+    assert_eq!(
+        opening[2], "  ▐█▝▙▟▘█▌   1 MCP server · 0 skills",
+        "{opening:#?}"
+    );
+}
+
+/// A `/mcp login` declined at its form says how the login ended as its reply, and a reconnect
+/// refused says why as its own: the door that answered neither warns of it beside the reply.
+#[test]
+fn a_declined_login_and_a_refused_reconnect_are_not_warned_of_by_their_doors() {
+    // Every request is refused, so the login's metadata falls back to the server's own address,
+    // which is all the form needs to be put.
+    let port = support::spawn_http_listener(|_request| {
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()
+    });
+    let install = screen_install(
+        "read",
+        "",
+        &format!(
+            "\n[[mcp.servers]]\nname = \"remote\"\ntransport = \"http\"\nurl = \
+             \"http://127.0.0.1:{port}/mcp\"\n\n[mcp.servers.auth]\ntype = \"oauth\"\n\
+             client_id = \"meka-test\"\n\n[[mcp.servers]]\nname = \"off\"\ntransport = \
+             \"stdio\"\ncommand = \"true\"\ndisabled = true\n"
+        ),
+    );
+    let screens = run_screen(&install, TWO_TURNS, &[
+        "/mcp login remote",
+        &format!("{AWAITED}• MCP server 'remote':{AWAITED}\x1b"),
+        &format!("{AWAITED}login was declined{AWAITED}\x1b"),
+        "/mcp reconnect off",
+        &format!("{AWAITED}is disabled in config{AWAITED}\x1b"),
+        "/exit",
+    ]);
+    assert!(
+        screens[2]
+            .iter()
+            .any(|row| row.contains("OAuth callback failed: the login was declined")),
+        "the login's reply: {:#?}",
+        screens[2]
+    );
+    let rows = final_screen(&screens);
+    for warned in [
+        "the login for MCP server 'remote' failed",
+        "failed to reconnect MCP server 'off'",
+    ] {
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.to_lowercase().contains(&warned.to_lowercase())),
+            "no row says {warned:?}: {rows:#?}"
+        );
+    }
+}
+
 /// `/mcp` is a picker of the configured servers with their state, and Enter offers what can be
 /// done with the picked one.
 #[test]
@@ -5641,5 +5707,234 @@ fn an_inline_sub_agent_s_activity_shows_under_its_spawn_call() {
     assert!(
         released > 0,
         "the screen's command ran during the turn and released the sub-agent: {screens:#?}"
+    );
+}
+
+/// The status row counts the session's background tasks apart from its sub-agents: a background
+/// command and a background spawn read as one of each, the spawn's own run not counted as a task.
+/// Both sessions then wait in a command of their own, whichever of the two takes which round.
+#[test]
+fn the_status_row_counts_a_background_spawn_as_a_sub_agent_and_not_a_task() {
+    let install = screen_install("unrestricted", "", "\n[background]\nenabled = true\n");
+    let waits = serde_json::json!([
+        {"type": "tool_use_start", "id": "w1", "name": "shell_execute"},
+        {"type": "tool_use_end", "input": {"command": waits_a_minute_for("released")}},
+        {"type": "message_end", "stop_reason": "tool_use"},
+    ]);
+    install.write_script(serde_json::json!([
+        [
+            {"type": "tool_use_start", "id": "t1", "name": "shell_execute"},
+            {"type": "tool_use_end", "input": {
+                "command": waits_a_minute_for("released"),
+                "background": true,
+                "timeout_ms": 600_000,
+            }},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "text", "text": "TASK_STARTED"},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+        [
+            {"type": "tool_use_start", "id": "s1", "name": "agent_spawn"},
+            {"type": "tool_use_end", "input": {"prompt": "wait for the file", "background": true}},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        waits,
+        waits,
+    ]));
+    let counted = format!("{AWAITED}1 background task · 1 sub-agent{AWAITED}{KEYS_ONLY}");
+    let screens = drive(&install, &[
+        "start the task",
+        "spawn it",
+        &counted,
+        &format!("{INTO_THE_TURN}/exit"),
+    ]);
+    let rows = screens
+        .get(2)
+        .unwrap_or_else(|| panic!("the screen never counted both: {screens:#?}"));
+    assert!(
+        rows.iter()
+            .any(|row| row.ends_with("1 background task · 1 sub-agent")),
+        "one of each, the spawn's run not a task: {rows:#?}"
+    );
+}
+
+/// `/cd` while a turn runs is refused, in a panel naming the command, as every command that waits
+/// for the session to be idle is: the session's directory stays where the turn is working.
+#[test]
+fn a_cd_typed_during_a_turn_is_refused() {
+    let install = screen_install("read", "", "");
+    let cd = format!("{INTO_THE_TURN}/cd /");
+    let screens = run_screen(&install, SLOW_ANSWER, &["hi", &cd, "\x1b", "/exit"]);
+    let refused = &screens[2];
+    assert!(
+        refused
+            .iter()
+            .any(|row| row == "  `/cd` cannot run while a turn is running"),
+        "the refusal names the command: {refused:#?}"
+    );
+    let rows = final_screen(&screens);
+    assert!(
+        rows.iter().any(|row| row == "  done at last"),
+        "the turn ended on its own: {rows:#?}"
+    );
+    let directory: String = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row("SELECT working_directory FROM sessions", [], |row| {
+            row.get(0)
+        })
+        .expect("the session's row");
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("Working directory set to")),
+        "nothing was moved: {rows:#?}"
+    );
+    assert_ne!(directory, "/", "the session's directory stays: {rows:#?}");
+}
+
+/// A followup typed during a turn the person then leaves is an inbox item: it is still waiting
+/// when the session is resumed, drawn as the followup it is, and no turn has read it.
+#[test]
+fn a_followup_left_at_exit_waits_on_resume() {
+    let install = screen_install(
+        "read",
+        "send_class = \"followup\"",
+        "\n[schedule]\npoll_interval = \"30m\"\n",
+    );
+    install.write_script(LONG_TURN);
+    let left = drive(&install, &[
+        "go",
+        &format!("{AWAITED}Starting.{AWAITED}LEFT_AT_EXIT"),
+        &format!("{AWAITED}(followup, waiting){AWAITED}{INTO_THE_TURN}/exit"),
+    ]);
+    let stamps: (Option<String>, Option<String>) = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row(
+            "SELECT appended_at, withdrawn_at FROM inbox_items WHERE body = 'LEFT_AT_EXIT'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap_or_else(|error| panic!("the followup is an inbox item ({error}): {left:#?}"));
+    assert_eq!(stamps, (None, None), "the followup waits: {left:#?}");
+    let resumed = drive(&install, &[
+        &format!("{AWAITED}LEFT_AT_EXIT{AWAITED}{KEYS_ONLY}"),
+        "/exit",
+    ]);
+    let rows = &resumed[1];
+    let at = rows
+        .iter()
+        .position(|row| row.contains("LEFT_AT_EXIT"))
+        .unwrap_or_else(|| panic!("the followup is drawn on resume: {rows:#?}"));
+    assert!(
+        rows.get(at..)
+            .unwrap_or_default()
+            .iter()
+            .take(3)
+            .any(|row| row.contains("(followup, waiting)")),
+        "drawn as the followup that waits: {rows:#?}"
+    );
+}
+
+/// Several followups typed during one turn wait together, and one turn reads them all once the
+/// turn they were typed during has ended.
+#[test]
+fn several_followups_typed_during_a_turn_are_read_by_one_turn() {
+    let install = screen_install("unrestricted", "send_class = \"followup\"", "");
+    install.write_script(serde_json::json!([
+        [
+            {"type": "tool_use_start", "id": "w1", "name": "shell_execute"},
+            {"type": "tool_use_end", "input": {"command": waits_a_minute_for("released")}},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "text", "text": "FIRST_TURN_DONE"},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+        [
+            {"type": "text", "text": "BOTH_READ"},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+    ]));
+    let screens = drive(&install, &[
+        "go",
+        &format!("{AWAITED}shell_execute{AWAITED}ONE_FOLLOWUP"),
+        &format!("{AWAITED}ONE_FOLLOWUP{AWAITED}TWO_FOLLOWUP"),
+        &format!("{AWAITED}TWO_FOLLOWUP{AWAITED}!touch released"),
+        &format!("{AWAITED}BOTH_READ{AWAITED}/exit"),
+    ]);
+    let connection = rusqlite::Connection::open(install.database()).expect("open the store");
+    let turns: i64 = connection
+        .query_row("SELECT COUNT(*) FROM turns", [], |row| row.get(0))
+        .expect("count the turns");
+    assert_eq!(turns, 2, "the typed turn and one for both: {screens:#?}");
+    let together: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE content LIKE '%ONE_FOLLOWUP%' AND content LIKE \
+             '%TWO_FOLLOWUP%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count the messages");
+    assert_eq!(together, 1, "one message carries both: {screens:#?}");
+}
+
+/// A warning raised while the runtime opens, before any session is held, here a readable directory
+/// that does not resolve, is a row on the screen from its first frame: the screen's log queue
+/// takes it, and the terminal does not.
+#[test]
+fn a_warning_raised_as_the_runtime_opens_is_a_row() {
+    const WARNING: &str = "does not resolve; ignoring it";
+    let install = screen_install(
+        "read",
+        "",
+        "\n[shell]\nadditional_readable_directories = [\"/nonexistent/meka-test\"]\n",
+    );
+    install.write_script(TWO_TURNS);
+    let run = drive_run(&install, &["/exit"], false);
+    let drawn = run.screens[0]
+        .iter()
+        .flat_map(|row| row.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(drawn.contains(WARNING), "{:#?}", run.screens[0]);
+    assert!(
+        !run.left.concat().contains(WARNING),
+        "the terminal is not written to: {:#?}",
+        run.left
+    );
+}
+
+/// A prompt whose turn is stopped before anything was answered stays in the conversation: what a
+/// person typed is theirs, kept whatever the turn made of it.
+#[test]
+fn a_prompt_stopped_before_any_answer_is_kept() {
+    let install = screen_install("read", "", "");
+    install.write_script(
+        r#"[
+ [{"type":"sleep","ms":60000},
+  {"type":"text","text":"NEVER_ANSWERED"},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let screens = drive(&install, &[
+        "KEEP_THIS_PROMPT",
+        &format!("{INTO_THE_TURN}\x1b"),
+        &format!("{AWAITED}Interrupted{AWAITED}/exit"),
+    ]);
+    let (prompts, withdrawals): (i64, i64) = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .query_row(
+            "SELECT COUNT(*) FILTER (WHERE content LIKE '%KEEP_THIS_PROMPT%'), \
+                    COUNT(*) FILTER (WHERE kind = 'repair') FROM messages",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("count the messages");
+    assert_eq!(
+        (prompts, withdrawals),
+        (1, 0),
+        "the prompt is stored and not taken back: {screens:#?}"
     );
 }

@@ -50,6 +50,10 @@ fn idle_on(
     last_activity.elapsed() >= timeout
 }
 /// What forking a session hands back to a host that holds the original's lock.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) enum ForkHandoff {
     /// The copy exists and its lock is held. The caller assigns this over its current lock, which
     /// releases the original only once the new one is owned.
@@ -72,6 +76,10 @@ pub(crate) enum ForkHandoff {
 /// one would leave the screen running against an unlocked session that a second `meka` process
 /// could open and interleave events into. Acquiring first means the failure path is simply "stay
 /// put", and the caller drops its old lock only by overwriting it with the new one.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn fork_and_lock(
     store: &Store,
     source: uuid::Uuid,
@@ -206,6 +214,10 @@ impl ResidentSession {
     /// View handles a host already holds as a resident session. For the screen, whose agent and
     /// conversation exist before the session row does, and whose lock is already in the cells'
     /// slot.
+    #[allow(
+        dead_code,
+        reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+    )]
     pub(crate) fn from_parts(
         id: uuid::Uuid,
         agent: Arc<Agent>,

@@ -716,7 +716,7 @@ impl Transcript {
 /// half and of the live half draw through. The directory holds the installation until it is
 /// dropped.
 #[cfg(test)]
-pub(super) async fn runtime_for_test(
+pub(crate) async fn runtime_for_test(
     config: &str,
     clock: meka_base::clock::Clock,
     serves: crate::runtime::process::Serves,

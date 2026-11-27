@@ -1176,7 +1176,7 @@ max_tasks = 10
 
 Setting `enabled = false` keeps the `background` property out of every tool schema and the two `task_*` tools out of every request, rather than advertising a parameter that would only ever be refused.
 
-Outcome delivery shares [`[schedule].poll_interval`](#schedule), so that key sets how long a finished task waits before it is reported, whether or not scheduling itself is enabled.
+On the interactive screen an idle session reports a finished task at once. On the other hosts outcome delivery shares [`[schedule].poll_interval`](#schedule), so that key sets how long a finished task waits before it is reported, whether or not scheduling itself is enabled.
 
 Config-only, like the blocks above: no environment variable, no CLI flag.
 

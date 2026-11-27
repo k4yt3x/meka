@@ -4519,3 +4519,31 @@ async fn a_steer_typed_during_a_reply_replays_where_it_landed() {
     typed_later.await.expect("typed");
     assert_replays_as_drawn(&agent, &store, &live).await;
 }
+
+/// A background task that runs a worker, a sub-agent spawned or followed up in the background,
+/// is counted as the sub-agent it is: the tasks running are the rest.
+#[test]
+fn a_worker_s_background_run_is_not_counted_as_a_task() {
+    use meka_base::task::{BackgroundTask, TaskStatus};
+    let running = |id: &str, tool: &str| BackgroundTask {
+        id: id.to_string(),
+        session_id: Uuid::nil(),
+        tool: tool.to_string(),
+        label: tool.to_string(),
+        status: TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: Utc::now(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    let mut transcript = transcript();
+    transcript.remember_background_tasks(vec![
+        running("1", "shell_execute"),
+        running("2", "agent_spawn"),
+        running("3", "agent_followup"),
+    ]);
+    assert_eq!(transcript.background_tasks_running(), 1);
+}

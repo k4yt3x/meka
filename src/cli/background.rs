@@ -15,6 +15,11 @@ use meka_store::Store;
 /// The listing shortens an id to whatever distinguishes it, which is only safe because this prints
 /// the whole thing. It also carries the two cells a column cannot hold: the command line as
 /// written, and the outcome rather than a 40-column excerpt of it.
+#[allow(
+    dead_code,
+    reason = "no surface calls it: \
+              the screen shows a task through the runtime's tasks door; step 4.9 removes it"
+)]
 pub(crate) async fn show(
     store: &Store,
     session: uuid::Uuid,
@@ -38,7 +43,7 @@ pub(crate) async fn show(
 /// One `name: value` line per field, separated from printing so the alignment and the sanitizing
 /// can be asserted. Five of the values are model-authored or server-chosen, and this is the one
 /// surface that prints them untruncated.
-fn show_lines(
+pub(crate) fn show_lines(
     task: &meka_base::task::BackgroundTask,
     now: chrono::DateTime<chrono::Utc>,
 ) -> String {
@@ -99,6 +104,11 @@ fn show_lines(
 ///
 /// Records the terminal outcome; signaling the live handle is the caller's job, since only the
 /// process that started a task holds its token.
+#[allow(
+    dead_code,
+    reason = "no surface calls it, only its tests: \
+              the screen cancels through the runtime's tasks door; step 4.9 removes it"
+)]
 pub(crate) async fn cancel(
     store: &Store,
     session: uuid::Uuid,

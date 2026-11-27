@@ -219,8 +219,8 @@ fn completer() -> Completer {
 }
 
 /// The directory a test's completions are made in when none of them is a `/cd`.
-fn cwd() -> meka_base::workspace::SharedCwd {
-    meka_base::workspace::SharedCwd::new(std::env::temp_dir())
+fn cwd() -> PathBuf {
+    std::env::temp_dir()
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn cd_completes_directories_only_and_hides_dotfiles() {
     std::fs::create_dir(temp.path().join(".git")).expect("dir");
     std::fs::write(temp.path().join("notes.txt"), b"x").expect("file");
     let completer = completer();
-    let cwd = meka_base::workspace::SharedCwd::new(temp.path().to_path_buf());
+    let cwd = temp.path().to_path_buf();
     let rows: Vec<String> = completer
         .suggestions("/cd ", 4, &cwd)
         .into_iter()
@@ -425,16 +425,16 @@ fn accepting_a_completion_replaces_the_token_it_completes() {
 
 /// The recall table is the store's, so a migrated store has to exist before the recall can
 /// be opened on it.
-async fn recall_in(temp: &tempfile::TempDir) -> RecallStore {
+async fn recall_in(temp: &tempfile::TempDir) -> crate::runtime::doors::Recall {
     let path = temp.path().join("meka.db");
-    meka_store::Store::open(
+    let store = meka_store::Store::open(
         &path,
         &Default::default(),
         meka_base::clock::Clock::system(),
     )
     .await
     .expect("a migrated store");
-    RecallStore::open(&path, 100, meka_base::clock::Clock::system()).expect("recall")
+    crate::runtime::doors::Recall::open_for_test(&store).expect("recall")
 }
 
 /// The editing keys are Emacs's: Ctrl+U kills to the start of the line, Ctrl+K to its end,
@@ -780,19 +780,13 @@ fn cd_moves_the_session_directory_and_not_the_process() {
     let temp = tempfile::tempdir().expect("tempdir");
     let target = meka_base::workspace::canonical_for_test(temp.path());
     let process_cwd = std::env::current_dir().expect("cwd");
-    let cwd = meka_base::workspace::SharedCwd::new(PathBuf::from("/this/path/does/not/exist"));
+    let cwd = PathBuf::from("/this/path/does/not/exist");
     let landed = handle_cd(&cwd, &process_cwd, target.to_str().expect("utf-8"));
     assert_eq!(landed.as_deref(), Ok(target.as_path()));
-    assert_eq!(cwd.get(), target);
     assert_eq!(std::env::current_dir().expect("cwd"), process_cwd);
     let file = temp.path().join("not-a-directory");
     std::fs::write(&file, b"x").expect("file");
-    assert!(handle_cd(&cwd, &process_cwd, file.to_str().expect("utf-8")).is_err());
-    assert_eq!(
-        cwd.get(),
-        target,
-        "a refused move leaves the directory where it was"
-    );
+    assert!(handle_cd(&target, &process_cwd, file.to_str().expect("utf-8")).is_err());
 }
 
 #[test]
