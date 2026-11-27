@@ -11,7 +11,6 @@ use std::{
 use meka_base::{
     config::PromptPadding,
     conversation::InboxClass,
-    frontend::FrontendEvent,
     text::{display_width, wrap_to_width},
 };
 use ratatui::{
@@ -2102,33 +2101,10 @@ pub(crate) enum Activity {
 }
 
 impl Activity {
-    /// What the agent is doing once `event` has passed: the stream names the thinking, the
-    /// answer and the calls as they start, and a call's end or a thinking block's leaves the
-    /// agent at work with nothing said yet about what comes next.
-    #[allow(
-        dead_code,
-        reason = "the old translator's working row, which only its tests call; step 4.7g deletes it"
-    )]
-    pub(crate) fn note(&mut self, event: &FrontendEvent) {
-        match event {
-            FrontendEvent::TurnStarted { .. }
-            | FrontendEvent::TurnFinished
-            | FrontendEvent::ThinkingEnded
-            | FrontendEvent::ToolCallCompleted { .. } => *self = Self::Working,
-            FrontendEvent::ThinkingDelta(_)
-            | FrontendEvent::ThinkingProgress { .. }
-            | FrontendEvent::ThinkingBlock { .. } => *self = Self::Thinking,
-            FrontendEvent::AssistantTextDelta(_) => *self = Self::Answering,
-            FrontendEvent::ToolCallComposing { .. } | FrontendEvent::ToolCallStarted { .. } => {
-                *self = Self::UsingTool;
-            }
-            _ => {}
-        }
-    }
-
-    /// What the agent is doing once the runtime's `event` has passed, as [`Self::note`] reads the
-    /// engine's event it stands for: a thought completed with no words is the end of one, and only
-    /// a turn that succeeded leaves the agent at work as it ends.
+    /// What the agent is doing once the runtime's `event` has passed: the stream names the
+    /// thinking, the answer and the calls as they start; a call's end, a thought completed with no
+    /// words and a turn that succeeded leave the agent at work with nothing said yet about what
+    /// comes next; what says nothing about the agent's doing leaves the word as it was.
     pub(crate) fn take(&mut self, event: &crate::runtime::event::Event) {
         use meka_base::conversation::ContentBlock;
 

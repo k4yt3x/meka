@@ -1495,17 +1495,10 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
     ),
     (
         "src/host/tui/model.rs",
-        "meka_store",
-        "the old translator's pages of the log, which only its tests read, until step 4.7g deletes \
-         it",
-    ),
-    (
-        "src/host/tui/model.rs",
         "meka_tools",
-        "a report's stage direction, worded beside the report, until step 5.1 or 7.1 moves it to \
-         the runtime; and the table of what a call changes, which drawing the call reads, and \
-         which tools run a worker, which the status row counts as sub-agents, until step 7.1 makes \
-         the screen a crate and decides its dependencies",
+        "the table of what a call changes, which drawing the call reads, and which tools run a \
+         worker, which the status row counts as sub-agents, until step 7.1 makes the screen a crate \
+         and decides its dependencies",
     ),
     (
         "src/host/tui/model/rows.rs",

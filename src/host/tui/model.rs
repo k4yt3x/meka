@@ -11,11 +11,10 @@ use meka_base::{
     checklist::ChecklistItem,
     config::{PromptPadding, TurnEndFact},
     conversation::{Change, ContentBlock, InboxClass, ResultDisplay, Role, ToolResultContent},
-    frontend::{FrontendEvent, NoticeLevel},
+    frontend::NoticeLevel,
     text::sanitize_stream_text,
     turn::{TurnRecord, TurnStatus},
 };
-use meka_store::LogRow;
 use uuid::Uuid;
 
 /// Bytes of a tool's output or result kept for display. Shell output can run to the 64 MiB bound
@@ -304,9 +303,6 @@ pub(crate) struct Transcript {
     /// The permission level the running turn opened under, from its opening until its end:
     /// what a prompt that joins it runs under.
     turn_level: Option<meka_base::permission::Permission>,
-    /// Whether a checklist nudge was the last thing said, so the stage direction that follows
-    /// stands for a nudge the log records.
-    nudged: bool,
     /// Where the running turn's opening stands on the tail, its first prompt, from the opening
     /// until its message is announced: what the opening's message says ahead of the words typed,
     /// a report, goes there, as a replay of the log draws it.
@@ -324,10 +320,6 @@ pub(crate) struct Transcript {
     /// and where on the tail it was announced, put there once the page lands, so a list the page
     /// already draws is not drawn twice and a turn under way is not cut by it.
     held_checklist: Option<(Vec<ChecklistItem>, usize)>,
-    /// The stretches of the log the session's conversation no longer holds, which a replay leaves
-    /// out, so the screen shows the conversation that goes on rather than the log; `None` until
-    /// they are read after a reset.
-    rewound: Option<Vec<meka_store::Rewound>>,
     /// When the running turn started, for the duration its closing row states.
     turn_started: Option<DateTime<Utc>>,
     /// The closing row of a turn that failed or was interrupted, held until the row that says so
@@ -375,13 +367,11 @@ impl Transcript {
             background_tasks: Vec::new(),
             turn_records: std::collections::HashMap::new(),
             turn_level: None,
-            nudged: false,
             opening_at: None,
             below_checklist: None,
             awaiting_first_page: false,
             appended_inbox: Vec::new(),
             held_checklist: None,
-            rewound: None,
             turn_started: None,
             pending_turn_end: None,
             thinking_shown: false,
@@ -482,41 +472,6 @@ impl Transcript {
         }
     }
 
-    /// A compaction's row and its contents: the checkpoint's steps, as the transcript draws a
-    /// turn's, then `summary` unless it is blank.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    fn compaction_entries(
-        &mut self,
-        record: &meka_base::conversation::CompactionRecord,
-    ) -> Vec<Entry> {
-        let mut contents = compaction_steps(record);
-        let summary = record.written_summary.trim();
-        if !summary.is_empty() {
-            contents.push(Item::CompactionSummary {
-                text: summary.to_string(),
-            });
-        }
-        let head = self.entry(Item::Compaction {
-            headline: record.headline().to_string(),
-            departures: record
-                .departures()
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-        });
-        let id = head.id;
-        let mut entries = vec![head];
-        for item in contents {
-            let mut entry = self.entry(item);
-            entry.compaction = Some(id);
-            entries.push(entry);
-        }
-        entries
-    }
-
     fn touch(&mut self, index: usize) {
         self.revision += 1;
         if let Some(entry) = self.tail.get_mut(index) {
@@ -571,25 +526,6 @@ impl Transcript {
         pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
     ) {
         self.pictures = pictures;
-    }
-
-    /// The picture of `source`: decoded from its bytes when they are here, else the one read for
-    /// the page it is on.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    fn picture_of(&self, source: &meka_base::image::ImageSource) -> crate::render::tui::Picture {
-        match source {
-            meka_base::image::ImageSource::Blob { hash, .. } => self
-                .pictures
-                .get(hash)
-                .cloned()
-                .unwrap_or_else(crate::render::tui::Picture::unread),
-            meka_base::image::ImageSource::Base64 { .. } => {
-                crate::render::tui::Picture::from_source(source)
-            }
-        }
     }
 
     /// Whether the log has rows the transcript has not read a page of yet.
@@ -650,50 +586,6 @@ impl Transcript {
     /// What a prompt that arrives now runs under: the running turn's level once it has opened.
     fn joining_turn(&self) -> RanUnder {
         self.turn_level.map_or(RanUnder::Pending, RanUnder::Level)
-    }
-
-    /// What a replayed prompt of `turn` ran under: the level its turn recorded.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    fn ran_under(&self, turn: Option<Uuid>) -> RanUnder {
-        turn.and_then(|turn| self.turn_records.get(&turn))
-            .map_or(RanUnder::Unrecorded, |record| {
-                RanUnder::Level(record.permission)
-            })
-    }
-
-    /// What the session's conversation no longer holds of its log, which a replay leaves out.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    pub(crate) fn set_rewound(&mut self, rewound: Vec<meka_store::Rewound>) {
-        self.rewound = Some(rewound);
-    }
-
-    /// Whether the session's rewound stretches have been read since the window was reset.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    pub(crate) fn knows_rewound(&self) -> bool {
-        self.rewound.is_some()
-    }
-
-    /// `page` without the rows the conversation no longer holds, read before anything else is, so
-    /// a rewound turn closes nowhere either, at a page's edge included. The page's span is the
-    /// page as read, which is what the next read starts from.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    fn without_rewound(&self, mut page: meka_store::LogPage) -> meka_store::LogPage {
-        let rewound = self.rewound.as_deref().unwrap_or_default();
-        page.rows
-            .retain(|row| !meka_store::is_rewound(rewound, row.id));
-        page
     }
 
     /// The row that closes the recorded turn `turn`, or `None` while the turn is still open, when
@@ -768,7 +660,6 @@ impl Transcript {
         self.log_end = log_end;
         self.orphan_results.clear();
         self.turn_records.clear();
-        self.rewound = None;
         self.turn_started = None;
         self.pending_turn_end = None;
         self.tail.retain(|entry| match entry.item {
@@ -785,7 +676,6 @@ impl Transcript {
         self.open_text = None;
         self.open_thinking = None;
         self.streamed_open.clear();
-        self.nudged = false;
         self.opening_at = None;
         self.appended_inbox.clear();
         self.offered_pictures.clear();
@@ -864,154 +754,6 @@ impl Transcript {
     pub(crate) fn set_log_end(&mut self, log_end: Option<i64>) {
         self.log_end = log_end;
         self.more_above = log_end.is_some();
-    }
-
-    /// A page read upward from the window's floor (or from the log's end into an empty window),
-    /// put above what the window holds. The newest pages go when the window would exceed its
-    /// bound, which detaches the tail until scrolling down brings them back.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    pub(crate) fn load_page_above(&mut self, page: meka_store::LogPage) {
-        self.more_above = page.more;
-        let Some((first_row, last_row)) = page_span(&page) else {
-            self.put_held_checklist();
-            return;
-        };
-        let page = self.without_rewound(page);
-        // The first page after a reset is the newest, so its last turn ends with the log.
-        let closes_log = self.pages.is_empty() && self.window.is_empty();
-        let (mut entries, mut ends_with_turn_end, last_turn_start) =
-            self.build_entries(&page.rows, false, closes_log);
-        self.attach_orphans(&mut entries);
-        let (first_turn, last_turn) = edge_turns(&page);
-        // The page's last turn ended in the window below when another turn's rows, or the log's
-        // end, are there: each of its calls here that nothing there answered never ran, as
-        // `build_entries` takes out of a turn that ends inside the page.
-        if let Some(turn) = last_turn
-            && !self.pages.is_empty()
-            && (self.attached || self.pages.iter().any(|page| page.last_turn != Some(turn)))
-        {
-            self.take_out_unrun_calls(&mut entries, last_turn_start, turn);
-        }
-        // The join with the page below: a turn that ends where the next page begins closes here,
-        // unless that page already opens with the row.
-        if let Some(below) = self.pages.front()
-            && !below.starts_with_turn_end
-            && let Some(ended) = last_turn
-            && below.first_turn != Some(ended)
-            && let Some(entry) = self.turn_end_entry(ended)
-        {
-            entries.push(entry);
-            ends_with_turn_end = true;
-        }
-        self.pages.push_front(Page {
-            first_row,
-            last_row,
-            entries: entries.len(),
-            first_turn,
-            last_turn,
-            last_turn_start,
-            starts_with_turn_end: false,
-            ends_with_turn_end,
-        });
-        entries.append(&mut self.window);
-        self.window = entries;
-        while self.rows_held() > HISTORY_WINDOW_ROWS && self.pages.len() > 1 {
-            if let Some(dropped) = self.pages.pop_back() {
-                let keep = self.window.len().saturating_sub(dropped.entries);
-                // The newest page goes first, so the first list found is the last drawn.
-                if self.below_checklist.is_none() {
-                    self.below_checklist = self
-                        .window
-                        .get(keep..)
-                        .unwrap_or_default()
-                        .iter()
-                        .rev()
-                        .find_map(|entry| match &entry.item {
-                            Item::Checklist { items } => Some(items.clone()),
-                            _ => None,
-                        });
-                }
-                self.window.truncate(keep);
-                self.attached = false;
-            }
-        }
-        self.settle_banner();
-        self.revision += 1;
-        self.put_held_checklist();
-    }
-
-    /// A page read downward from the window's ceiling, put below what the window holds; the
-    /// window reattaches to the tail when the page reaches the opening row. The oldest pages go
-    /// when the window would exceed its bound.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    pub(crate) fn load_page_below(&mut self, page: meka_store::LogPage) {
-        let Some((first_row, last_row)) = page_span(&page) else {
-            self.attached = true;
-            self.below_checklist = None;
-            return;
-        };
-        let page = self.without_rewound(page);
-        let (mut entries, ends_with_turn_end, last_turn_start) =
-            self.build_entries(&page.rows, true, !page.more);
-        let (first_turn, last_turn) = edge_turns(&page);
-        // The window's last turn ends in this page when another turn's rows, or the log's end,
-        // are here: each of its calls above that nothing answered never ran, as `build_entries`
-        // takes out of a turn that ends inside the page.
-        if let Some(above) = self.pages.back()
-            && let Some(turn) = above.last_turn
-            && (first_turn != Some(turn) || last_turn != Some(turn) || !page.more)
-        {
-            let from = self.window.len().saturating_sub(above.entries) + above.last_turn_start;
-            let mut window = std::mem::take(&mut self.window);
-            let held = window.len();
-            self.take_out_unrun_calls(&mut window, from, turn);
-            let removed = held.saturating_sub(window.len());
-            self.window = window;
-            if let Some(above) = self.pages.back_mut() {
-                above.entries = above.entries.saturating_sub(removed);
-            }
-        }
-        // The join with the page above: the turn its last row belongs to ends here when this
-        // page opens another, unless that page already closes it.
-        let mut starts_with_turn_end = false;
-        if let Some(above) = self.pages.back()
-            && !above.ends_with_turn_end
-            && let Some(ended) = above.last_turn
-            && first_turn != Some(ended)
-            && let Some(entry) = self.turn_end_entry(ended)
-        {
-            entries.insert(0, entry);
-            starts_with_turn_end = true;
-        }
-        self.pages.push_back(Page {
-            first_row,
-            last_row,
-            entries: entries.len(),
-            first_turn,
-            last_turn,
-            last_turn_start: last_turn_start + usize::from(starts_with_turn_end),
-            starts_with_turn_end,
-            ends_with_turn_end,
-        });
-        self.window.extend(entries);
-        if !page.more {
-            self.attached = true;
-            self.below_checklist = None;
-        }
-        while self.rows_held() > HISTORY_WINDOW_ROWS && self.pages.len() > 1 {
-            if let Some(dropped) = self.pages.pop_front() {
-                self.window.drain(..dropped.entries.min(self.window.len()));
-                self.more_above = true;
-            }
-        }
-        self.settle_banner();
-        self.revision += 1;
     }
 
     fn rows_held(&self) -> usize {
@@ -1254,26 +996,6 @@ impl Transcript {
         }
     }
 
-    /// Send the followup the screen held for the end of a turn, `id` while it waited: drawn again
-    /// at the end of the tail, where the turn it opens begins, as the prompt it now is, its waiting
-    /// copy let go wherever it was typed.
-    #[allow(
-        dead_code,
-        reason = "the old loop's followup, which only its test calls; step 4.7g deletes it"
-    )]
-    pub(crate) fn send_followup(&mut self, id: u64, text: String) {
-        if let Some(index) = self.tail.iter().position(|entry| entry.id == id) {
-            self.remove_entry(index);
-        }
-        self.push(Item::Prompt {
-            text,
-            class: None,
-            inbox_id: None,
-            delivered: true,
-            ran_under: RanUnder::Pending,
-        });
-    }
-
     fn close_streams(&mut self) {
         if let Some(index) = self.open_thinking.take() {
             self.end_thinking(index);
@@ -1514,7 +1236,6 @@ impl Transcript {
         let appended = std::mem::take(&mut self.appended_inbox);
         self.mark_delivered(&appended);
         self.turn_level = None;
-        self.nudged = false;
         self.opening_at = None;
         // A call with no result when the turn ended never ran: one still being written, or
         // written whole and cut before it was run, an attempt that failed and was tried
@@ -1744,335 +1465,6 @@ impl Transcript {
         self.flush_turn_end();
     }
 
-    /// Take one event from the agent.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    pub(crate) fn apply(&mut self, event: FrontendEvent) {
-        match event {
-            FrontendEvent::SessionStarted { id } => self.session_created(id),
-            FrontendEvent::TurnStarted { .. } => {
-                self.flush_turn_end();
-                self.turn_started = Some(Utc::now());
-                self.close_streams();
-            }
-            // Every prompt sent and waiting for this turn is the turn's.
-            FrontendEvent::TurnOpened { permission } => self.turn_opened(permission),
-            FrontendEvent::TurnFinished => self.close_streams(),
-            // The turn's closing row. A turn that succeeded closes at once; one that failed or was
-            // interrupted waits for the host's row saying so, which follows this event.
-            FrontendEvent::TurnEnded { ending, .. } => {
-                self.turn_closing();
-                let ended_at = Utc::now();
-                let elapsed = self
-                    .turn_started
-                    .take()
-                    .and_then(|started| (ended_at - started).to_std().ok());
-                if let Some(text) = crate::render::turn_end_summary(
-                    &self.settings.turn_end_summary,
-                    ending.status,
-                    ending.stop_reason,
-                    ended_at,
-                    elapsed,
-                    &ending.usage,
-                    ended_at,
-                ) {
-                    self.turn_end_row(ending.status, text);
-                }
-            }
-            // A typed prompt is never withdrawn here, and an inbox turn's withdrawal is the inbox's
-            // own bookkeeping.
-            FrontendEvent::PromptWithdrawn => {}
-            // Words another client posted and a schedule's fire, landing at a round boundary:
-            // drawn where they land, as a replay draws them. A fire is said as the stage direction
-            // a replay says, with how late it ran, which only the live announcement knows.
-            FrontendEvent::InboxAppended { blocks, late } => {
-                for (position, block) in blocks.iter().enumerate() {
-                    if let ContentBlock::Scheduled {
-                        schedule_id,
-                        prompt,
-                        ..
-                    } = block
-                    {
-                        self.close_streams();
-                        self.push_left_to_replay(Item::note(crate::render::fire_direction(
-                            schedule_id,
-                            prompt,
-                            lateness_of(&late, position),
-                        )));
-                    } else if let Some(item) = self.inbox_prompt(block) {
-                        self.close_streams();
-                        self.push(item);
-                    }
-                }
-            }
-            FrontendEvent::InboxDelivered { item_ids } => self.mark_delivered(&item_ids),
-            FrontendEvent::InboxWithdrawn { item_id } => self.mark_withdrawn(&[item_id]),
-            // The reply is recorded as it came, with no words to draw, so the screen says what
-            // happened in its own words, as the replay of the log says it.
-            FrontendEvent::NoAnswer => {
-                self.close_streams();
-                self.push_left_to_replay(Item::note(NO_ANSWER));
-            }
-            // Said as the replay of the log says it, from the reply's record.
-            FrontendEvent::ReplyStopped { stop_reason } => {
-                if let Some(direction) = crate::render::reply_stop_direction(stop_reason) {
-                    self.close_streams();
-                    self.push_left_to_replay(Item::note(direction));
-                }
-            }
-            // The words are the model's to read; the stage direction that follows a checklist
-            // nudge is what the person sees of it, counted live, where a replay of the log says it
-            // in the words the log can carry.
-            FrontendEvent::Nudged { kind, .. } => {
-                self.nudged = kind == meka_base::conversation::NudgeKind::Checklist;
-            }
-            // What reported is said as a stage direction; the words are the model's to read.
-            FrontendEvent::BackgroundReported { tasks, .. } => {
-                self.remember_background_tasks(tasks.clone());
-                self.close_streams();
-                self.push_left_to_replay(Item::Notice {
-                    level: NoticeLevel::Info,
-                    text: meka_tools::background::report_direction(&tasks),
-                });
-            }
-            // The message a turn opens with, whichever door opened it. The person's own words are
-            // drawn as they are typed and the context block is Meka's; a fire and a report are
-            // said as the stage directions a replay of the log says, so the two read alike.
-            // A fire says how late it ran, news as it happens, which a replay of the log does
-            // not know.
-            FrontendEvent::MessageAppended {
-                message,
-                outcomes,
-                late,
-            } => {
-                self.remember_background_tasks(outcomes.clone());
-                let mut offered = std::mem::take(&mut self.offered_pictures).into_iter();
-                let invoked = message
-                    .content
-                    .iter()
-                    .any(|block| matches!(block, ContentBlock::Invocation { .. }));
-                // What the message says ahead of what was sent, a report, stands ahead of the
-                // prompt it was drawn as, its words or the pictures of a prompt of images alone,
-                // as a replay of the log draws it.
-                let sent_at = message.content.iter().position(|block| {
-                    matches!(
-                        block,
-                        ContentBlock::Text { .. } | ContentBlock::Image { .. }
-                    )
-                });
-                let mut ahead = self.opening_at.take();
-                for (position, block) in message.content.iter().enumerate() {
-                    let item = match block {
-                        ContentBlock::Scheduled {
-                            schedule_id,
-                            prompt,
-                            ..
-                        } => Item::note(crate::render::fire_direction(
-                            schedule_id,
-                            prompt,
-                            lateness_of(&late, position),
-                        )),
-                        ContentBlock::BackgroundReport { .. } => {
-                            Item::note(meka_tools::background::report_direction(&outcomes))
-                        }
-                        // A command line is not echoed when it is typed, so what it invoked is
-                        // said here, as a replay says it, with the words typed with it under it.
-                        ContentBlock::Invocation {
-                            kind,
-                            name,
-                            directive,
-                            ..
-                        } => {
-                            self.close_streams();
-                            self.push_left_to_replay(Item::note(kind.direction(name)));
-                            if meka_base::text::is_blank(directive) {
-                                continue;
-                            }
-                            Item::Prompt {
-                                text: directive.trim().to_string(),
-                                class: None,
-                                inbox_id: None,
-                                delivered: true,
-                                ran_under: self.joining_turn(),
-                            }
-                        }
-                        // Words another client posted to the inbox, read by the model with this
-                        // turn: drawn as a replay draws them, unless the screen drew them when it
-                        // enqueued them itself; the delivery mark then reaches either.
-                        ContentBlock::Inbox { .. } => match self.inbox_prompt(block) {
-                            Some(item) => item,
-                            None => continue,
-                        },
-                        // The images a command line took, said with what it invoked, as a replay
-                        // says them.
-                        ContentBlock::Image { source } if invoked => {
-                            Item::Image(offered.next().unwrap_or_else(|| self.picture_of(source)))
-                        }
-                        // Drawn when they were typed; an editor's resources never reach the
-                        // screen live.
-                        ContentBlock::Text { .. }
-                        | ContentBlock::Resource { .. }
-                        | ContentBlock::TurnContext { .. }
-                        | ContentBlock::Nudge { .. }
-                        | ContentBlock::HarnessNote { .. }
-                        | ContentBlock::Summary { .. }
-                        | ContentBlock::Refusal { .. }
-                        | ContentBlock::Unrecognized { .. }
-                        | ContentBlock::Image { .. }
-                        | ContentBlock::Thinking { .. }
-                        | ContentBlock::RedactedThinking { .. }
-                        | ContentBlock::ToolUse { .. }
-                        | ContentBlock::ToolResult { .. } => continue,
-                    };
-                    self.place_in_opening(item, position, sent_at, &mut ahead);
-                }
-            }
-            FrontendEvent::AssistantTextDelta(text) => self.append_text(&text),
-            FrontendEvent::ThinkingProgress { estimated_tokens } => {
-                self.append_thinking(None, estimated_tokens);
-            }
-            FrontendEvent::ThinkingDelta(text) => self.append_thinking(Some(&text), None),
-            FrontendEvent::ThinkingEnded => {
-                if let Some(index) = self.open_thinking.take() {
-                    self.end_thinking(index);
-                }
-            }
-            // Drawn as a replay of the log draws the block.
-            FrontendEvent::RedactedThinking => self.thought_redacted(),
-            FrontendEvent::ThinkingBlock { content } => self.thought_ended(&content),
-            FrontendEvent::ToolCallComposing { id, name } => {
-                self.close_streams();
-                self.push(composing_call(id, name));
-            }
-            FrontendEvent::ToolCallStarted {
-                id,
-                name,
-                input,
-                display_summary,
-                ..
-            } => {
-                self.close_streams();
-                // The call being written under this id, never an earlier round's call that a
-                // provider gave the same id, which a call that streamed no composing first meets.
-                let composing = self.tail.iter().rposition(|entry| {
-                    matches!(&entry.item, Item::ToolCall {
-                        id: call,
-                        state: ToolState::Composing,
-                        ..
-                    } if *call == id)
-                });
-                let index = match composing {
-                    Some(index) => index,
-                    None => self.push_entry(composing_call(id, name.clone())),
-                };
-                self.call_started(index, name, input, display_summary);
-            }
-            FrontendEvent::ToolCallOutputDelta { id, chunk } => {
-                if let Some(index) = self.tool_index(&id) {
-                    self.call_output(index, &chunk);
-                }
-            }
-            FrontendEvent::ToolCallCompleted {
-                id,
-                is_error,
-                content,
-                metadata,
-                display,
-                ..
-            } => {
-                if let Some(index) = self.tool_index(&id) {
-                    self.call_completed(index, &content, is_error, metadata.as_ref(), &display);
-                }
-            }
-            // A list announced while the first page of the log is still being read waits for it,
-            // and the list a resumed session hydrates is then the list its replay drew last, which
-            // says nothing new.
-            FrontendEvent::ChecklistUpdated { items } if self.reading_first_page() => {
-                self.held_checklist = Some((items, self.tail.len()));
-            }
-            FrontendEvent::ChecklistUpdated { items } => self.show_checklist(items),
-            FrontendEvent::SubAgentActivity {
-                tool_call_id,
-                summary,
-            } => {
-                if let Some(index) = self.tool_index(&tool_call_id) {
-                    self.call_activity(index, summary);
-                }
-            }
-            // The turn's usage reaches the screen with its ending.
-            FrontendEvent::TokenUsage(_) => {}
-            // The gauge reads the cells the screen shares with the agent, on every frame.
-            FrontendEvent::ContextMeasured { .. } => {}
-            // A stage direction and an advisory are one register on the screen; the level is
-            // what tells a warning from a note.
-            FrontendEvent::Notice(notice) => {
-                self.close_streams();
-                let item = Item::Notice {
-                    level: notice.level,
-                    text: notice.text,
-                };
-                // A nudge's direction stands for a nudge the log records, which a replay draws
-                // in its own words; another notice between the two leaves the nudge waiting for
-                // it.
-                if notice.kind == meka_base::frontend::NoticeKind::StageDirection
-                    && std::mem::take(&mut self.nudged)
-                {
-                    self.push_left_to_replay(item);
-                } else {
-                    self.push(item);
-                }
-            }
-            FrontendEvent::McpProgress(update) => {
-                let line = progress_line(
-                    &update.server_name,
-                    &update.tool_name,
-                    update.progress,
-                    update.total,
-                    update.message.as_deref(),
-                );
-                if let Some(index) = self.tail.iter().rposition(|entry| {
-                    matches!(&entry.item, Item::ToolCall {
-                        state: ToolState::Running,
-                        ..
-                    })
-                }) {
-                    self.call_progress(index, line);
-                }
-            }
-            // The transcript is a record of what was said, not a view of the model's window, so
-            // a compaction changes nothing already on it; the row says what happened, in the words
-            // a replay of the log's boundary uses, so a resumed session reads as this one did.
-            FrontendEvent::Compacted { record, .. } => {
-                self.close_streams();
-                let entries = self.compaction_entries(&record);
-                self.place_compaction(entries);
-            }
-            FrontendEvent::CompactionStarted { .. } | FrontendEvent::CompactionFailed { .. } => {}
-            // The compaction's row shows its checkpoint once it lands, from the record.
-            FrontendEvent::CheckpointCallCompleted { .. } => {}
-            // A call its round ended without running goes now, as one the turn's end finds does:
-            // the log holds none of it.
-            //
-            // By its state too, since a stream tried again can bring a call under the same id while
-            // the attempt before left one composing.
-            FrontendEvent::ToolCallDropped { id, started } => {
-                let state = if started {
-                    ToolState::Running
-                } else {
-                    ToolState::Composing
-                };
-                if let Some(index) = self.tail.iter().rposition(|entry| {
-                    matches!(&entry.item, Item::ToolCall { id: call, state: drawn, .. }
-                        if *call == id && *drawn == state)
-                }) {
-                    self.remove_entry(index);
-                }
-            }
-        }
-    }
-
     /// How many of the session's background tasks run, as the rows held say: a sub-agent run in
     /// the background, spawned or followed up, is a task row too, and is counted as the sub-agent
     /// it is, not here.
@@ -2117,354 +1509,6 @@ impl Transcript {
                 None => self.background_tasks.push(task),
             }
         }
-    }
-
-    /// The stage direction for a replayed report, from the tasks the screen has read.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    fn replayed_report_direction(&self, task_ids: &[String]) -> String {
-        meka_tools::background::replayed_report_direction(&self.background_tasks, task_ids)
-    }
-
-    /// The items a run of log events shows, the way a resume shows them: what each side said, the
-    /// calls the model made with their results, the stage directions the live run showed, and a
-    /// row for each compaction and rewind. A result whose call is not in the run is given to the
-    /// call in the window when `window_holds_older` (a page read below it), and otherwise kept
-    /// for the older page the call is on: a call precedes its result, so a page read above the
-    /// window cannot owe one to it, and a repeated call id must not take a newer call's result.
-    /// Besides the items, whether they end on a turn's closing row and where the last turn's begin.
-    #[allow(
-        dead_code,
-        reason = "the old translator, which only its tests call; step 4.7g deletes it"
-    )]
-    fn build_entries(
-        &mut self,
-        rows: &[LogRow],
-        window_holds_older: bool,
-        closes_log: bool,
-    ) -> (Vec<Entry>, bool, usize) {
-        use meka_store::Said;
-        let mut out: Vec<Entry> = Vec::new();
-        let mut shown_checklist: Option<Vec<ChecklistItem>> = None;
-        // Without the stretches, which a failed read leaves the screen, every row says what it
-        // holds and a rewind says nothing.
-        let rewound = self.rewound.clone().unwrap_or_default();
-        // The turn of the last row: a turn ends where the next row names another or none, and the
-        // last turn of the log ends with the log.
-        let mut turn: Option<Uuid> = None;
-        let find_call = |out: &[Entry], id: &str| {
-            out.iter().rposition(
-                |entry| matches!(&entry.item, Item::ToolCall { id: call, .. } if call == id),
-            )
-        };
-        // Where the turn being drawn begins in `out`.
-        let mut turn_start = 0;
-        // What stopped a reply that made calls, said once the results that answered them are.
-        let mut stop_direction: Option<String> = None;
-        for row in rows {
-            if row.turn_id != turn {
-                if let Some(ended) = turn {
-                    self.take_out_unrun_calls(&mut out, turn_start, ended);
-                    if let Some(entry) = self.turn_end_entry(ended) {
-                        out.push(entry);
-                    }
-                }
-                stop_direction = None;
-                turn_start = out.len();
-            }
-            // A row naming no turn was written between turns, as a rewind is, so the turn before it
-            // has ended; in a log written before turns were recorded, no row names one.
-            turn = row.turn_id;
-            // A copy standing alone marks where the turn that wrote it ends, and is drawn as the
-            // turn that said it.
-            let ran_under = self.ran_under(row.said.as_ref().map_or(turn, |said| said.turn_id));
-            let message = match row.said(&rewound) {
-                Said::Message(message) => message,
-                Said::Compaction { record } => {
-                    let entries = self.compaction_entries(record);
-                    out.extend(entries);
-                    continue;
-                }
-                // The live screen drew nothing for a compaction that failed; the turn's end says
-                // how the turn went.
-                Said::CompactionFailed { .. } => continue,
-                Said::Rewind { turns, .. } => {
-                    let entry = self.entry(Item::note(rewound_note(turns)));
-                    out.push(entry);
-                    continue;
-                }
-                // The live run said nothing of a prompt it took back to join a message to it.
-                Said::Join { .. } => continue,
-                Said::Nothing => continue,
-            };
-            if let Some(note) = crate::render::nudge_direction(message) {
-                let entry = self.entry(Item::note(note));
-                out.push(entry);
-            }
-            // Said of a reply that ended answering nothing, as the live screen says it; one cut
-            // short did not end, and its turn's row says what cut it.
-            let cut = row.reply.as_ref().is_some_and(|reply| reply.cut.is_some());
-            let no_answer = message.holds_no_answer() && !cut;
-            let mut checklist = None;
-            let with_mentions;
-            let shown;
-            let content = if message.role == Role::User
-                && message
-                    .content
-                    .iter()
-                    .any(|block| matches!(block, ContentBlock::Resource { .. }))
-            {
-                with_mentions = meka_base::conversation::mentions_inline(&message.content);
-                with_mentions.as_slice()
-            } else {
-                shown = message.shown_content();
-                &shown
-            };
-            for block in content {
-                if !matches!(block, ContentBlock::ToolResult { .. }) {
-                    self.draw_batch_checklist(&mut out, &mut checklist, &mut shown_checklist);
-                }
-                match block {
-                    ContentBlock::Text { text, .. } => {
-                        if text.trim().is_empty() {
-                            continue;
-                        }
-                        let item = match message.role {
-                            Role::Assistant => Item::Text {
-                                text: sanitize_stream_text(text),
-                                streaming: false,
-                            },
-                            Role::User => Item::Prompt {
-                                text: text.trim().to_string(),
-                                class: None,
-                                inbox_id: None,
-                                delivered: true,
-                                ran_under,
-                            },
-                        };
-                        let entry = self.entry(item);
-                        out.push(entry);
-                    }
-                    // The model's words in the field its provider keeps for declining, drawn as
-                    // its words.
-                    ContentBlock::Refusal { text, .. } => {
-                        let entry = self.entry(Item::Text {
-                            text: sanitize_stream_text(text),
-                            streaming: false,
-                        });
-                        out.push(entry);
-                    }
-                    // Nothing a reader can draw: kept for the record.
-                    ContentBlock::Unrecognized { .. } => {}
-                    // The person's words, labeled as the live screen labeled them.
-                    ContentBlock::Inbox {
-                        item_id,
-                        class,
-                        body,
-                        ..
-                    } => {
-                        let entry = self.entry(Item::Prompt {
-                            text: body.trim().to_string(),
-                            class: *class,
-                            inbox_id: *item_id,
-                            delivered: true,
-                            ran_under,
-                        });
-                        out.push(entry);
-                    }
-                    // What was invoked, said as the live screen said it, then the words typed
-                    // with it as the person's.
-                    ContentBlock::Invocation {
-                        kind,
-                        name,
-                        directive,
-                        ..
-                    } => {
-                        let entry = self.entry(Item::note(kind.direction(name)));
-                        out.push(entry);
-                        if !meka_base::text::is_blank(directive) {
-                            let entry = self.entry(Item::Prompt {
-                                text: directive.trim().to_string(),
-                                class: None,
-                                inbox_id: None,
-                                delivered: true,
-                                ran_under,
-                            });
-                            out.push(entry);
-                        }
-                    }
-                    // Folded into the words around it by `conversation::mentions_inline`.
-                    ContentBlock::Resource { .. } => {}
-                    // Meka's words: a replay says the stage direction the live screen said.
-                    ContentBlock::Scheduled {
-                        schedule_id,
-                        prompt,
-                        ..
-                    } => {
-                        let entry = self.entry(Item::note(crate::render::fire_direction(
-                            schedule_id,
-                            prompt,
-                            None,
-                        )));
-                        out.push(entry);
-                    }
-                    ContentBlock::BackgroundReport { task_ids, .. } => {
-                        let entry =
-                            self.entry(Item::note(self.replayed_report_direction(task_ids)));
-                        out.push(entry);
-                    }
-                    // Meka's own words for the turn or the model; a replay shows what was typed.
-                    ContentBlock::TurnContext { .. }
-                    | ContentBlock::Nudge { .. }
-                    | ContentBlock::HarnessNote { .. }
-                    | ContentBlock::Summary { .. } => {}
-                    ContentBlock::Image { source } => {
-                        let entry = self.entry(Item::Image(self.picture_of(source)));
-                        out.push(entry);
-                    }
-                    // A block with no words is none: the live run let its counter go as it ended.
-                    ContentBlock::Thinking { parts, .. } => {
-                        let thinking = meka_base::conversation::reasoning_text(parts);
-                        if !thinking.trim().is_empty() {
-                            let entry = self.entry(Item::Thinking {
-                                text: sanitize_stream_text(&thinking),
-                                estimate: None,
-                                ended: true,
-                            });
-                            out.push(entry);
-                        }
-                    }
-                    ContentBlock::RedactedThinking { .. } => {
-                        let entry = self.entry(Item::Thinking {
-                            text: meka_base::conversation::REDACTED_THINKING.to_string(),
-                            estimate: None,
-                            ended: true,
-                        });
-                        out.push(entry);
-                    }
-                    // A call of a reply cut before it ended never ran, and the live screen took it
-                    // out when its turn ended.
-                    ContentBlock::ToolUse { .. } if cut => {}
-                    ContentBlock::ToolUse {
-                        id, name, input, ..
-                    } => {
-                        let entry = self.entry(Item::ToolCall {
-                            id: id.clone(),
-                            name: name.clone(),
-                            input: Some(input.clone()),
-                            summary: None,
-                            // Replayed as done without an error until its result says otherwise;
-                            // one no result answers when its turn ends never ran, and goes then.
-                            state: ToolState::Done { is_error: false },
-                            output: String::new(),
-                            result: None,
-                            result_images: 0,
-                            activity: String::new(),
-                            progress: None,
-                            change: None,
-                            exit_code: None,
-                        });
-                        out.push(entry);
-                    }
-                    ContentBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        is_error,
-                        display,
-                    } => {
-                        if let Some(items) = display
-                            .as_ref()
-                            .and_then(|display| display.checklist.clone())
-                        {
-                            checklist = Some(items);
-                        }
-                        let (text, images) = result_text(content);
-                        let index = find_call(&out, tool_use_id).or_else(|| {
-                            if !window_holds_older {
-                                return None;
-                            }
-                            self.window
-                                .iter()
-                                .rposition(|entry| matches!(&entry.item, Item::ToolCall { id, .. } if id == tool_use_id))
-                                .map(|index| index + out.len())
-                        });
-                        match index {
-                            Some(index) if index < out.len() => {
-                                if let Some(entry) = out.get_mut(index) {
-                                    settle_call(
-                                        &mut entry.item,
-                                        text,
-                                        images,
-                                        *is_error,
-                                        display.as_ref(),
-                                    );
-                                }
-                            }
-                            Some(index) => {
-                                let index = index - out.len();
-                                self.revision += 1;
-                                let revision = self.revision;
-                                if let Some(entry) = self.window.get_mut(index) {
-                                    settle_call(
-                                        &mut entry.item,
-                                        text,
-                                        images,
-                                        *is_error,
-                                        display.as_ref(),
-                                    );
-                                    entry.revision = revision;
-                                }
-                            }
-                            None => {
-                                self.orphan_results
-                                    .insert(tool_use_id.clone(), OrphanResult {
-                                        text,
-                                        images,
-                                        is_error: *is_error,
-                                        display: display.clone(),
-                                    });
-                            }
-                        }
-                    }
-                }
-            }
-            self.draw_batch_checklist(&mut out, &mut checklist, &mut shown_checklist);
-            if no_answer {
-                let entry = self.entry(Item::note(NO_ANSWER));
-                out.push(entry);
-            }
-            // A reply that made calls and stopped for a reason that is not a round's is said after
-            // the round's results, as the live screen said it, and not at all when no round ran.
-            if message.carries_tool_results() {
-                if let Some(direction) = stop_direction.take() {
-                    let entry = self.entry(Item::note(direction));
-                    out.push(entry);
-                }
-            } else {
-                stop_direction = row
-                    .reply
-                    .as_ref()
-                    .filter(|_| {
-                        message
-                            .content
-                            .iter()
-                            .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
-                    })
-                    .and_then(|reply| reply.stop.as_ref())
-                    .and_then(|stop| crate::render::reply_stop_direction(stop.reason));
-            }
-        }
-        let mut ends_with_turn_end = false;
-        if closes_log && let Some(ended) = turn {
-            self.take_out_unrun_calls(&mut out, turn_start, ended);
-            if let Some(entry) = self.turn_end_entry(ended) {
-                out.push(entry);
-                ends_with_turn_end = true;
-            }
-        }
-        (out, ends_with_turn_end, turn_start)
     }
 
     /// Take out of `out`, from `from` on, the calls of `turn` that no result answered, once the
@@ -2512,28 +1556,6 @@ impl Transcript {
             out.push(entry);
         }
     }
-}
-
-/// The rows a page spans, or `None` for an empty one.
-#[allow(
-    dead_code,
-    reason = "the old translator, which only its tests call; step 4.7g deletes it"
-)]
-fn page_span(page: &meka_store::LogPage) -> Option<(i64, i64)> {
-    Some((page.rows.first()?.id, page.rows.last()?.id))
-}
-
-/// The turns of a page's first and last rows, `None` for a row naming none, which was written
-/// between turns.
-#[allow(
-    dead_code,
-    reason = "the old translator, which only its tests call; step 4.7g deletes it"
-)]
-fn edge_turns(page: &meka_store::LogPage) -> (Option<Uuid>, Option<Uuid>) {
-    (
-        page.rows.first().and_then(|row| row.turn_id),
-        page.rows.last().and_then(|row| row.turn_id),
-    )
 }
 
 /// A call as it starts to be written.
@@ -2595,7 +1617,8 @@ fn result_text(content: &[ToolResultContent]) -> (String, usize) {
         let shown = match part {
             ToolResultContent::Text { text } => std::borrow::Cow::Borrowed(text.as_str()),
             // The opening a large output keeps inline, the rest being in the scratchpad. A live
-            // row that streamed the output keeps its tail instead; see `Transcript::apply`.
+            // row that streamed the output keeps its tail instead; see
+            // `Transcript::call_completed`.
             ToolResultContent::LargeOutput { preview, .. } => {
                 std::borrow::Cow::Borrowed(preview.as_str())
             }
@@ -2676,21 +1699,6 @@ fn background_row(started: &meka_base::conversation::BackgroundStart) -> String 
         ),
         None => format!("Background task {}", started.short_task()),
     }
-}
-
-/// How late the fire whose block is at `position` among its announcement's blocks ran, when the
-/// announcement says so.
-#[allow(
-    dead_code,
-    reason = "the old translator, which only its tests call; step 4.7g deletes it"
-)]
-fn lateness_of(
-    late: &[meka_base::frontend::LateFire],
-    position: usize,
-) -> Option<meka_base::frontend::FireLateness> {
-    late.iter()
-        .find(|fire| fire.block == position)
-        .map(|fire| fire.lateness)
 }
 
 /// What a compaction's row shows it did: the checkpoint's rounds, or, on a boundary that recorded

@@ -1,5 +1,55 @@
 use super::*;
-use crate::host::tui::model::Settings;
+use crate::{
+    host::tui::model::Settings,
+    runtime::event::{
+        Event, MessageRef, OpenedOn, PartDelta, PartEvent, PartKind, PartRef, Recorded, Row,
+        RowPosition, TurnEvent, TurnOpening,
+    },
+};
+
+/// A turn a person opened, as the session tells it.
+fn turn_opened() -> Event {
+    Event::Turn(TurnEvent::Started(TurnOpening {
+        turn_id: uuid::Uuid::new_v4(),
+        source: meka_base::turn::TurnSource::Client,
+        started_at: "2030-01-01T00:00:00Z".parse().expect("a time"),
+        permission: meka_base::permission::Permission::Read,
+        opened_on: OpenedOn::Nothing,
+    }))
+}
+
+/// Block `index` of the first message a turn writes.
+fn part(index: usize) -> PartRef {
+    PartRef {
+        turn_id: None,
+        message: MessageRef(1),
+        index,
+    }
+}
+
+/// `block`, written whole as `part`.
+fn completed(part: PartRef, block: meka_base::conversation::ContentBlock) -> Event {
+    Event::Part(PartEvent::Completed {
+        part,
+        block: Box::new(block),
+        live: None,
+    })
+}
+
+/// The row of a compaction run between turns, which `record` records.
+fn compacted(record: meka_base::conversation::CompactionRecord) -> Event {
+    Event::Recorded(Recorded {
+        position: RowPosition(1),
+        turn_id: None,
+        written_in: None,
+        at: "2030-01-01T00:00:00Z".parse().expect("a time"),
+        row: Row::Compaction {
+            record,
+            generation: 1,
+        },
+        preview: None,
+    })
+}
 
 fn plain(lines: &[Line<'static>]) -> Vec<String> {
     lines
@@ -1099,9 +1149,7 @@ fn a_finished_run_folds_into_one_row() {
 #[test]
 fn a_run_folds_once_finished_and_waits_for_the_bottom() {
     let mut transcript = Transcript::new(settings());
-    transcript.apply(FrontendEvent::TurnStarted {
-        turn_id: uuid::Uuid::new_v4(),
-    });
+    transcript.take(&turn_opened());
     transcript.push(thought());
     transcript.push(call_named("shell_execute", ToolState::Done {
         is_error: false,
@@ -1148,9 +1196,7 @@ fn a_run_whose_call_is_at_work_stays_open() {
         (ToolState::Done { is_error: false }, false),
     ] {
         let mut transcript = Transcript::new(settings());
-        transcript.apply(FrontendEvent::TurnStarted {
-            turn_id: uuid::Uuid::new_v4(),
-        });
+        transcript.take(&turn_opened());
         transcript.push(thought());
         transcript.push(call_named("shell_execute", state));
         transcript.push(steer(delivered));
@@ -1175,9 +1221,7 @@ fn what_is_not_said_to_the_agent_does_not_end_a_run() {
         ran_under: RanUnder::Shell,
     }] {
         let mut transcript = Transcript::new(settings());
-        transcript.apply(FrontendEvent::TurnStarted {
-            turn_id: uuid::Uuid::new_v4(),
-        });
+        transcript.take(&turn_opened());
         transcript.push(thought());
         transcript.push(call_named("shell_execute", ToolState::Done {
             is_error: false,
@@ -1197,7 +1241,16 @@ fn what_is_not_said_to_the_agent_does_not_end_a_run() {
 #[test]
 fn a_run_stays_open_when_its_first_step_leaves_it() {
     let mut transcript = Transcript::new(settings());
-    transcript.push(call_named("file_edit", ToolState::Running));
+    transcript.take(&completed(
+        part(0),
+        meka_base::conversation::ContentBlock::ToolUse {
+            id: "file_edit".into(),
+            name: "file_edit".into(),
+            input: serde_json::json!({}),
+            unparsed: None,
+            provider_fields: None,
+        },
+    ));
     transcript.push(thought());
     transcript.push(call_named("shell_execute", ToolState::Done {
         is_error: false,
@@ -1208,20 +1261,27 @@ fn a_run_stays_open_when_its_first_step_leaves_it() {
     let run = viewport.run_at_row(0).expect("the run's row");
     viewport.toggle_run(run);
     frame_rows(&mut viewport, &transcript, 30);
-    transcript.apply(FrontendEvent::ToolCallCompleted {
-        id: "file_edit".into(),
-        name: "file_edit".into(),
-        is_error: false,
-        content: Vec::new(),
-        metadata: None,
-        display: Some(meka_base::conversation::ResultDisplay {
-            change: Some(meka_base::conversation::Change::between(
-                Some("a\n"),
-                Some("b\n"),
-            )),
-            ..meka_base::conversation::ResultDisplay::default()
-        }),
-    });
+    transcript.take(&Event::Part(PartEvent::Started {
+        part: part(1),
+        kind: PartKind::ToolResult {
+            call: "file_edit".into(),
+        },
+    }));
+    transcript.take(&completed(
+        part(1),
+        meka_base::conversation::ContentBlock::ToolResult {
+            tool_use_id: "file_edit".into(),
+            content: Vec::new(),
+            is_error: false,
+            display: Some(meka_base::conversation::ResultDisplay {
+                change: Some(meka_base::conversation::Change::between(
+                    Some("a\n"),
+                    Some("b\n"),
+                )),
+                ..meka_base::conversation::ResultDisplay::default()
+            }),
+        },
+    ));
     let rows = frame_rows(&mut viewport, &transcript, 30);
     assert!(
         rows.iter()
@@ -1275,9 +1335,7 @@ fn the_cursor_stays_on_a_step_a_run_forms_around() {
         expand_streaming_thinking: false,
         ..settings()
     });
-    transcript.apply(FrontendEvent::TurnStarted {
-        turn_id: uuid::Uuid::new_v4(),
-    });
+    transcript.take(&turn_opened());
     transcript.push(thought());
     transcript.push(call_named("shell_execute", ToolState::Done {
         is_error: false,
@@ -1591,11 +1649,7 @@ fn a_compaction_opens_to_its_checkpoint_and_summary() {
         ..CompactionRecord::for_test()
     };
     let mut transcript = Transcript::new(settings());
-    transcript.apply(FrontendEvent::Compacted {
-        id: "c1".into(),
-        record,
-        generation: 1,
-    });
+    transcript.take(&compacted(record));
     let mut viewport = Viewport::new();
     let backend = ratatui::backend::TestBackend::new(60, 80);
     let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
@@ -1718,14 +1772,10 @@ fn a_compaction_opens_to_its_checkpoint_and_summary() {
     assert_eq!(text(&draw(&mut viewport, &transcript)), vec![rule("▸")]);
 
     let mut bare = Transcript::new(settings());
-    bare.apply(FrontendEvent::Compacted {
-        id: "c2".into(),
-        record: CompactionRecord {
-            trigger: CompactionTrigger::Manual,
-            ..CompactionRecord::for_test()
-        },
-        generation: 1,
-    });
+    bare.take(&compacted(CompactionRecord {
+        trigger: CompactionTrigger::Manual,
+        ..CompactionRecord::for_test()
+    }));
     assert!(
         bare.toggle(0),
         "a compaction that recorded nothing still opens to what set it going"
@@ -2547,36 +2597,48 @@ fn the_working_row_says_what_the_agent_is_doing() {
 /// the agent's doing leaves the word alone.
 #[test]
 fn the_activity_follows_the_stream() {
+    use meka_base::conversation::ContentBlock;
     let mut activity = Activity::Working;
-    activity.note(&FrontendEvent::ThinkingDelta("hm".into()));
+    activity.take(&Event::Part(PartEvent::Delta {
+        part: part(0),
+        delta: PartDelta::Reasoning("hm".into()),
+    }));
     assert_eq!(activity, Activity::Thinking);
-    activity.note(&FrontendEvent::ThinkingEnded);
+    activity.take(&completed(part(0), ContentBlock::Thinking {
+        parts: Vec::new(),
+        opaque: None,
+        provider_fields: None,
+    }));
     assert_eq!(activity, Activity::Working);
-    activity.note(&FrontendEvent::ToolCallComposing {
-        id: "1".into(),
-        name: "file_read".into(),
-    });
+    activity.take(&Event::Part(PartEvent::Started {
+        part: part(1),
+        kind: PartKind::ToolUse {
+            call: "1".into(),
+            name: "file_read".into(),
+        },
+    }));
     assert_eq!(activity, Activity::UsingTool);
-    activity.note(&FrontendEvent::ToolCallStarted {
+    activity.take(&completed(part(1), ContentBlock::ToolUse {
         id: "1".into(),
         name: "file_read".into(),
         input: serde_json::json!({}),
-        display_summary: None,
         unparsed: None,
-    });
+        provider_fields: None,
+    }));
     assert_eq!(activity, Activity::UsingTool);
-    activity.note(&FrontendEvent::ChecklistUpdated { items: Vec::new() });
+    activity.take(&Event::Checklist(Vec::new()));
     assert_eq!(activity, Activity::UsingTool);
-    activity.note(&FrontendEvent::ToolCallCompleted {
-        id: "1".into(),
-        name: "file_read".into(),
-        is_error: false,
+    activity.take(&completed(part(2), ContentBlock::ToolResult {
+        tool_use_id: "1".into(),
         content: Vec::new(),
-        metadata: None,
+        is_error: false,
         display: None,
-    });
+    }));
     assert_eq!(activity, Activity::Working);
-    activity.note(&FrontendEvent::AssistantTextDelta("Sure".into()));
+    activity.take(&Event::Part(PartEvent::Delta {
+        part: part(3),
+        delta: PartDelta::Text("Sure".into()),
+    }));
     assert_eq!(activity, Activity::Answering);
 }
 
@@ -2940,33 +3002,36 @@ fn a_collapsible_item_lights_up_under_the_mouse() {
 /// to the item at its top, not to a line number.
 #[test]
 fn a_page_loaded_above_leaves_the_view_where_it_was() {
-    use meka_base::conversation::{ContentBlock, Event, Message, Role};
-    use meka_store::{LogPage, LogRow};
-    let page = |first: i64, words: &[&str], more: bool| LogPage {
-        rows: words
+    use meka_base::conversation::{ContentBlock, Message, Role};
+    let page = |first: i64, words: &[&str], more: bool| crate::runtime::history::HistoryPage {
+        entries: words
             .iter()
             .enumerate()
-            .map(|(offset, text)| LogRow {
+            .map(|(offset, text)| Recorded {
+                position: RowPosition(first + offset as i64),
                 turn_id: None,
-                created_at: String::new(),
-                said: None,
-                id: first + offset as i64,
-                event: Event::Append(Message {
-                    role: Role::Assistant,
-                    content: vec![ContentBlock::Text {
-                        text: (*text).to_string(),
+                written_in: None,
+                at: "2030-01-01T00:00:00Z".parse().expect("a time"),
+                row: Row::Message {
+                    body: std::sync::Arc::new(Message {
+                        role: Role::Assistant,
+                        content: vec![ContentBlock::Text {
+                            text: (*text).to_string(),
+                            provider_fields: None,
+                        }],
                         provider_fields: None,
-                    }],
-                    provider_fields: None,
-                }),
-                reply: None,
+                    }),
+                    reply: None,
+                },
+                preview: None,
             })
             .collect(),
         more,
+        position: RowPosition(20),
     };
     let mut transcript = Transcript::new(settings());
     transcript.set_log_end(Some(20));
-    transcript.load_page_above(page(
+    transcript.load_history_above(page(
         11,
         &[
             "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20",
@@ -2996,7 +3061,7 @@ fn a_page_loaded_above_leaves_the_view_where_it_was() {
         held.starts_with("  r1"),
         "scrolled up into the page: {held:?}"
     );
-    transcript.load_page_above(page(1, &["r1", "r2", "r3", "r4", "r5"], false));
+    transcript.load_history_above(page(1, &["r1", "r2", "r3", "r4", "r5"], false));
     terminal
         .draw(|frame| viewport.draw(frame, frame.area(), &transcript))
         .expect("a frame");

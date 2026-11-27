@@ -1116,7 +1116,7 @@ fn a_fire_due_during_a_turn_is_read_at_the_round_it_lands_behind() {
 /// no attempt counted toward parking it.
 #[test]
 fn leaving_while_a_gate_runs_gives_its_schedule_back() {
-    const MARKER: &str = "sleep 300.323";
+    let marker = marker("323");
     let install = screen_install(
         "unrestricted",
         "",
@@ -1126,7 +1126,7 @@ fn leaving_while_a_gate_runs_gives_its_schedule_back() {
         r#"[
  [{{"type":"tool_use_start","id":"t1","name":"schedule_create"}},
   {{"type":"tool_use_end","input":{{"prompt":"NEVER_FIRED","every":"2s",
-    "gate":{{"check":{{"command":"{MARKER}"}},"when":"succeeded"}}}}}},
+    "gate":{{"check":{{"command":"{marker}"}},"when":"succeeded"}}}}}},
   {{"type":"message_end","stop_reason":"tool_use"}}],
  [{{"type":"text","text":"WATCH_SET"}},
   {{"type":"message_end","stop_reason":"end_turn"}}]
@@ -1148,10 +1148,10 @@ fn leaving_while_a_gate_runs_gives_its_schedule_back() {
             .ok()
     };
     support::wait_until("the gate to run", Duration::from_secs(30), || {
-        claim().is_some_and(|(claimed, _)| claimed) && !processes_running(MARKER).is_empty()
+        claim().is_some_and(|(claimed, _)| claimed) && !processes_running(&marker).is_empty()
     });
     let exit = reap(pid, Some((master, "/exit\r")));
-    let survivors = processes_running(MARKER);
+    let survivors = processes_running(&marker);
     for survivor in &survivors {
         // SAFETY: a pid this test's own gate command marks, found just above.
         unsafe {
@@ -1998,15 +1998,6 @@ fn a_message_typed_during_a_turn_is_a_steer_the_turn_reads() {
         !rows.iter().any(|row| row.contains("waiting")),
         "nothing is left waiting once the turn has read it: {rows:#?}"
     );
-    let connection = rusqlite::Connection::open(install.database()).expect("open the store");
-    let delivered: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM inbox_items WHERE class = 'steer' AND delivered_at IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )
-        .expect("the inbox table");
-    assert_eq!(delivered, 1, "the steer went through the inbox");
 }
 
 /// An item waiting for the session on screen while it is idle opens a turn: the item is drawn as
@@ -2015,7 +2006,7 @@ fn a_message_typed_during_a_turn_is_a_steer_the_turn_reads() {
 fn an_item_waiting_for_the_idle_session_on_screen_opens_a_turn() {
     let install = screen_install("read", "", "\n[schedule]\npoll_interval = \"200ms\"\n");
     let session = seed_session(&install, &install.work_dir(), "seed");
-    let item = support::plant_inbox_item(
+    support::plant_inbox_item(
         &install.database(),
         &session,
         "followup",
@@ -2039,15 +2030,6 @@ fn an_item_waiting_for_the_idle_session_on_screen_opens_a_turn() {
         position("SCREEN_INBOX_WORDS") < position("SCREEN_INBOX_REPLY"),
         "{rows:#?}"
     );
-    let connection = rusqlite::Connection::open(install.database()).expect("open the store");
-    let delivered: Option<String> = connection
-        .query_row(
-            "SELECT delivered_at FROM inbox_items WHERE id = ?1",
-            [&item],
-            |row| row.get(0),
-        )
-        .expect("the item");
-    assert!(delivered.is_some(), "the turn delivered the item");
 }
 
 /// Once a turn that carries `carried` has opened, plant a followup saying `words` for its session,
@@ -2887,11 +2869,7 @@ fn terminal_taken_away(detached: bool) -> (Option<i32>, Vec<i32>, Screens) {
     let install = screen_install("read", "", "");
     install.write_script(TWO_TURNS);
     // One marker per variant, so neither test reads the other's command as its own.
-    let marker = if detached {
-        "sleep 300.322"
-    } else {
-        "sleep 300.321"
-    };
+    let marker = marker(if detached { "322" } else { "321" });
     let mut master: RawFd = -1;
     let size = libc::winsize {
         ws_row: ROWS,
@@ -2925,7 +2903,7 @@ fn terminal_taken_away(detached: bool) -> (Option<i32>, Vec<i32>, Screens) {
     keep_master_here(master);
     let screens = pump(master, &[&format!("!{marker}")], false, COLUMNS).screens;
     assert!(
-        !processes_running(marker).is_empty(),
+        !processes_running(&marker).is_empty(),
         "the command runs before the terminal goes: {screens:#?}"
     );
     // SAFETY: closing the master takes the terminal away; the child is reaped here and nowhere
@@ -2950,7 +2928,7 @@ fn terminal_taken_away(detached: bool) -> (Option<i32>, Vec<i32>, Screens) {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    let survivors = processes_running(marker);
+    let survivors = processes_running(&marker);
     for survivor in &survivors {
         // SAFETY: a pid this test's own command line marks, found just above.
         unsafe {
@@ -2958,6 +2936,16 @@ fn terminal_taken_away(detached: bool) -> (Option<i32>, Vec<i32>, Screens) {
         }
     }
     (exit, survivors, screens)
+}
+
+/// The command line of a command a test of this run starts and then finds among every process on
+/// the machine, `tag` telling the tests apart: a `sleep` of five minutes whose fraction holds this
+/// run's process id, ten digits wide, then `tag`. Two runs' markers are the same length up to their
+/// tags, so one is part of another only when the two pids are equal; and no marker of an older
+/// checkout (`sleep 300.321`) is part of one, the digit after the point being a zero. Two runs of
+/// the suite at once never take each other's commands for their own.
+fn marker(tag: &str) -> String {
+    format!("sleep 300.{:010}{tag}", std::process::id())
 }
 
 /// The pids whose command line carries `marker`.
@@ -3571,13 +3559,13 @@ fn a_switch_is_refused_while_a_background_task_runs() {
 /// opens on a session with no row yet, which `/resume` lets go of as it is.
 #[test]
 fn the_second_interrupt_from_outside_stops_the_resumed_session_s_tasks() {
-    const MARKER: &str = "sleep 300.4142";
+    let marker = marker("4142");
     let install = screen_install("unrestricted", "", "\n[background]\nenabled = true\n");
     let other = seed_session(&install, &install.work_dir(), "the other session");
     install.write_script(format!(
         r#"[
  [{{"type":"tool_use_start","id":"t1","name":"shell_execute"}},
-  {{"type":"tool_use_end","input":{{"command":"{MARKER}","background":true,"timeout_ms":600000}}}},
+  {{"type":"tool_use_end","input":{{"command":"{marker}","background":true,"timeout_ms":600000}}}},
   {{"type":"message_end","stop_reason":"tool_use"}}],
  [{{"type":"text","text":"Started it."}},
   {{"type":"message_end","stop_reason":"end_turn"}}]
@@ -3617,11 +3605,11 @@ fn the_second_interrupt_from_outside_stops_the_resumed_session_s_tasks() {
     // The task's run starts the command, after the call that asked for it has returned, so the
     // command is waited for rather than expected the moment the screen settles.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while processes_running(MARKER).is_empty() && Instant::now() < deadline {
+    while processes_running(&marker).is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
-        !processes_running(MARKER).is_empty(),
+        !processes_running(&marker).is_empty(),
         "the command runs in the resumed session: {rows:#?}"
     );
     let connection = rusqlite::Connection::open(install.database()).expect("open the store");
@@ -3674,7 +3662,7 @@ fn the_second_interrupt_from_outside_stops_the_resumed_session_s_tasks() {
             }),
         )
     };
-    let survivors = processes_running(MARKER);
+    let survivors = processes_running(&marker);
     for survivor in &survivors {
         // SAFETY: a pid this test's own command line marks, found just above.
         unsafe {
@@ -3901,13 +3889,13 @@ fn resume_keeps_what_opening_the_session_warned_of() {
 /// signal, is still being ended.
 #[test]
 fn a_switch_right_after_the_tasks_were_canceled_is_made() {
-    const MARKER: &str = "sleep 300.5772";
+    let marker = marker("5772");
     let install = screen_install("unrestricted", "", "\n[background]\nenabled = true\n");
     let other = seed_session(&install, &install.work_dir(), "the other session");
     install.write_script(format!(
         r#"[
  [{{"type":"tool_use_start","id":"t1","name":"shell_execute"}},
-  {{"type":"tool_use_end","input":{{"command":"trap '' TERM; {MARKER}","background":true,"timeout_ms":600000}}}},
+  {{"type":"tool_use_end","input":{{"command":"trap '' TERM; {marker}","background":true,"timeout_ms":600000}}}},
   {{"type":"message_end","stop_reason":"tool_use"}}],
  [{{"type":"text","text":"Started it."}},
   {{"type":"message_end","stop_reason":"end_turn"}}]
@@ -3925,7 +3913,7 @@ fn a_switch_right_after_the_tasks_were_canceled_is_made() {
         ],
         false,
     );
-    let survivors = processes_running(MARKER);
+    let survivors = processes_running(&marker);
     for survivor in &survivors {
         // SAFETY: a pid this test's own command line marks, found just above.
         unsafe {

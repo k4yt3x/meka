@@ -1,7 +1,6 @@
-//! History drawn as the log is: each conversation of the page tests of `model/tests.rs` written
-//! through the store of a runtime over a temporary installation, read back through the log's pages
-//! (`load_page_above`, `load_page_below`) and through the runtime's history (`load_history_above`,
-//! `load_history_below`), and the two drawings held equal, whole.
+//! History drawn as the screen draws it: each conversation written through the store of a runtime
+//! over a temporary installation and read back through the runtime's history in pages
+//! (`load_history_above`, `load_history_below`), the drawing held to what each rule says is drawn.
 
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -14,7 +13,6 @@ use meka_base::{
         ResultDisplay, Role, Stop, StopReason, ToolResultContent,
     },
     error::MekaError,
-    frontend::FrontendEvent,
     image::ImageSource,
     permission::Permission,
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus, TurnUsage},
@@ -24,7 +22,7 @@ use uuid::Uuid;
 
 use super::super::{Entry, Item, RanUnder, Settings, Transcript};
 use crate::runtime::{
-    event::RowPosition,
+    event::{Event as LiveEvent, MessageRef, PartDelta, PartEvent, PartRef, RowPosition},
     history::HistoryEdge,
     process::{Runtime, Serves},
 };
@@ -200,15 +198,15 @@ impl Fixture {
             .expect("the log's end");
     }
 
-    /// The conversation drawn through the log's pages and through the runtime's history: each
-    /// transcript made by `make`, told where the screen opened and the session's turns, prepared
-    /// by `prepare` as a screen is before it reads, then given each page of `reads`.
-    async fn drawings(
+    /// The conversation drawn through the runtime's history: a transcript made by `make`, told
+    /// where the screen opened and the session's turns, prepared by `prepare` as a screen is before
+    /// it reads, then given each page of `reads`.
+    async fn drawing(
         &self,
         make: fn() -> Transcript,
         prepare: impl Fn(&mut Transcript),
         reads: &[Read],
-    ) -> (Transcript, Transcript) {
+    ) -> Transcript {
         let log_end = match self.opening {
             Some(opening) => Some(opening),
             None => self
@@ -217,20 +215,9 @@ impl Fixture {
                 .await
                 .expect("the log's end"),
         };
-        let mut old = make();
-        old.set_log_end(log_end);
-        old.set_turn_records(
-            self.store
-                .turn_store()
-                .load_turns(self.session)
-                .await
-                .expect("the turns"),
-        );
-        prepare(&mut old);
-        old.set_rewound(self.store.rewound(self.session).await.expect("the rewinds"));
-        let mut new = make();
-        new.set_log_end(log_end);
-        new.set_turn_records(
+        let mut drawn = make();
+        drawn.set_log_end(log_end);
+        drawn.set_turn_records(
             self.runtime
                 .catalog()
                 .turns(self.session, None, usize::MAX)
@@ -238,62 +225,19 @@ impl Fixture {
                 .expect("the turns")
                 .turns,
         );
-        prepare(&mut new);
+        prepare(&mut drawn);
         for read in reads {
-            self.read_log(&mut old, log_end, *read).await;
-            self.read_history(&mut new, log_end, *read).await;
+            self.read_history(&mut drawn, log_end, *read).await;
         }
-        (old, new)
+        drawn
     }
 
-    /// The conversation drawn whole from one page each way, by the default settings.
-    async fn drawn_whole(&self) -> (Transcript, Transcript) {
-        self.drawings(transcript, |_| {}, &WHOLE).await
+    /// The conversation drawn whole from one page, by the default settings.
+    async fn drawn_whole(&self) -> Transcript {
+        self.drawing(transcript, |_| {}, &WHOLE).await
     }
 
-    /// Read `read` from the log as the screen reads it today: a page of rows. A read that would
-    /// hold none is not made.
-    async fn read_log(&self, transcript: &mut Transcript, log_end: Option<i64>, read: Read) {
-        match read {
-            Read::Above(down_to) => {
-                let before = transcript.window_floor().or(log_end.map(|end| end + 1));
-                let all = self
-                    .store
-                    .log_page_before(self.session, before, usize::MAX)
-                    .await
-                    .expect("the log");
-                let rows = all.rows.iter().filter(|row| row.id >= down_to).count();
-                if rows > 0 {
-                    let page = self
-                        .store
-                        .log_page_before(self.session, before, rows)
-                        .await
-                        .expect("a page of the log");
-                    transcript.load_page_above(page);
-                }
-            }
-            Read::Below(up_to) => {
-                let ceiling = transcript.window_ceiling().expect("a window");
-                let through = log_end.expect("an opening row");
-                let all = self
-                    .store
-                    .log_page_after(self.session, ceiling, through, usize::MAX)
-                    .await
-                    .expect("the log");
-                let rows = all.rows.iter().filter(|row| row.id <= up_to).count();
-                if rows > 0 {
-                    let page = self
-                        .store
-                        .log_page_after(self.session, ceiling, through, rows)
-                        .await
-                        .expect("a page of the log");
-                    transcript.load_page_below(page);
-                }
-            }
-        }
-    }
-
-    /// Read `read` through the runtime's catalog, as the screen will: a page of history, with no
+    /// Read `read` through the runtime's catalog, as the screen does: a page of history, with no
     /// upper bound going down. A read that would hold no entry is not made.
     async fn read_history(&self, transcript: &mut Transcript, log_end: Option<i64>, read: Read) {
         let catalog = self.runtime.catalog();
@@ -361,24 +305,88 @@ fn drawn(transcript: &Transcript) -> Vec<(Item, Option<usize>, bool, u64, u64)> 
         .collect()
 }
 
-/// History draws what the log draws, and the window reads alike over it.
-#[track_caller]
-fn assert_alike((old, new): &(Transcript, Transcript)) {
-    let (from_log, from_history) = (drawn(old), drawn(new));
-    assert!(!from_log.is_empty(), "the log draws nothing");
-    assert_eq!(
-        from_history, from_log,
-        "history draws what the log does\nhistory: {from_history:#?}\nlog: {from_log:#?}"
-    );
-    assert_eq!(
-        (new.has_more_above(), new.is_attached()),
-        (old.has_more_above(), old.is_attached()),
-        "whether more lies above, and whether the tail is drawn"
-    );
+/// What `transcript` draws, its items alone.
+fn items_of(transcript: &Transcript) -> Vec<Item> {
+    transcript.drawn().map(|entry| entry.item.clone()).collect()
+}
+
+/// What `transcript` draws, by the kind of each item.
+fn kinds(transcript: &Transcript) -> Vec<&'static str> {
+    transcript
+        .drawn()
+        .map(|entry| match &entry.item {
+            Item::Prompt { .. } => "prompt",
+            Item::Text { .. } => "text",
+            Item::TurnEnd(_) => "end",
+            Item::Notice { .. } => "note",
+            _ => "other",
+        })
+        .collect()
+}
+
+/// The closing rows `transcript` draws.
+fn turn_end_texts(transcript: &Transcript) -> Vec<String> {
+    transcript
+        .drawn()
+        .filter_map(|entry| match &entry.item {
+            Item::TurnEnd(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ids of the calls `transcript` draws.
+fn calls_drawn(transcript: &Transcript) -> Vec<String> {
+    transcript
+        .drawn()
+        .filter_map(|entry| match &entry.item {
+            Item::ToolCall { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What each prompt `transcript` draws ran under.
+fn ran(transcript: &Transcript) -> Vec<RanUnder> {
+    transcript
+        .drawn()
+        .filter_map(|entry| match &entry.item {
+            Item::Prompt { ran_under, .. } => Some(*ran_under),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The notices `transcript` draws.
+fn notes(transcript: &Transcript) -> Vec<String> {
+    transcript
+        .drawn()
+        .filter_map(|entry| match &entry.item {
+            Item::Notice { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn transcript() -> Transcript {
     with_summary(TurnEndFact::DEFAULT_SUMMARY.to_vec())
+}
+
+/// The part a turn's reply streams into, which no row of history holds yet.
+fn streaming_part() -> PartRef {
+    PartRef {
+        turn_id: None,
+        message: MessageRef(1),
+        index: 0,
+    }
+}
+
+/// The answer's `words`, streamed into a reply no row holds yet.
+fn answer(words: &str) -> LiveEvent {
+    LiveEvent::Part(PartEvent::Delta {
+        part: streaming_part(),
+        delta: PartDelta::Text(words.to_string()),
+    })
 }
 
 fn with_summary(facts: Vec<TurnEndFact>) -> Transcript {
@@ -545,7 +553,7 @@ async fn a_replayed_image_draws_the_picture_read_for_its_page_through_the_runtim
             .expect("the bytes"),
     );
     let read = fixture
-        .drawings(
+        .drawing(
             transcript,
             |transcript| {
                 transcript.set_pictures(std::collections::HashMap::from([(
@@ -556,9 +564,14 @@ async fn a_replayed_image_draws_the_picture_read_for_its_page_through_the_runtim
             &WHOLE,
         )
         .await;
-    assert!(matches!(&drawn(&read.1)[..], [(Item::Image(shown), ..)] if *shown == picture));
-    assert_alike(&read);
-    assert_alike(&fixture.drawn_whole().await);
+    assert!(matches!(&drawn(&read)[..], [(Item::Image(shown), ..)] if *shown == picture));
+    let unread = fixture.drawn_whole().await;
+    assert!(
+        matches!(&drawn(&unread)[..], [(Item::Image(shown), ..)]
+            if *shown == crate::render::tui::Picture::unread()),
+        "{:?}",
+        drawn(&unread)
+    );
     fixture.done().await;
 }
 
@@ -580,12 +593,16 @@ async fn a_prompt_runs_under_the_level_its_turn_recorded_through_the_runtime() {
     fixture
         .write(None, vec![asked("before turns were recorded")])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    assert_eq!(ran(&read), vec![
+        RanUnder::Level(Permission::Workspace),
+        RanUnder::Unrecorded
+    ]);
     fixture.done().await;
 }
 
-/// The test's boundary, beside a compaction that failed, between turns and inside one, with the
-/// turn a compaction ran as said by its divider alone.
+/// A compaction's boundary, written by a compaction's turn of its own behind a compaction that
+/// failed, the turn said by its divider alone, and again inside a turn a person opened.
 #[tokio::test]
 async fn a_compaction_is_a_row_in_the_words_its_boundary_replays_through_the_runtime() {
     let rounds = vec![
@@ -627,6 +644,11 @@ async fn a_compaction_is_a_row_in_the_words_its_boundary_replays_through_the_run
             .collect(),
         summarizer: Vec::new(),
     };
+    assert!(
+        record
+            .note()
+            .starts_with("Compacted the conversation on user request. Wrote 1 memory: notes."),
+    );
     let mut fixture = Fixture::new().await;
     let (asking, compacting, running) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     fixture.turn(asking, Some(TurnStatus::Succeeded)).await;
@@ -663,7 +685,51 @@ async fn a_compaction_is_a_row_in_the_words_its_boundary_replays_through_the_run
             said("Two."),
         ])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    // Each boundary: the row in the words that say what set it going, the memory it wrote one of
+    // its steps, the call that handed the summary in no step, and the summary, each of the three
+    // the compaction's own.
+    let shown = drawn(&read);
+    let heads: Vec<usize> = shown
+        .iter()
+        .enumerate()
+        .filter(|(_, (item, ..))| matches!(item, Item::Compaction { .. }))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(heads.len(), 2, "{shown:#?}");
+    for head in heads {
+        let Some(
+            [
+                (
+                    Item::Compaction {
+                        headline,
+                        departures,
+                    },
+                    None,
+                    ..,
+                ),
+                (Item::Thinking { .. }, thought, ..),
+                (
+                    Item::ToolCall {
+                        name,
+                        result: Some(_),
+                        ..
+                    },
+                    call,
+                    ..,
+                ),
+                (Item::CompactionSummary { text }, summary, ..),
+            ],
+        ) = shown.get(head..head + 4)
+        else {
+            panic!("a compaction row and its three items: {shown:#?}");
+        };
+        assert_eq!(headline, "Compacted the conversation on user request.");
+        assert!(departures.is_empty(), "{departures:?}");
+        assert_eq!(name, "memory_write");
+        assert_eq!(text, "a summary\n\n[Checklist]\n\n1. carried over");
+        assert_eq!([*thought, *call, *summary], [Some(head); 3], "{shown:#?}");
+    }
     fixture.done().await;
 }
 
@@ -705,7 +771,28 @@ async fn a_replayed_edit_derives_its_change_from_the_call_through_the_runtime() 
             ])
             .await;
     }
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let changes: Vec<Option<meka_base::conversation::Change>> = items_of(&read)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::ToolCall { change, .. } => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            Some(meka_base::conversation::Change::between(
+                Some("a\n"),
+                Some("b\n")
+            )),
+            None,
+            None,
+            None
+        ],
+        "an edit stands for the change its input describes; a failed edit, a write and a memory's \
+         write for none"
+    );
     fixture.done().await;
 }
 
@@ -796,7 +883,45 @@ async fn a_resumed_call_reads_as_the_live_one_through_the_runtime() {
             append(Role::User, results),
         ])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let shown: Vec<String> = read
+        .drawn()
+        .flat_map(|entry| {
+            crate::host::tui::view::entry_lines(
+                entry,
+                80,
+                std::path::Path::new("/w"),
+                PromptPadding::Full,
+            )
+        })
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    for expected in [
+        "• file_edit a.txt  +1 -1",
+        "    2 - b",
+        "• file_write new.txt  +1 -1",
+        "• shell_execute make  exit 2",
+        "• mcp__exa__web_search_exa ratatui",
+        "  └ □ first thing",
+    ] {
+        assert!(
+            shown.iter().any(|row| row == expected),
+            "{expected:?} in {shown:#?}"
+        );
+    }
+    assert!(
+        !shown
+            .iter()
+            .any(|row| row.contains("Exit code") || row.contains("streamed")),
+        "the code is on the row: {shown:#?}"
+    );
     fixture.done().await;
 }
 
@@ -820,7 +945,22 @@ async fn a_replayed_checklist_shows_the_list_each_batch_left_through_the_runtime
             ])
             .await;
     }
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let lists: Vec<Vec<ChecklistItem>> = items_of(&read)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Checklist { items } => Some(items),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lists,
+        vec![
+            listed(ChecklistStatus::Pending),
+            listed(ChecklistStatus::InProgress)
+        ],
+        "the unchanged list is not drawn again, and the emptied one draws nothing"
+    );
     fixture.done().await;
 }
 
@@ -853,7 +993,15 @@ async fn a_stored_conversation_replays_as_items_through_the_runtime() {
             said("Two files."),
         ])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let shown = items_of(&read);
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert!(matches!(&shown[0], Item::Prompt { text, .. } if text == "list the files"));
+    assert!(matches!(&shown[1], Item::Thinking { ended: true, .. }));
+    assert!(
+        matches!(&shown[2], Item::ToolCall { result: Some(result), state: super::super::ToolState::Done { is_error: false }, .. } if result == "a b")
+    );
+    assert!(matches!(&shown[3], Item::Text { text, streaming: false } if text == "Two files."));
     fixture.done().await;
 }
 
@@ -892,7 +1040,26 @@ async fn an_invocation_reads_alike_live_and_replayed_through_the_runtime() {
             }]),
         ])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let shown = items_of(&read);
+    assert_eq!(shown.len(), 5, "{shown:?}");
+    assert!(
+        matches!(&shown[0], Item::Notice { text, .. } if text == "Running skill 'review'."),
+        "{shown:?}"
+    );
+    assert!(
+        matches!(&shown[1], Item::Prompt { text, .. } if text == "the parser"),
+        "{shown:?}"
+    );
+    assert!(matches!(&shown[2], Item::Image(_)), "{shown:?}");
+    assert!(
+        matches!(&shown[3], Item::Prompt { text, .. } if text == "compare @a.rs with the old one"),
+        "{shown:?}"
+    );
+    assert!(
+        matches!(&shown[4], Item::Notice { text, .. } if text == "Running skill 'review'."),
+        "{shown:?}"
+    );
     fixture.done().await;
 }
 
@@ -912,11 +1079,28 @@ async fn a_page_above_goes_in_front_and_keeps_the_ids_below_it_through_the_runti
         ])
         .await;
     let newer = [Read::Above(positions[2])];
-    assert_alike(&fixture.drawings(transcript, |_| {}, &newer).await);
+    let first = fixture.drawing(transcript, |_| {}, &newer).await;
+    let before: Vec<u64> = first.drawn().map(|entry| entry.id).collect();
+    assert_eq!(before.len(), 1, "the result waits for its call");
+    assert!(first.has_more_above());
+    assert_eq!(first.window_floor(), Some(positions[2]));
     let both = [Read::Above(positions[2]), Read::Above(0)];
-    let read = fixture.drawings(transcript, |_| {}, &both).await;
-    assert_alike(&read);
-    assert_eq!(read.0.window_floor(), read.1.window_floor());
+    let read = fixture.drawing(transcript, |_| {}, &both).await;
+    let shown = items_of(&read);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(matches!(&shown[0], Item::Text { text, .. } if text == "Earlier."));
+    assert!(
+        matches!(&shown[1], Item::ToolCall { result: Some(result), .. } if result == "a b"),
+        "the orphaned result found its call: {shown:?}"
+    );
+    let after: Vec<u64> = read.drawn().map(|entry| entry.id).collect();
+    assert_eq!(
+        &after[2..],
+        &before[..],
+        "the rows already shown keep their ids"
+    );
+    assert!(!read.has_more_above());
+    assert_eq!(read.window_floor(), Some(positions[0]));
     fixture.done().await;
 }
 
@@ -974,16 +1158,53 @@ async fn the_window_is_bounded_and_the_tail_is_drawn_only_at_its_end_through_the
             });
         };
         let up: Vec<Read> = (1..=6).map(|n| Read::Above(page(n))).collect();
-        let filled = fixture.drawings(transcript, live, &up[..4]).await;
-        assert!(filled.1.is_attached());
-        assert_alike(&filled);
+        let bound = super::super::HISTORY_WINDOW_ROWS;
+        let filled = fixture.drawing(transcript, live, &up[..4]).await;
+        assert!(filled.is_attached());
+        // Four pages fill the window to its bound: but for the repair history leaves out, which
+        // the newest page ends short of.
+        assert_eq!(
+            filled.rows_held(),
+            bound - usize::from(withdrawn),
+            "four pages fill the window"
+        );
+        assert_eq!(
+            filled.drawn_len(),
+            filled.window.len() + 1,
+            "the window and the tail"
+        );
         for read in [&up[..5], &up[..]] {
-            let detached = fixture.drawings(transcript, live, read).await;
-            assert!(!detached.1.is_attached());
-            assert_alike(&detached);
+            let detached = fixture.drawing(transcript, live, read).await;
+            assert!(
+                !detached.is_attached(),
+                "the newest page went to keep the bound, taking the tail off screen"
+            );
+            assert_eq!(
+                detached.rows_held(),
+                bound,
+                "each page read above the full window lets exactly one page go"
+            );
+            assert_eq!(detached.drawn_len(), detached.window.len());
+            assert!(
+                !items_of(&detached)
+                    .iter()
+                    .any(|item| matches!(item, Item::Text { text, .. } if text == "live")),
+                "the tail is not drawn while the window is cut from it"
+            );
         }
         let down = [up.as_slice(), &[Read::Below(page(1) - 1)]].concat();
-        assert_alike(&fixture.drawings(transcript, live, &down).await);
+        // The call that ends the page read back down is drawn again, its result on the page below
+        // not read yet.
+        let read = fixture.drawing(transcript, live, &down).await;
+        assert!(!read.is_attached());
+        let edge: Vec<Option<String>> = items_of(&read)
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::ToolCall { id, result, .. } if id == "edge" => Some(result),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edge, [None], "{:#?}", items_of(&read).last());
         let opening = fixture.opening.expect("the opening row");
         let mut ends = vec![
             vec![Read::Below(opening)],
@@ -1000,9 +1221,25 @@ async fn the_window_is_bounded_and_the_tail_is_drawn_only_at_its_end_through_the
         }
         for end in ends {
             let back = [down.as_slice(), &end].concat();
-            let read = fixture.drawings(transcript, live, &back).await;
-            assert!(read.1.is_attached());
-            assert_alike(&read);
+            let mut read = fixture.drawing(transcript, live, &back).await;
+            assert!(read.is_attached(), "the page reached the opening row");
+            assert!(
+                items_of(&read)
+                    .iter()
+                    .any(|item| matches!(item, Item::Text { text, .. } if text == "live")),
+                "and the tail is drawn again"
+            );
+            assert!(
+                read.has_more_above(),
+                "the oldest page went to keep the bound"
+            );
+            read.drop_window();
+            assert_eq!(
+                read.drawn_len(),
+                1,
+                "only the tail, until the last page is read again"
+            );
+            assert!(read.is_attached() && read.has_more_above());
         }
         fixture.done().await;
     }
@@ -1042,7 +1279,30 @@ async fn a_boundary_and_a_rewind_are_rows_and_a_repair_is_not_through_the_runtim
     fixture
         .write(Some(turns[2]), vec![asked("three?"), said("Three.")])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let shown = drawn(&read);
+    assert!(
+        matches!(&shown[0].0, Item::Compaction { headline, departures }
+            if headline == "Autocompacted the conversation after context usage crossed the ceiling."
+                && departures.is_empty()),
+        "{shown:#?}"
+    );
+    assert!(
+        matches!(&shown[1].0, Item::Notice { text, .. } if text == "Rewound 1 turn"),
+        "{shown:#?}"
+    );
+    assert_eq!(
+        kinds(&read)[2..4],
+        ["prompt", "end"],
+        "the withdrawn prompt's repair draws nothing: {shown:#?}"
+    );
+    assert!(
+        matches!(&shown[4..6], [
+            (Item::Compaction { .. }, None, ..),
+            (Item::ToolCall { name, input: Some(input), .. }, Some(4), ..),
+        ] if name == "memory_write" && input["name"] == "release-notes"),
+        "a boundary that recorded no rounds shows the memories its record names: {shown:#?}"
+    );
     fixture.done().await;
 }
 
@@ -1061,7 +1321,14 @@ async fn the_banner_goes_when_the_conversation_starts_through_the_runtime() {
             instructions: 0,
         });
     };
-    assert_alike(&fixture.drawings(transcript, banner, &WHOLE).await);
+    let read = fixture.drawing(transcript, banner, &WHOLE).await;
+    assert!(
+        !items_of(&read)
+            .iter()
+            .any(|item| matches!(item, Item::Banner { .. })),
+        "a page of history is a conversation: {:#?}",
+        items_of(&read)
+    );
     fixture.done().await;
 }
 
@@ -1086,11 +1353,12 @@ async fn a_replay_shows_what_meka_relayed_as_the_live_screen_did_through_the_run
     let context = || ContentBlock::TurnContext {
         text: "<context/>".to_string(),
     };
+    let item_id = Uuid::new_v4();
     let fixture = Fixture::new().await;
     fixture
         .write(None, vec![
             append(Role::User, vec![ContentBlock::Inbox {
-                item_id: Some(Uuid::new_v4()),
+                item_id: Some(item_id),
                 class: Some(InboxClass::Steer),
                 source: Some("telegram".to_string()),
                 body: "also check the logs".to_string(),
@@ -1121,20 +1389,43 @@ async fn a_replay_shows_what_meka_relayed_as_the_live_screen_did_through_the_run
         ])
         .await;
     let read = fixture
-        .drawings(
+        .drawing(
             transcript,
             |transcript| transcript.remember_background_tasks(vec![task.clone()]),
             &WHOLE,
         )
         .await;
-    assert_alike(&read);
+    let shown = items_of(&read);
+    assert!(
+        matches!(
+            &shown[0],
+            Item::Prompt {
+                text,
+                class: Some(InboxClass::Steer),
+                inbox_id: Some(id),
+                delivered: true,
+                ran_under: RanUnder::Unrecorded,
+            } if text == "also check the logs" && *id == item_id
+        ),
+        "an inbox item is the prompt it was, labeled: {:?}",
+        shown[0]
+    );
+    assert_eq!(notes(&read), vec![
+        "Schedule 1a2b3c4d fired: remind me to stretch",
+        "Background task 7f3a1c22 finished after 30s",
+        "Background task report",
+    ]);
+    assert!(
+        !shown.iter().any(|item| matches!(item, Item::Prompt { text, .. } if text.contains("[Schedule ") || text.contains("[Background"))),
+        "nothing Meka wrote is shown as a prompt: {shown:?}"
+    );
     fixture.done().await;
 }
 
-/// The test's log, written as a rewind and a join write it, the joined message holding the prompt
-/// it took back and more: the store works out what each took, for both readers. Read whole, split
-/// after each row, and in the test's shorter logs: one written before turns were recorded, one
-/// whose only repair is a join, and one whose prompt a turn withdrew.
+/// A log written as a rewind and a join write it, the joined message holding the prompt it took
+/// back and more: the store works out what each took. Read whole, split after each row, and in
+/// three shorter logs: one written before turns were recorded, one whose only repair is a join,
+/// and one whose prompt a turn withdrew.
 #[tokio::test]
 async fn a_replay_leaves_out_what_a_rewind_took_through_the_runtime() {
     async fn written(turned: bool, rows: usize) -> Fixture {
@@ -1179,7 +1470,16 @@ async fn a_replay_leaves_out_what_a_rewind_took_through_the_runtime() {
         fixture
     }
     let whole = written(true, 12).await;
-    assert_alike(&whole.drawings(transcript, |_| {}, &WHOLE).await);
+    let read = whole.drawing(transcript, |_| {}, &WHOLE).await;
+    let whole_kinds = kinds(&read);
+    assert_eq!(whole_kinds, vec![
+        "prompt", "text", "end", "note", "prompt", "text", "end"
+    ]);
+    assert!(
+        matches!(&items_of(&read)[3], Item::Notice { text, .. } if text == "Rewound 2 turns"),
+        "{:?}",
+        items_of(&read)
+    );
     let positions: Vec<i64> = whole
         .store
         .log_page_before(whole.session, None, usize::MAX)
@@ -1191,12 +1491,43 @@ async fn a_replay_leaves_out_what_a_rewind_took_through_the_runtime() {
         .collect();
     for edge in positions.iter().skip(1) {
         let split = [Read::Above(*edge), Read::Above(0)];
-        assert_alike(&whole.drawings(transcript, |_| {}, &split).await);
+        let read = whole.drawing(transcript, |_| {}, &split).await;
+        assert_eq!(kinds(&read), whole_kinds, "split at row {edge}");
     }
     whole.done().await;
-    for (turned, rows) in [(false, 6), (true, 6), (true, 4)] {
+    // The prompts the join's row holds, the one it took back and what joined it, each drawn once
+    // as the prompt its block is, and the row taken back not at all.
+    let joined = |transcript: &Transcript, at: usize| {
+        let shown = items_of(transcript);
+        assert!(
+            matches!(&shown[at..at + 2], [Item::Prompt { text: taken, .. }, Item::Prompt { text: more, .. }]
+                if taken == "two?" && more == "and this"),
+            "{shown:#?}"
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|item| matches!(item, Item::Prompt { text, .. } if text == "two?"))
+                .count(),
+            1,
+            "{shown:#?}"
+        );
+    };
+    // A log written before turns were recorded names none, and a join in it is no rewind either:
+    // its repair row says nothing.
+    for (turned, rows, expected) in [
+        (false, 6, vec!["prompt", "text", "prompt", "prompt", "text"]),
+        (true, 6, vec![
+            "prompt", "text", "end", "prompt", "prompt", "text", "end",
+        ]),
+        (true, 4, vec!["prompt", "text", "end", "prompt", "end"]),
+    ] {
         let fixture = written(turned, rows).await;
-        assert_alike(&fixture.drawn_whole().await);
+        let read = fixture.drawn_whole().await;
+        assert_eq!(kinds(&read), expected, "{:?}", items_of(&read));
+        if rows == 6 {
+            joined(&read, if turned { 3 } else { 2 });
+        }
         fixture.done().await;
     }
 }
@@ -1268,8 +1599,7 @@ async fn a_kept_prompt_standing_alone_shows_the_level_it_was_said_under_through_
             "a kept copy stands alone"
         );
         let read = fixture.drawn_whole().await;
-        assert_alike(&read);
-        let drawn = drawn(&read.1);
+        let drawn = drawn(&read);
         assert!(
             drawn.iter().any(|(item, ..)| matches!(item, Item::Prompt {
                 text,
@@ -1289,7 +1619,13 @@ async fn a_kept_prompt_standing_alone_shows_the_level_it_was_said_under_through_
         if inside_a_turn {
             for row in log.rows.iter().skip(1) {
                 let split = [Read::Above(row.id), Read::Above(0)];
-                assert_alike(&fixture.drawings(transcript, |_| {}, &split).await);
+                let split_read = fixture.drawing(transcript, |_| {}, &split).await;
+                assert_eq!(
+                    items_of(&split_read),
+                    items_of(&read),
+                    "split at row {}",
+                    row.id
+                );
             }
         }
         fixture.done().await;
@@ -1318,13 +1654,14 @@ async fn a_call_that_never_ran_is_gone_live_and_on_a_replay_through_the_runtime(
             Event::Append(calls("never")),
         ])
         .await;
-    // Beyond the test's log: a turn after the stopped one, which ends the stopped one's run.
+    // A turn after the stopped one, which ends the stopped one's run.
     let after = Uuid::new_v4();
     fixture.turn(after, Some(TurnStatus::Succeeded)).await;
     fixture
         .write(Some(after), vec![asked("three?"), said("Three.")])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    assert_eq!(calls_drawn(&read), ["ran"]);
     fixture.done().await;
 }
 
@@ -1336,7 +1673,8 @@ async fn a_call_that_never_ran_is_gone_across_pages_and_when_cut_through_the_run
     cut.write(None, vec![asked("one?")]).await;
     cut.reply(None, calls("cut"), record(None, Some(ReplyCut::Stopped)))
         .await;
-    assert_alike(&cut.drawn_whole().await);
+    let read = cut.drawn_whole().await;
+    assert!(calls_drawn(&read).is_empty(), "{:?}", calls_drawn(&read));
     cut.done().await;
 
     let mut paged = Fixture::new().await;
@@ -1354,7 +1692,8 @@ async fn a_call_that_never_ran_is_gone_across_pages_and_when_cut_through_the_run
         .write(Some(after), vec![asked("two?"), said("Two.")])
         .await;
     let reads = [Read::Above(newer[0]), Read::Above(0)];
-    assert_alike(&paged.drawings(every_fact, |_| {}, &reads).await);
+    let read = paged.drawing(every_fact, |_| {}, &reads).await;
+    assert!(calls_drawn(&read).is_empty(), "{:?}", calls_drawn(&read));
     paged.done().await;
 
     let mut scrolled = Fixture::new().await;
@@ -1381,8 +1720,8 @@ async fn a_call_that_never_ran_is_gone_across_pages_and_when_cut_through_the_run
         Read::Below(middle[1]),
         Read::Below(newest[1]),
     ];
-    let read = scrolled.drawings(every_fact, |_| {}, &reads).await;
-    assert_alike(&read);
+    let read = scrolled.drawing(every_fact, |_| {}, &reads).await;
+    assert!(calls_drawn(&read).is_empty(), "{:?}", calls_drawn(&read));
     scrolled.done().await;
 }
 
@@ -1411,8 +1750,7 @@ async fn a_replayed_turn_closes_where_its_rows_end_through_the_runtime() {
             ])
             .await;
     }
-    // Beyond the test's log: a call of the open turn nothing answered stays, whatever turn ends
-    // after it.
+    // A call of the open turn nothing answered stays, whatever turn ends after it.
     let last = Uuid::new_v4();
     fixture.turn(last, Some(TurnStatus::Succeeded)).await;
     fixture
@@ -1421,7 +1759,20 @@ async fn a_replayed_turn_closes_where_its_rows_end_through_the_runtime() {
     fixture
         .write(Some(last), vec![asked("five?"), said("Five.")])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    assert_eq!(kinds(&read), vec![
+        "prompt", "text", "end", "prompt", "text", "end", "prompt", "text", "prompt", "text",
+        "other", "prompt", "text", "end"
+    ]);
+    let texts = turn_end_texts(&read);
+    assert!(
+        texts[0].starts_with("Finished on 2026-10-1") && texts[0].ends_with("after 3m 17s"),
+        "{texts:?}"
+    );
+    assert!(
+        texts[1].starts_with("Interrupted on 2026-10-1"),
+        "{texts:?}"
+    );
     fixture.done().await;
 }
 
@@ -1442,7 +1793,10 @@ async fn a_turn_across_two_pages_closes_once_through_the_runtime() {
         .await;
     let rest = straddling.write(Some(second), vec![said("rest.")]).await;
     let reads = [Read::Above(rest[0]), Read::Above(0)];
-    assert_alike(&straddling.drawings(transcript, |_| {}, &reads).await);
+    let read = straddling.drawing(transcript, |_| {}, &reads).await;
+    assert_eq!(kinds(&read), vec![
+        "prompt", "text", "end", "prompt", "text", "text", "end"
+    ]);
     straddling.done().await;
 
     let mut at_the_join = Fixture::new().await;
@@ -1455,7 +1809,10 @@ async fn a_turn_across_two_pages_closes_once_through_the_runtime() {
         .write(Some(second), vec![asked("two?"), said("Two.")])
         .await;
     let reads = [Read::Above(newer[0]), Read::Above(0)];
-    assert_alike(&at_the_join.drawings(transcript, |_| {}, &reads).await);
+    let read = at_the_join.drawing(transcript, |_| {}, &reads).await;
+    assert_eq!(kinds(&read), vec![
+        "prompt", "text", "end", "prompt", "text", "end"
+    ]);
     at_the_join.done().await;
 }
 
@@ -1480,11 +1837,23 @@ async fn a_page_read_back_below_the_window_does_not_close_a_turn_twice_through_t
         Read::Above(middle[0]),
         Read::Above(0),
     ];
-    let read = fixture.drawings(transcript, |_| {}, &up).await;
-    assert!(!read.1.is_attached(), "the newest page went");
-    assert_alike(&read);
+    let read = fixture.drawing(transcript, |_| {}, &up).await;
+    assert!(!read.is_attached(), "the newest page went");
+    assert_eq!(
+        kinds(&read),
+        vec!["prompt", "text", "end", "prompt", "text", "end"],
+        "the newest page is out and the middle one still closes its turn at the join"
+    );
     let back = [up.as_slice(), &[Read::Below(newest[1])]].concat();
-    assert_alike(&fixture.drawings(transcript, |_| {}, &back).await);
+    let read = fixture.drawing(transcript, |_| {}, &back).await;
+    assert_eq!(kinds(&read), vec![
+        "prompt", "text", "end", "prompt", "text", "end"
+    ]);
+    let texts = turn_end_texts(&read);
+    assert!(
+        texts[0].starts_with("Finished") && texts[1].starts_with("Interrupted"),
+        "the oldest page went, the middle one kept its row and the newest closed itself: {texts:?}"
+    );
     fixture.done().await;
 }
 
@@ -1506,24 +1875,25 @@ async fn a_resumed_session_shows_its_checklist_once_through_the_runtime() {
         ])
         .await;
     let announced = |transcript: &mut Transcript| {
-        transcript.apply(FrontendEvent::ChecklistUpdated {
-            items: listed(ChecklistStatus::Pending),
-        });
+        transcript.take(&LiveEvent::Checklist(listed(ChecklistStatus::Pending)));
     };
-    let mut read = fixture.drawings(transcript, announced, &WHOLE).await;
-    assert_alike(&read);
-    for transcript in [&mut read.0, &mut read.1] {
-        announced(transcript);
-        transcript.apply(FrontendEvent::ChecklistUpdated {
-            items: listed(ChecklistStatus::InProgress),
-        });
-    }
-    assert_alike(&read);
+    let lists = |transcript: &Transcript| {
+        transcript
+            .drawn()
+            .filter(|entry| matches!(entry.item, Item::Checklist { .. }))
+            .count()
+    };
+    let mut read = fixture.drawing(transcript, announced, &WHOLE).await;
+    assert_eq!(lists(&read), 1);
+    announced(&mut read);
+    assert_eq!(lists(&read), 1, "{:?}", items_of(&read));
+    read.take(&LiveEvent::Checklist(listed(ChecklistStatus::InProgress)));
+    assert_eq!(lists(&read), 2);
     fixture.done().await;
 }
 
-/// The test's three replies in one conversation: one stopped at the output limit, one stopped to
-/// have its calls run, one whose calls never ran; then one whose results another turn holds.
+/// Three replies in one conversation: one stopped at the output limit, one stopped to have its
+/// calls run, one whose calls never ran; then one whose results another turn holds.
 #[tokio::test]
 async fn a_round_cut_short_is_said_live_and_on_a_replay_through_the_runtime() {
     let fixture = Fixture::new().await;
@@ -1553,7 +1923,7 @@ async fn a_round_cut_short_is_said_live_and_on_a_replay_through_the_runtime() {
                 .await;
         }
     }
-    // Beyond the test's: what stopped a reply is said by its own turn alone.
+    // What stopped a reply is said by its own turn alone.
     fixture
         .reply(
             Some(Uuid::new_v4()),
@@ -1564,7 +1934,17 @@ async fn a_round_cut_short_is_said_live_and_on_a_replay_through_the_runtime() {
     fixture
         .write(Some(Uuid::new_v4()), vec![answered("call-4", "ok")])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    assert_eq!(notes(&read), ["Reply hit the output limit"]);
+    assert!(
+        matches!(&items_of(&read)[..3], [
+            Item::ToolCall { .. },
+            Item::Checklist { .. },
+            Item::Notice { .. }
+        ]),
+        "{:?}",
+        items_of(&read)
+    );
     fixture.done().await;
 }
 
@@ -1577,7 +1957,15 @@ async fn a_reply_split_into_text_blocks_is_one_text_on_a_replay_through_the_runt
             text("42."),
         ])])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let texts: Vec<String> = items_of(&read)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Text { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["The answer is 42."]);
     fixture.done().await;
 }
 
@@ -1593,7 +1981,10 @@ async fn a_thinking_block_with_no_words_is_no_step_through_the_runtime() {
             },
         ])])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    assert_eq!(items_of(&read), vec![Item::note(
+        "The model returned no answer"
+    )]);
     fixture.done().await;
 }
 
@@ -1611,7 +2002,12 @@ async fn a_reply_cut_before_it_answered_is_not_said_to_have_answered_nothing_thr
             record(None, Some(ReplyCut::Failed)),
         )
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    assert!(
+        !items_of(&read).contains(&Item::note("The model returned no answer")),
+        "{:?}",
+        items_of(&read)
+    );
     fixture.done().await;
 }
 
@@ -1624,10 +2020,22 @@ async fn a_result_from_the_page_below_goes_to_its_own_call_through_the_runtime()
             serde_json::json!({"command": "ls"}),
         )])
     };
-    for above in [
-        vec![shell(), answered("call_0", "first"), shell()],
-        vec![shell(), shell(), answered("call_0", "first")],
-        vec![shell(), shell()],
+    for (above, expected, why) in [
+        (
+            vec![shell(), answered("call_0", "first"), shell()],
+            vec![Some("first".to_string()), Some("second".to_string())],
+            "the result goes to the call that has none",
+        ),
+        (
+            vec![shell(), shell(), answered("call_0", "first")],
+            vec![Some("second".to_string()), Some("first".to_string())],
+            "a call that has its result keeps it",
+        ),
+        (
+            vec![shell(), shell()],
+            vec![None, Some("second".to_string())],
+            "of two calls with none, the later is the one the result follows",
+        ),
     ] {
         let fixture = Fixture::new().await;
         fixture.write(None, above).await;
@@ -1635,7 +2043,15 @@ async fn a_result_from_the_page_below_goes_to_its_own_call_through_the_runtime()
             .write(None, vec![answered("call_0", "second")])
             .await;
         let reads = [Read::Above(below[0]), Read::Above(0)];
-        assert_alike(&fixture.drawings(transcript, |_| {}, &reads).await);
+        let read = fixture.drawing(transcript, |_| {}, &reads).await;
+        let results: Vec<Option<String>> = items_of(&read)
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::ToolCall { result, .. } => Some(result),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, expected, "{why}");
         fixture.done().await;
     }
 }
@@ -1662,9 +2078,8 @@ async fn a_result_read_above_the_window_waits_for_its_own_call_through_the_runti
         ])
         .await;
     let reads = [Read::Above(rows[2]), Read::Above(rows[1]), Read::Above(0)];
-    let read = fixture.drawings(transcript, |_| {}, &reads).await;
-    assert_alike(&read);
-    let results: Vec<Option<String>> = drawn(&read.1)
+    let read = fixture.drawing(transcript, |_| {}, &reads).await;
+    let results: Vec<Option<String>> = drawn(&read)
         .into_iter()
         .filter_map(|(item, ..)| match item {
             Item::ToolCall { result, .. } => Some(result),
@@ -1700,14 +2115,19 @@ async fn a_fire_read_behind_a_round_is_said_where_it_lands_and_replayed_there_th
         ])
         .await;
     let read = fixture.drawn_whole().await;
-    assert!(
-        drawn(&read.1)
-            .iter()
-            .any(|(item, ..)| matches!(item, Item::Notice { text, .. }
-            if text == "Schedule 1a2b3c4d fired: check the deploy")),
-        "a stored fire says no lateness"
+    let shown: Vec<String> = items_of(&read)
+        .into_iter()
+        .map(|item| match item {
+            Item::ToolCall { id, .. } => format!("call {id}"),
+            Item::Notice { text, .. } => text,
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        ["call c1", "Schedule 1a2b3c4d fired: check the deploy"],
+        "a stored fire says no lateness, after the round's results"
     );
-    assert_alike(&read);
     fixture.done().await;
 }
 
@@ -1737,7 +2157,18 @@ async fn a_replayed_batch_s_checklist_comes_before_what_arrived_behind_it_throug
             ]),
         ])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let kinds: Vec<&str> = items_of(&read)
+        .iter()
+        .map(|item| match item {
+            Item::ToolCall { .. } => "call",
+            Item::Checklist { .. } => "checklist",
+            Item::Notice { .. } => "report",
+            Item::Prompt { .. } => "prompt",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["call", "checklist", "report", "prompt"]);
     fixture.done().await;
 }
 
@@ -1748,16 +2179,24 @@ async fn a_resumed_session_s_checklist_waits_for_its_first_page_through_the_runt
     let switched = |transcript: &mut Transcript| {
         transcript.push(Item::note("from the session before"));
         transcript.forget_session();
-        transcript.apply(FrontendEvent::ChecklistUpdated {
-            items: listed(ChecklistStatus::Pending),
-        });
-        transcript.apply(FrontendEvent::AssistantTextDelta("an answer ".into()));
+        transcript.take(&LiveEvent::Checklist(listed(ChecklistStatus::Pending)));
+        transcript.take(&answer("an answer "));
+        assert!(
+            !items_of(transcript)
+                .iter()
+                .any(|item| matches!(item, Item::Checklist { .. })),
+            "held for the page: {:?}",
+            items_of(transcript)
+        );
     };
-    let mut read = fixture.drawings(transcript, switched, &WHOLE).await;
-    for transcript in [&mut read.0, &mut read.1] {
-        transcript.apply(FrontendEvent::AssistantTextDelta("goes on".into()));
-    }
-    assert_alike(&read);
+    let mut read = fixture.drawing(transcript, switched, &WHOLE).await;
+    read.take(&answer("goes on"));
+    assert!(
+        matches!(&items_of(&read)[..], [Item::Text { .. }, Item::Checklist { .. }, Item::Text { text, .. }]
+            if text == "an answer goes on"),
+        "{:?}",
+        items_of(&read)
+    );
     fixture.done().await;
 }
 
@@ -1766,27 +2205,36 @@ async fn an_item_is_toggled_by_its_id_wherever_it_has_moved_through_the_runtime(
     let fixture = Fixture::new().await;
     fixture.write(None, vec![said("older")]).await;
     let streamed = |transcript: &mut Transcript| {
-        transcript.apply(FrontendEvent::ThinkingDelta("a thought".into()));
-        transcript.apply(FrontendEvent::AssistantTextDelta("then words".into()));
+        transcript.take(&LiveEvent::Part(PartEvent::Delta {
+            part: streaming_part(),
+            delta: PartDelta::Reasoning("a thought".into()),
+        }));
+        transcript.take(&answer("then words"));
     };
-    let mut read = fixture.drawings(transcript, streamed, &WHOLE).await;
-    for transcript in [&mut read.0, &mut read.1] {
-        let thought = transcript
+    let mut read = fixture.drawing(transcript, streamed, &WHOLE).await;
+    let expanded = |transcript: &Transcript, id: u64| {
+        transcript
             .drawn()
-            .find(|entry| matches!(entry.item, Item::Thinking { .. }))
-            .map(|entry| entry.id)
-            .expect("the thought");
-        assert!(transcript.toggle_item(thought));
-    }
-    assert_alike(&read);
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.expanded)
+    };
+    let thought = read
+        .drawn()
+        .find(|entry| matches!(entry.item, Item::Thinking { .. }))
+        .map(|entry| entry.id)
+        .expect("the thought");
+    let before = expanded(&read, thought);
+    assert!(read.toggle_item(thought));
+    assert_eq!(expanded(&read, thought), before.map(|expanded| !expanded));
     fixture.done().await;
 }
 
-/// The blocks no page test above holds: a nudge, words Meka wrote for the model alone, words of
-/// spaces alone, the model's refusal, a redacted thought, a call sent to the background, and the
-/// stop of a reply whose round ran.
+/// The blocks no page test above holds, each drawn as its kind says: a nudge as its counted
+/// direction's replay, words Meka wrote for the model alone, an unrecognized block and words of
+/// spaces alone as nothing, the model's refusal as its words, a redacted thought as a thought, a
+/// call sent to the background as the task it started, and the stop of a reply whose round ran.
 #[tokio::test]
-async fn every_other_block_draws_alike_through_the_runtime() {
+async fn the_other_blocks_draw_as_their_kinds_say_through_the_runtime() {
     let fixture = Fixture::new().await;
     fixture
         .write(None, vec![
@@ -1837,6 +2285,109 @@ async fn every_other_block_draws_alike_through_the_runtime() {
             }),
         )])])
         .await;
-    assert_alike(&fixture.drawn_whole().await);
+    let read = fixture.drawn_whole().await;
+    let shown = items_of(&read);
+    assert_eq!(shown.len(), 5, "{shown:#?}");
+    assert!(
+        matches!(&shown[0], Item::Notice { text, .. } if text == "Checklist: items still open, continuing"),
+        "{shown:#?}"
+    );
+    assert!(
+        matches!(&shown[1], Item::Thinking { text, ended: true, .. } if text == "[redacted thinking]"),
+        "{shown:#?}"
+    );
+    assert!(
+        matches!(&shown[2], Item::Text { text, streaming: false } if text == "I won't."),
+        "{shown:#?}"
+    );
+    assert!(
+        matches!(&shown[3], Item::ToolCall { id, result: Some(result), .. }
+            if id == "bg" && result.starts_with("Background task 7f3a1c22")),
+        "{shown:#?}"
+    );
+    assert!(
+        matches!(&shown[4], Item::Notice { text, .. } if text == "Reply hit the output limit"),
+        "{shown:#?}"
+    );
+    fixture.done().await;
+}
+
+/// A call of the log's last turn that nothing answered, on the page above the one that ends the
+/// turn with the log, never ran: the window holds the opening row, so the turn ends below the page
+/// read, and its call is taken out as the page is put above.
+#[tokio::test]
+async fn a_call_the_log_s_last_turn_never_ran_goes_from_the_page_above_through_the_runtime() {
+    let mut fixture = Fixture::new().await;
+    let last = Uuid::new_v4();
+    fixture.turn(last, Some(TurnStatus::Succeeded)).await;
+    fixture
+        .write(Some(last), vec![
+            asked("go?"),
+            Event::Append(calls("unrun")),
+        ])
+        .await;
+    let newest = fixture.write(Some(last), vec![said("Cut short.")]).await;
+    let reads = [Read::Above(newest[0]), Read::Above(0)];
+    let read = fixture.drawing(transcript, |_| {}, &reads).await;
+    assert!(read.is_attached(), "the window holds the opening row");
+    assert!(calls_drawn(&read).is_empty(), "{:?}", items_of(&read));
+    assert_eq!(kinds(&read), vec!["prompt", "text", "end"]);
+    fixture.done().await;
+}
+
+/// A page read back above one that opens on the row closing the turn the page above ended, after
+/// the bound let the page above go, finds the row drawn there and draws it no second time.
+#[tokio::test]
+async fn a_page_read_back_above_a_closing_row_does_not_close_its_turn_twice_through_the_runtime() {
+    let mut fixture = Fixture::new().await;
+    let bound = super::super::HISTORY_WINDOW_ROWS;
+    let (zero, first, second, third) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for turn in [zero, first, second, third] {
+        fixture.turn(turn, Some(TurnStatus::Succeeded)).await;
+    }
+    // The oldest and the newest turn each span all but two rows of the window's bound.
+    fixture.write(Some(zero), vec![asked("zero?")]).await;
+    fixture.gap(bound - 4).await;
+    fixture.write(Some(zero), vec![said("Zero.")]).await;
+    let opened = fixture
+        .write(Some(first), vec![asked("one?"), said("One part.")])
+        .await;
+    let rest = fixture.write(Some(first), vec![said("One more.")]).await;
+    let closed = fixture
+        .write(Some(second), vec![asked("two?"), said("Two.")])
+        .await;
+    let newest = fixture.write(Some(third), vec![asked("three?")]).await;
+    fixture.gap(bound - 4).await;
+    fixture.write(Some(third), vec![said("Three.")]).await;
+    // Up to the oldest turn, which lets the pages of the first turn's end and of the second go;
+    // down again, the second's page opening on the row closing the first, until the newest turn
+    // lets the first turn's pages go; then the first turn's end read back above.
+    let reads = [
+        Read::Above(newest[0]),
+        Read::Above(closed[0]),
+        Read::Above(rest[0]),
+        Read::Above(opened[0]),
+        Read::Above(0),
+        Read::Below(rest[0]),
+        Read::Below(closed[1]),
+        Read::Below(i64::MAX),
+        Read::Above(rest[0]),
+    ];
+    let read = fixture.drawing(transcript, |_| {}, &reads).await;
+    let shown = items_of(&read);
+    let more = shown
+        .iter()
+        .position(|item| matches!(item, Item::Text { text, .. } if text == "One more."))
+        .unwrap_or_else(|| panic!("the first turn's end is read back: {shown:#?}"));
+    assert_eq!(
+        kinds(&read)[more..more + 3],
+        ["text", "end", "prompt"],
+        "the first turn closes once, ahead of the second's prompt: {shown:#?}"
+    );
     fixture.done().await;
 }

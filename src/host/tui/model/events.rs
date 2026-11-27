@@ -1,7 +1,7 @@
 //! The transcript drawn from the runtime's events: each event a session publishes to the screen's
-//! observer, drawn as [`Transcript::apply`] draws the moment of the engine's it stands for, and
-//! each row a turn writes through the translator a row read back from history is drawn by
-//! ([`super::rows`]), so a live row and the same row resumed draw the same.
+//! observer, drawn where it lands, and each row a turn writes through the translator a row read
+//! back from history is drawn by ([`super::rows`]), so a live row and the same row resumed draw
+//! the same.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -112,8 +112,7 @@ struct Refused {
 }
 
 impl Transcript {
-    /// Take one event of the session's, drawn as [`Self::apply`] draws the moment of the engine's
-    /// it stands for.
+    /// Take one event of the session's, drawn where it lands.
     pub(crate) fn take(&mut self, event: &Event) {
         if !matches!(event, Event::Inbox(_)) {
             self.live.refused = None;
@@ -192,7 +191,8 @@ impl Transcript {
         }
     }
 
-    /// As `apply` takes `ChecklistUpdated`.
+    /// The checklist as the agent announces it: held for the first page of history while one is
+    /// read, drawn now otherwise.
     fn checklist(&mut self, items: Vec<ChecklistItem>) {
         if self.reading_first_page() {
             self.held_checklist = Some((items, self.tail.len()));
@@ -201,8 +201,8 @@ impl Transcript {
         }
     }
 
-    /// As `apply` takes `TurnStarted`, with the turn's record kept beside the recorded ones, which
-    /// gives what its rows say the level they were said under and closes its rows once it ends.
+    /// A turn starts: its record is kept beside the recorded ones, which gives what its rows say
+    /// the level they were said under and closes its rows once it ends.
     fn turn_started(&mut self, opening: &TurnOpening) {
         let compaction = opening.source == TurnSource::Compaction;
         self.live.flight = Some(Flight {
@@ -240,7 +240,7 @@ impl Transcript {
         self.close_streams();
     }
 
-    /// As `apply` takes `TurnOpened`: every prompt sent and waiting for the turn is the turn's.
+    /// The turn opens: every prompt sent and waiting for the turn is the turn's.
     fn open_turn(&mut self) {
         let Some(flight) = self
             .live
@@ -261,9 +261,8 @@ impl Transcript {
         self.turn_opened(permission);
     }
 
-    /// As `apply` takes `TurnFinished` and `TurnEnded`, then what the screen's loop says of a turn
-    /// that did not succeed, which its closing row follows, then what became of the items it was
-    /// opened on.
+    /// The turn ends: its streams close, then what the screen's loop says of a turn that did not
+    /// succeed, which its closing row follows, then what became of the items it was opened on.
     fn turn_ended(&mut self, closing: &TurnClosing) {
         // A turn whose opening row never landed opened all the same.
         self.open_turn();
@@ -320,7 +319,7 @@ impl Transcript {
         }
     }
 
-    /// A part of a message being written, as `apply` takes the stream's event it stands for.
+    /// A part of a message being written, drawn as it streams.
     fn part(&mut self, part: &PartEvent) {
         // The engine opens a turn before it asks anything of a provider.
         self.open_turn();
@@ -383,7 +382,7 @@ impl Transcript {
                     self.call_output(index, chunk);
                 }
             }
-            // On the call it reports on, where `apply` put it on the last call running.
+            // On the call it reports on.
             PartDelta::Progress {
                 server,
                 tool,
@@ -499,8 +498,8 @@ impl Transcript {
             if self.live.previewed.contains(message))
     }
 
-    /// A reply's row. Its parts drew it: what the row adds is the reply's record, as `apply` takes
-    /// `NoAnswer`, and what stopped it, said once its round is answered.
+    /// A reply's row. Its parts drew it: what the row adds is the reply's record, a reply with
+    /// nothing in it, and what stopped it, said once its round is answered.
     fn reply_row(&mut self, recorded: &Recorded) {
         if let Some(flight) = self.live.flight.as_mut() {
             flight.cut = matches!(&recorded.row, Row::Message { reply: Some(reply), .. }
@@ -525,7 +524,7 @@ impl Transcript {
     }
 
     /// A row of the person's side: the turn's opening, a round's results, a nudge, or what arrived
-    /// while a request was cut, each as `apply` takes the event that announced it.
+    /// while a request was cut, each drawn where it lands.
     fn person_row(&mut self, recorded: &Recorded, message: &Message) {
         let Some(flight) = self
             .live
@@ -616,8 +615,8 @@ impl Transcript {
             .collect()
     }
 
-    /// The turn's opening row, as `apply` takes `MessageAppended`: the person's words and pictures
-    /// were drawn when they were sent; what the message says ahead of them stands ahead of them.
+    /// The turn's opening row: the person's words and pictures were drawn when they were sent; what
+    /// the message says ahead of them stands ahead of them.
     fn opening_row(&mut self, recorded: &Recorded, message: &Message) {
         let content = drawn_content(message);
         let invoked = content
@@ -675,10 +674,9 @@ impl Transcript {
     }
 
     /// A row of the person's side after the opening: what a round's boundary, a nudge or an
-    /// interrupt brought in, as `apply` takes `BackgroundReported`, `InboxAppended` and the
-    /// arrivals' `MessageAppended`, and what stopped the reply its results answer. What an
-    /// interrupt brought in, `interrupted`, an item among it, holds a place for the advisory the
-    /// engine tells behind it, as a checklist nudge does for its stage direction.
+    /// interrupt brought in, a report, a message and a fire, and what stopped the reply its results
+    /// answer. What an interrupt brought in, `interrupted`, an item among it, holds a place for the
+    /// advisory the engine tells behind it, as a checklist nudge does for its stage direction.
     fn later_row(&mut self, recorded: &Recorded, message: &Message, interrupted: bool) {
         let content = drawn_content(message);
         let brought_an_item = content.iter().any(|block| {
@@ -779,8 +777,8 @@ impl Transcript {
         }
     }
 
-    /// A compaction's row, as `apply` takes `Compacted`: a compaction ahead of the turn's opening
-    /// stands ahead of the prompts the turn opens with, as the log writes the two.
+    /// A compaction's row: a compaction ahead of the turn's opening stands ahead of the prompts the
+    /// turn opens with, as the log writes the two.
     fn compaction_row(&mut self, recorded: &Recorded) {
         self.close_streams();
         let mut entries = Vec::new();
@@ -799,8 +797,8 @@ impl Transcript {
         self.place_compaction(entries);
     }
 
-    /// A notice, as `apply` takes `Notice`; one told behind the row it stands ahead of goes to the
-    /// place that row holds.
+    /// A notice, drawn where it lands; one told behind the row it stands ahead of goes to the place
+    /// that row holds.
     fn notice(&mut self, notice: &Notice) {
         self.close_streams();
         let item = Item::Notice {
@@ -828,9 +826,8 @@ impl Transcript {
         }
     }
 
-    /// An inbox item as it is now: as `apply` takes `InboxDelivered` and `InboxWithdrawn`, and
-    /// what the screen's loop says of one given up on or put off, after the turn's end when the
-    /// turn in flight did it.
+    /// An inbox item as it is now: its prompt marked read or let go, and what the screen's loop
+    /// says of one given up on or put off, after the turn's end when the turn in flight did it.
     fn inbox(&mut self, change: &InboxChange) {
         let item = &change.item;
         if let Some(replaced) = change.replaces {
@@ -861,7 +858,7 @@ impl Transcript {
                     }
                 }
             }
-            InboxState::Pending if change.withdrawal.is_none() && change.failure.is_some() => {
+            InboxState::Pending if change.is_put_off() => {
                 if in_turn {
                     self.live.put_off.push(item.clone());
                 } else {

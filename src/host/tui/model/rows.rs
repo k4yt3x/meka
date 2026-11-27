@@ -429,8 +429,8 @@ impl Transcript {
     }
 
     /// A page of history read upward from the window's floor (or from the opening row into an
-    /// empty window), put above what the window holds: [`Self::load_page_above`] for the rows the
-    /// runtime hands over. What a rewind took and what a turn took back to join are not in it.
+    /// empty window), put above what the window holds. What a rewind took and what a turn took
+    /// back to join are not in it.
     pub(crate) fn load_history_above(&mut self, page: HistoryPage) {
         self.more_above = page.more;
         let Some((first_row, last_row)) = history_span(&page) else {
@@ -505,10 +505,10 @@ impl Transcript {
         self.put_held_checklist();
     }
 
-    /// A page of history read downward from the window's ceiling, put below what the window holds:
-    /// [`Self::load_page_below`] for the rows the runtime hands over. History read down from a
-    /// position runs on past the row the screen opened at, and what lies past it is the tail's, so
-    /// the page ends there; the window reattaches to the tail once it reaches it.
+    /// A page of history read downward from the window's ceiling, put below what the window holds.
+    /// History read down from a position runs on past the row the screen opened at, and what lies
+    /// past it is the tail's, so the page ends there; the window reattaches to the tail once it
+    /// reaches it.
     pub(crate) fn load_history_below(&mut self, mut page: HistoryPage) {
         let read = page.entries.len();
         match self.log_end {
