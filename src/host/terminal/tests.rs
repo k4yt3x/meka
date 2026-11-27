@@ -93,3 +93,62 @@ fn the_background_cancellation_notice_counts_what_it_stopped() {
         Some("Stopping 4 background tasks")
     );
 }
+
+// The ladder.
+
+/// Each press climbs the ladder a turn started: the turn, then the background tasks, then the
+/// process. A press that finds no turn after one that did starts a ladder of its own.
+#[test]
+fn the_ladder_climbs_while_a_turn_is_found_and_starts_again_once_none_is() {
+    let turn = Some(uuid::Uuid::new_v4());
+    let mut ladder = Ladder::default();
+    assert_eq!(ladder.press(turn), Escalation::CancelTurn);
+    assert_eq!(ladder.press(turn), Escalation::CancelBackgroundTasks);
+    assert_eq!(ladder.press(None), Escalation::CancelTurn);
+    assert_eq!(ladder.press(None), Escalation::CancelBackgroundTasks);
+    assert_eq!(ladder.press(None), Escalation::Leave);
+}
+
+/// The count starts over at each turn's start: a press in each of two turns in a row, and a press
+/// in a turn after an idle one, are each the first rung.
+#[test]
+fn the_ladder_starts_over_with_each_turn() {
+    let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let mut ladder = Ladder::default();
+    assert_eq!(ladder.press(Some(first)), Escalation::CancelTurn);
+    assert_eq!(
+        ladder.press(Some(second)),
+        Escalation::CancelTurn,
+        "a press in the next turn is that turn's first"
+    );
+    let mut ladder = Ladder::default();
+    assert_eq!(ladder.press(None), Escalation::CancelTurn);
+    assert_eq!(
+        ladder.press(Some(first)),
+        Escalation::CancelTurn,
+        "a press in a turn after an idle one is the turn's first"
+    );
+}
+
+/// A turn known only by its start, one that started and ended between two idle presses, starts
+/// the count over too.
+#[test]
+fn a_turn_that_started_between_two_idle_presses_starts_the_count_over() {
+    let mut ladder = Ladder::default();
+    assert_eq!(ladder.press(None), Escalation::CancelTurn);
+    ladder.started(uuid::Uuid::new_v4());
+    assert_eq!(ladder.press(None), Escalation::CancelTurn);
+    assert_eq!(ladder.press(None), Escalation::CancelBackgroundTasks);
+}
+
+/// Today's rule kept: a press in a turn, the turn ends, then two presses that find none: the first
+/// rung, the first again, then the second.
+#[test]
+fn a_press_that_finds_no_turn_after_one_that_did_starts_a_ladder_of_its_own() {
+    let turn = uuid::Uuid::new_v4();
+    let mut ladder = Ladder::default();
+    ladder.started(turn);
+    assert_eq!(ladder.press(Some(turn)), Escalation::CancelTurn);
+    assert_eq!(ladder.press(None), Escalation::CancelTurn);
+    assert_eq!(ladder.press(None), Escalation::CancelBackgroundTasks);
+}

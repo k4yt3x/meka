@@ -8,6 +8,11 @@
 
 pub(crate) mod commands;
 pub(crate) mod frontend;
+#[allow(
+    dead_code,
+    reason = "the screen holds its session through the old loop until step 4.7f moves it onto this"
+)]
+pub(crate) mod held;
 pub(crate) mod input;
 pub(crate) mod model;
 pub(crate) mod panel;

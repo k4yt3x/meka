@@ -522,7 +522,7 @@ async fn async_main(
         };
         let (setup, asked) = host::oneshot::setup(config);
         let opened = runtime::process::Runtime::open(setup).await?;
-        let interruptions = host::oneshot::interrupt::Interruptions::of_the_process();
+        let interruptions = host::terminal::Interruptions::of_the_process();
         return host::oneshot::run(opened, asked, opening, interruptions).await;
     }
 

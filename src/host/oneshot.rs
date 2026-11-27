@@ -5,8 +5,6 @@
 //! the whole turn as one object instead. Everything else is a log on stderr: `-v` shows the run's
 //! signposts.
 
-pub(crate) mod interrupt;
-
 use std::future::Future;
 
 use meka_base::{
@@ -17,14 +15,13 @@ use meka_base::{
     permission::Permission,
     sandbox::{SandboxState, WarnContext},
     task::BackgroundTask,
-    turn::{CancelReason, TurnStatus, TurnUsage},
+    turn::{TurnStatus, TurnUsage},
 };
 use tokio::time::Instant;
 
-use self::interrupt::{Interruption, Interruptions};
 use super::terminal::{
-    BACKGROUND_EXIT_GRACE, Escalation, INTERRUPT_DRAIN_GRACE, SIGNALED_EXIT_BOUND,
-    background_cancellation_notice, escalation_for,
+    self, BACKGROUND_EXIT_GRACE, Heard, INTERRUPT_DRAIN_GRACE, Interruption, Interruptions, Ladder,
+    Leaving, Opening, Rung, SIGNALED_EXIT_BOUND, background_cancellation_notice, until,
 };
 use crate::runtime::{
     event::{
@@ -33,9 +30,11 @@ use crate::runtime::{
     },
     handle::{NewTurn, SessionHandle, TurnInput, TurnOrigin, Undelivered},
     observer::{Observer, Subscription},
-    process::{
-        NewSession, OpenOptions, Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves, WriteRow,
-    },
+    process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
+};
+#[cfg(test)]
+use crate::runtime::{
+    process::{NewSession, WriteRow},
     prompt::ClientAnswers,
 };
 
@@ -48,14 +47,7 @@ const TURN_TARGET: &str = "meka::host::oneshot::frontend";
 pub(crate) struct Asked {
     json: bool,
     resume: Option<SessionResume>,
-    level: Option<Permission>,
-    profile: Option<String>,
-    project: Option<String>,
-    roots: Vec<std::path::PathBuf>,
-    readable_roots: Vec<std::path::PathBuf>,
-    /// What a new session starts at.
-    permission: Permission,
-    approvals: bool,
+    opening: Opening,
     background: bool,
     announce_resume: bool,
 }
@@ -69,13 +61,7 @@ pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Asked) {
     let asked = Asked {
         json: request.output_format == OutputFormat::Json,
         resume: request.session_resume.clone(),
-        level: request.requested_permission,
-        profile: request.requested_profile.clone(),
-        project: request.requested_project.clone(),
-        roots: request.additional_workspace_directories.clone(),
-        readable_roots: request.additional_readable_directories.clone(),
-        permission: config.permission,
-        approvals: config.approvals,
+        opening: Opening::new(&config),
         background: config.background.enabled,
         announce_resume: config.show_session_id_on_resume,
     };
@@ -108,27 +94,10 @@ pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Asked) {
     (setup, asked)
 }
 
-/// How the run leaves: what the process answers with, and whether the runtime is shut down first.
-struct Leaving {
-    result: anyhow::Result<()>,
-    /// The ladder's last press, or a signal's bound overrun: the process leaves where it stands.
-    now: bool,
-}
-
-impl Leaving {
-    /// An interrupted run that leaves where it stands.
-    fn now() -> Self {
-        Self {
-            result: Err(MekaError::Interrupted.into()),
-            now: true,
-        }
-    }
-}
-
 fn signal_overrun() {
     tracing::warn!(
-        "the run did not leave within {bound} of the signal; exiting",
-        bound = meka_base::text::format_duration_words(SIGNALED_EXIT_BOUND)
+        "{line}",
+        line = terminal::not_left_within(SIGNALED_EXIT_BOUND, "the signal")
     );
 }
 
@@ -216,51 +185,10 @@ impl Run {
         if asked.resume == Some(SessionResume::Pick) {
             anyhow::bail!("`--oneshot` cannot pick a session; name one with `-r <SESSION>`");
         }
-        let project = asked.project.as_deref();
-        if project == Some("") {
-            anyhow::bail!("`--project` needs a project name; leave it out for a session on none");
-        }
-        // `-r` names the session and `--project` moves it; with `-c` the project chose it.
-        let resumed = match &asked.resume {
-            Some(SessionResume::Id(prefix)) => Some((self.runtime.resolve(prefix).await?, true)),
-            Some(SessionResume::Last) => self
-                .runtime
-                .catalog()
-                .latest(project)
-                .await?
-                .map(|id| (id, false)),
-            _ => None,
-        };
-        let session = match resumed {
-            Some((id, named)) => self.runtime.session_with(id, OpenOptions {
-                level: asked.level,
-                profile: asked.profile.clone(),
-                project: asked.project.clone().filter(|_| named),
-                workspace: None,
-                fallback_directory: Some(launch_directory),
-                roots: Some(asked.roots.clone()),
-                run_roots: Vec::new(),
-                readable_roots: Some(asked.readable_roots.clone()),
-                answers: Some(ClientAnswers::default()),
-            }),
-            None => {
-                self.runtime
-                    .create(NewSession {
-                        level: asked.permission,
-                        approvals: asked.approvals,
-                        profile: asked.profile.clone(),
-                        project: asked.project.clone(),
-                        directory: launch_directory,
-                        roots: asked.roots.clone(),
-                        run_roots: Vec::new(),
-                        readable_roots: asked.readable_roots.clone(),
-                        answers: ClientAnswers::default(),
-                        write_row: WriteRow::AtFirstTurn,
-                        token_id: None,
-                    })
-                    .await?
-            }
-        };
+        let (session, resumed) = asked
+            .opening
+            .open(&self.runtime, asked.resume.as_ref(), launch_directory)
+            .await?;
         self.session = Some(session.clone());
         // Never behind: nothing a run prints can be read again, so a gap would cost it its answer,
         // and a session streams a round's deltas faster than any reader is sure to take them.
@@ -277,7 +205,7 @@ impl Run {
             anyhow::bail!("the session closed as the run attached to it");
         };
         let snapshot = Snapshot::clone(snapshot);
-        if let Some(id) = resumed.map(|(id, _)| id)
+        if let Some(id) = resumed
             && self.asked.announce_resume
         {
             tracing::info!("resuming session {id}");
@@ -517,28 +445,26 @@ impl Run {
         let Some(session) = self.session.clone() else {
             return Raced::Interrupted;
         };
-        if heard == Interruption::Signal {
-            if self.signal_bound.is_none() {
-                self.signal_bound = Some(Instant::now() + SIGNALED_EXIT_BOUND);
-            }
-            stop(&session, CancelReason::ServerShutdown).await;
-            return Raced::Interrupted;
+        if heard == Interruption::Signal && self.signal_bound.is_none() {
+            self.signal_bound = Some(Instant::now() + SIGNALED_EXIT_BOUND);
         }
-        let found = stop(&session, CancelReason::Client).await;
-        self.pressed_idle |= !found;
-        match self.ladder.press(found) {
-            Escalation::CancelTurn => {}
-            Escalation::CancelBackgroundTasks => {
-                match self.runtime.stop_every_background_task().await {
-                    Ok(stopped) => {
-                        if let Some(notice) = background_cancellation_notice(stopped) {
-                            tracing::warn!("{line}", line = meka_base::text::as_log_line(&notice));
-                        }
-                    }
-                    Err(error) => tracing::warn!("failed to stop the background tasks: {error}"),
+        let Heard::Press { found, rung } =
+            terminal::hear(&self.runtime, &session, &mut self.ladder, heard).await
+        else {
+            return Raced::Interrupted;
+        };
+        self.pressed_idle |= found.is_none();
+        match rung {
+            Rung::Turn => {}
+            Rung::Tasks(Ok(stopped)) => {
+                if let Some(notice) = background_cancellation_notice(stopped) {
+                    tracing::warn!("{line}", line = meka_base::text::as_log_line(&notice));
                 }
             }
-            Escalation::Leave => {
+            Rung::Tasks(Err(error)) => {
+                tracing::warn!("failed to stop the background tasks: {error}");
+            }
+            Rung::Leave => {
                 tracing::warn!("{line}", line = meka_base::text::as_log_line("Interrupted"));
                 // The background tasks get their moment to unwind and the turn none: a third press
                 // is for a turn that ignores its stop.
@@ -561,50 +487,11 @@ impl Run {
     }
 }
 
-/// Stop the turn `session` runs, if any: whether one ran.
-async fn stop(session: &SessionHandle, reason: CancelReason) -> bool {
-    match session.stop(None, reason).await {
-        Ok(stopped) => stopped.turn.is_some(),
-        Err(error) => {
-            tracing::debug!("the stop found no session to ask: {error}");
-            false
-        }
-    }
-}
-
 /// The next event the session tells once its turn has ended; never, in a run that says none.
 async fn told_after(after: &mut Option<Subscription>) -> Option<std::sync::Arc<Event>> {
     match after {
         Some(after) => after.next().await.map(|published| published.event),
         None => std::future::pending().await,
-    }
-}
-
-/// Until `deadline`; never, without one.
-async fn until(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
-    }
-}
-
-/// The ladder of Ctrl+C: what the nth press means, counted per turn. A ladder a turn started ends
-/// with the turn: the next press that finds none starts a new one instead of being its next rung.
-#[derive(Default)]
-struct Ladder {
-    presses: usize,
-    had_turn: bool,
-}
-
-impl Ladder {
-    /// Count a press that found a turn running, or none.
-    fn press(&mut self, found_turn: bool) -> Escalation {
-        if !found_turn && std::mem::take(&mut self.had_turn) {
-            self.presses = 0;
-        }
-        self.had_turn |= found_turn;
-        self.presses += 1;
-        escalation_for(self.presses)
     }
 }
 

@@ -241,20 +241,6 @@ fn a_report_without_a_session_omits_the_key() {
     assert_eq!(value["session_id"], id.to_string());
 }
 
-// The ladder.
-
-/// Each press climbs the ladder a turn started: the turn, then the background tasks, then the
-/// process. A press that finds no turn after one that did starts a ladder of its own.
-#[test]
-fn the_ladder_climbs_while_a_turn_is_found_and_starts_again_once_none_is() {
-    let mut ladder = Ladder::default();
-    assert_eq!(ladder.press(true), Escalation::CancelTurn);
-    assert_eq!(ladder.press(true), Escalation::CancelBackgroundTasks);
-    assert_eq!(ladder.press(false), Escalation::CancelTurn);
-    assert_eq!(ladder.press(false), Escalation::CancelBackgroundTasks);
-    assert_eq!(ladder.press(false), Escalation::Leave);
-}
-
 /// A tool whose call goes to the background, whose run says it was reached and runs until it is
 /// stopped, saying so; or, when it does not `obey`, runs on past its stop. One that `asks` asks to
 /// be approved instead, at once or once it is `told` to, and ends with the answer.

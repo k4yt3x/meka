@@ -1,5 +1,6 @@
 //! What the screen and the one-shot host share: the interrupt relay behind Ctrl+C and the turn
-//! wrappers that race a turn against an interrupt.
+//! wrappers that race a turn against an interrupt, and, for a host on the runtime, where it hears
+//! Ctrl+C and a signal, what it asks of the runtime on each, and how it leaves.
 
 use super::*;
 
@@ -359,6 +360,318 @@ pub(crate) fn hold_session_lock(
     lock: Option<meka_base::fs::FileLock>,
 ) {
     *meka_base::sync::lock(slot) = lock;
+}
+
+// On the runtime: what both hosts hear from outside, and how they leave.
+
+/// What reaches a host from outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Interruption {
+    /// Ctrl+C.
+    Press,
+    /// A hangup or a termination, or on Windows the console going.
+    Signal,
+}
+
+/// Where a host hears Ctrl+C, a hangup and a termination: the process's own signals once it
+/// listens, or a test's channel, which is how a host's answer to each is driven in process.
+pub(crate) struct Interruptions {
+    /// None until the process's signals are listened for.
+    heard: Option<tokio::sync::mpsc::UnboundedReceiver<Interruption>>,
+}
+
+impl Interruptions {
+    /// The process's own, listened for once [`Self::listen`] is called: until then Ctrl+C does to
+    /// the host what it does to any process.
+    pub(crate) fn of_the_process() -> Self {
+        Self { heard: None }
+    }
+
+    /// A source a test sends to, which needs no listening.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> (tokio::sync::mpsc::UnboundedSender<Interruption>, Self) {
+        let (sender, heard) = tokio::sync::mpsc::unbounded_channel();
+        (sender, Self { heard: Some(heard) })
+    }
+
+    /// Listen for the process's signals. One listener each for the rest of the process, which the
+    /// host reads to its last step, the runtime's shutdown included: tokio's handler stays
+    /// installed once a press is awaited, so a press nothing read would be lost.
+    pub(crate) fn listen(&mut self) {
+        if self.heard.is_some() {
+            return;
+        }
+        let (sender, heard) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn({
+            let sender = sender.clone();
+            async move {
+                while tokio::signal::ctrl_c().await.is_ok() {
+                    if sender.send(Interruption::Press).is_err() {
+                        return;
+                    }
+                }
+                tracing::warn!("failed to listen for Ctrl+C");
+            }
+        });
+        tokio::spawn(async move {
+            wait_for_hangup_or_termination().await;
+            if sender.send(Interruption::Signal).is_err() {
+                tracing::debug!("a hangup or a termination arrived after the host had left");
+            }
+        });
+        self.heard = Some(heard);
+    }
+
+    /// The next interruption; never, before listening, or once nothing can send one.
+    pub(crate) async fn next(&mut self) -> Interruption {
+        match &mut self.heard {
+            Some(heard) => match heard.recv().await {
+                Some(interruption) => interruption,
+                None => std::future::pending().await,
+            },
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// The ladder of Ctrl+C: what the nth press means, counted per turn. The count starts over at each
+/// turn's start, and a ladder a turn started ends with the turn: the next press that finds none
+/// starts a new one instead of being its next rung.
+#[derive(Default)]
+pub(crate) struct Ladder {
+    presses: usize,
+    had_turn: bool,
+    /// The turn the count is on.
+    turn: Option<uuid::Uuid>,
+}
+
+impl Ladder {
+    /// The turn `turn` started: a press from now on counts from its first rung.
+    pub(crate) fn started(&mut self, turn: uuid::Uuid) {
+        if self.turn != Some(turn) {
+            *self = Self {
+                turn: Some(turn),
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Count a press whose stop found `found` running, or none.
+    pub(crate) fn press(&mut self, found: Option<uuid::Uuid>) -> Escalation {
+        match found {
+            Some(turn) => {
+                self.started(turn);
+                self.had_turn = true;
+            }
+            None if std::mem::take(&mut self.had_turn) => self.presses = 0,
+            None => {}
+        }
+        self.presses += 1;
+        escalation_for(self.presses)
+    }
+}
+
+/// What a press or a signal asked of the runtime, and what it answered.
+pub(crate) enum Heard {
+    /// A hangup or a termination: the turn running, if any, was asked to stop as the server's.
+    Signal,
+    /// Ctrl+C: the turn its stop found running, if any, and the rung that answer climbed to.
+    Press {
+        found: Option<uuid::Uuid>,
+        rung: Rung,
+    },
+}
+
+/// The rung a press climbed to.
+pub(crate) enum Rung {
+    /// The first: the turn found, if any, was asked to stop.
+    Turn,
+    /// The second: every background task was asked to stop too; how many were, or why they were
+    /// not.
+    Tasks(meka_base::error::Result<usize>),
+    /// Past the ladder: the host leaves.
+    Leave,
+}
+
+/// What a press or a signal asks of the runtime, the same for every host on it: a signal stops the
+/// turn as the server's; a press stops it as the person's and climbs `ladder` on the turn the stop
+/// found, which is the session's answer and not what the host last saw, and on the second rung
+/// stops every background task. What each host says of it, and how it leaves, is its own.
+pub(crate) async fn hear(
+    runtime: &crate::runtime::process::Runtime,
+    session: &crate::runtime::handle::SessionHandle,
+    ladder: &mut Ladder,
+    heard: Interruption,
+) -> Heard {
+    match heard {
+        Interruption::Signal => {
+            stop(session, meka_base::turn::CancelReason::ServerShutdown).await;
+            Heard::Signal
+        }
+        Interruption::Press => {
+            let found = stop(session, meka_base::turn::CancelReason::Client).await;
+            let rung = match ladder.press(found) {
+                Escalation::CancelTurn => Rung::Turn,
+                Escalation::CancelBackgroundTasks => {
+                    Rung::Tasks(runtime.stop_every_background_task().await)
+                }
+                Escalation::Leave => Rung::Leave,
+            };
+            Heard::Press { found, rung }
+        }
+    }
+}
+
+/// Stop the turn `session` runs, if any: the turn that ran.
+pub(crate) async fn stop(
+    session: &crate::runtime::handle::SessionHandle,
+    reason: meka_base::turn::CancelReason,
+) -> Option<uuid::Uuid> {
+    stopped(session.stop(None, reason).await)
+}
+
+/// The turn a stop's answer found running, if any.
+pub(crate) fn stopped(
+    answer: meka_base::error::Result<crate::runtime::handle::Stopped>,
+) -> Option<uuid::Uuid> {
+    match answer {
+        Ok(stopped) => stopped.turn,
+        Err(error) => {
+            tracing::debug!("the stop found no session to ask: {error}");
+            None
+        }
+    }
+}
+
+/// What a run asks of the session it opens, `-r` and `-c` aside, read off the configuration before
+/// the runtime takes it: what `--permission`, `--profile`, `--project` and the directories this run
+/// adds ask of it, and what a new session starts at.
+#[derive(Clone)]
+pub(crate) struct Opening {
+    level: Option<meka_base::permission::Permission>,
+    profile: Option<String>,
+    project: Option<String>,
+    roots: Vec<std::path::PathBuf>,
+    readable_roots: Vec<std::path::PathBuf>,
+    permission: meka_base::permission::Permission,
+    approvals: bool,
+}
+
+impl Opening {
+    /// What `config` asks of the session a run opens.
+    pub(crate) fn new(config: &ResolvedConfig) -> Self {
+        let request = &config.request;
+        Self {
+            level: request.requested_permission,
+            profile: request.requested_profile.clone(),
+            project: request.requested_project.clone(),
+            roots: request.additional_workspace_directories.clone(),
+            readable_roots: request.additional_readable_directories.clone(),
+            permission: config.permission,
+            approvals: config.approvals,
+        }
+    }
+
+    /// What every opening of a stored session asks, `-r`'s flags aside: this run's roots, its
+    /// prompts this run's to answer, and `launch_directory` for a row whose directory is gone.
+    pub(crate) fn options(
+        &self,
+        launch_directory: &std::path::Path,
+    ) -> crate::runtime::process::OpenOptions {
+        crate::runtime::process::OpenOptions {
+            fallback_directory: Some(launch_directory.to_path_buf()),
+            roots: Some(self.roots.clone()),
+            readable_roots: Some(self.readable_roots.clone()),
+            answers: Some(crate::runtime::prompt::ClientAnswers::default()),
+            ..crate::runtime::process::OpenOptions::default()
+        }
+    }
+
+    /// Open the session `resume` names, or the last one `-c` continues, or create one in
+    /// `launch_directory` whose row its first turn writes, as a pick does until it is made:
+    /// answers its handle, and the id of a session resumed.
+    pub(crate) async fn open(
+        &self,
+        runtime: &crate::runtime::process::Runtime,
+        resume: Option<&meka_base::config::SessionResume>,
+        launch_directory: std::path::PathBuf,
+    ) -> anyhow::Result<(crate::runtime::handle::SessionHandle, Option<uuid::Uuid>)> {
+        use meka_base::config::SessionResume;
+        let project = self.project.as_deref();
+        if project == Some("") {
+            anyhow::bail!("`--project` needs a project name; leave it out for a session on none");
+        }
+        // `-r` names the session and `--project` moves it; with `-c` the project chose it.
+        let resumed = match resume {
+            Some(SessionResume::Id(prefix)) => Some((runtime.resolve(prefix).await?, true)),
+            Some(SessionResume::Last) => runtime
+                .catalog()
+                .latest(project)
+                .await?
+                .map(|id| (id, false)),
+            Some(SessionResume::Pick) | None => None,
+        };
+        let session = match resumed {
+            Some((id, named)) => runtime.session_with(id, crate::runtime::process::OpenOptions {
+                level: self.level,
+                profile: self.profile.clone(),
+                project: self.project.clone().filter(|_| named),
+                ..self.options(&launch_directory)
+            }),
+            None => {
+                runtime
+                    .create(crate::runtime::process::NewSession {
+                        level: self.permission,
+                        approvals: self.approvals,
+                        profile: self.profile.clone(),
+                        project: self.project.clone(),
+                        directory: launch_directory,
+                        roots: self.roots.clone(),
+                        run_roots: Vec::new(),
+                        readable_roots: self.readable_roots.clone(),
+                        answers: crate::runtime::prompt::ClientAnswers::default(),
+                        write_row: crate::runtime::process::WriteRow::AtFirstTurn,
+                        token_id: None,
+                    })
+                    .await?
+            }
+        };
+        Ok((session, resumed.map(|(id, _)| id)))
+    }
+}
+
+/// How a host leaves: what the process answers with, and whether the runtime is shut down first.
+pub(crate) struct Leaving {
+    pub(crate) result: anyhow::Result<()>,
+    /// The ladder's last press, or a bound overrun: the process leaves where it stands.
+    pub(crate) now: bool,
+}
+
+impl Leaving {
+    /// An interrupted host that leaves where it stands.
+    pub(crate) fn now() -> Self {
+        Self {
+            result: Err(meka_base::error::MekaError::Interrupted.into()),
+            now: true,
+        }
+    }
+}
+
+/// What a host logs as it leaves where it stands, its way out not ended within `bound` of what set
+/// the bound (`the signal`, `the last press`): one wording for every host.
+pub(crate) fn not_left_within(bound: std::time::Duration, set_by: &str) -> String {
+    format!(
+        "the run did not leave within {bound} of {set_by}; exiting",
+        bound = meka_base::text::format_duration_words(bound)
+    )
+}
+
+/// Until `deadline`; never, without one.
+pub(crate) async fn until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]
