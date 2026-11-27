@@ -8,6 +8,11 @@ pub(crate) use crate::runtime::assembly::{
     EXPIRY_SWEEP_INTERVAL, assemble_agent, session_stats_for,
 };
 #[cfg(feature = "serve")]
+#[allow(
+    unused_imports,
+    reason = "no host names `InstallationFailure`, `InstructionsFailure`, `ServeFailure` or \
+              `ServedServers` through this module; step 5.1 removes them with the old path"
+)]
 pub(crate) use crate::runtime::assembly::{
     HostServing, InstallationFailure, InstructionsFailure, ServeFailure, ServedServers, Unservable,
 };
@@ -47,6 +52,10 @@ pub(crate) fn relay_provider_errors(serve: Option<&meka_base::config::ServeConfi
 /// Cheap when nothing has changed: one indexed row read and a comparison, with no resolution at
 /// all unless the two differ. Must be called under the conversation lock, which is what makes
 /// "the agent this turn is about to use" the thing being moved.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn apply_recorded_profile(
     shared: &SharedDeps,
     agent: &meka_agent::Agent,
@@ -70,6 +79,10 @@ pub(crate) async fn apply_recorded_profile(
 /// for the reason [`apply_recorded_profile`] gives: the row is the carrier, and a turn that ran
 /// under another project would file its memories in a tier the record does not name. A project
 /// the store no longer has is refused by name, as a profile the file lacks is.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn apply_recorded_project(
     shared: &SharedDeps,
     agent: &meka_agent::Agent,
@@ -94,6 +107,10 @@ pub(crate) async fn apply_recorded_project(
 }
 /// Both of a row's bindings, applied ahead of a turn: the one call every turn door makes, so no
 /// door applies the profile and forgets the project.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn apply_recorded_bindings(
     shared: &SharedDeps,
     agent: &meka_agent::Agent,
@@ -106,6 +123,10 @@ pub(crate) async fn apply_recorded_bindings(
 /// What [`ResidentSession::release`] does, for an agent that never became a session: a screen that
 /// exits before its first turn has a lock slot, a registry and a cancel cell to let go of, and no
 /// id.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn release_agent(
     agent: &Agent,
     cancel: &CancelCell,
@@ -130,6 +151,10 @@ pub(crate) async fn release_agent(
 }
 /// Where a session's conversation comes from when it is opened.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) enum Opening {
     /// A row that was just created: nothing to load.
     Fresh,
@@ -142,6 +167,10 @@ pub(crate) enum Opening {
 /// one is decided once: `session/load`, `session/resume` and `session/fork` for ACP, re-attach and
 /// `POST /v1/sessions` for HTTP, the screen's `/resume`, and a fresh row through
 /// [`Opening::Fresh`].
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn open_session(
     shared: &SharedDeps,
     id: uuid::Uuid,
@@ -327,7 +356,7 @@ pub(crate) struct ResumedSession {
     /// `workspace` it is also the writable boundary; correcting it to whatever shell happened to
     /// start the process would silently widen that boundary to, say, `$HOME`, and would let an
     /// unattended `--oneshot -c` from a unit at `/` repoint a session and every gate it holds.
-    /// `meka serve` already reads the column this way ([`crate::host::http::reattach`]); ACP is
+    /// `meka serve` reads the column this way too ([`crate::runtime::process`]); ACP is
     /// the deliberate exception, because its client passes an authoritative project root per
     /// request.
     pub(crate) cwd: Option<std::path::PathBuf>,
@@ -584,6 +613,10 @@ impl SharedDeps {
     /// The default profile, or why there is none, for the host to word. `meka acp` asks this
     /// once at startup; `meka serve` asks it for each session that names no profile, of the
     /// catalog as it stands then.
+    #[allow(
+        dead_code,
+        reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+    )]
     pub(crate) fn default_profile(
         &self,
     ) -> std::result::Result<String, meka_base::config::ProfileRefusal> {

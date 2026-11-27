@@ -1,26 +1,26 @@
-//! `meka serve` subcommand entry point. Exposes the agent over HTTP+JSON for programmatic
-//! clients (bots, scripts, web UIs). See the HTTP API docs for the full wire
-//! specification; this module owns the implementation.
-//!
-//! The HTTP transport is a [`meka_base::frontend::Frontend`] impl alongside the runtime's own,
-//! which every other host draws from.
-//! The agent core, MCP plumbing, session DB, permission model, and tool dispatch are all reused
-//! unchanged.
+//! `meka serve`: one [`Runtime`] for the process, the routes translating requests into its
+//! commands and its events into what a client is sent ([`frames`]), and the way out.
 
 pub(crate) mod auth;
 pub(crate) mod config;
+pub(crate) mod conversation;
 pub(crate) mod errors;
 pub(crate) mod feed;
-pub(crate) mod handlers;
-pub(crate) mod http_frontend;
+pub(crate) mod frames;
 pub(crate) mod idempotency;
-pub(crate) mod next;
+pub(crate) mod inbox;
+pub(crate) mod info;
+pub(crate) mod installation;
+pub(crate) mod messages;
 pub(crate) mod openapi;
-pub(crate) mod reattach;
-pub(crate) mod schedule;
+pub(crate) mod responses;
+pub(crate) mod schedules;
 pub(crate) mod scope;
+pub(crate) mod sessions;
 pub(crate) mod sse;
 pub(crate) mod state;
+pub(crate) mod stores;
+pub(crate) mod turn;
 pub(crate) mod webhook;
 
 use std::sync::Arc;
@@ -28,18 +28,379 @@ use std::sync::Arc;
 use axum::{
     Router, middleware,
     response::IntoResponse,
-    routing::{delete, get, patch, post, put},
+    routing::{delete, get, patch, post},
 };
-use meka_base::config::ResolvedConfig;
-use meka_store::Store;
+use meka_base::{config::ResolvedConfig, error::MekaError, turn::CancelReason};
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 
-use crate::host::http::{
-    auth::AuthRegistry,
-    config::{CorsOrigins, ResolvedServeConfig},
-    errors::{ErrorKind, ProblemDetail},
-    state::ServerState,
+use crate::{
+    host::http::{
+        auth::AuthRegistry,
+        config::{CorsOrigins, ResolvedServeConfig},
+        errors::{ErrorKind, ProblemDetail, api_wording},
+        idempotency::IdempotencyCache,
+        sessions::default_working_directory,
+        state::Writes,
+        webhook::WebhookDispatcher,
+    },
+    runtime::process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
 };
+
+/// What `meka serve` keeps of its startup for the runtime it opens: `[serve]` as it serves it,
+/// the tokens it checks, and what the command line asked of the process.
+pub(crate) struct Serving {
+    config: Arc<ResolvedServeConfig>,
+    auth: AuthRegistry,
+    exit_on_stdin_close: bool,
+    clock: meka_base::clock::Clock,
+    #[cfg(any(debug_assertions, feature = "mock-provider"))]
+    turn_hold: Option<std::path::PathBuf>,
+}
+
+/// The runtime `meka serve` opens, from `config`, and what it serves with it: refused, before
+/// anything is opened, for a `[serve]` it cannot start on.
+pub(crate) fn setup(mut config: ResolvedConfig) -> anyhow::Result<(RuntimeSetup, Serving)> {
+    let serve = served_section(&mut config)?;
+    let auth = AuthRegistry::new(serve.tokens.clone());
+    let default_directory = match default_working_directory() {
+        Ok(directory) => Some(directory),
+        Err(error) => {
+            tracing::warn!(
+                "a session that records no working directory cannot be opened: the server's own \
+                 cannot be named: {error}"
+            );
+            None
+        }
+    };
+    let settings = RuntimeSettings {
+        // Zero is never: `[serve] idle_timeout = 0` turns the release off.
+        idle_release: (!serve.idle_timeout.is_zero()).then_some(serve.idle_timeout),
+        delete_when_idle: serve.delete_on_idle,
+        max_concurrent_turns: serve.max_concurrent_turns,
+        inbox_retry_ceiling: serve.inbox_retry_ceiling,
+        reattach_grace: serve.stream_reattach_grace,
+        shutdown_grace: serve.shutdown_drain_timeout,
+        replay_events: serve.stream_replay_events,
+        default_directory,
+    };
+    let clock = meka_base::clock::Clock::system();
+    let serving = Serving {
+        auth: auth.clone(),
+        exit_on_stdin_close: config.request.serve_exit_on_stdin_close,
+        clock: clock.clone(),
+        #[cfg(any(debug_assertions, feature = "mock-provider"))]
+        turn_hold: config.mock_turn_hold.clone(),
+        config: Arc::new(serve),
+    };
+    let setup = RuntimeSetup {
+        config,
+        clock,
+        serves: Serves::Unheld,
+        settings,
+        // Each serving of `config.toml` replaces the tokens with the file's.
+        serving: Some(Box::new(ServeSection { auth })),
+        item_error_text: Some(frames::item_error_text(
+            serving.config.relay_provider_errors,
+        )),
+        item_reason_text: Some(Arc::new(|error: &MekaError| api_wording(error))),
+        one_shot: false,
+        // A server added over the API joins the running client, which has to exist for that.
+        mcp_without_servers: true,
+        #[cfg(test)]
+        providers: None,
+        #[cfg(test)]
+        tools: Vec::new(),
+    };
+    Ok((setup, serving))
+}
+
+/// Serve the HTTP API on `opened`'s runtime until a termination signal, or the end of standard
+/// input when asked, then drain and shut the runtime down: refused as already reported when the
+/// drain overran its timeout or the shutdown gave up on a session, for `main` to exit 1 by.
+pub(crate) async fn run(opened: Opened, serving: Serving) -> anyhow::Result<()> {
+    let Opened {
+        runtime, warnings, ..
+    } = opened;
+    for warning in warnings {
+        tracing::warn!("{warning}");
+    }
+    let served = serve(&runtime, serving).await;
+    let report = runtime.shutdown().await;
+    if !report.released.is_empty() {
+        tracing::info!(
+            "released {count} session(s) on shutdown",
+            count = report.released.len()
+        );
+    }
+    let given_up = report
+        .released
+        .iter()
+        .filter(|session| session.abandoned)
+        .count()
+        + report.aborted.len();
+    if given_up > 0 {
+        tracing::warn!("{given_up} session(s) did not end within the shutdown's grace");
+    }
+    match served {
+        Ok(Drained::InTime) if given_up == 0 => Ok(()),
+        // Non-zero, so a supervisor tells a forced exit from a clean drain.
+        Ok(Drained::InTime | Drained::Overran) => Err(meka_base::error::AlreadyReported.into()),
+        Err(error) => Err(error),
+    }
+}
+
+/// How the drain ended.
+enum Drained {
+    InTime,
+    Overran,
+}
+
+/// Listen, serve until told to stop, and drain: the feeds end, nothing more is started, every
+/// turn is stopped as a server shutdown, and the requests in flight and the writes are waited for
+/// up to the drain timeout.
+async fn serve(runtime: &Runtime, serving: Serving) -> anyhow::Result<Drained> {
+    runtime.sweep_expired().await?;
+    let Serving {
+        config,
+        auth,
+        exit_on_stdin_close,
+        clock,
+        #[cfg(any(debug_assertions, feature = "mock-provider"))]
+        turn_hold,
+    } = serving;
+    announce_webhooks(&config);
+    let idempotency = IdempotencyCache::standard();
+    let state = state::ServeState {
+        runtime: runtime.clone(),
+        auth,
+        webhooks: WebhookDispatcher::new(config.webhooks.clone()),
+        idempotency: idempotency.clone(),
+        writes: Writes::default(),
+        leaving: tokio_util::sync::CancellationToken::new(),
+        clock,
+        logins: installation::HttpLogins::default(),
+        #[cfg(any(debug_assertions, feature = "mock-provider"))]
+        turn_hold,
+        config,
+    };
+    // Subscribed ahead of the listener, so no request can make what it misses.
+    let _deliveries = webhook::spawn(&state);
+    let pruner = idempotency.spawn_pruner();
+    let served = listen(&state, exit_on_stdin_close).await;
+    pruner.abort();
+    served
+}
+
+/// [`serve`] from the listener on.
+async fn listen(state: &state::ServeState, exit_on_stdin_close: bool) -> anyhow::Result<Drained> {
+    let bind = state.config.bind.clone();
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .map_err(|error| anyhow::anyhow!("failed to bind {bind}: {error}"))?;
+    let local = listener.local_addr()?;
+    tracing::info!("listening on {local}");
+    let (drain, drained) = tokio::sync::oneshot::channel::<()>();
+    let mut accepting = tokio::spawn(
+        axum::serve(listener, router(state.clone()))
+            .with_graceful_shutdown(async move {
+                if drained.await.is_err() {
+                    tracing::trace!("the drain signal was dropped before it fired");
+                }
+            })
+            .into_future(),
+    );
+    tokio::select! {
+        () = crate::host::wait_for_shutdown_signal() => {}
+        () = wait_for_stdin_to_close(), if exit_on_stdin_close => {
+            tracing::info!("standard input closed, draining");
+        }
+    }
+    state.leaving.cancel();
+    if drain.send(()).is_err() {
+        tracing::trace!("the accept loop had already stopped");
+    }
+    state.runtime.begin_leaving();
+    // Sent before the clock starts and awaited under it: a session that reads no command while its
+    // turn waits on the engine's admission holds the drain no longer than the timeout.
+    let stopping = state.runtime.stop_every_turn(CancelReason::ServerShutdown);
+    let timeout = state.config.shutdown_drain_timeout;
+    let drained = tokio::time::timeout(timeout, async {
+        match stopping.await {
+            Ok(stopped) => tracing::info!("stopped {stopped} turn(s) for the shutdown"),
+            Err(error) => tracing::warn!("failed to stop the turns for the shutdown: {error}"),
+        }
+        let joined = (&mut accepting).await;
+        // After the accept loop, which no longer waits for a write whose client hung up: once it
+        // has returned no connection is left to start another.
+        state.writes.wait_until_none().await;
+        joined
+    })
+    .await;
+    match drained {
+        Ok(joined) => {
+            joined
+                .map_err(|error| anyhow::anyhow!("server task panicked: {error}"))?
+                .map_err(|error| anyhow::anyhow!("server error: {error}"))?;
+            Ok(Drained::InTime)
+        }
+        Err(_elapsed) => {
+            accepting.abort();
+            tracing::warn!(
+                "drain exceeded {seconds}s, forcing exit",
+                seconds = timeout.as_secs()
+            );
+            Ok(Drained::Overran)
+        }
+    }
+}
+
+/// The routes, under their layers in this order: the writes that outlive their client inside
+/// authentication, the body limit, the rewrites to problem details, CORS and the trace outside.
+fn router(state: state::ServeState) -> Router {
+    let max_body_bytes = state.config.max_body_bytes;
+    let authenticated = Router::new()
+        .route("/v1/sessions", post(sessions::create))
+        .route("/v1/sessions/{id}", get(sessions::record))
+        .route("/v1/sessions/{id}/history", get(messages::history))
+        .route(
+            "/v1/sessions/{id}/inbox",
+            post(inbox::enqueue).get(inbox::list),
+        )
+        .route("/v1/sessions/{id}/inbox/{item_id}", delete(inbox::withdraw))
+        .route("/v1/sessions/{id}/cancel", post(turn::cancel))
+        .route("/v1/sessions/{id}/feed", get(feed::session_feed))
+        .route("/v1/feed", get(feed::server_feed))
+        .route(
+            "/v1/sessions/{id}/responses/{request_id}",
+            post(responses::respond),
+        )
+        .route("/v1/sessions/{id}/turns", post(turn::submit))
+        .route("/v1/sessions", get(sessions::list))
+        .route("/v1/sessions/{id}", patch(sessions::patch))
+        .route("/v1/sessions/{id}", delete(sessions::delete))
+        .route("/v1/sessions/{id}/fork", post(sessions::fork))
+        .route("/v1/sessions/{id}/tools", get(sessions::tools))
+        .route("/v1/sessions/import", post(conversation::import))
+        .route("/v1/sessions/{id}/compact", post(conversation::compact))
+        .route("/v1/sessions/{id}/context", get(conversation::context))
+        .route("/v1/sessions/{id}/rewind", post(conversation::rewind))
+        .route("/v1/sessions/{id}/export", get(conversation::export))
+        .route("/v1/sessions/{id}/turns", get(conversation::turns))
+        .route("/v1/sessions/{id}/turns/{turn_id}", get(conversation::turn))
+        .route(
+            "/v1/sessions/{id}/context/messages",
+            get(messages::context_messages),
+        )
+        .route("/v1/sessions/{id}/blobs/{hash}", get(messages::blob))
+        .route("/v1/tasks", get(schedules::list_tasks))
+        .route("/v1/tasks/{task_id}", delete(schedules::cancel_task))
+        .route(
+            "/v1/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route("/v1/schedules/{schedule_id}", delete(schedules::cancel))
+        .route("/v1/info", get(info::info))
+        .route("/v1/skills", get(info::skills))
+        .route(
+            "/v1/skills/{name}",
+            get(stores::get_skill)
+                .put(stores::put_skill)
+                .delete(stores::delete_skill),
+        )
+        .route("/v1/memories", get(stores::list_memories))
+        .route(
+            "/v1/memories/{name}",
+            get(stores::get_memory)
+                .put(stores::put_memory)
+                .delete(stores::delete_memory),
+        )
+        .route(
+            "/v1/instructions",
+            get(stores::instructions).put(stores::put_instructions),
+        )
+        .route("/v1/config", get(installation::config))
+        .route("/v1/config/reload", post(installation::reload_config))
+        .route(
+            "/v1/accounts",
+            get(installation::accounts).post(installation::create_account),
+        )
+        .route(
+            "/v1/accounts/{name}",
+            get(installation::get_account)
+                .patch(installation::rename_account)
+                .delete(installation::delete_account),
+        )
+        .route(
+            "/v1/accounts/{name}/login",
+            post(installation::login_account),
+        )
+        .route(
+            "/v1/accounts/{name}/login/{login_id}",
+            get(installation::account_login_status).post(installation::complete_account_login),
+        )
+        .route(
+            "/v1/profiles",
+            get(installation::profiles).post(installation::create_profile),
+        )
+        .route(
+            "/v1/profiles/{name}",
+            get(installation::get_profile)
+                .patch(installation::patch_profile)
+                .delete(installation::delete_profile),
+        )
+        .route(
+            "/v1/projects",
+            get(stores::projects).post(stores::create_project),
+        )
+        .route(
+            "/v1/projects/{name}",
+            patch(stores::rename_project).delete(stores::delete_project),
+        )
+        .route(
+            "/v1/mcp",
+            get(info::mcp).post(installation::create_mcp_server),
+        )
+        .route(
+            "/v1/mcp/{name}",
+            get(installation::get_mcp_server)
+                .patch(installation::patch_mcp_server)
+                .delete(installation::delete_mcp_server),
+        )
+        .route("/v1/mcp/{name}/login", post(installation::login_mcp_server))
+        .route(
+            "/v1/mcp/{name}/login/{login_id}",
+            get(installation::mcp_login_status).post(installation::complete_mcp_login),
+        )
+        .route(
+            "/v1/mcp/{name}/logout",
+            post(installation::logout_mcp_server),
+        )
+        .route("/v1/mcp/{name}/tools", get(info::mcp_tools))
+        .route("/v1/mcp/{name}/reconnect", post(info::mcp_reconnect))
+        .layer(middleware::from_fn_with_state(
+            state.writes.clone(),
+            run_writes_to_completion,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.auth.clone(),
+            crate::host::http::auth::bearer_auth,
+        ));
+    let router = authenticated
+        .merge(info::public(state.config.docs))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(max_body_bytes))
+        .layer(middleware::from_fn_with_state(
+            max_body_bytes,
+            rewrite_payload_too_large,
+        ))
+        .layer(middleware::from_fn(rewrite_plain_bad_request))
+        .layer(middleware::from_fn(inject_problem_instance));
+    let router = match cors_layer(state.config.cors_allowed_origins.as_ref()) {
+        Some(cors) => router.layer(cors),
+        None => router,
+    };
+    router.layer(TraceLayer::new_for_http()).with_state(state)
+}
 
 /// `[serve]` as `meka serve` runs it, or why it cannot start on it: the one check its startup asks
 /// and serving the file asks again, so a reload never accepts a file the next start refuses.
@@ -143,395 +504,6 @@ pub(crate) fn announce_webhooks(serve: &ResolvedServeConfig) {
             .join("; ");
         tracing::info!("{configured} webhook endpoint(s) configured: {endpoints}");
     }
-}
-
-/// Run Meka as an HTTP server until the listener stops accepting (e.g. on SIGTERM after the
-/// graceful-shutdown drain completes).
-#[allow(dead_code, reason = "the old `meka serve`, which step 4.2g deletes")]
-pub(crate) async fn run_serve(
-    mut config: ResolvedConfig,
-    store: Store,
-    mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
-) -> anyhow::Result<()> {
-    let serve = served_section(&mut config)?;
-    let exit_on_stdin_close = config.request.serve_exit_on_stdin_close;
-
-    let max_body_bytes = serve.max_body_bytes;
-    let bind_addr = serve.bind.clone();
-
-    // No default profile is demanded here, unlike `meka acp`: a session names its profile on
-    // `POST /v1/sessions` or takes the default at that point, which is where its absence is
-    // refused, and an installation managed over the API has no profile until a client adds one.
-    let shared =
-        Arc::new(crate::host::build_shared_deps(Arc::new(config), store, mcp_manager).await?);
-
-    announce_webhooks(&serve);
-
-    let serve_arc = Arc::new(serve);
-    let idempotency_cache = idempotency::IdempotencyCache::standard();
-    let shutdown_drain_timeout = serve_arc.shutdown_drain_timeout;
-    let state = ServerState::new(shared, serve_arc, idempotency_cache.clone());
-    let auth = state.auth.clone();
-    // Each serving of `config.toml` replaces the tokens with the file's, so a token removed or
-    // rescoped there stops being honored without a restart. The serving has held the section to
-    // what startup holds it to, so it resolves.
-    state.shared.serve_also(ServeSection { auth: auth.clone() });
-
-    let expiry_sweeper = crate::host::spawn_expiry_sweeper(
-        crate::host::RetentionWindows::from_config(&state.shared.config),
-        state.shared.store.clone(),
-    );
-    let scheduler_handle = schedule::spawn(state.clone());
-    let background_handle = schedule::spawn_background_poller(state.clone());
-    let inbox_handle = schedule::spawn_inbox_driver(state.clone());
-    let announcer_handle = tokio::spawn(handlers::sessions::announce_subagent_runs(state.clone()));
-    let pruner_handle = idempotency_cache.spawn_pruner();
-
-    let router = build_router(state.clone(), auth, max_body_bytes);
-
-    let listener = tokio::net::TcpListener::bind(&bind_addr)
-        .await
-        .map_err(|error| anyhow::anyhow!("failed to bind {bind_addr}: {error}"))?;
-    let local = listener.local_addr()?;
-    tracing::info!("listening on {local}");
-
-    // The timeout wraps only the post-signal drain, not the entire serve future: wrapping the whole
-    // future would start the timer at construction and exit the server after
-    // `shutdown_drain_timeout` of total uptime.
-    let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
-    let serve_future = axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            // The signal watch and the drain run outside this closure so the timeout can wrap
-            // them independently of the accept loop's lifetime.
-            if drain_rx.await.is_err() {
-                tracing::trace!("the drain signal was dropped before it fired");
-            }
-        })
-        .into_future();
-    let serve_handle = tokio::spawn(serve_future);
-
-    tokio::select! {
-        () = crate::host::wait_for_shutdown_signal() => {}
-        () = wait_for_stdin_to_close(), if exit_on_stdin_close => {
-            tracing::info!("standard input closed, draining");
-        }
-    }
-    state.shutdown.cancel();
-    // Each pending login's completion request waits on its flow, an exchange in flight included,
-    // and would hold the drain for as long as that takes: ended here, it is answered at once.
-    handlers::installation::forget_every_pending_login(&state).await;
-    state.sessions.cancel_every_turn().await;
-    if drain_tx.send(()).is_err() {
-        tracing::trace!("the accept loop had already stopped");
-    }
-
-    // The drain waits for the turns as well as for the accept loop. A turn runs on a task the
-    // handler spawns rather than inside the handler itself, and `stream_reattach_grace` exists to
-    // keep one running with no client attached, so axum's graceful shutdown finds no in-flight
-    // request to wait for and returns while the work is still going; `handlers::turn` documents
-    // what a turn dropped mid-flight costs.
-    let drain_result = tokio::time::timeout(shutdown_drain_timeout, async {
-        // The process-wide count reaches a turn whose session has since been evicted from the
-        // map; the per-session counts reach what claims a session, a compaction or a rewind.
-        let turns_unwound = state.sessions.wait_for_turns_to_unwind(|| {
-            state
-                .concurrent_turns
-                .load(std::sync::atomic::Ordering::Acquire)
-                > 0
-        });
-        let (join_result, ()) = tokio::join!(serve_handle, turns_unwound);
-        // After the accept loop, which no longer waits for a write whose client hung up: once it
-        // has returned no connection is left to start another.
-        state.writes.wait_until_none().await;
-        join_result
-    })
-    .await;
-    expiry_sweeper.abort();
-    scheduler_handle.abort();
-    background_handle.abort();
-    inbox_handle.abort();
-    announcer_handle.abort();
-    pruner_handle.abort();
-    // After the sweepers, so none makes a session resident behind this, and ahead of the MCP
-    // servers, whose registries the sessions are detached from as they go.
-    let released = state
-        .sessions
-        .release_every(state.shared.mcp_manager.as_ref())
-        .await;
-    if released > 0 {
-        tracing::info!("released {released} session(s) on shutdown");
-    }
-    // Close the MCP servers before the exit paths below: the drain-timeout arm of the match ends
-    // in `std::process::exit(1)`, so anything after it is skipped exactly when a hung shutdown
-    // makes closing them matter most. `serve` runs for days and respawns nothing, so its stdio
-    // children are the ones most likely to outlive the process.
-    if let Some(manager) = &state.shared.mcp_manager {
-        manager.shutdown_within(meka_mcp::SHUTDOWN_BUDGET).await;
-    }
-
-    // Flush the SQLite WAL before exit so a quick restart does not pay the replay cost.
-    // Best-effort: SQLite recovers from an unflushed WAL on its own.
-    if let Err(error) = state.shared.store.checkpoint().await {
-        tracing::warn!("failed to checkpoint the WAL on shutdown: {error}");
-    } else {
-        tracing::info!("WAL checkpoint complete");
-    }
-    match drain_result {
-        Ok(join_result) => join_result
-            .map_err(|error| anyhow::anyhow!("server task panicked: {error}"))?
-            .map_err(|error| anyhow::anyhow!("server error: {error}"))?,
-        Err(_elapsed) => {
-            tracing::warn!(
-                "drain exceeded {seconds}s, forcing exit",
-                seconds = shutdown_drain_timeout.as_secs()
-            );
-            // Non-zero exit so systemd / container orchestrators can distinguish forced
-            // abort from a clean drain. Same semantics as `meka acp`.
-            meka_base::sandbox::release_process_grants();
-            std::process::exit(1);
-        }
-    }
-    Ok(())
-}
-
-fn build_router(state: ServerState, auth: AuthRegistry, max_body_bytes: usize) -> Router {
-    let authenticated = Router::new()
-        .route("/v1/sessions", post(handlers::sessions::create_session))
-        .route("/v1/sessions", get(handlers::sessions::list_sessions))
-        .route("/v1/sessions/{id}", get(handlers::sessions::get_session))
-        .route(
-            "/v1/sessions/{id}",
-            patch(handlers::sessions::patch_session),
-        )
-        .route(
-            "/v1/sessions/{id}",
-            delete(handlers::sessions::delete_session),
-        )
-        .route(
-            "/v1/sessions/{id}/history",
-            get(handlers::messages::list_history),
-        )
-        .route(
-            "/v1/sessions/{id}/context/messages",
-            get(handlers::messages::list_context_messages),
-        )
-        .route(
-            "/v1/sessions/{id}/blobs/{hash}",
-            get(handlers::messages::get_blob),
-        )
-        .route(
-            "/v1/sessions/{id}/fork",
-            post(handlers::sessions::fork_session),
-        )
-        .route("/v1/sessions/{id}/inbox", post(handlers::inbox::enqueue))
-        .route("/v1/sessions/{id}/inbox", get(handlers::inbox::list))
-        .route(
-            "/v1/sessions/{id}/inbox/{item_id}",
-            delete(handlers::inbox::withdraw),
-        )
-        .route(
-            "/v1/sessions/{id}/cancel",
-            post(handlers::turn::cancel_turn),
-        )
-        .route("/v1/sessions/{id}/feed", get(handlers::turn::session_feed))
-        .route("/v1/feed", get(handlers::turn::server_feed))
-        .route(
-            "/v1/sessions/{id}/responses/{request_id}",
-            post(handlers::responses::respond),
-        )
-        // Conversation-shaping operations. `/v1/sessions/import` is a static segment, so matchit
-        // prefers it over `/v1/sessions/{id}` regardless of registration order.
-        .route("/v1/sessions/import", post(handlers::conversation::import))
-        .route(
-            "/v1/sessions/{id}/compact",
-            post(handlers::conversation::compact),
-        )
-        .route(
-            "/v1/sessions/{id}/context",
-            get(handlers::conversation::context),
-        )
-        .route(
-            "/v1/sessions/{id}/rewind",
-            post(handlers::conversation::rewind),
-        )
-        .route(
-            "/v1/sessions/{id}/export",
-            get(handlers::conversation::export),
-        )
-        .route(
-            "/v1/sessions/{id}/turns",
-            get(handlers::conversation::turns).post(handlers::turn::submit_turn),
-        )
-        .route(
-            "/v1/sessions/{id}/turns/{turn_id}",
-            get(handlers::conversation::turn),
-        )
-        .route("/v1/tasks", get(handlers::schedules::list_all_tasks))
-        .route(
-            "/v1/tasks/{task_id}",
-            delete(handlers::schedules::cancel_task),
-        )
-        .route(
-            "/v1/schedules",
-            get(handlers::schedules::list_all).post(handlers::schedules::create),
-        )
-        .route(
-            "/v1/schedules/{schedule_id}",
-            delete(handlers::schedules::cancel),
-        )
-        .route("/v1/sessions/{id}/tools", get(handlers::stores::list_tools))
-        .route("/v1/info", get(handlers::info::info))
-        .route("/v1/skills", get(handlers::info::skills))
-        .route("/v1/skills/{name}", get(handlers::stores::get_skill))
-        .route("/v1/skills/{name}", put(handlers::stores::put_skill))
-        .route("/v1/skills/{name}", delete(handlers::stores::delete_skill))
-        .route("/v1/memories", get(handlers::stores::list_memories))
-        .route("/v1/memories/{name}", get(handlers::stores::get_memory))
-        .route("/v1/memories/{name}", put(handlers::stores::put_memory))
-        .route(
-            "/v1/memories/{name}",
-            delete(handlers::stores::delete_memory),
-        )
-        .route("/v1/instructions", get(handlers::stores::instructions))
-        .route("/v1/instructions", put(handlers::stores::put_instructions))
-        .route("/v1/config", get(handlers::installation::config))
-        .route(
-            "/v1/config/reload",
-            post(handlers::installation::reload_config),
-        )
-        .route("/v1/accounts", get(handlers::installation::accounts))
-        .route("/v1/accounts", post(handlers::installation::create_account))
-        .route(
-            "/v1/accounts/{name}",
-            get(handlers::installation::get_account),
-        )
-        .route(
-            "/v1/accounts/{name}",
-            patch(handlers::installation::rename_account),
-        )
-        .route(
-            "/v1/accounts/{name}",
-            delete(handlers::installation::delete_account),
-        )
-        .route(
-            "/v1/accounts/{name}/login",
-            post(handlers::installation::login_account),
-        )
-        .route(
-            "/v1/accounts/{name}/login/{login_id}",
-            get(handlers::installation::login_status),
-        )
-        .route(
-            "/v1/accounts/{name}/login/{login_id}",
-            post(handlers::installation::complete_login),
-        )
-        .route("/v1/profiles", get(handlers::installation::profiles))
-        .route("/v1/profiles", post(handlers::installation::create_profile))
-        .route(
-            "/v1/profiles/{name}",
-            get(handlers::installation::get_profile),
-        )
-        .route(
-            "/v1/profiles/{name}",
-            patch(handlers::installation::patch_profile),
-        )
-        .route(
-            "/v1/profiles/{name}",
-            delete(handlers::installation::delete_profile),
-        )
-        .route("/v1/projects", get(handlers::stores::projects))
-        .route("/v1/projects", post(handlers::stores::create_project))
-        .route(
-            "/v1/projects/{name}",
-            patch(handlers::stores::rename_project),
-        )
-        .route(
-            "/v1/projects/{name}",
-            delete(handlers::stores::delete_project),
-        )
-        .route("/v1/mcp", get(handlers::info::mcp))
-        .route("/v1/mcp", post(handlers::installation::create_mcp_server))
-        .route(
-            "/v1/mcp/{name}",
-            get(handlers::installation::get_mcp_server),
-        )
-        .route(
-            "/v1/mcp/{name}",
-            patch(handlers::installation::patch_mcp_server),
-        )
-        .route(
-            "/v1/mcp/{name}",
-            delete(handlers::installation::delete_mcp_server),
-        )
-        .route(
-            "/v1/mcp/{name}/login",
-            post(handlers::installation::login_mcp_server),
-        )
-        .route(
-            "/v1/mcp/{name}/login/{login_id}",
-            get(handlers::installation::mcp_login_status),
-        )
-        .route(
-            "/v1/mcp/{name}/login/{login_id}",
-            post(handlers::installation::complete_mcp_login),
-        )
-        .route(
-            "/v1/mcp/{name}/logout",
-            post(handlers::installation::logout_mcp_server),
-        )
-        .route("/v1/mcp/{name}/tools", get(handlers::info::mcp_tools))
-        .route(
-            "/v1/mcp/{name}/reconnect",
-            post(handlers::info::mcp_reconnect),
-        )
-        // Inside authentication, so a write runs with the principal it attached, and inside the
-        // body limit and the trace, whose body and span travel onto the write's task with the
-        // request.
-        .layer(middleware::from_fn_with_state(
-            state.writes.clone(),
-            run_writes_to_completion,
-        ))
-        .layer(middleware::from_fn_with_state(
-            auth,
-            crate::host::http::auth::bearer_auth,
-        ));
-
-    let public = Router::new()
-        .route("/v1/health/live", get(handlers::discovery::live))
-        .route("/v1/health/ready", get(handlers::discovery::ready));
-
-    // `/v1/openapi.json` is the only unauthenticated route that describes the deployment rather
-    // than reports on it, so it is opt-in; see `[serve].docs`.
-    let documentation = if state.config.docs {
-        openapi::router()
-    } else {
-        Router::new()
-    };
-
-    let router = authenticated
-        .merge(public)
-        .merge(documentation)
-        // `RequestBodyLimitLayer` is the only authority on body size. Without disabling axum's
-        // own default, the `Bytes` extractor every handler uses applies a 2 MiB cap of its own, so
-        // any `max_body_bytes` above that is silently inert and the 413 this middleware rewrites
-        // names a limit that did not fire.
-        .layer(axum::extract::DefaultBodyLimit::disable())
-        .layer(RequestBodyLimitLayer::new(max_body_bytes))
-        .layer(middleware::from_fn_with_state(
-            max_body_bytes,
-            rewrite_payload_too_large,
-        ))
-        .layer(middleware::from_fn(rewrite_plain_bad_request))
-        .layer(middleware::from_fn(inject_problem_instance));
-    // Outside every rewrite and the bearer middleware, so a preflight stops here before
-    // authentication and before any handler can load a session or touch the inbox, while a 401,
-    // a scope 403, the body-limit 413 and the router's own 404 and 405 all pass through on their
-    // way out. `Router::layer` wraps the fallback too, which is what covers the 404.
-    let router = match cors_layer(state.config.cors_allowed_origins.as_ref()) {
-        Some(cors) => router.layer(cors),
-        None => router,
-    };
-    router.layer(TraceLayer::new_for_http()).with_state(state)
 }
 
 /// The routes whose method writes that run on their request's own future, each because its

@@ -17,6 +17,10 @@ use crate::host::{ResidentSession, Sessions, claim_undelivered_outcomes};
 /// Who started a turn, for the host's own accounting: `serve` names it on the session feed's
 /// `turn.started`, and the hosts that run an out-of-band turn name it to their hooks.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) enum TurnStarter {
     /// `POST /v1/sessions/{id}/turns`.
     Client,
@@ -38,6 +42,10 @@ pub(crate) enum TurnStarter {
     },
 }
 
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 impl TurnStarter {
     /// The `source` member of `turn.started`, the word the turn's row records.
     pub(crate) const fn source(&self) -> meka_base::turn::TurnSource {
@@ -323,6 +331,10 @@ pub(crate) trait HostHooks: crate::scheduler::ResidentPermissions {
 /// panic, and losing the task would stop every background outcome from ever being delivered,
 /// silently, since nothing joins the handle. A task that finished would then sit stamped and
 /// unreported forever, which is exactly the promise `background.rs` opens by making.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) fn spawn_outcome_poller<H, K>(
     hooks: H,
     sessions: Sessions<K, H::Entry>,
@@ -367,6 +379,10 @@ where
 /// process's to drive. Each session with work gets a task of its own, so one long inbox turn does
 /// not hold every other session's items, deduplicated so a wake mid-drain does not start a second
 /// drain on the same session. The turns themselves run through [`run_inbox_turns`].
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) fn spawn_inbox_driver<H>(
     hooks: Arc<H>,
     wake: Arc<tokio::sync::Notify>,

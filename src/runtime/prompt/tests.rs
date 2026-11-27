@@ -646,6 +646,50 @@ async fn an_approval_allowed_for_the_session_runs_the_next_call_of_that_tool_wit
     assert_eq!(result_of(&seen, "call-2").as_deref(), Some(RAN));
 }
 
+/// An approval allowed for the session answers the tool's next call in a later turn with nobody
+/// attending: the call runs, with no prompt and no notice that nobody was asked.
+#[tokio::test(start_paused = true)]
+async fn an_approval_allowed_for_the_session_runs_the_next_call_of_that_tool_with_nobody_attending()
+{
+    let session = gated(
+        vec![
+            tool_round(vec![call("call-1", "deploy", serde_json::json!({}))]),
+            text_round("done"),
+            tool_round(vec![call("call-2", "deploy", serde_json::json!({}))]),
+            text_round("done again"),
+        ],
+        ANSWERS,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    let (answerer, _) = attach(&session.handle, attending(None)).await;
+    start(&session, says("deploy")).await;
+    let prompt = opened(&mut events).await;
+    answer(
+        &session,
+        &answerer,
+        prompt.id,
+        approve(ApprovalAnswer::AllowForTheSession),
+    )
+    .await
+    .expect("answered");
+    until_ended(&mut events).await;
+    drop(answerer);
+    start(&session, says("deploy again")).await;
+    let (seen, _) = until_ended(&mut events).await;
+    assert!(
+        prompt_events(&seen).is_empty(),
+        "no prompt for a tool allowed for the session: {:?}",
+        prompt_events(&seen)
+    );
+    assert_eq!(
+        nobody_to_ask(&seen),
+        None,
+        "a tool allowed for the session is not refused for want of anyone to ask"
+    );
+    assert_eq!(result_of(&seen, "call-2").as_deref(), Some(RAN));
+}
+
 /// An approval denied for the session denies the tool's next call without a prompt.
 #[tokio::test(start_paused = true)]
 async fn an_approval_denied_for_the_session_denies_the_next_call_of_that_tool_with_no_prompt() {
@@ -769,6 +813,46 @@ async fn an_approval_is_not_canceled_when_an_answerer_returns_within_the_grace()
         .expect("answered");
     let (seen, _) = until_ended(&mut events).await;
     assert_eq!(result_of(&seen, "call-1").as_deref(), Some(RAN));
+}
+
+/// A prompt asked between turns, as a detached sub-agent's is after its parent's turn ended, has
+/// the grace a turn's prompt has: its answerer leaving and coming back within it leaves the prompt
+/// open, and the answer reaches the work that asked.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_asked_between_turns_is_not_canceled_when_an_answerer_returns_within_the_grace() {
+    let session = Setup::new(vec![text_round("hello")])
+        .asking(ANSWERS)
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    let (answerer, _) = attach(&session.handle, attending(None)).await;
+    start(&session, says("hello")).await;
+    until_ended(&mut events).await;
+    let frontend = Arc::clone(&session.agent.cells().frontend);
+    let asked = tokio::spawn(async move {
+        frontend
+            .request_permission(approval_request(CancellationToken::new()))
+            .await
+    });
+    let prompt = opened(&mut events).await;
+    assert_eq!(prompt.turn_id, None, "no turn is in flight as it is asked");
+    drop(answerer);
+    let early = for_a_while(&mut events, GRACE - Duration::from_millis(1)).await;
+    assert_eq!(
+        closes(&early),
+        0,
+        "a prompt asked between turns is open through the grace"
+    );
+    let (back, _) = attach(&session.handle, attending(None)).await;
+    let later = for_a_while(&mut events, GRACE * 2).await;
+    assert_eq!(closes(&later), 0, "the grace ended with its return");
+    answer(&session, &back, prompt.id, approve(ApprovalAnswer::Allow))
+        .await
+        .expect("answered");
+    assert_eq!(
+        within(asked).await.expect("asked"),
+        PermissionOutcome::Allow
+    );
 }
 
 /// An approval is canceled when its work is stopped, before the turn's end.
@@ -946,6 +1030,36 @@ async fn an_ask_from_a_task_that_is_neither_is_the_held_turn_in_flights() {
         PromptOutcome::Canceled
     ));
     assert_eq!(within(heard.recv()).await.as_deref(), Some("Canceled"));
+}
+
+/// On a session whose client comes back to answer, the approval a held turn asks itself keeps
+/// the grace rule: once nobody who could answer it has been attached for the grace it is
+/// canceled, and the turn goes on without the call.
+#[tokio::test(start_paused = true)]
+async fn a_held_turn_s_own_approval_is_canceled_a_grace_after_its_answerer_left_on_a_session_that_answers_on_return()
+ {
+    let session = gated(deploying(), ON_RETURN).await;
+    let mut events = watch(&session.handle).await;
+    let (answerer, _) = attach(&session.handle, attending(None)).await;
+    let turn = start(&session, holding_on("deploy")).await;
+    let prompt = opened(&mut events).await;
+    assert_eq!(prompt.turn_id, Some(turn));
+    drop(answerer);
+    let early = for_a_while(&mut events, GRACE - Duration::from_millis(1)).await;
+    assert_eq!(closes(&early), 0, "open through the grace");
+    let later = for_a_while(&mut events, GRACE).await;
+    let outcomes: Vec<PromptOutcome> = prompt_events(&later)
+        .into_iter()
+        .filter_map(|event| match event {
+            PromptEvent::Closed { id, outcome, .. } if id == prompt.id => Some(outcome),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(outcomes.as_slice(), [PromptOutcome::Canceled]),
+        "a held turn's own approval is canceled a grace after its answerer left: {outcomes:?}"
+    );
+    assert_eq!(result_of(&later, "call-1").as_deref(), Some(CANCELED));
 }
 
 /// How long an elicitation may wait is told by whose work asks: a held turn's waits a minute, a

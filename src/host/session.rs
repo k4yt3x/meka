@@ -169,6 +169,10 @@ pub(crate) struct Admission {
 pub(crate) struct Published {
     cell: CancelCell,
 }
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 impl ResidentSession {
     /// Hold `session_lock` for as long as the session is resident, in the cells' slot, so another
     /// process cannot take the session and `/fork` has one place to replace it.
@@ -269,6 +273,10 @@ impl Drop for TurnGuard {
             .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 impl ResidentSession {
     /// Admit a turn: counted on the process first, against `cap` when the host has one, then on
     /// the session, then the cancel epoch is sampled. That order matters: from the moment the
@@ -331,6 +339,10 @@ impl<K, E> std::ops::Deref for Sessions<K, E> {
         &self.0
     }
 }
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 impl<K, E> Sessions<K, E>
 where
     K: Eq + std::hash::Hash + Clone,
@@ -405,6 +417,10 @@ impl Drop for Published {
         }
     }
 }
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 impl CancelCell {
     /// A cell that wakes `turn_ended` whenever a turn on the session ends.
     pub(crate) fn notifying(turn_ended: Arc<tokio::sync::Notify>) -> Self {

@@ -16,15 +16,36 @@
 //! **Delivery never blocks the work that triggered it.** Each send is a detached task with bounded
 //! retries. A webhook receiver that hangs must not wedge the scheduler behind it, because the next
 //! schedule is someone else's.
+//!
+//! What is delivered comes from one subscriber of the process stream that misses nothing
+//! ([`spawn`]), which sees every turn's end once whoever else reads it, so a root session's failed
+//! turn is logged there. A task's end is announced once across every process on the store, by
+//! whichever wins its claim.
 
 use std::{sync::Arc, time::Duration};
 
 use hmac::{Hmac, KeyInit, Mac};
+use meka_base::{
+    task::BackgroundTask,
+    turn::{TurnSource, TurnStatus},
+};
 use serde::Serialize;
 use sha2::Sha256;
 use uuid::Uuid;
 
-use crate::host::http::config::ResolvedWebhook;
+use crate::{
+    host::http::{
+        config::ResolvedWebhook,
+        frames::{Delivery, Webhooks, log_turn_failure},
+        state::ServeState,
+    },
+    runtime::{
+        event::{Published, ReadFrom, TurnEvent},
+        process::Runtime,
+        stream::{ProcessEvent, ProcessSubscription, Sharing},
+        tree::Tasks,
+    },
+};
 
 /// The events a webhook can subscribe to.
 ///
@@ -77,24 +98,6 @@ pub(crate) const ANNOUNCE_RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::from_millis(250),
     std::time::Duration::from_secs(1),
 ];
-
-/// Whether subscribers were told, so a caller knows if it may go on to deliver.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Announced {
-    /// Nothing was owed.
-    Nothing,
-    /// Everything owed was told.
-    Told,
-    /// The stamp failed, so the batch must be left for the next sweep rather than delivered.
-    Failed,
-}
-
-impl Announced {
-    /// Whether the caller may go on to stamp these delivered.
-    pub(crate) fn may_deliver(self) -> bool {
-        !matches!(self, Self::Failed)
-    }
-}
 
 /// One delivery's body. Flattened into the JSON object alongside the event-specific `data`.
 #[derive(Debug, Serialize)]
@@ -149,94 +152,6 @@ impl WebhookDispatcher {
             endpoints: Arc::new(endpoints),
             client,
         }
-    }
-
-    /// Stamp a batch of finished tasks announced and tell subscribers, at most once each.
-    ///
-    /// The two consumers of the undelivered pool both call this, because an outcome must be
-    /// announced whichever one takes it: the poller sweeps everything terminal, and a user turn can
-    /// claim an outcome inside the same tick the poller would have swept it. Stamped before the
-    /// send, so a task is announced once even if the process dies mid-batch; the send is detached
-    /// anyway and reports its own failures.
-    ///
-    /// Nothing here waits on a delivery turn. The fact a task finished is the news, and it should
-    /// not wait on a model call that may itself fail, nor on a session ever being live again.
-    pub(crate) async fn announce_finished_tasks(
-        &self,
-        store: &meka_store::background::BackgroundStore,
-        tasks: &[meka_base::task::BackgroundTask],
-    ) -> Announced {
-        let unannounced: Vec<&meka_base::task::BackgroundTask> = tasks
-            .iter()
-            .filter(|task| task.announced_at.is_none())
-            .collect();
-        if unannounced.is_empty() {
-            return Announced::Nothing;
-        }
-        let ids: Vec<String> = unannounced.iter().map(|task| task.id.clone()).collect();
-        let claimed = match store.mark_background_tasks_announced(&ids).await {
-            Ok(claimed) => claimed,
-            Err(error) => {
-                tracing::warn!("failed to stamp background outcomes as announced: {error}");
-                // The caller has to hold the batch. Delivering it anyway would stamp
-                // `delivered_at`, and the announce pool requires that to be NULL, so one
-                // `SQLITE_BUSY`, an ordinary thing with two Meka processes on a store, would cost
-                // the webhook permanently. The delivered claim fails the same way.
-                return Announced::Failed;
-            }
-        };
-        // Sent for what the stamp actually won, not for the snapshot it was chosen from. Filtered
-        // in place rather than through `only_what_was_won`, which owns its input: these are
-        // borrowed rows and cloning them to drop them again would be the only difference. Both
-        // callers read `announced_at IS NULL` before either writes, so sending off the snapshot
-        // delivers the same event twice; the `WHERE` clause is the arbiter and this is where its
-        // answer is honored. The delivered claim is filtered the same way at its three sites.
-        for task in unannounced
-            .into_iter()
-            .filter(|task| claimed.contains(&task.id))
-        {
-            self.send(
-                WebhookEvent::TaskFinished,
-                // No `label`. It is the tool's primary argument, which for `shell_execute` is
-                // the shell command line -- the highest-entropy field in the system and the one
-                // most likely to carry a credential someone pasted into a `curl`. A subscriber
-                // that wants it reads `GET /v1/tasks` with its own token, which is
-                // the whole reason deliveries carry identifiers rather than content.
-                serde_json::json!({
-                    "task_id": task.id,
-                    "session_id": task.session_id,
-                    "tool": task.tool,
-                    "status": task.status.name(),
-                }),
-            );
-        }
-        Announced::Told
-    }
-
-    /// [`Self::announce_finished_tasks`] for outcomes a turn has claimed, tried again past a stamp
-    /// that fails. The claim stamped them delivered, which takes them out of the pool the poller
-    /// announces from, so nothing else would announce them: one `SQLITE_BUSY` from another
-    /// process's write would cost the webhook for good.
-    pub(crate) async fn announce_claimed_tasks(
-        &self,
-        store: &meka_store::background::BackgroundStore,
-        tasks: &[meka_base::task::BackgroundTask],
-    ) {
-        for delay in ANNOUNCE_RETRY_DELAYS {
-            tokio::time::sleep(delay).await;
-            if self
-                .announce_finished_tasks(store, tasks)
-                .await
-                .may_deliver()
-            {
-                return;
-            }
-        }
-        tracing::warn!(
-            "failed to announce {count} claimed background outcome(s); their `task.finished` \
-             webhooks are not sent",
-            count = tasks.len()
-        );
     }
 
     /// Queue `event` for delivery to every endpoint subscribed to it.
@@ -432,6 +347,96 @@ pub(crate) fn sign(secret: &str, timestamp: &str, payload: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+/// Subscribe to what the process does from now on and deliver it, on a task of its own that ends
+/// with the process stream.
+pub(crate) fn spawn(state: &ServeState) -> tokio::task::JoinHandle<()> {
+    let subscription = state.runtime.subscribe_missing_nothing(ReadFrom::Now);
+    tokio::spawn(deliver(
+        state.runtime.clone(),
+        state.webhooks.clone(),
+        subscription,
+        Webhooks::new(state.config.relay_provider_errors),
+    ))
+}
+
+/// Read `subscription` promptly, as a subscriber that misses nothing must, log each root session's
+/// failed turn, and send what each event delivers. The tasks ended and announced by nobody are read
+/// at the start and each time a session becomes resident here, which is when a task left by an
+/// earlier process can first be told.
+async fn deliver(
+    runtime: Runtime,
+    sender: WebhookDispatcher,
+    mut subscription: ProcessSubscription,
+    mut webhooks: Webhooks,
+) {
+    sweep(&runtime, &sender, &mut webhooks).await;
+    while let Some(published) = subscription.next().await {
+        // A compaction's failure is logged by the route that answers it, and a sub-agent's is its
+        // parent's tool result.
+        if let ProcessEvent::Turn {
+            whose: Sharing::Root,
+            event: TurnEvent::Ended(closing),
+            ..
+        } = &*published.event
+            && closing.ending.status == TurnStatus::Failed
+            && closing.source != TurnSource::Compaction
+        {
+            log_turn_failure(closing);
+        }
+        for delivery in webhooks.deliveries(&published) {
+            send(&runtime.tasks(), &sender, delivery);
+        }
+        if matches!(&*published.event, ProcessEvent::Resident { .. }) {
+            sweep(&runtime, &sender, &mut webhooks).await;
+        }
+    }
+}
+
+/// Offer every ended task nobody has announced for delivery.
+async fn sweep(runtime: &Runtime, sender: &WebhookDispatcher, webhooks: &mut Webhooks) {
+    let tasks = runtime.tasks();
+    let unannounced: Vec<BackgroundTask> = match tasks.unannounced().await {
+        Ok(unannounced) => unannounced,
+        Err(error) => {
+            tracing::warn!("failed to read the background tasks nobody announced: {error}");
+            return;
+        }
+    };
+    for task in unannounced {
+        for delivery in webhooks.deliveries(&Published::to_one(ProcessEvent::Task(task))) {
+            send(&tasks, sender, delivery);
+        }
+    }
+}
+
+/// Send `delivery`; one that claims a task's announcement is sent once the claim is won, on a task
+/// of its own, so a store busy with another process's write delays no other delivery.
+fn send(tasks: &Tasks, sender: &WebhookDispatcher, delivery: Delivery) {
+    let Some(task) = delivery.claims.clone() else {
+        sender.send(delivery.event, delivery.data);
+        return;
+    };
+    let tasks = tasks.clone();
+    let sender = sender.clone();
+    tokio::spawn(async move {
+        for delay in ANNOUNCE_RETRY_DELAYS {
+            tokio::time::sleep(delay).await;
+            match tasks.claim_announcement(vec![task.clone()]).await {
+                Ok(won) => {
+                    if won.contains(&task) {
+                        sender.send(delivery.event, delivery.data);
+                    }
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!("failed to claim the announcement of task {task}: {error}");
+                }
+            }
+        }
+        tracing::warn!("failed to announce task {task}; its `task.finished` webhook is not sent");
+    });
 }
 
 #[cfg(test)]

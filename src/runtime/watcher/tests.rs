@@ -1141,6 +1141,102 @@ async fn a_session_resident_here_is_found_in_the_registry_before_its_lock_is_pro
     assert!(swept.last_fired_at.is_some(), "not swept: {swept:?}");
 }
 
+/// A session resident here with a turn in flight is still this process's own, in a process that
+/// serves the sessions nobody holds: its due schedule is swept while the turn runs and its fire
+/// handed to it, told on its own feed, where a probe of its lock, which this process holds, would
+/// take it for another's.
+#[tokio::test(start_paused = true)]
+async fn a_session_resident_here_with_a_turn_in_flight_is_still_this_process_s_own() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Unheld).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    let provider = scripts.give(id, vec![holding(&gate)]);
+    let handle = resident(&runtime, id).await;
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(says("hold"))).await.expect("admitted");
+    within(provider.streams_reach(1)).await;
+    let schedule = due_schedule(&store, id, None).await;
+
+    wait(POLL.as_secs() + 1).await;
+    within(handle.status()).await.expect("serves");
+    let (_, live) = runtime.lookup(id).expect("resident here");
+    assert!(live.turn.is_some(), "the turn is still in flight");
+    let swept = schedule_now(&store, id, &schedule.id).await;
+    assert!(
+        swept.last_fired_at.is_some(),
+        "not swept while its turn runs: {swept:?}"
+    );
+    let mut handed = Vec::new();
+    while let Some(Some(published)) = futures::FutureExt::now_or_never(events.next()) {
+        if let Event::Inbox(change) = &*published.event
+            && change.was.is_none()
+            && matches!(&change.item.origin,
+                InboxOrigin::Fire(fire) if fire.schedule_id == schedule.id)
+        {
+            handed.push(change.item.id);
+        }
+    }
+    assert_eq!(
+        handed.len(),
+        1,
+        "the fire is handed to the session while its turn runs: {handed:?}"
+    );
+    gate.cancel();
+}
+
+/// A session this process may hold the lock of, registered here in whatever phase, is declined
+/// without its lock being probed, in a process that serves the sessions nobody holds: while a
+/// dormant edit's claim on it is in flight, here a withdrawal, which takes no lock, neither the
+/// item due for it opens it, told or found, nor its due schedule is taken, though its lock is
+/// free. Once the claim has ended, both are.
+#[tokio::test(start_paused = true)]
+async fn a_session_registered_here_in_any_phase_is_declined_without_its_lock_being_probed() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Unheld).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let provider = scripts.give(id, vec![text_round("read"), text_round("checked")]);
+    let taken_back = left(&store, id, "never mind").await;
+    let item = left(&store, id, "a message").await;
+    let schedule = due_schedule(&store, id, None).await;
+    let (there, go_on) = runtime.catalog().hold_dormant_edit_for_test(id);
+    let withdrawing = runtime.catalog().withdraw(id, taken_back.id);
+    within(there).await.expect("held before its write");
+    assert!(
+        store.lock_session(id).is_ok(),
+        "the withdrawal holds no lock: only the registry declines the session"
+    );
+
+    runtime.tell(id, Waiting::Item);
+    wait(POLL.as_secs() + 1).await;
+    assert_eq!(
+        runtime.registered_for_test(),
+        1,
+        "an opening was started behind the claim: the lock of a session registered here was probed"
+    );
+    assert!(untouched(&item_now(&store, item.id).await));
+    assert!(
+        unswept(&store, &schedule).await,
+        "the schedule of a session registered here was taken"
+    );
+
+    drop(go_on);
+    within(withdrawing).await.expect("taken back");
+    wait(2 * POLL.as_secs() + 1).await;
+    within(provider.streams_reach(1)).await;
+    let swept = schedule_now(&store, id, &schedule.id).await;
+    assert!(
+        swept.last_fired_at.is_some(),
+        "not swept once the claim ended: {swept:?}"
+    );
+}
+
 // A session that cannot be opened.
 
 /// A dormant session whose opening is refused for a reason of its own, a profile the

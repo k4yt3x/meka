@@ -383,6 +383,10 @@ impl LiveOutput {
     }
 
     /// Append a delta and return what to send now, or `None` while throttled.
+    #[allow(
+        dead_code,
+        reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+    )]
     pub(crate) fn push(&mut self, chunk: &str, now: std::time::Instant) -> Option<String> {
         if let Some(last) = self.last_sent
             && now.duration_since(last) < LIVE_OUTPUT_INTERVAL

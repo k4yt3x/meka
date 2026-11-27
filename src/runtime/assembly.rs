@@ -643,7 +643,7 @@ pub(crate) async fn shutdown_mcp_manager(manager: Arc<meka_mcp::McpClientManager
 /// started the process. At `workspace` that directory is also the writable boundary, and taking the
 /// shell's instead would silently widen it: resume a project session from `$HOME` and the whole
 /// home directory becomes writable, with a schedule able to fire before the user can react.
-/// `meka serve` reads the column the same way (`crate::host::http::reattach`).
+/// `meka serve` reads the column the same way (`crate::runtime::process`).
 ///
 /// The launch directory is the fallback for two cases, both of which have to keep the run going:
 /// a row that carries no directory (`meka session import` records none where the archive's is not
@@ -1358,6 +1358,10 @@ impl SharedDeps {
 
     /// Have every check and serving of `config.toml` also ask `hook`, for what one host serves of
     /// the file beyond the rest. One per process; a second is ignored.
+    #[allow(
+        dead_code,
+        reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+    )]
     pub(crate) fn serve_also(&self, hook: impl HostServing + 'static) {
         if self.serve_also.set(Box::new(hook)).is_err() {
             tracing::debug!("a host's serving hook is set already; the second is ignored");
@@ -1434,6 +1438,10 @@ impl SharedDeps {
 /// cache, sandbox capability probe, and the shared `agent_options` template. Each ACP session later
 /// calls [`build_session_agent`] against the resulting struct to spin up its own per-session
 /// `Agent` + `ToolRegistry`.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn build_shared_deps(
     config: Arc<ResolvedConfig>,
     store: Store,

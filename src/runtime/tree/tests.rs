@@ -2135,6 +2135,159 @@ async fn observing_a_sub_agent_sees_its_turn() {
     until_ended(&mut events).await;
 }
 
+/// An observer of a sub-agent run in the background sees its turn name its parent and the call
+/// that started it, after the parent's turn that made the call has ended: no turn waits on the
+/// call, but the call started it.
+#[tokio::test(start_paused = true)]
+async fn observing_a_sub_agent_run_in_the_background_sees_its_turn_name_the_call_that_started_it() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+    let Event::Attached(snapshot) = &*next(&mut watching).await.event else {
+        panic!("the snapshot comes first");
+    };
+    let turn = snapshot.turn.as_ref().expect("its turn is in flight");
+    assert_eq!(turn.opening.source, TurnSource::Parent);
+    assert_eq!(
+        turn.opening.opened_on,
+        crate::runtime::event::OpenedOn::Parent {
+            parent: root_id,
+            call: Some("s1".to_string()),
+        },
+        "a sub-agent run in the background names the call that started it"
+    );
+    gate.cancel();
+    let seen = until_closed(&mut watching).await;
+    assert!(seen.iter().any(|event| is_turn_end(event)), "{seen:?}");
+    until_child_ended(&mut events, child).await;
+}
+
+/// A sub-agent's sub-agent is a session of its own: observed, its turn names the sub-agent that
+/// spawned it, and that one's call, as its parent. Its turn never opens on the sub-agent's feed,
+/// and its session closes as its run ends while the sub-agent's goes on to its own turn's end.
+#[tokio::test(start_paused = true)]
+async fn observing_a_grandchild_sees_its_turn_name_the_sub_agent_that_spawned_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "delegate further", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let spawns = tokio_util::sync::CancellationToken::new();
+    let ends = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![
+        held_before(
+            &spawns,
+            tool_round(vec![spawning("s2", "look around", false)]),
+        ),
+        held_until(&ends),
+    ]);
+    let looks = tokio_util::sync::CancellationToken::new();
+    let grandchild_script = scripts.give_child(vec![held_until(&looks)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    // The sub-agent holds before it spawns, so its feed is watched from before the spawn.
+    requests_reach(&child_script, 1).await;
+    let mut child_watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+    let Event::Attached(child_snapshot) = &*next(&mut child_watching).await.event else {
+        panic!("the snapshot comes first");
+    };
+    let child_turn = child_snapshot
+        .turn
+        .as_ref()
+        .expect("its turn is in flight")
+        .opening
+        .clone();
+    assert_eq!(
+        child_turn.opened_on,
+        crate::runtime::event::OpenedOn::Parent {
+            parent: root_id,
+            call: Some("s1".to_string()),
+        }
+    );
+
+    spawns.cancel();
+    let mut on_the_child = Vec::new();
+    let grandchild = loop {
+        let event = next(&mut child_watching).await.event;
+        on_the_child.push(Arc::clone(&event));
+        if let Event::Child(ChildEvent::Started { child: started, .. }) = &*event {
+            break *started;
+        }
+    };
+    assert_ne!(grandchild, child);
+    requests_reach(&grandchild_script, 1).await;
+    let mut grandchild_watching = within(runtime.observe(grandchild, Observer::default()))
+        .await
+        .expect("the grandchild's own session is observed");
+    let Event::Attached(snapshot) = &*next(&mut grandchild_watching).await.event else {
+        panic!("the snapshot comes first");
+    };
+    let turn = snapshot.turn.as_ref().expect("its turn is in flight");
+    assert_ne!(turn.opening.turn_id, child_turn.turn_id);
+    assert_eq!(turn.opening.source, TurnSource::Parent);
+    assert_eq!(
+        turn.opening.opened_on,
+        crate::runtime::event::OpenedOn::Parent {
+            parent: child,
+            call: Some("s2".to_string()),
+        },
+        "the grandchild's turn names the sub-agent that spawned it as its parent"
+    );
+
+    looks.cancel();
+    let seen = until_closed(&mut grandchild_watching).await;
+    assert!(seen.iter().any(|event| is_turn_end(event)), "{seen:?}");
+    on_the_child.extend(until_child_ended(&mut child_watching, grandchild).await);
+    assert!(
+        !on_the_child
+            .iter()
+            .any(|event| matches!(&**event, Event::Turn(TurnEvent::Started(_)))),
+        "the grandchild's turn did not open on the sub-agent's feed: {on_the_child:?}"
+    );
+    assert!(
+        !on_the_child
+            .iter()
+            .any(|event| matches!(&**event, Event::Closed(_))),
+        "the grandchild's session closed, and the sub-agent's stays: {on_the_child:?}"
+    );
+    ends.cancel();
+    let after = until_closed(&mut child_watching).await;
+    assert!(
+        after.iter().any(|event| matches!(
+            &**event,
+            Event::Turn(TurnEvent::Ended(closing)) if closing.turn_id == child_turn.turn_id
+        )),
+        "the sub-agent's own turn ends on its feed after: {after:?}"
+    );
+    until_ended(&mut events).await;
+}
+
 /// With one turn slot, a parent's turn and the sub-agent's turn inside it both run: the
 /// sub-agent's runs on its parent's place under the cap.
 #[tokio::test(start_paused = true)]

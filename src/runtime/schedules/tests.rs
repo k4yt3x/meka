@@ -647,6 +647,64 @@ async fn a_create_on_a_sub_agent_s_session_is_refused() {
     }
 }
 
+/// A schedule is refused on a sub-agent's session whether or not its parent is in the store, and
+/// the refusal names the sub-agent's own id: one whose parent is here names the parent to plant it
+/// on, and one imported without its parent names none. A root session's is planted.
+#[tokio::test(start_paused = true)]
+async fn a_create_on_a_sub_agent_s_session_is_refused_naming_it_whether_or_not_its_parent_is_here()
+{
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = runtime(&install, &scripts).await;
+    let parent = stored(&install, &runtime).await;
+    let store = runtime.store_for_test();
+    let (child, _lock) = store
+        .create_child_session_for_test(
+            parent,
+            Some(install.work()),
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    // Spawn terms with no parent, as an import without its parent leaves them.
+    let orphan = stored(&install, &runtime).await;
+    store
+        .run_sql_for_test(&format!(
+            "UPDATE sessions SET subagent_spec_json = '{{}}' WHERE id = '{orphan}'"
+        ))
+        .await;
+
+    for (whose, session, redirect) in [
+        ("with its parent here", child, Some(parent)),
+        ("imported without its parent", orphan, None),
+    ] {
+        let sentence = match within(runtime.schedules().create(every_hour(session))).await {
+            Err(MekaError::SessionNotDrivable(sentence)) => sentence,
+            other => panic!("a sub-agent's session {whose} is refused as one: {other:?}"),
+        };
+        assert!(
+            sentence.contains(&session.to_string()),
+            "the refusal names the sub-agent {whose}: {sentence}"
+        );
+        match redirect {
+            Some(parent) => assert!(
+                sentence.contains(&format!("create the schedule on '{parent}'")),
+                "{sentence}"
+            ),
+            None => assert!(
+                !sentence.contains("create the schedule on"),
+                "with no parent in the store there is no session to plant it on: {sentence}"
+            ),
+        }
+    }
+    within(runtime.schedules().create(every_hour(parent)))
+        .await
+        .expect("planted on a root session");
+}
+
 /// At a level where no tool runs nothing a schedule fires could run.
 #[tokio::test(start_paused = true)]
 async fn a_create_on_a_session_at_which_no_tool_runs_is_refused() {

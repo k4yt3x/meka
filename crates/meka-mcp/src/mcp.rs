@@ -2203,10 +2203,10 @@ impl McpClientManager {
             // and if the second attempt loses, `record_connect_failure` overwrites a working
             // `Connected` with `Failed`. Servers past `stdio_concurrency` sit `Pending` for
             // seconds, which is when a dashboard polling `GET /v1/mcp` sees "not connected" and
-            // tries to help. The one caller (`host::http::handlers::info::mcp_reconnect`) reads
-            // the state first and answers 200 `pending`, because over the wire a refusal reads as
-            // "the server failed" when nothing was attempted; this arm is the backstop, and the
-            // handler's own check is what produces the 200.
+            // tries to help. The one caller (the runtime's MCP door, `runtime::doors`) reads the
+            // state first and answers it, which HTTP sends as 200 `pending`, because over the wire
+            // a refusal reads as "the server failed" when nothing was attempted; this arm is the
+            // backstop, and the door's own check is what produces the 200.
             ServerState::Pending => {
                 return Err(MekaError::McpConnection {
                     server_name: server_name.to_string(),

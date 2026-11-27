@@ -303,6 +303,60 @@ async fn the_turn_in_flight_is_shown_from_its_start_to_its_end() {
     assert_eq!(live.state, SessionState::Idle);
 }
 
+/// The turn in flight is shown at the level it opened at, by what the session's task shows and by
+/// the turn's own record: a level the session moves to after the opening is the session's, not the
+/// turn's. The record has no ending while the turn runs.
+#[tokio::test(start_paused = true)]
+async fn the_turn_in_flight_keeps_the_level_it_opened_at_when_the_sessions_level_changes() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let catalog = runtime.catalog();
+    within(handle.start(says("hold"))).await.expect("admitted");
+    let turn = next_start(&mut events).await;
+    within(catalog.set(id, SettingChange::Level(Permission::Workspace)))
+        .await
+        .expect("a level changes mid-turn");
+
+    let shown = within(catalog.show(id)).await.expect("shown");
+    assert_eq!(shown.record.settings.level, Permission::Workspace);
+    let opening = shown
+        .live
+        .and_then(|live| live.turn)
+        .expect("the turn in flight");
+    assert_eq!(opening.turn_id, turn);
+    assert_eq!(opening.source, TurnSource::Client);
+    assert_eq!(
+        opening.permission,
+        Permission::Read,
+        "a level that moved after the opening is not the turn's"
+    );
+    let record = within(catalog.turn(id, turn))
+        .await
+        .expect("the turn in flight")
+        .turn;
+    assert_eq!(record.id, turn);
+    assert_eq!(record.source, TurnSource::Client);
+    assert_eq!(
+        record.permission,
+        Permission::Read,
+        "a level that moved after the opening is not the turn's"
+    );
+    assert!(
+        record.status.is_none() && record.ended_at.is_none(),
+        "{record:?}"
+    );
+    gate.cancel();
+    next_end(&mut events).await;
+}
+
 /// The prompts open are shown as they open and as they close.
 #[tokio::test(start_paused = true)]
 async fn the_prompts_open_are_shown_as_they_open_and_close() {
@@ -498,6 +552,10 @@ async fn the_context_read_shows_a_kept_message_as_said_and_its_summary_under_no_
         assert_eq!(shown.turn_id, Some(said_in));
         assert_eq!(shown.at.to_rfc3339(), said.created_at);
     }
+    assert!(
+        summary.position > RowPosition(said.entries[1].position),
+        "the summary is at its compaction's position, after what it kept: {summary:?}"
+    );
     assert_eq!(
         context.position,
         RowPosition(
@@ -512,6 +570,295 @@ async fn the_context_read_shows_a_kept_message_as_said_and_its_summary_under_no_
     assert_eq!(context.gauge.used, None);
     assert_eq!(context.gauge.overhead, None);
     assert!(context.gauge.window.is_some(), "{:?}", context.gauge);
+}
+
+/// A session compacted twice numbers the summary its context shows 2: one past the compactions its
+/// log holds below the summary's boundary.
+#[tokio::test(start_paused = true)]
+async fn the_context_read_numbers_a_summary_by_the_compactions_below_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    for words in ["one?", "two?"] {
+        store
+            .save_event(id, &LogEvent::Append(Message::user(words)), None)
+            .await
+            .expect("saved");
+        let boundary = LogEvent::CompactBoundary {
+            summary: Message::user("the summary"),
+            replaced_count: 1,
+            record: CompactionRecord::for_test(),
+            loaded_tools_snapshot: Default::default(),
+            checklist_snapshot: Default::default(),
+        };
+        store
+            .save_compaction(id, &boundary, &[], None)
+            .await
+            .expect("compacted");
+    }
+
+    let context = within(runtime.catalog().context(id))
+        .await
+        .expect("its context");
+    let numbered: Vec<u64> = context
+        .messages
+        .iter()
+        .filter_map(|entry| entry.summary.as_ref().map(|summary| summary.generation))
+        .collect();
+    assert_eq!(
+        numbered,
+        [2],
+        "a summary is numbered one past the compactions below it"
+    );
+    assert_eq!(context.generation, 2);
+}
+
+/// A message a retry rewrote in place, an earlier turn's answer among them, is read in the context
+/// as the history entry it rewrote, under the turn that said it and when, so a rewind to the
+/// retrying turn leaves the earlier turn whole.
+#[tokio::test(start_paused = true)]
+async fn the_context_read_shows_a_message_a_retry_rewrote_under_the_turn_that_said_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let (said, retrying) = (Uuid::new_v4(), Uuid::new_v4());
+    for turn in [said, retrying] {
+        store
+            .turn_store()
+            .open_turn(
+                id,
+                turn,
+                TurnSource::Client,
+                Permission::Read,
+                "2030-01-01T00:00:00+00:00",
+            )
+            .await
+            .expect("a turn");
+    }
+    for (message, turn) in [
+        (Message::user("one?"), said),
+        (Message::assistant_text("One."), said),
+        (Message::user("two?"), retrying),
+    ] {
+        store
+            .save_event(id, &LogEvent::Append(message), Some(turn))
+            .await
+            .expect("saved");
+    }
+    let history = store
+        .history_page(id, StoreEdge::Before(None), 10)
+        .await
+        .expect("its history");
+    wait(5).await;
+    store
+        .save_event(
+            id,
+            &LogEvent::Repair {
+                replaced_count: 2,
+                messages: vec![
+                    Message::assistant_text("One, degraded."),
+                    Message::user("two, degraded?"),
+                ],
+            },
+            Some(retrying),
+        )
+        .await
+        .expect("repaired");
+
+    let context = within(runtime.catalog().context(id))
+        .await
+        .expect("its context");
+    let shown: Vec<(i64, Option<Uuid>, String)> = context
+        .messages
+        .iter()
+        .map(|entry| (entry.position.0, entry.turn_id, entry.at.to_rfc3339()))
+        .collect();
+    let said_as: Vec<(i64, Option<Uuid>, String)> = history
+        .entries
+        .iter()
+        .map(|entry| (entry.position, entry.turn_id, entry.created_at.clone()))
+        .collect();
+    assert_eq!(
+        shown, said_as,
+        "a message a retry rewrote is read as the entry it rewrote, under the turn that said it"
+    );
+    assert_eq!(
+        edits::rewind_cut(&store, id, RewindTo::Turn(retrying))
+            .await
+            .expect("in the context"),
+        meka_agent::RewindCut::Messages(1),
+        "the cut leaves the earlier turn whole"
+    );
+}
+
+/// A turn a compaction kept, once the turn sweep has taken the rows it was said in and left the
+/// copy standing alone, is read in the context under the turn that said it and when, not under the
+/// turn whose compaction wrote the copy: a rewind to the compacting turn cuts before that turn's
+/// own words alone, and one to the kept turn takes it and the turn after it, two turns, as they
+/// were said.
+#[tokio::test(start_paused = true)]
+async fn a_kept_turn_keeps_its_turn_and_time_in_the_context_once_retention_takes_its_rows() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    // Serving nothing, so no poll has a tick to catch up on when the clock is moved on.
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let store = runtime.store_for_test();
+    let catalog = runtime.catalog();
+    let id = stored(&install, &runtime).await;
+    let said = Uuid::new_v4();
+    store
+        .turn_store()
+        .open_turn(
+            id,
+            said,
+            TurnSource::Client,
+            Permission::Read,
+            &store.clock().now().to_rfc3339(),
+        )
+        .await
+        .expect("a turn");
+    let kept = [Message::user("kept"), Message::assistant_text("about kept")];
+    for message in &kept {
+        store
+            .save_event(id, &LogEvent::Append(message.clone()), Some(said))
+            .await
+            .expect("saved");
+    }
+    let said_at: Vec<DateTime<Utc>> = within(catalog.context(id))
+        .await
+        .expect("its context")
+        .messages
+        .iter()
+        .map(|entry| entry.at)
+        .collect();
+    store
+        .turn_store()
+        .close_turn(
+            said,
+            &meka_base::turn::TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                meka_base::turn::TurnUsage::default(),
+            ),
+        )
+        .await
+        .expect("closed");
+    tokio::time::advance(std::time::Duration::from_secs(90 * 24 * 60 * 60)).await;
+    // A compaction inside the next turn keeps the first, then the turn goes on.
+    let compacting = Uuid::new_v4();
+    store
+        .turn_store()
+        .open_turn(
+            id,
+            compacting,
+            TurnSource::Client,
+            Permission::Read,
+            &store.clock().now().to_rfc3339(),
+        )
+        .await
+        .expect("a turn");
+    let boundary = LogEvent::CompactBoundary {
+        summary: Message::user("the summary"),
+        replaced_count: 2,
+        record: CompactionRecord::for_test(),
+        loaded_tools_snapshot: Default::default(),
+        checklist_snapshot: Default::default(),
+    };
+    store
+        .save_compaction(id, &boundary, &kept, Some(compacting))
+        .await
+        .expect("compacted");
+    for message in [Message::user("next"), Message::assistant_text("Next.")] {
+        store
+            .save_event(id, &LogEvent::Append(message), Some(compacting))
+            .await
+            .expect("saved");
+    }
+    store
+        .delete_expired_turns(store.clock().now() - chrono::Duration::days(30), None)
+        .await
+        .expect("swept");
+
+    let context = within(catalog.context(id)).await.expect("its context");
+    let turns: Vec<Option<Uuid>> = context.messages.iter().map(|entry| entry.turn_id).collect();
+    assert_eq!(
+        turns,
+        [
+            None,
+            Some(said),
+            Some(said),
+            Some(compacting),
+            Some(compacting)
+        ],
+        "a copy standing alone is read under the turn that said it"
+    );
+    let times: Vec<DateTime<Utc>> = context.messages[1..3]
+        .iter()
+        .map(|entry| entry.at)
+        .collect();
+    assert_eq!(times, said_at, "a copy standing alone is read as said when");
+    assert_eq!(
+        edits::rewind_cut(&store, id, RewindTo::Turn(compacting))
+            .await
+            .expect("in the context"),
+        meka_agent::RewindCut::Messages(2),
+        "the cut falls before the turn's own words"
+    );
+    assert_eq!(
+        edits::rewind_cut(&store, id, RewindTo::Turn(said))
+            .await
+            .expect("in the context"),
+        meka_agent::RewindCut::Messages(4),
+        "the kept turn is a turn to rewind to"
+    );
+    let kept_turn = within(catalog.turn(id, said)).await;
+    assert!(
+        kept_turn.is_ok(),
+        "the kept turn stays on record while its copy says it: {kept_turn:?}"
+    );
+    let wrote: Vec<String> = within(catalog.turn(id, compacting))
+        .await
+        .expect("the compacting turn")
+        .rows
+        .iter()
+        .filter_map(|recorded| match &recorded.row {
+            crate::runtime::event::Row::Message { body, .. } => Some(body.text_content()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wrote,
+        ["next", "Next."],
+        "the compacting turn's own messages are its own"
+    );
+    let history: Vec<Option<Uuid>> =
+        within(catalog.history(id, HistoryEdge::After(RowPosition(0)), 20))
+            .await
+            .expect("its history")
+            .entries
+            .iter()
+            .filter(|recorded| matches!(recorded.row, crate::runtime::event::Row::Message { .. }))
+            .map(|recorded| recorded.turn_id)
+            .collect();
+    assert_eq!(
+        history,
+        [Some(said), Some(said), Some(compacting), Some(compacting)],
+        "the history says each message under the turn that said it"
+    );
+    let rewound = within(catalog.rewind(id, RewindTo::Turn(said), None))
+        .await
+        .expect("rewound");
+    assert!(
+        matches!(rewound.rewind.row, crate::runtime::event::Row::Rewind {
+            turns: 2,
+            ..
+        }),
+        "{:?}",
+        rewound.rewind.row
+    );
 }
 
 /// A listing pages on, filters by the canonical spelling of a directory, and adds what the task of
@@ -3451,6 +3798,73 @@ async fn a_dormant_withdrawal_holds_its_claim_until_it_has_ended() {
         matches!(&refused, Err(MekaError::InboxItemNotOpen { item }) if *item == left),
         "{refused:?}"
     );
+}
+
+/// A dormant rewind holds its claim to its end: an opening asked for while it is in flight waits
+/// behind it, rather than meeting the lock the rewind holds, and opens on the conversation the
+/// rewind left, which its next turn sends.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_rewind_holds_its_claim_until_it_has_ended() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one", "two"], vec![]).await;
+    let provider = scripts.give(id, vec![text_round("answered three")]);
+    let rewinding = runtime.catalog().rewind(id, turns(1), None);
+    // Claimed as it is asked for, so the opening below is asked for while it is in flight.
+    assert!(registered(&runtime, id), "claimed while it rewinds");
+    let opening = runtime.session(id);
+    let status = opening.status();
+    within(rewinding).await.expect("rewound");
+    within(status)
+        .await
+        .expect("the opening waits behind the rewind's claim, then opens");
+    assert_eq!(rewinds(&store, id).await, 1);
+
+    run_a_turn(&opening, "three").await;
+    let sent: Vec<String> = provider.streams()[0]
+        .messages
+        .iter()
+        .map(Message::text_content)
+        .collect();
+    assert!(
+        sent.iter().any(|text| text.contains("answered one")),
+        "{sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|text| text.contains("answered two")),
+        "the session opened on the conversation before the rewind: {sent:?}"
+    );
+}
+
+/// A dormant change of profile holds its claim to its end: an opening asked for while it is in
+/// flight waits behind it, rather than meeting the lock the change holds, and opens on the profile
+/// the change wrote, so the session runs the profile its row names.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_change_of_profile_holds_its_claim_until_it_has_ended() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let moving = runtime
+        .catalog()
+        .set(id, SettingChange::Profile("other-profile".to_string()));
+    // Claimed as it is asked for, so the opening below is asked for while it is in flight.
+    assert!(registered(&runtime, id), "claimed while it changes");
+    let opening = runtime.session(id);
+    let status = opening.status();
+    let moved = within(moving).await.expect("moved");
+    assert_eq!(moved.settings.profile, "other-profile");
+    let status = within(status)
+        .await
+        .expect("the opening waits behind the change's claim, then opens");
+    assert_eq!(
+        status.record.settings.profile, "other-profile",
+        "the session runs a profile its row no longer names"
+    );
+    assert_eq!(row(&store, id).await.profile, "other-profile");
 }
 
 /// An item left for a session the store lacks is refused as not found, and leaves no lock file.

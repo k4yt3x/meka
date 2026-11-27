@@ -45,7 +45,7 @@ struct AuthEntry {
     principal: Principal,
 }
 
-/// Shared state the middleware reads on every request. Owned by the top-level `ServerState` and
+/// Shared state the middleware reads on every request. Owned by the host's `ServeState` and
 /// cloned into the middleware via axum's `State` extractor.
 ///
 /// The table is replaced whole each time the server serves `config.toml`, so a token added,

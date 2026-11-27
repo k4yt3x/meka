@@ -817,31 +817,6 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "a provider's reset time turned into a wait; the provider layer holds no clock",
     ),
     (
-        "src/host/http/handlers/installation.rs",
-        "a login link's expiry, told on the wall clock",
-    ),
-    (
-        "src/host/http/handlers/sessions.rs",
-        "a live session's `updated_at`, and the fallback for a stamp that does not parse",
-    ),
-    (
-        "src/host/http/handlers/turn.rs",
-        "a provisional `ended_at` for a turn whose row could not be read back",
-    ),
-    (
-        "src/host/http/http_frontend.rs",
-        "a live turn's provisional `started_at`, and a frontend wired to no store",
-    ),
-    (
-        "src/host/http/reattach.rs",
-        "the fallback for a stamp that does not parse",
-    ),
-    (
-        "src/host/http/sse.rs",
-        "the seed of event ids, which must be real time so an id never repeats across a restart",
-    ),
-    ("src/host/http/state.rs", "a live session's `updated_at`"),
-    (
         "src/host/http/webhook.rs",
         "record: when a webhook was sent",
     ),
@@ -1418,7 +1393,7 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
 /// [`HOST_LEDGER`] allows. Phase 4 moves the hosts onto the runtime, one at a time.
 const MOVED_HOSTS: &[&str] = &[
     "src/host/oneshot",
-    "src/host/http/next",
+    "src/host/http",
     "src/host/acp",
     "src/host/tui",
 ];
@@ -1474,6 +1449,55 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
         "meka_tools",
         "a stored call's title, read off the call alone, as the live card's is; until step 5.1 \
          or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/http/conversation.rs",
+        "meka_store",
+        "an import's archive: the `SessionExport` that `parse_session_export` reads off the body, \
+         a pure parse that reaches no store, held to `MAX_IMPORT_SESSIONS` ahead of the runtime's \
+         door; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/http/feed.rs",
+        "meka_store",
+        "`SpawnTerms`, whose `describe` words the refusal of a sub-agent's feed nothing here \
+         runs; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/http/info.rs",
+        "meka_mcp",
+        "the MCP door answers a server's state as the client's `ServerState`, which the readiness \
+         probe reads; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/http/installation.rs",
+        "meka_mcp",
+        "the MCP door answers a server's state as the client's `ServerState`, which a server's \
+         status words through `label`; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/http/installation.rs",
+        "meka_store",
+        "`AuthCredential` and `McpCredentialKind`, the credentials a request's body hands the \
+         installation's door; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/http/messages.rs",
+        "meka_store",
+        "`content_hash`, a pure function naming an image by the hash its blob is served under; \
+         until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/http/responses.rs",
+        "meka_store",
+        "`SpawnTerms`, whose `describe` words the refusal of an answer on a sub-agent's session; \
+         until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/http/stores.rs",
+        "meka_store",
+        "the memories door's `MemoryFilter`, `MemoryView`, `MemoryWrite` and `IfExists`, built \
+         from a request's query and body; until step 5.1 or 7.1 gives it a home a host may name",
     ),
     (
         "src/host/tui.rs",

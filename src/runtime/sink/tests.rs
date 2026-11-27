@@ -2691,6 +2691,28 @@ async fn progress_for_a_call_whose_result_completed_publishes_nothing() {
     );
 }
 
+/// Output of a call the sink never saw start, before any call starts or beside one that runs, is
+/// no part of anything: nothing is published for it, and the running call's output goes on.
+#[tokio::test(start_paused = true)]
+async fn output_of_a_call_never_started_publishes_nothing() {
+    let reports = emitted(vec![
+        output_of("unknown", "before"),
+        command_started("one"),
+        output_of("unknown", "beside"),
+        output_of("one", "live"),
+    ])
+    .await;
+    assert_eq!(
+        reported(&reports),
+        vec!["completed 1.0", "started 2.0", "delta 2.0"],
+        "output of a call the sink never saw start is no part of anything"
+    );
+    assert_eq!(outputs(&reports), [(
+        "one".to_string(),
+        Some("live".to_string())
+    )]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_user_role_message_announces_nothing_and_its_row_stands_under_no_preview() {
     let store = store().await;

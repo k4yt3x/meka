@@ -558,9 +558,9 @@ async fn async_main(
     if serve_mode {
         #[cfg(feature = "serve")]
         {
-            let (setup, serving) = host::http::next::setup(config)?;
+            let (setup, serving) = host::http::setup(config)?;
             let opened = runtime::process::Runtime::open(setup).await?;
-            return host::http::next::run(opened, serving).await;
+            return host::http::run(opened, serving).await;
         }
         #[cfg(not(feature = "serve"))]
         anyhow::bail!("this Meka was built without the `serve` feature, so it has no HTTP API");
