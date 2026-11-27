@@ -1,43 +1,39 @@
 //! `meka serve` on the runtime, built beside the host that serves today and chosen by
 //! `MEKA_SERVE_ON_RUNTIME` until step 4.2f makes it the host: one [`Runtime`] for the process,
 //! the routes of the live side translating requests into its commands and its events into what a
-//! client is sent ([`frames`]), and the way out. The routes step 4.2e moves answer 501 here.
+//! client is sent ([`frames`]), and the way out.
 
+pub(crate) mod conversation;
 pub(crate) mod feed;
 pub(crate) mod frames;
 pub(crate) mod inbox;
+pub(crate) mod info;
+pub(crate) mod installation;
 pub(crate) mod messages;
 pub(crate) mod responses;
+pub(crate) mod schedules;
 pub(crate) mod sessions;
 pub(crate) mod state;
+pub(crate) mod stores;
 pub(crate) mod turn;
 pub(crate) mod webhooks;
 
 use std::sync::Arc;
 
 use axum::{
-    Router,
-    http::{Method, StatusCode, Uri},
-    middleware,
-    routing::{delete, get, post},
+    Router, middleware,
+    routing::{delete, get, patch, post},
 };
 use meka_base::{config::ResolvedConfig, error::MekaError, turn::CancelReason};
 use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 
 use crate::{
     host::http::{
-        ServeSection, announce_webhooks,
-        auth::AuthRegistry,
-        config::ResolvedServeConfig,
-        cors_layer,
-        errors::{ErrorKind, ProblemDetail, api_wording},
-        handlers::sessions::default_working_directory,
-        idempotency::IdempotencyCache,
-        inject_problem_instance, rewrite_payload_too_large, rewrite_plain_bad_request,
-        run_writes_to_completion, served_section,
-        state::Writes,
-        wait_for_stdin_to_close,
-        webhook::WebhookDispatcher,
+        ServeSection, announce_webhooks, auth::AuthRegistry, config::ResolvedServeConfig,
+        cors_layer, errors::api_wording, handlers::sessions::default_working_directory,
+        idempotency::IdempotencyCache, inject_problem_instance, rewrite_payload_too_large,
+        rewrite_plain_bad_request, run_writes_to_completion, served_section, state::Writes,
+        wait_for_stdin_to_close, webhook::WebhookDispatcher,
     },
     runtime::process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
 };
@@ -48,6 +44,7 @@ pub(crate) struct Serving {
     config: Arc<ResolvedServeConfig>,
     auth: AuthRegistry,
     exit_on_stdin_close: bool,
+    clock: meka_base::clock::Clock,
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     turn_hold: Option<std::path::PathBuf>,
 }
@@ -78,16 +75,18 @@ pub(crate) fn setup(mut config: ResolvedConfig) -> anyhow::Result<(RuntimeSetup,
         replay_events: serve.stream_replay_events,
         default_directory,
     };
+    let clock = meka_base::clock::Clock::system();
     let serving = Serving {
         auth: auth.clone(),
         exit_on_stdin_close: config.request.serve_exit_on_stdin_close,
+        clock: clock.clone(),
         #[cfg(any(debug_assertions, feature = "mock-provider"))]
         turn_hold: config.mock_turn_hold.clone(),
         config: Arc::new(serve),
     };
     let setup = RuntimeSetup {
         config,
-        clock: meka_base::clock::Clock::system(),
+        clock,
         serves: Serves::Unheld,
         settings,
         // Each serving of `config.toml` replaces the tokens with the file's.
@@ -157,6 +156,7 @@ async fn serve(runtime: &Runtime, serving: Serving) -> anyhow::Result<Drained> {
         config,
         auth,
         exit_on_stdin_close,
+        clock,
         #[cfg(any(debug_assertions, feature = "mock-provider"))]
         turn_hold,
     } = serving;
@@ -169,6 +169,8 @@ async fn serve(runtime: &Runtime, serving: Serving) -> anyhow::Result<Drained> {
         idempotency: idempotency.clone(),
         writes: Writes::default(),
         leaving: tokio_util::sync::CancellationToken::new(),
+        clock,
+        logins: installation::HttpLogins::default(),
         #[cfg(any(debug_assertions, feature = "mock-provider"))]
         turn_hold,
         config,
@@ -246,7 +248,7 @@ async fn listen(state: &state::ServeState, exit_on_stdin_close: bool) -> anyhow:
 
 /// The new host's routes, under the layers today's router has, in its order: the writes that
 /// outlive their client inside authentication, the body limit, the rewrites to problem details,
-/// CORS and the trace outside. Every route not moved yet answers 501.
+/// CORS and the trace outside.
 fn router(state: state::ServeState) -> Router {
     let max_body_bytes = state.config.max_body_bytes;
     let authenticated = Router::new()
@@ -266,6 +268,108 @@ fn router(state: state::ServeState) -> Router {
             post(responses::respond),
         )
         .route("/v1/sessions/{id}/turns", post(turn::submit))
+        .route("/v1/sessions", get(sessions::list))
+        .route("/v1/sessions/{id}", patch(sessions::patch))
+        .route("/v1/sessions/{id}", delete(sessions::delete))
+        .route("/v1/sessions/{id}/fork", post(sessions::fork))
+        .route("/v1/sessions/{id}/tools", get(sessions::tools))
+        .route("/v1/sessions/import", post(conversation::import))
+        .route("/v1/sessions/{id}/compact", post(conversation::compact))
+        .route("/v1/sessions/{id}/context", get(conversation::context))
+        .route("/v1/sessions/{id}/rewind", post(conversation::rewind))
+        .route("/v1/sessions/{id}/export", get(conversation::export))
+        .route("/v1/sessions/{id}/turns", get(conversation::turns))
+        .route("/v1/sessions/{id}/turns/{turn_id}", get(conversation::turn))
+        .route(
+            "/v1/sessions/{id}/context/messages",
+            get(messages::context_messages),
+        )
+        .route("/v1/sessions/{id}/blobs/{hash}", get(messages::blob))
+        .route("/v1/tasks", get(schedules::list_tasks))
+        .route("/v1/tasks/{task_id}", delete(schedules::cancel_task))
+        .route(
+            "/v1/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route("/v1/schedules/{schedule_id}", delete(schedules::cancel))
+        .route("/v1/info", get(info::info))
+        .route("/v1/skills", get(info::skills))
+        .route(
+            "/v1/skills/{name}",
+            get(stores::get_skill)
+                .put(stores::put_skill)
+                .delete(stores::delete_skill),
+        )
+        .route("/v1/memories", get(stores::list_memories))
+        .route(
+            "/v1/memories/{name}",
+            get(stores::get_memory)
+                .put(stores::put_memory)
+                .delete(stores::delete_memory),
+        )
+        .route(
+            "/v1/instructions",
+            get(stores::instructions).put(stores::put_instructions),
+        )
+        .route("/v1/config", get(installation::config))
+        .route("/v1/config/reload", post(installation::reload_config))
+        .route(
+            "/v1/accounts",
+            get(installation::accounts).post(installation::create_account),
+        )
+        .route(
+            "/v1/accounts/{name}",
+            get(installation::get_account)
+                .patch(installation::rename_account)
+                .delete(installation::delete_account),
+        )
+        .route(
+            "/v1/accounts/{name}/login",
+            post(installation::login_account),
+        )
+        .route(
+            "/v1/accounts/{name}/login/{login_id}",
+            get(installation::account_login_status).post(installation::complete_account_login),
+        )
+        .route(
+            "/v1/profiles",
+            get(installation::profiles).post(installation::create_profile),
+        )
+        .route(
+            "/v1/profiles/{name}",
+            get(installation::get_profile)
+                .patch(installation::patch_profile)
+                .delete(installation::delete_profile),
+        )
+        .route(
+            "/v1/projects",
+            get(stores::projects).post(stores::create_project),
+        )
+        .route(
+            "/v1/projects/{name}",
+            patch(stores::rename_project).delete(stores::delete_project),
+        )
+        .route(
+            "/v1/mcp",
+            get(info::mcp).post(installation::create_mcp_server),
+        )
+        .route(
+            "/v1/mcp/{name}",
+            get(installation::get_mcp_server)
+                .patch(installation::patch_mcp_server)
+                .delete(installation::delete_mcp_server),
+        )
+        .route("/v1/mcp/{name}/login", post(installation::login_mcp_server))
+        .route(
+            "/v1/mcp/{name}/login/{login_id}",
+            get(installation::mcp_login_status).post(installation::complete_mcp_login),
+        )
+        .route(
+            "/v1/mcp/{name}/logout",
+            post(installation::logout_mcp_server),
+        )
+        .route("/v1/mcp/{name}/tools", get(info::mcp_tools))
+        .route("/v1/mcp/{name}/reconnect", post(info::mcp_reconnect))
         .layer(middleware::from_fn_with_state(
             state.writes.clone(),
             run_writes_to_completion,
@@ -275,8 +379,7 @@ fn router(state: state::ServeState) -> Router {
             crate::host::http::auth::bearer_auth,
         ));
     let router = authenticated
-        .fallback(not_moved)
-        .method_not_allowed_fallback(not_moved)
+        .merge(info::public(state.config.docs))
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(RequestBodyLimitLayer::new(max_body_bytes))
         .layer(middleware::from_fn_with_state(
@@ -290,22 +393,6 @@ fn router(state: state::ServeState) -> Router {
         None => router,
     };
     router.layer(TraceLayer::new_for_http()).with_state(state)
-}
-
-/// What a route the new host does not serve yet answers.
-async fn not_moved(method: Method, uri: Uri) -> ProblemDetail {
-    tracing::info!(
-        "`{method} {path}` answered 501: step 4.2e moves it",
-        path = uri.path()
-    );
-    ProblemDetail::new(
-        ErrorKind::Internal,
-        StatusCode::NOT_IMPLEMENTED,
-        format!(
-            "`{method} {path}` is not served on the runtime yet: step 4.2e moves it",
-            path = uri.path()
-        ),
-    )
 }
 
 #[cfg(test)]

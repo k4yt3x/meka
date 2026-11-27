@@ -45,14 +45,23 @@ fn door_problem(
     context: &str,
     error: meka_base::error::MekaError,
 ) -> ProblemDetail {
+    door_refusal(state.config.relay_provider_errors, context, error)
+}
+
+/// [`door_problem`] under `[serve] relay_provider_errors` as `relay` says it.
+pub(crate) fn door_refusal(
+    relay: bool,
+    context: &str,
+    error: meka_base::error::MekaError,
+) -> ProblemDetail {
     if error.kind() == ErrorKind::Internal {
         return ProblemDetail::internal_sanitized(context, error);
     }
-    ProblemDetail::for_error(&error, state.config.relay_provider_errors)
+    ProblemDetail::for_error(&error, relay)
 }
 
 /// The 422 for a body the door would not be asked about.
-fn refused(sentence: impl Into<String>) -> ProblemDetail {
+pub(crate) fn refused(sentence: impl Into<String>) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::InvalidBody,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -76,7 +85,7 @@ fn shutting_down() -> ProblemDetail {
 
 /// The 404 for a name no account, profile or server has, in the words every door refuses one
 /// with.
-fn not_found(
+pub(crate) fn not_found(
     noun: &str,
     name: &str,
     known: impl IntoIterator<Item = impl AsRef<str>>,
@@ -373,6 +382,23 @@ pub(crate) struct CreateAccountRequest {
     pub(crate) api_key: Option<String>,
 }
 
+impl CreateAccountRequest {
+    /// The endpoint settings the body states, as the door takes them.
+    pub(crate) fn endpoint(&self) -> account::EndpointSettings {
+        account::EndpointSettings {
+            interleaved_thinking: self.interleaved_thinking,
+            prompt_cache_key: self.prompt_cache_key,
+            stream_usage: self.stream_usage,
+            max_tool_name_bytes: self.max_tool_name_bytes,
+        }
+    }
+
+    /// The credential the body brings: the key an API-key backend presents, none otherwise.
+    pub(crate) fn credential(&self) -> Option<meka_store::AuthCredential> {
+        self.api_key.clone().map(meka_store::AuthCredential::ApiKey)
+    }
+}
+
 /// `POST /v1/accounts`: add an account, with its key when its backend takes one.
 ///
 /// A subscription backend's account is added without a credential and logged in through
@@ -402,11 +428,12 @@ pub(crate) async fn create_account(
     let name = body.name.as_str();
     let backend =
         account::validate_backend(&body.backend).map_err(|error| refused(error.sentence()))?;
+    let endpoint = body.endpoint();
+    let credential = body.credential();
     let settings = account::OAuthSettings {
         oauth_token_url: body.oauth_token_url,
         client_id: body.client_id,
     };
-    let credential = body.api_key.map(meka_store::AuthCredential::ApiKey);
     let token_store = state.shared.store.token_store();
     write_installation(&state, async |_| {
         account::add_account(
@@ -415,12 +442,7 @@ pub(crate) async fn create_account(
                 backend,
                 base_url: body.base_url.as_deref(),
                 settings: &settings,
-                endpoint: account::EndpointSettings {
-                    interleaved_thinking: body.interleaved_thinking,
-                    prompt_cache_key: body.prompt_cache_key,
-                    stream_usage: body.stream_usage,
-                    max_tool_name_bytes: body.max_tool_name_bytes,
-                },
+                endpoint,
             },
             credential.as_ref(),
             &token_store,
@@ -575,14 +597,19 @@ async fn refuse_renaming_under_a_session(
     if on_the_account == 0 {
         return Ok(());
     }
-    Err(ProblemDetail::new(
+    Err(account_in_use(name, on_the_account))
+}
+
+/// The 409 for renaming the account `name` while `sessions` sessions open here may run on it.
+pub(crate) fn account_in_use(name: &str, sessions: usize) -> ProblemDetail {
+    ProblemDetail::new(
         ErrorKind::AccountInUse,
         StatusCode::CONFLICT,
         format!(
-            "{on_the_account} session(s) open on this server may run on '{name}'; rename it once \
-             they have closed"
+            "{sessions} session(s) open on this server may run on '{name}'; rename it once they \
+             have closed"
         ),
-    ))
+    )
 }
 
 /// `DELETE /v1/accounts/{name}`: remove an account and the credential stored under its name,
@@ -647,6 +674,22 @@ pub(crate) struct LoginRequest {
     pub(crate) api_key: Option<String>,
 }
 
+impl LoginRequest {
+    /// The body as posted: none is a login to begin in the browser.
+    pub(crate) fn parse(raw_body: &[u8]) -> Result<Self, ProblemDetail> {
+        if raw_body.is_empty() {
+            return Ok(Self { api_key: None });
+        }
+        serde_json::from_slice(raw_body)
+            .map_err(|error| ProblemDetail::invalid_body("login", error))
+    }
+
+    /// The key to store, as the credential it is; none for a login in the browser.
+    pub(crate) fn credential(self) -> Option<meka_store::AuthCredential> {
+        self.api_key.map(meka_store::AuthCredential::ApiKey)
+    }
+}
+
 /// How long a browser login begun over HTTP waits for the person: the life of its `login_id`,
 /// and of the loopback listener a `chatgpt-subscription` login holds.
 const BROWSER_LOGIN_LIFETIME: std::time::Duration = std::time::Duration::from_secs(600);
@@ -667,7 +710,7 @@ type LoginOutcome = Arc<std::sync::Mutex<Option<Result<(), ProblemDetail>>>>;
 /// and what completes the login are kept for the request that began it to answer with, and the
 /// pasted line arrives from the request that completes it. The screen and the terminal have
 /// their own.
-struct HttpLoginPrompt {
+pub(crate) struct HttpLoginPrompt {
     authorization_url: std::sync::Mutex<Option<String>>,
     /// What completes the login, once the flow says: whether it holds a listener, and what a
     /// paste is read as.
@@ -685,11 +728,50 @@ struct HttpLoginPrompt {
 }
 
 impl HttpLoginPrompt {
+    /// The person's side of a login that nothing has shown or pasted yet, whose wait for a paste
+    /// ends at `cancel`.
+    pub(crate) fn new(cancel: tokio_util::sync::CancellationToken) -> Self {
+        Self {
+            authorization_url: std::sync::Mutex::new(None),
+            completion: std::sync::Mutex::new(None),
+            paste_refusal: std::sync::Mutex::new(None),
+            changed: tokio::sync::Notify::new(),
+            pasted: std::sync::Mutex::new(None),
+            paste_ready: tokio::sync::Notify::new(),
+            cancel,
+            committing: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
     /// Wake every request waiting on this login: the ones registered now, and the one that
     /// checked just before registering, which the stored permit reaches.
     fn wake(&self) {
         self.changed.notify_waiters();
         self.changed.notify_one();
+    }
+
+    /// Woken on every change of what the flow said, and when the login ends.
+    pub(crate) fn changed(&self) -> tokio::sync::futures::Notified<'_> {
+        self.changed.notified()
+    }
+
+    /// The URL the person opens and what completes the login, once the flow has said both.
+    pub(crate) fn address(&self) -> Option<(String, meka_base::oauth::Completion)> {
+        let url = meka_base::sync::lock(&self.authorization_url).clone();
+        let completion = *meka_base::sync::lock(&self.completion);
+        url.zip(completion)
+    }
+
+    /// Hand the flow `line` as what was pasted, forgetting a refusal an earlier paste earned.
+    pub(crate) fn paste(&self, line: String) {
+        meka_base::sync::lock(&self.paste_refusal).take();
+        *meka_base::sync::lock(&self.pasted) = Some(line);
+        self.paste_ready.notify_one();
+    }
+
+    /// Why the flow refused the last paste, once.
+    pub(crate) fn take_paste_refusal(&self) -> Option<String> {
+        meka_base::sync::lock(&self.paste_refusal).take()
     }
 }
 
@@ -753,7 +835,13 @@ pub(crate) struct PendingLogin {
 
 /// Where a login stands, from its outcome.
 fn login_status_of(outcome: &LoginOutcome) -> LoginStatus {
-    match meka_base::sync::lock(outcome).clone() {
+    login_standing(meka_base::sync::lock(outcome).clone())
+}
+
+/// Where a login stands, from how it ended: `None` while it waits, the problem its completion is
+/// answered with when it failed.
+pub(crate) fn login_standing(outcome: Option<Result<(), ProblemDetail>>) -> LoginStatus {
+    match outcome {
         None => LoginStatus {
             status: "pending",
             error: None,
@@ -807,12 +895,27 @@ pub(crate) type PendingLogins =
 /// `[serve] relay_provider_errors` decides whether a caller sees, with the whole in the log.
 fn exchange_rejection(relay: bool, account: &str, error: &anyhow::Error) -> String {
     tracing::warn!("the browser login for '{account}' failed: {error}");
+    rejection_sentence(relay, &error.to_string())
+}
+
+/// The sentence for an exchange the authorization server rejected in `message`, relayed as
+/// `relay` says.
+pub(crate) fn rejection_sentence(relay: bool, message: &str) -> String {
     if relay {
-        error.to_string()
+        message.to_string()
     } else {
         "the login did not complete; see the server log".to_string()
     }
 }
+
+/// Why a login ended that a login begun on its subject since replaced.
+pub(crate) const LOGIN_REPLACED: &str = "the login was replaced";
+
+/// Why a login ended whose account or server a write took out of the file.
+pub(crate) const LOGIN_SUBJECT_REMOVED: &str = "the login's account or server was removed";
+
+/// Why a login ended as the server began shutting down.
+pub(crate) const LOGIN_SHUT_DOWN: &str = "the server is shutting down";
 
 /// Drop every pending login past its lifetime, ending the flow each ran.
 fn sweep_expired_logins(pending: &mut std::collections::HashMap<String, PendingLogin>) {
@@ -846,7 +949,7 @@ async fn forget_pending_logins(state: &ServerState, subject: &str, account: bool
         drop(pending);
         removed
     };
-    end_logins(removed, "the login was replaced").await;
+    end_logins(removed, LOGIN_REPLACED).await;
 }
 
 /// End every pending login on an account or an MCP server the file no longer names, after a
@@ -881,7 +984,7 @@ async fn end_logins_on_subjects_gone(state: &ServerState) {
         drop(pending);
         removed
     };
-    end_logins(removed, "the login's account or server was removed").await;
+    end_logins(removed, LOGIN_SUBJECT_REMOVED).await;
 }
 
 /// Drop every pending login and wait its task out, for a server shutting down: a completion
@@ -892,7 +995,7 @@ pub(crate) async fn forget_every_pending_login(state: &ServerState) {
         .drain()
         .map(|(_, login)| login)
         .collect();
-    end_logins(removed, "the server is shutting down").await;
+    end_logins(removed, LOGIN_SHUT_DOWN).await;
 }
 
 /// End each of `removed` with `reason` and wait its task out, leaving one whose commit has begun
@@ -942,6 +1045,28 @@ pub(crate) struct LoginStarted {
     pub(crate) expires_at: String,
 }
 
+impl LoginStarted {
+    /// The answer for login `login_id`, opened at `authorization_url` and completed as
+    /// `completion` says, lapsing at `expires_at`.
+    pub(crate) fn new(
+        login_id: String,
+        authorization_url: String,
+        completion: meka_base::oauth::Completion,
+        expires_at: String,
+    ) -> Self {
+        Self {
+            login_id,
+            authorization_url,
+            completes_with: match completion.paste {
+                Some(meka_base::oauth::Paste::AuthorizationCode) => "code",
+                _ => "callback_url",
+            },
+            listening: completion.listener_seconds.is_some(),
+            expires_at,
+        }
+    }
+}
+
 /// Where a browser login stands, as `GET /v1/accounts/{name}/login/{login_id}` answers.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct LoginStatus {
@@ -987,15 +1112,9 @@ pub(crate) async fn login_account(
     AxumPath(name): AxumPath<String>,
     raw_body: Bytes,
 ) -> Result<Response, ProblemDetail> {
-    let body: LoginRequest = if raw_body.is_empty() {
-        LoginRequest { api_key: None }
-    } else {
-        serde_json::from_slice(&raw_body)
-            .map_err(|error| ProblemDetail::invalid_body("login", error))?
-    };
+    let body = LoginRequest::parse(&raw_body)?;
     let token_store = state.shared.store.token_store();
-    if let Some(key) = body.api_key {
-        let credential = meka_store::AuthCredential::ApiKey(key);
+    if let Some(credential) = body.credential() {
         write_installation(&state, async |config_file| {
             if !config_file.accounts.contains_key(&name) {
                 return Err(not_found("account", &name, config_file.accounts.keys()));
@@ -1080,7 +1199,7 @@ async fn begin_browser_login(
                     refused(exchange_rejection(relay, &account, &error))
                 } else if error.downcast_ref::<account::ExchangeFailed>().is_some() {
                     tracing::warn!("the token exchange for '{account}' failed: {error}");
-                    upstream("the token exchange got no answer; the reason is in the Meka log")
+                    exchange_unanswered()
                 } else {
                     tracing::warn!("the browser login for '{account}' ended: {error}");
                     refused(error.to_string())
@@ -1165,7 +1284,7 @@ async fn begin_login<F>(
 where
     F: std::future::Future<Output = Result<(), ProblemDetail>> + Send + 'static,
 {
-    let noun = if account { "account" } else { "MCP server" };
+    let noun = login_noun(account);
     // The shutdown ends every pending login once; one begun after would store its credential
     // past the drain.
     if state.shutdown.is_cancelled() {
@@ -1176,16 +1295,7 @@ where
     // would find it taken.
     forget_pending_logins(state, subject, account).await;
     let cancel = tokio_util::sync::CancellationToken::new();
-    let prompt = Arc::new(HttpLoginPrompt {
-        authorization_url: std::sync::Mutex::new(None),
-        completion: std::sync::Mutex::new(None),
-        paste_refusal: std::sync::Mutex::new(None),
-        changed: tokio::sync::Notify::new(),
-        pasted: std::sync::Mutex::new(None),
-        paste_ready: tokio::sync::Notify::new(),
-        cancel: cancel.clone(),
-        committing: std::sync::atomic::AtomicBool::new(false),
-    });
+    let prompt = Arc::new(HttpLoginPrompt::new(cancel.clone()));
     let outcome: LoginOutcome = Arc::new(std::sync::Mutex::new(None));
     let task = tokio::spawn({
         let prompt = Arc::clone(&prompt);
@@ -1235,44 +1345,29 @@ where
         });
         replaced
     };
-    end_logins(replaced, "the login was replaced").await;
+    end_logins(replaced, LOGIN_REPLACED).await;
     // The URL and what completes the login arrive once the flow has bound what it binds, or the
     // flow ends without them.
     let deadline = tokio::time::Instant::now() + LOGIN_URL_WAIT;
     let (authorization_url, completion) = loop {
-        let url = meka_base::sync::lock(&prompt.authorization_url).clone();
-        let completion = *meka_base::sync::lock(&prompt.completion);
-        if let (Some(url), Some(completion)) = (url, completion) {
-            break (url, completion);
+        if let Some(address) = prompt.address() {
+            break address;
         }
         if let Some(settled) = meka_base::sync::lock(&outcome).clone() {
             meka_base::sync::lock(&state.pending_logins).remove(&login_id);
             return settled.map(|()| Begun::Completed);
         }
         tokio::select! {
-            () = prompt.changed.notified() => {}
+            () = prompt.changed() => {}
             () = tokio::time::sleep_until(deadline) => {
                 if let Some(login) = meka_base::sync::lock(&state.pending_logins).remove(&login_id) {
                     end_login(&login, "the login produced no authorization URL in time");
                 }
-                return Err(upstream(format!(
-                    "the login for {noun} '{subject}' produced no authorization URL within {}s; \
-                     the reason is in the Meka log",
-                    LOGIN_URL_WAIT.as_secs()
-                )));
+                return Err(no_address_in_time(account, subject));
             }
         }
     };
-    let started = LoginStarted {
-        login_id,
-        authorization_url,
-        completes_with: match completion.paste {
-            Some(meka_base::oauth::Paste::AuthorizationCode) => "code",
-            _ => "callback_url",
-        },
-        listening: completion.listener_seconds.is_some(),
-        expires_at,
-    };
+    let started = LoginStarted::new(login_id, authorization_url, completion, expires_at);
     tracing::info!("began a browser login for {noun} '{subject}' via HTTP");
     Ok(Begun::Browser(started))
 }
@@ -1288,37 +1383,27 @@ async fn complete_pending_login(
     login_id: &str,
     pasted: String,
 ) -> Result<(), ProblemDetail> {
-    let noun = if account { "account" } else { "MCP server" };
     let (prompt, outcome, expires_at) = pending_login(state, account, subject, login_id)?;
-    // A blank line is waited past by the flow, as at a terminal, so it is refused here rather
-    // than held until the login lapses.
-    if pasted.trim().is_empty() {
-        return Err(refused("code cannot be empty"));
-    }
+    refuse_a_blank_code(&pasted)?;
     if meka_base::sync::lock(&outcome).is_none() {
-        // A refusal an earlier paste earned is not this one's.
-        meka_base::sync::lock(&prompt.paste_refusal).take();
-        *meka_base::sync::lock(&prompt.pasted) = Some(pasted);
-        prompt.paste_ready.notify_one();
+        prompt.paste(pasted);
     }
     loop {
         if let Some(settled) = meka_base::sync::lock(&outcome).clone() {
             return settled;
         }
-        if let Some(reason) = meka_base::sync::lock(&prompt.paste_refusal).take() {
+        if let Some(reason) = prompt.take_paste_refusal() {
             return Err(refused(reason));
         }
         tokio::select! {
-            () = prompt.changed.notified() => {}
+            () = prompt.changed() => {}
             () = tokio::time::sleep_until(expires_at.into()) => {
                 // A commit under way decides the answer; its end wakes this wait.
                 if prompt.committing.load(std::sync::atomic::Ordering::Acquire) {
-                    prompt.changed.notified().await;
+                    prompt.changed().await;
                     continue;
                 }
-                return Err(upstream(format!(
-                    "the login for {noun} '{subject}' did not complete in time"
-                )));
+                return Err(not_completed_in_time(account, subject));
             }
         }
     }
@@ -1333,7 +1418,6 @@ fn pending_login(
     subject: &str,
     login_id: &str,
 ) -> Result<(Arc<HttpLoginPrompt>, LoginOutcome, std::time::Instant), ProblemDetail> {
-    let noun = if account { "account" } else { "MCP server" };
     let mut pending = meka_base::sync::lock(&state.pending_logins);
     sweep_expired_logins(&mut pending);
     match pending.get(login_id) {
@@ -1342,12 +1426,55 @@ fn pending_login(
             Arc::clone(&login.outcome),
             login.expires_at,
         )),
-        _ => Err(ProblemDetail::new(
-            ErrorKind::NotFound,
-            StatusCode::NOT_FOUND,
-            format!("no login '{login_id}' is pending for {noun} '{subject}'"),
-        )),
+        _ => Err(no_login_pending(account, subject, login_id)),
     }
+}
+
+/// What a login on an account, when `account`, or an MCP server is called in a sentence.
+fn login_noun(account: bool) -> &'static str {
+    if account { "account" } else { "MCP server" }
+}
+
+/// The 404 for `login_id`, which names no login pending on `subject`.
+pub(crate) fn no_login_pending(account: bool, subject: &str, login_id: &str) -> ProblemDetail {
+    let noun = login_noun(account);
+    ProblemDetail::new(
+        ErrorKind::NotFound,
+        StatusCode::NOT_FOUND,
+        format!("no login '{login_id}' is pending for {noun} '{subject}'"),
+    )
+}
+
+/// The 502 for a login on `subject` that produced no URL within [`LOGIN_URL_WAIT`].
+pub(crate) fn no_address_in_time(account: bool, subject: &str) -> ProblemDetail {
+    let noun = login_noun(account);
+    upstream(format!(
+        "the login for {noun} '{subject}' produced no authorization URL within {}s; the reason \
+         is in the Meka log",
+        LOGIN_URL_WAIT.as_secs()
+    ))
+}
+
+/// The 502 for a login on `subject` whose lifetime passed while a completion waited on it.
+pub(crate) fn not_completed_in_time(account: bool, subject: &str) -> ProblemDetail {
+    let noun = login_noun(account);
+    upstream(format!(
+        "the login for {noun} '{subject}' did not complete in time"
+    ))
+}
+
+/// The 502 for a token exchange that got no answer Meka can read.
+pub(crate) fn exchange_unanswered() -> ProblemDetail {
+    upstream("the token exchange got no answer; the reason is in the Meka log")
+}
+
+/// Refused for a blank paste, which the flow would wait past as a terminal does, so it is refused
+/// here rather than held until the login lapses.
+pub(crate) fn refuse_a_blank_code(pasted: &str) -> Result<(), ProblemDetail> {
+    if pasted.trim().is_empty() {
+        return Err(refused("code cannot be empty"));
+    }
+    Ok(())
 }
 
 /// `GET /v1/accounts/{name}/login/{login_id}`: where a browser login stands.
@@ -1464,7 +1591,11 @@ pub(crate) async fn profiles(
     State(state): State<ServerState>,
     _scoped: scope::Scoped<scope::AnyRead>,
 ) -> Result<Json<ProfilesResponse>, ProblemDetail> {
-    let catalog = state.shared.providers.catalog();
+    Ok(Json(profiles_response(&state.shared.providers.catalog())))
+}
+
+/// What `GET /v1/profiles` answers of `catalog`.
+pub(crate) fn profiles_response(catalog: &meka_base::config::ProfileCatalog) -> ProfilesResponse {
     let default_profile = catalog.default_profile.as_deref().ok();
     let profiles = catalog
         .profiles
@@ -1478,11 +1609,11 @@ pub(crate) async fn profiles(
             )
         })
         .collect();
-    Ok(Json(ProfilesResponse { profiles }))
+    ProfilesResponse { profiles }
 }
 
 /// One profile's detail from the catalog, or the 404 for a name it lacks.
-fn profile_detail(
+pub(crate) fn profile_detail(
     catalog: &meka_base::config::ProfileCatalog,
     name: &str,
 ) -> Result<ProfileDetailView, ProblemDetail> {
@@ -1569,6 +1700,33 @@ pub(crate) struct CreateProfileRequest {
     pub(crate) default: bool,
 }
 
+impl CreateProfileRequest {
+    /// The settings the body states beside the profile's account and model, as the door takes
+    /// them: refused for `parameters` TOML cannot hold.
+    pub(crate) fn tuning(&self) -> meka_base::error::Result<profile::ProfileTuning> {
+        Ok(profile::ProfileTuning {
+            fallbacks: self.fallbacks.clone(),
+            context_window: self.context_window,
+            max_output_tokens: self.max_output_tokens,
+            max_request_bytes: self.max_request_bytes,
+            effort: self.effort.clone(),
+            vision: self.vision,
+            deferred_tools: self.deferred_tools,
+            thinking: self.thinking,
+            thinking_budget: self.thinking_budget,
+            cache_control: self.cache_control,
+            thinking_display: self.thinking_display,
+            encrypted_reasoning: self.encrypted_reasoning,
+            reasoning_summary: self.reasoning_summary,
+            cyber_access_program: self.cyber_access_program.clone(),
+            parameters: match &self.parameters {
+                Some(parameters) => profile::parameters_from_json(parameters)?,
+                None => Vec::new(),
+            },
+        })
+    }
+}
+
 /// `POST /v1/profiles`: add a profile on a configured account.
 #[utoipa::path(
     post,
@@ -1593,27 +1751,9 @@ pub(crate) async fn create_profile(
     let body: CreateProfileRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("profile", error))?;
     let name = body.name.as_str();
-    let tuning = profile::ProfileTuning {
-        fallbacks: body.fallbacks,
-        context_window: body.context_window,
-        max_output_tokens: body.max_output_tokens,
-        max_request_bytes: body.max_request_bytes,
-        effort: body.effort,
-        vision: body.vision,
-        deferred_tools: body.deferred_tools,
-        thinking: body.thinking,
-        thinking_budget: body.thinking_budget,
-        cache_control: body.cache_control,
-        thinking_display: body.thinking_display,
-        encrypted_reasoning: body.encrypted_reasoning,
-        reasoning_summary: body.reasoning_summary,
-        cyber_access_program: body.cyber_access_program,
-        parameters: match &body.parameters {
-            Some(parameters) => profile::parameters_from_json(parameters)
-                .map_err(|error| door_problem(&state, "failed to read the parameters", error))?,
-            None => Vec::new(),
-        },
-    };
+    let tuning = body
+        .tuning()
+        .map_err(|error| door_problem(&state, "failed to read the parameters", error))?;
     refuse_a_default_under_the_started_profile(&state, body.default)?;
     write_installation(&state, async |_| {
         profile::write_profile(
@@ -1707,7 +1847,7 @@ impl PatchProfileRequest {
     /// The changes the body asks for, as the edit door takes them. The door reads each value and
     /// refuses one no profile may carry, in the words `meka profile set` would; a `parameters`
     /// value TOML cannot hold is refused here, on its way into the file's terms.
-    fn into_changes(self) -> meka_base::error::Result<profile::ProfileChanges> {
+    pub(crate) fn into_changes(self) -> meka_base::error::Result<profile::ProfileChanges> {
         let parameters = match &self.parameters {
             Patch::Keep => profile::ParametersChange::Keep,
             Patch::Remove => profile::ParametersChange::Remove,
@@ -1763,9 +1903,7 @@ pub(crate) async fn patch_profile(
     let body: PatchProfileRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("profile patch", error))?;
     if body.default == Some(false) {
-        return Err(refused(
-            "`default: false` unsets nothing; remove the profile or make another the default",
-        ));
+        return Err(default_false_refused());
     }
     let make_default = body.default == Some(true);
     refuse_a_default_under_the_started_profile(&state, make_default)?;
@@ -1774,10 +1912,7 @@ pub(crate) async fn patch_profile(
         .into_changes()
         .map_err(|error| door_problem(&state, "failed to read the parameters", error))?;
     if new_name.is_some() && (make_default || !changes.is_empty()) {
-        return Err(refused(
-            "`name` renames the profile and is sent on its own; change its settings in another \
-             request",
-        ));
+        return Err(rename_alone_refused());
     }
     let (moved, _) = write_installation(&state, async |config_file| {
         if !config_file.profiles.contains_key(&name) {
@@ -1838,17 +1973,35 @@ pub(crate) async fn patch_profile(
     Ok(Json(profile_detail(&catalog, &final_name)?))
 }
 
+/// The 422 for `default: false` on a profile, which unsets nothing.
+pub(crate) fn default_false_refused() -> ProblemDetail {
+    refused("`default: false` unsets nothing; remove the profile or make another the default")
+}
+
+/// The 422 for a rename sent beside other changes: a rename moves rows in the store, and is not
+/// combined with a change to the file.
+pub(crate) fn rename_alone_refused() -> ProblemDetail {
+    refused(
+        "`name` renames the profile and is sent on its own; change its settings in another request",
+    )
+}
+
 /// Refuse renaming or removing the profile `--profile` named when this server started: the
 /// server selects it as the default for as long as it runs, so a session naming none would be
 /// refused, and the file would no longer be one the server could start on.
 fn refuse_losing_the_started_profile(state: &ServerState, name: &str) -> Result<(), ProblemDetail> {
     if state.shared.requested_profile() == Some(name) {
-        return Err(refused(format!(
-            "this server was started with `--profile {name}`, which selects it as the default; \
-             restart the server without `--profile` first"
-        )));
+        return Err(started_profile_kept(name));
     }
     Ok(())
+}
+
+/// The 422 for renaming or removing `name`, the profile `--profile` started this server on.
+pub(crate) fn started_profile_kept(name: &str) -> ProblemDetail {
+    refused(format!(
+        "this server was started with `--profile {name}`, which selects it as the default; \
+         restart the server without `--profile` first"
+    ))
 }
 
 /// Refuse `"default": true` on a server `--profile` started: the flag selects the default for as
@@ -1859,12 +2012,17 @@ fn refuse_a_default_under_the_started_profile(
     asked: bool,
 ) -> Result<(), ProblemDetail> {
     if asked && let Some(started) = state.shared.requested_profile() {
-        return Err(refused(format!(
-            "this server was started with `--profile {started}`, which selects the default; \
-             restart the server without `--profile` first"
-        )));
+        return Err(default_under_started_profile(started));
     }
     Ok(())
+}
+
+/// The 422 for making a profile the default on a server `--profile` started on `started`.
+pub(crate) fn default_under_started_profile(started: &str) -> ProblemDetail {
+    refused(format!(
+        "this server was started with `--profile {started}`, which selects the default; restart \
+         the server without `--profile` first"
+    ))
 }
 
 /// `DELETE /v1/profiles/{name}`: remove a profile. The sessions recorded on it keep the name and
@@ -1956,25 +2114,38 @@ async fn server_status(
     )
     .await
     .map_err(|error| ProblemDetail::internal_sanitized("failed to read the server", error))?;
-    let (connection, error) = match manager.server_entry(name) {
-        Some(entry) => {
-            let state = entry.state().await;
-            let error = match &state {
-                meka_mcp::ServerState::Failed {
-                    needs: Some(need), ..
-                } => Some(crate::host::http::errors::api_wording(&need.refusal(name))),
-                meka_mcp::ServerState::Failed { error, .. } => Some(error.clone()),
-                _ => None,
-            };
-            (state.label().to_string(), error)
-        }
-        None => (meka_mcp::ServerState::Disabled.label().to_string(), None),
+    let connection = match manager.server_entry(name) {
+        Some(entry) => Some(entry.state().await),
+        None => None,
     };
-    Ok(McpServerStatus {
-        detail,
-        state: connection,
-        error,
-    })
+    Ok(McpServerStatus::new(detail, name, connection.as_ref()))
+}
+
+impl McpServerStatus {
+    /// Server `name`'s `detail` with where its connection stands: `connection`, or disabled for a
+    /// name the client has no entry for.
+    pub(crate) fn new(
+        detail: crate::view::McpServerDetail,
+        name: &str,
+        connection: Option<&meka_mcp::ServerState>,
+    ) -> Self {
+        let error = match connection {
+            Some(meka_mcp::ServerState::Failed {
+                needs: Some(need), ..
+            }) => Some(crate::host::http::errors::api_wording(&need.refusal(name))),
+            Some(meka_mcp::ServerState::Failed { error, .. }) => Some(error.clone()),
+            _ => None,
+        };
+        let state = match connection {
+            Some(state) => state.label(),
+            None => meka_mcp::ServerState::Disabled.label(),
+        };
+        Self {
+            detail,
+            state: state.to_string(),
+            error,
+        }
+    }
 }
 
 /// `GET /v1/mcp/{name}`: one server's configuration and connection state.
@@ -2052,7 +2223,7 @@ impl utoipa::ToSchema for McpServerRequest {}
 impl McpServerRequest {
     /// The two secrets taken off the object, the rest read as the entry, which refuses a key it
     /// does not model. A blank secret is none.
-    fn parse(raw_body: &[u8]) -> serde_json::Result<Self> {
+    pub(crate) fn parse(raw_body: &[u8]) -> serde_json::Result<Self> {
         let mut object: serde_json::Map<String, serde_json::Value> =
             serde_json::from_slice(raw_body)?;
         let mut secret = |key: &str| -> serde_json::Result<Option<String>> {
@@ -2195,6 +2366,32 @@ pub(crate) struct PatchMcpServerRequest {
     pub(crate) client_secret: Patch<String>,
 }
 
+impl PatchMcpServerRequest {
+    /// The changes the body asks for, as the edit door takes them.
+    pub(crate) fn into_changes(self) -> crate::installation::mcp::ServerChanges {
+        crate::installation::mcp::ServerChanges {
+            command: self.command,
+            args: self.args,
+            env: self.env,
+            url: self.url,
+            headers: self.headers,
+            headers_helper: self.headers_helper,
+            auth: self.auth,
+            permission: self.permission,
+            allowed_tools: self.allowed_tools,
+            disabled_tools: self.disabled_tools,
+            eager_load_tools: self.eager_load_tools,
+            deferral: self.deferral,
+            tool_permissions: self.tool_permissions,
+            trust_read_only_hint: self.trust_read_only_hint,
+            disabled: self.disabled,
+            required: self.required,
+            auth_token: self.auth_token,
+            client_secret: self.client_secret,
+        }
+    }
+}
+
 /// `PATCH /v1/mcp/{name}`: change a server's entry in place. A change to what its connection is
 /// made from, or to a credential it stores, restarts it; a change to its tool policy alone applies
 /// on the connection it holds; `disabled: true` stops it and `false` starts it.
@@ -2224,26 +2421,7 @@ pub(crate) async fn patch_mcp_server(
     let body: PatchMcpServerRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("MCP server patch", error))?;
     let manager = mcp_manager(&state)?;
-    let changes = crate::installation::mcp::ServerChanges {
-        command: body.command,
-        args: body.args,
-        env: body.env,
-        url: body.url,
-        headers: body.headers,
-        headers_helper: body.headers_helper,
-        auth: body.auth,
-        permission: body.permission,
-        allowed_tools: body.allowed_tools,
-        disabled_tools: body.disabled_tools,
-        eager_load_tools: body.eager_load_tools,
-        deferral: body.deferral,
-        tool_permissions: body.tool_permissions,
-        trust_read_only_hint: body.trust_read_only_hint,
-        disabled: body.disabled,
-        required: body.required,
-        auth_token: body.auth_token,
-        client_secret: body.client_secret,
-    };
+    let changes = body.into_changes();
     let token_store = state.shared.store.token_store();
     let ((_, revocation), _) = write_installation(&state, async |config_file| {
         require_file_server(config_file, &name)?;
@@ -2365,6 +2543,35 @@ pub(crate) struct McpLoginRequest {
     pub(crate) client_secret: Option<String>,
 }
 
+impl McpLoginRequest {
+    /// The body as posted: none is a login to begin in the browser.
+    pub(crate) fn parse(raw_body: &[u8]) -> Result<Self, ProblemDetail> {
+        if raw_body.is_empty() {
+            return Ok(Self {
+                auth_token: None,
+                client_secret: None,
+            });
+        }
+        serde_json::from_slice(raw_body)
+            .map_err(|error| ProblemDetail::invalid_body("MCP login", error))
+    }
+
+    /// The secret to store and its kind, none for a login in the browser: refused for both at
+    /// once.
+    pub(crate) fn secret(
+        self,
+    ) -> Result<Option<(meka_store::McpCredentialKind, String)>, ProblemDetail> {
+        match (self.auth_token, self.client_secret) {
+            (Some(_), Some(_)) => Err(refused(
+                "`auth_token` and `client_secret` are two credentials; store one per request",
+            )),
+            (Some(token), None) => Ok(Some((meka_store::McpCredentialKind::Bearer, token))),
+            (None, Some(secret)) => Ok(Some((meka_store::McpCredentialKind::ClientSecret, secret))),
+            (None, None) => Ok(None),
+        }
+    }
+}
+
 /// `POST /v1/mcp/{name}/login`: store a credential for a server, or begin its OAuth login in the
 /// browser.
 ///
@@ -2403,27 +2610,10 @@ pub(crate) async fn login_mcp_server(
     AxumPath(name): AxumPath<String>,
     raw_body: Bytes,
 ) -> Result<Response, ProblemDetail> {
-    let body: McpLoginRequest = if raw_body.is_empty() {
-        McpLoginRequest {
-            auth_token: None,
-            client_secret: None,
-        }
-    } else {
-        serde_json::from_slice(&raw_body)
-            .map_err(|error| ProblemDetail::invalid_body("MCP login", error))?
-    };
+    let body = McpLoginRequest::parse(&raw_body)?;
     let manager = mcp_manager(&state)?;
     let token_store = state.shared.store.token_store();
-    let secret = match (body.auth_token, body.client_secret) {
-        (Some(_), Some(_)) => {
-            return Err(refused(
-                "`auth_token` and `client_secret` are two credentials; store one per request",
-            ));
-        }
-        (Some(token), None) => Some((meka_store::McpCredentialKind::Bearer, token)),
-        (None, Some(secret)) => Some((meka_store::McpCredentialKind::ClientSecret, secret)),
-        (None, None) => None,
-    };
+    let secret = body.secret()?;
     if let Some((kind, secret)) = secret {
         // Served after, so the server restarts on the secret.
         write_installation(&state, async |config_file| {
@@ -2508,10 +2698,24 @@ fn mcp_login_problem(
     server: &str,
     error: meka_base::error::MekaError,
 ) -> ProblemDetail {
+    mcp_login_failure(state.config.relay_provider_errors, server, error)
+}
+
+/// [`mcp_login_problem`] under `[serve] relay_provider_errors` as `relay` says it.
+pub(crate) fn mcp_login_failure(
+    relay: bool,
+    server: &str,
+    error: meka_base::error::MekaError,
+) -> ProblemDetail {
     tracing::warn!("the login for MCP server '{server}' failed: {error}");
+    mcp_login_refusal(relay, error)
+}
+
+/// [`mcp_login_failure`] for a failure already logged.
+fn mcp_login_refusal(relay: bool, error: meka_base::error::MekaError) -> ProblemDetail {
     match &error {
         meka_base::error::MekaError::McpCredentialInTheWay { .. } => {
-            door_problem(state, "the MCP login failed", error)
+            door_refusal(relay, "the MCP login failed", error)
         }
         _ if error.kind() == ErrorKind::InvalidBody => {
             refused(meka_base::text::redact_urls(&error.sentence()))

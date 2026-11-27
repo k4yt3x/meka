@@ -28,6 +28,10 @@ pub(crate) struct ServeState {
     pub(crate) webhooks: WebhookDispatcher,
     /// Cancelled as the drain begins: every open feed ends on it.
     pub(crate) leaving: CancellationToken,
+    /// The clock the runtime runs on, which a time a request gives relative to now is read by.
+    pub(crate) clock: meka_base::clock::Clock,
+    /// The browser logins begun here, each with the person's side of it.
+    pub(crate) logins: super::installation::HttpLogins,
     /// Where a turn waits for a test's signal ahead of its start: `MEKA_MOCK_TURN_HOLD`.
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     pub(crate) turn_hold: Option<std::path::PathBuf>,

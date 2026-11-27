@@ -155,27 +155,15 @@ pub(crate) async fn create(
     // never run it, persisted, and listed forever with a `next_fire_at` receding into the past.
     // Listing and canceling stay open, because clearing out schedules left over from before the
     // flag was flipped is exactly what an operator wants then.
-    //
-    // `not-found`, as the disabled skill and memory stores answer: nothing is wrong with the
-    // request, there is nowhere for the schedule to go, and a client reading `invalid-body` would
-    // rewrite its payload forever.
     if !state.shared.config.schedule.enabled {
-        return Err(ProblemDetail::new(
-            ErrorKind::NotFound,
-            StatusCode::NOT_FOUND,
-            "scheduling is disabled on this server (`[schedule] enabled = false`)",
-        ));
+        return Err(scheduling_disabled());
     }
 
     let body: CreateScheduleRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("schedule", error))?;
     let id = body.session_id;
     if body.prompt.trim().is_empty() {
-        return Err(ProblemDetail::new(
-            ErrorKind::InvalidBody,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "`prompt` cannot be empty",
-        ));
+        return Err(empty_prompt());
     }
 
     // Read, not revived. Reviving would take the session's cross-process file lock for up to
@@ -228,49 +216,14 @@ pub(crate) async fn create(
     // create the schedule; one that does not now finds out at the point it can act on it, rather
     // than by noticing months later that nothing ever fired.
     if !permission.allows_unattended_work() {
-        return Err(ProblemDetail::new(
-            ErrorKind::SessionPermission,
-            StatusCode::FORBIDDEN,
-            format!(
-                "this session is at {permission}, where no tool runs; raise it with \
-                 `PATCH /v1/sessions/{{id}}` first"
-            ),
-        )
-        .with("session_id", id.to_string()));
+        return Err(unattended_work_refused(id, permission));
     }
 
     let gate = match &body.gate {
         None => None,
         Some(requested) => {
-            // `sessions:w` on top of `schedule:w`, because a gate is not really a scheduling
-            // feature: the command runs on a timer, before the turn, as the server's user, and it
-            // runs whether or not the turn works at all -- so a schedule whose gate is the payload
-            // needs no provider, no credit and no model. `schedule:w` alone is meant to say "may
-            // plant work on a session", and `GET /v1/schedules` already hands out every session id
-            // in the database, so without this an operator who scoped a calendar bridge to
-            // `schedule:*` and nothing else has in fact granted it unattended arbitrary shell.
-            //
-            // Requiring `sessions:w` puts gates in the tier that can already drive the agent, and
-            // leaves the ordinary prompt-only schedule reachable by a schedule-only token.
-            scope::require(&principal, "sessions:w").map_err(|_| {
-                ProblemDetail::new(
-                    ErrorKind::AuthScope,
-                    StatusCode::FORBIDDEN,
-                    "a `gate` runs a probe unattended, so it needs `sessions:w` as well as \
-                     `schedule:w`",
-                )
-                .with("session_id", id.to_string())
-            })?;
-            let invalid = |message: String| {
-                ProblemDetail::new(
-                    ErrorKind::InvalidBody,
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    message,
-                )
-            };
-            let probe = GateProbe::parse_request(Some(&requested.check)).map_err(invalid)?;
-            let predicate =
-                GatePredicate::parse_request(requested.when.as_ref()).map_err(invalid)?;
+            gate_needs_sessions_write(&principal, id)?;
+            let (probe, predicate) = requested.parse()?;
 
             // Authority is re-checked at fire time as well; this is the early, specific refusal so
             // a client learns at `POST` rather than from a schedule that silently never fires.
@@ -280,30 +233,12 @@ pub(crate) async fn create(
                 state.shared.gate_tools.as_deref(),
             ) {
                 // Routed by what would actually fix it, because that is what clients switch on.
-                //
-                // Never `AuthScope`: the token is fine and a better one will never help. Reporting
-                // a scope failure sends a client off to re-provision a token it already holds.
-                //
-                // `SessionPermission` only where raising the session is the remedy the docs promise
-                // for that type. A misspelled tool, or one that resolves above `read`, is a bad
-                // request: no level and no token changes the answer, and `PATCH /v1/sessions/{id}`
-                // is a wild goose chase. Those are `InvalidBody`, alongside the malformed-`check`
-                // refusals the parser above already returns that way.
-                let (kind, status) = match refusal {
+                let the_level_lifts_it = match refusal {
                     meka_base::schedule::GateRefusal::ShellNeedsUnrestricted
-                    | meka_base::schedule::GateRefusal::SessionBelowTool => {
-                        (ErrorKind::SessionPermission, StatusCode::FORBIDDEN)
-                    }
+                    | meka_base::schedule::GateRefusal::SessionBelowTool => true,
                     meka_base::schedule::GateRefusal::ToolUnavailable
-                    | meka_base::schedule::GateRefusal::ToolNotReadOnly(_) => {
-                        (ErrorKind::InvalidBody, StatusCode::UNPROCESSABLE_ENTITY)
-                    }
+                    | meka_base::schedule::GateRefusal::ToolNotReadOnly(_) => false,
                 };
-                // A server mid-handshake resolves nothing, and every tool it provides is
-                // `ToolUnavailable` for the second that takes. The status stays 422 rather than
-                // gaining a taxonomy entry for a sub-second window, but the message says so: a
-                // client that retries once is right, and one that concludes the tool does not
-                // exist is wrong.
                 let transient =
                     matches!(refusal, meka_base::schedule::GateRefusal::ToolUnavailable)
                         && state
@@ -311,17 +246,12 @@ pub(crate) async fn create(
                             .gate_tools
                             .as_ref()
                             .is_some_and(|tools| tools.is_still_connecting(&probe.summary()));
-                let explained = refusal.explain(&probe, permission);
-                let detail = if transient {
-                    format!(
-                        "{explained}; its MCP server has not finished connecting, retry shortly"
-                    )
-                } else {
-                    explained
-                };
-                return Err(
-                    ProblemDetail::new(kind, status, detail).with("session_id", id.to_string())
-                );
+                return Err(gate_refused(
+                    id,
+                    the_level_lifts_it,
+                    refusal.explain(&probe, permission),
+                    transient,
+                ));
             }
             Some(Gate {
                 probe,
@@ -369,15 +299,7 @@ pub(crate) async fn create(
                 .with("session_id", id.to_string())
         })?;
     if let meka_store::schedule::ScheduleCreation::AtCapacity { existing } = created {
-        return Err(ProblemDetail::new(
-            ErrorKind::InvalidBody,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                "session already has {existing} schedules, the configured limit; cancel one \
-                 first"
-            ),
-        )
-        .with("session_id", id.to_string()));
+        return Err(schedule_limit_reached(id, existing));
     }
 
     tracing::info!(
@@ -466,7 +388,7 @@ async fn render_batch(
 ///
 /// The bare fact survives at that scope, because it is why a client polls this at all, and it
 /// discloses nothing `kind` does not already.
-fn withheld_for_scope(reason: Option<String>, reveal_command: bool) -> Option<String> {
+pub(crate) fn withheld_for_scope(reason: Option<String>, reveal_command: bool) -> Option<String> {
     match reveal_command {
         true => reason,
         false => reason.map(|_| {
@@ -548,8 +470,143 @@ async fn session_permission_from_row(
     Ok(permission_from_summary(state, id, summary.as_ref()))
 }
 
+/// The 404 for a schedule asked for where `[schedule].enabled` is off.
+///
+/// `not-found`, as the disabled skill and memory stores answer: nothing is wrong with the
+/// request, there is nowhere for the schedule to go, and a client reading `invalid-body` would
+/// rewrite its payload forever.
+pub(crate) fn scheduling_disabled() -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::NotFound,
+        StatusCode::NOT_FOUND,
+        "scheduling is disabled on this server (`[schedule] enabled = false`)",
+    )
+}
+
+/// The 422 for a schedule whose prompt says nothing.
+pub(crate) fn empty_prompt() -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::InvalidBody,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "`prompt` cannot be empty",
+    )
+}
+
+/// The 403 for a schedule on session `id`, whose level `level` runs no tool.
+pub(crate) fn unattended_work_refused(id: Uuid, level: impl std::fmt::Display) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::SessionPermission,
+        StatusCode::FORBIDDEN,
+        format!(
+            "this session is at {level}, where no tool runs; raise it with \
+             `PATCH /v1/sessions/{{id}}` first"
+        ),
+    )
+    .with("session_id", id.to_string())
+}
+
+/// Refused unless `principal` may plant a gate on session `id`.
+///
+/// `sessions:w` on top of `schedule:w`, because a gate is not really a scheduling feature: the
+/// command runs on a timer, before the turn, as the server's user, and it runs whether or not the
+/// turn works at all -- so a schedule whose gate is the payload needs no provider, no credit and
+/// no model. `schedule:w` alone is meant to say "may plant work on a session", and
+/// `GET /v1/schedules` already hands out every session id in the database, so without this an
+/// operator who scoped a calendar bridge to `schedule:*` and nothing else has in fact granted it
+/// unattended arbitrary shell.
+///
+/// Requiring `sessions:w` puts gates in the tier that can already drive the agent, and leaves the
+/// ordinary prompt-only schedule reachable by a schedule-only token.
+pub(crate) fn gate_needs_sessions_write(
+    principal: &crate::host::http::auth::Principal,
+    id: Uuid,
+) -> Result<(), ProblemDetail> {
+    scope::require(principal, "sessions:w").map_err(|_| {
+        ProblemDetail::new(
+            ErrorKind::AuthScope,
+            StatusCode::FORBIDDEN,
+            "a `gate` runs a probe unattended, so it needs `sessions:w` as well as `schedule:w`",
+        )
+        .with("session_id", id.to_string())
+    })
+}
+
+impl CreateGate {
+    /// The probe and the predicate the gate names, read by the parsers every door shares.
+    pub(crate) fn parse(&self) -> Result<(GateProbe, GatePredicate), ProblemDetail> {
+        let invalid = |message: String| {
+            ProblemDetail::new(
+                ErrorKind::InvalidBody,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                message,
+            )
+        };
+        let probe = GateProbe::parse_request(Some(&self.check)).map_err(invalid)?;
+        let predicate = GatePredicate::parse_request(self.when.as_ref()).map_err(invalid)?;
+        Ok((probe, predicate))
+    }
+}
+
+/// The refusal of a gate on session `id`, `explained`, routed by what would fix it: raising the
+/// session's level when `the_level_lifts_it`, a corrected request otherwise.
+///
+/// Never `AuthScope`: the token is fine and a better one will never help. Reporting a scope
+/// failure sends a client off to re-provision a token it already holds. A misspelled tool, or one
+/// that resolves above `read`, is a bad request: no level and no token changes the answer, and
+/// `PATCH /v1/sessions/{id}` is a wild goose chase.
+///
+/// A server mid-handshake resolves nothing, and every tool it provides is unavailable for the
+/// second that takes: `still_connecting` says so, since a client that retries once is right, and
+/// one that concludes the tool does not exist is wrong.
+pub(crate) fn gate_refused(
+    id: Uuid,
+    the_level_lifts_it: bool,
+    explained: String,
+    still_connecting: bool,
+) -> ProblemDetail {
+    let (kind, status) = match the_level_lifts_it {
+        true => (ErrorKind::SessionPermission, StatusCode::FORBIDDEN),
+        false => (ErrorKind::InvalidBody, StatusCode::UNPROCESSABLE_ENTITY),
+    };
+    let detail = match still_connecting {
+        true => format!("{explained}; its MCP server has not finished connecting, retry shortly"),
+        false => explained,
+    };
+    ProblemDetail::new(kind, status, detail).with("session_id", id.to_string())
+}
+
+/// The 422 for a schedule on session `id`, which holds `existing`, the configured limit.
+pub(crate) fn schedule_limit_reached(id: Uuid, existing: usize) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::InvalidBody,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!("session already has {existing} schedules, the configured limit; cancel one first"),
+    )
+    .with("session_id", id.to_string())
+}
+
+/// The 404 for `schedule_id`, which no schedule has.
+pub(crate) fn no_schedule(schedule_id: String) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::NotFound,
+        StatusCode::NOT_FOUND,
+        format!("no schedule has id '{schedule_id}'"),
+    )
+    .with("schedule_id", schedule_id)
+}
+
+/// The 404 for `task_id`, which no background task has.
+pub(crate) fn no_task(task_id: &str) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::NotFound,
+        StatusCode::NOT_FOUND,
+        format!("no background task has id '{task_id}'"),
+    )
+    .with("task_id", task_id.to_string())
+}
+
 /// The timing the body names, read by the one rule every door that creates a schedule uses.
-fn parse_timing(
+pub(crate) fn parse_timing(
     body: &CreateScheduleRequest,
     now: chrono::DateTime<Utc>,
 ) -> Result<Timing, ProblemDetail> {
@@ -609,12 +666,7 @@ pub(crate) async fn cancel(
     // establish. A schedule a scheduler sweep retired a moment earlier is a `404`, the same answer
     // the request would have got then, and true.
     let Some(canceled) = removed else {
-        return Err(ProblemDetail::new(
-            ErrorKind::NotFound,
-            StatusCode::NOT_FOUND,
-            format!("no schedule has id '{schedule_id}'"),
-        )
-        .with("schedule_id", schedule_id));
+        return Err(no_schedule(schedule_id));
     };
     // `schedule.fired` named the waiting fire to whoever follows the session, so its withdrawal
     // is said there too, as an item's own `DELETE` says it.
@@ -650,6 +702,23 @@ pub(crate) struct TasksQuery {
     pub(crate) status: Option<String>,
 }
 
+impl TasksQuery {
+    /// The status the query asks for, refused when it is none a task can be in.
+    pub(crate) fn status(&self) -> Result<Option<TaskStatus>, ProblemDetail> {
+        self.status
+            .as_deref()
+            .map(str::parse::<TaskStatus>)
+            .transpose()
+            .map_err(|error| {
+                ProblemDetail::new(
+                    ErrorKind::InvalidBody,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    error,
+                )
+            })
+    }
+}
+
 /// `GET /v1/tasks`: the background tasks, newest first.
 #[utoipa::path(
     get,
@@ -670,18 +739,7 @@ pub(crate) async fn list_all_tasks(
     _scoped: scope::Scoped<scope::SessionsRead>,
     Query(query): Query<TasksQuery>,
 ) -> Result<Json<BackgroundTasksResponse>, ProblemDetail> {
-    let status = query
-        .status
-        .as_deref()
-        .map(str::parse::<TaskStatus>)
-        .transpose()
-        .map_err(|error| {
-            ProblemDetail::new(
-                ErrorKind::InvalidBody,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                error,
-            )
-        })?;
+    let status = query.status()?;
     let background = state.shared.store.background_store();
     let tasks = match query.session {
         Some(id) => background.list_background_tasks(id).await.map(|tasks| {
@@ -729,12 +787,7 @@ pub(crate) async fn cancel_task(
                 .with("task_id", task_id.clone())
         })?
     else {
-        return Err(ProblemDetail::new(
-            ErrorKind::NotFound,
-            StatusCode::NOT_FOUND,
-            format!("no background task has id '{task_id}'"),
-        )
-        .with("task_id", task_id.clone()));
+        return Err(no_task(&task_id));
     };
     let id = task.session_id;
     if task.status.is_terminal() {

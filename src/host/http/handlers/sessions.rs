@@ -551,6 +551,18 @@ pub(crate) struct ForkSessionBody {
     pub(crate) turn_id: Option<Uuid>,
 }
 
+/// The body of `POST /v1/sessions/{id}/fork`, refused as a 422 when it is not one.
+pub(crate) fn fork_body(raw_body: &[u8]) -> Result<ForkSessionBody, ProblemDetail> {
+    // An empty body is the common case (`inherit everything`), and axum hands it to us as zero
+    // bytes, which is not valid JSON.
+    if raw_body.is_empty() {
+        Ok(ForkSessionBody::default())
+    } else {
+        serde_json::from_slice(raw_body)
+            .map_err(|error| ProblemDetail::invalid_body("session fork", error))
+    }
+}
+
 /// POST /v1/sessions/{id}/fork: copy a session's conversation into a new one.
 ///
 /// Requires scope `sessions:w`. The copy starts with the source's full conversation and is
@@ -586,14 +598,7 @@ pub(crate) async fn fork_session(
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Result<(StatusCode, Json<SessionResponse>), ProblemDetail> {
-    // An empty body is the common case (`inherit everything`), and axum hands it to us as zero
-    // bytes, which is not valid JSON.
-    let body: ForkSessionBody = if raw_body.is_empty() {
-        ForkSessionBody::default()
-    } else {
-        serde_json::from_slice(&raw_body)
-            .map_err(|error| ProblemDetail::invalid_body("session fork", error))?
-    };
+    let body = fork_body(&raw_body)?;
     let cwd = body
         .working_directory
         .as_deref()
@@ -865,21 +870,13 @@ pub(crate) async fn list_sessions(
     let words = query.q.filter(|words| !meka_base::text::is_blank(words));
     if let Some(words) = words {
         if query.cursor.is_some() {
-            return Err(ProblemDetail::new(
-                ErrorKind::InvalidBody,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "a search answers its best `limit` and has no next page, so it takes no `cursor`",
-            ));
+            return Err(search_takes_no_cursor());
         }
-        let limit = query.limit.unwrap_or(20).clamp(1, 100);
+        let limit = search_limit(query.limit);
         let found = state
             .shared
             .store
-            .search_sessions(
-                &words,
-                limit as usize,
-                meka_store::SessionReach::Store(filter),
-            )
+            .search_sessions(&words, limit, meka_store::SessionReach::Store(filter))
             .await
             .map_err(|error| {
                 ProblemDetail::internal_sanitized("failed to search sessions", error)
@@ -903,9 +900,7 @@ pub(crate) async fn list_sessions(
             next_cursor: None,
         }));
     }
-    // At least one: a zero-row page came back with no cursor, which reads as "no sessions" to a
-    // paging client on a store full of them.
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let limit = listing_limit(query.limit);
     let (rows, next_cursor) = state
         .shared
         .store
@@ -941,6 +936,27 @@ pub(crate) async fn list_sessions(
         sessions,
         next_cursor,
     }))
+}
+
+/// How many sessions a page of the listing holds for `limit`.
+pub(crate) fn listing_limit(limit: Option<u32>) -> u32 {
+    // At least one: a zero-row page came back with no cursor, which reads as "no sessions" to a
+    // paging client on a store full of them.
+    limit.unwrap_or(50).clamp(1, 200)
+}
+
+/// How many sessions a search answers at most for `limit`.
+pub(crate) fn search_limit(limit: Option<u32>) -> usize {
+    limit.unwrap_or(20).clamp(1, 100) as usize
+}
+
+/// The 422 for a search sent with a cursor.
+pub(crate) fn search_takes_no_cursor() -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::InvalidBody,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a search answers its best `limit` and has no next page, so it takes no `cursor`",
+    )
 }
 
 /// Put a session's record on the server feed, the listing's change feed, and on the session's own
@@ -1176,13 +1192,7 @@ async fn patch_dormant_session(
     let _session = if profile.is_some() || project.is_some() {
         Some(state.shared.store.lock_session(id).map_err(|error| {
             match error {
-                meka_base::error::MekaError::SessionLocked(_) => ProblemDetail::new(
-                    ErrorKind::SessionLocked,
-                    StatusCode::CONFLICT,
-                    "another Meka process is running this session, so its profile or \
-                         project cannot be changed from here",
-                )
-                .with("session_id", id.to_string()),
+                meka_base::error::MekaError::SessionLocked(_) => repin_held_elsewhere(id),
                 other => {
                     ProblemDetail::internal_sanitized("failed to lock session for repin", other)
                         .with("session_id", id.to_string())
@@ -1264,6 +1274,17 @@ async fn patch_dormant_session(
         );
     }
     Ok(Some(Json(record)))
+}
+
+/// The 409 for a move of the profile or the project of a session another process is running.
+pub(crate) fn repin_held_elsewhere(id: Uuid) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::SessionLocked,
+        StatusCode::CONFLICT,
+        "another Meka process is running this session, so its profile or project cannot be \
+         changed from here",
+    )
+    .with("session_id", id.to_string())
 }
 
 /// The project a `PATCH` body names as the row takes it: `None` for the empty value that takes the
@@ -1581,7 +1602,6 @@ pub(crate) async fn patch_session(
     // An entry missing from the map under the lock was evicted or deleted since it was loaded;
     // `ensure_session_loaded` answers 404 for a row that is gone and re-attaches the other, and the
     // next pass finds it.
-    const DOING: &str = "change the session's working directory, profile or project";
     let (entry, turn_exclusive) = loop {
         let entry = ensure_session_loaded(&state, id).await?;
         if body.working_directory.is_none() && body.profile.is_none() && body.project.is_none() {
@@ -1597,10 +1617,10 @@ pub(crate) async fn patch_session(
         };
         let idle = entry
             .claim_idle()
-            .ok_or_else(|| turn_in_flight_conflict(id, DOING))?;
+            .ok_or_else(|| turn_in_flight_conflict(id, CHANGE_WHEN_IDLE))?;
         let conversation = std::sync::Arc::clone(&entry.conversation)
             .try_lock_owned()
-            .map_err(|_| turn_in_flight_conflict(id, DOING))?;
+            .map_err(|_| turn_in_flight_conflict(id, CHANGE_WHEN_IDLE))?;
         break (entry, Some((idle, conversation)));
     };
 
@@ -1783,6 +1803,11 @@ pub(crate) struct PatchSessionRequest {
     #[serde(default)]
     pub(crate) pinned: Option<bool>,
 }
+
+/// What a `PATCH` naming the working directory, the profile or the project is refused while a turn
+/// runs.
+pub(crate) const CHANGE_WHEN_IDLE: &str =
+    "change the session's working directory, profile or project";
 
 /// The 409 a mutating session operation gets when it races a turn, from the one mapping every
 /// refusal goes through. `doing` names what was refused; the variant carries no id, so it is

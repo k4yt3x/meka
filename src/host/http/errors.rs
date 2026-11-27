@@ -263,6 +263,8 @@ fn api_sentence(error: &MekaError) -> Option<String> {
         MekaError::ProfilePinnedBySubagents { profile, under } => {
             meka_base::error::profile_pinned_sentence(profile, under, "`DELETE /v1/sessions/{id}`")
         }
+        // The process's sentence names turns, and on this API every route is refused alike.
+        MekaError::Leaving => "the server is shutting down".to_string(),
         _ => return None,
     })
 }
@@ -275,7 +277,7 @@ pub(crate) fn api_wording(error: &MekaError) -> String {
 }
 
 /// Log a failure for the operator, with the upstream's text where it has one.
-fn log_failure(error: &MekaError) {
+pub(crate) fn log_failure(error: &MekaError) {
     let kind = error.kind();
     match error {
         MekaError::Provider(message)

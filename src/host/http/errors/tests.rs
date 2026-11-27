@@ -452,6 +452,19 @@ fn a_login_or_an_import_refusal_names_the_route_that_fixes_it() {
     assert!(detail.contains("POST /v1/projects"), "{detail}");
 }
 
+/// A route refused because the server is leaving says so in this API's words, whatever it was
+/// asked: the process's own sentence is about turns.
+#[test]
+fn a_refusal_while_the_server_leaves_is_worded_for_every_route() {
+    let problem = ProblemDetail::for_error(&MekaError::Leaving, false);
+    assert_eq!(problem.status, 503);
+    assert_eq!(problem.type_uri, "https://meka.bot/errors/shutting-down");
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some("the server is shutting down")
+    );
+}
+
 /// The refusals every door raises by variant land on the status and `type` the API documents,
 /// rather than on the 500 the fallthrough arm gives an error nobody classified.
 #[test]

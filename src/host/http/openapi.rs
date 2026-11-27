@@ -16,7 +16,7 @@ use utoipa::{
     openapi::security::{Http, HttpAuthScheme, SecurityScheme},
 };
 
-use crate::host::http::{handlers, state::ServerState};
+use crate::host::http::handlers;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -249,7 +249,7 @@ impl Modify for SecurityAddon {
 
 /// The route serving the OpenAPI document, public (no bearer auth) so a code generator can fetch it
 /// without a token; whether it is mounted at all is `[serve].docs`, decided by the caller.
-pub(crate) fn router() -> Router<ServerState> {
+pub(crate) fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     let document = ApiDoc::openapi();
     Router::new().route(
         "/v1/openapi.json",

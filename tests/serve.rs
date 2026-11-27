@@ -1090,6 +1090,42 @@ fn fork_rejects_a_relative_cwd_and_an_unknown_session() {
     assert_eq!(unknown.status(), 404);
 }
 
+/// A fork whose copy cannot be opened answers why and leaves no copy under an id nobody was told:
+/// here the source's row names a profile this server does not configure.
+#[test]
+fn a_fork_whose_copy_cannot_be_opened_leaves_no_copy() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let id = imported_session(&harness, &exported_archive(&harness));
+    let connection =
+        rusqlite::Connection::open(harness.install.database()).expect("open the store");
+    let moved = connection
+        .execute("UPDATE sessions SET profile = 'retired' WHERE id = ?1", [
+            &id,
+        ])
+        .expect("repin the session");
+    assert_eq!(moved, 1, "the repin matched no row");
+    drop(connection);
+
+    let refused = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/fork"))
+        .send()
+        .expect("send");
+    let status = refused.status();
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert_eq!(status, 422, "{problem}");
+    let listing: serde_json::Value = harness
+        .request(reqwest::Method::GET, "/v1/sessions?include_children=true")
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(
+        listing["sessions"].as_array().map(Vec::len),
+        Some(2),
+        "the exported session and its import, and no copy: {listing}"
+    );
+}
+
 #[test]
 fn fork_requires_write_scope() {
     let harness =
@@ -2402,6 +2438,61 @@ fn a_provider_failure_is_logged_once() {
     assert_eq!(compacted.status().as_u16(), 502);
     let logs = harness.stop();
     for failure in ["scripted turn failure", "scripted summarizer failure"] {
+        assert_eq!(
+            logs.matches(&format!("provider error: {failure}")).count(),
+            1,
+            "{logs}"
+        );
+    }
+}
+
+/// A failure is logged once however many read it: a streaming turn's and a compaction's, each
+/// while the session's feed and the server feed are attached, are one line each.
+#[test]
+fn a_failure_read_by_every_feed_is_logged_once() {
+    let script = serde_json::json!([
+        [{ "type": "fail", "message": "scripted streaming failure" }],
+        [{ "type": "text", "text": "answered" }],
+        [{ "type": "fail", "message": "scripted summarizer failure" }]
+    ]);
+    let harness = ServeTestHarness::spawn("\n[session]\ncompact_checkpoint = false\n", script);
+    let id = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({"working_directory": std::env::temp_dir().to_string_lossy()}))
+        .send()
+        .expect("send")
+        .json::<serde_json::Value>()
+        .expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let own = open_feed(&harness, &id, None, Duration::from_secs(30));
+    let server = open_server_feed(&harness, None);
+    let streamed = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "go", "stream": true}))
+        .send()
+        .expect("send")
+        .text()
+        .expect("body");
+    assert!(streamed.contains("event: turn.failed"), "{streamed}");
+    let answered = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "again", "stream": false}))
+        .send()
+        .expect("send");
+    assert_eq!(answered.status(), 200);
+    let compacted = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/compact"))
+        .send()
+        .expect("send");
+    assert_eq!(compacted.status().as_u16(), 502);
+    // Both failures framed by the session's feed, the first by the server feed too, before the
+    // log is read.
+    read_feed_until(own, |text| text.matches("event: turn.failed").count() >= 2);
+    read_feed_until(server, |text| text.contains("event: turn.failed"));
+    let logs = harness.stop();
+    for failure in ["scripted streaming failure", "scripted summarizer failure"] {
         assert_eq!(
             logs.matches(&format!("provider error: {failure}")).count(),
             1,
@@ -4191,6 +4282,29 @@ fn a_sessions_image_is_served_by_hash_and_scoped_to_it() {
         404,
         "a session that never referenced the blob cannot read it"
     );
+}
+
+/// An image no message of a session holds is refused naming the session and the hash.
+#[test]
+fn an_image_a_session_does_not_hold_is_refused_naming_both() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let id = session_with_one_turn(&harness);
+    let hash = "0".repeat(64);
+    let missing = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/sessions/{id}/blobs/{hash}"),
+        )
+        .send()
+        .expect("send");
+    assert_eq!(missing.status(), 404);
+    let problem: serde_json::Value = missing.json().expect("parse");
+    assert_eq!(
+        problem["detail"],
+        format!("session '{id}' has no image blob '{hash}'"),
+        "{problem}"
+    );
+    assert_eq!(problem["session_id"], id.as_str(), "{problem}");
 }
 
 /// The hashes of the image blocks in a session's messages, in order.
@@ -6201,6 +6315,107 @@ fn delete_while_turn_in_flight_returns_409() {
     assert_eq!(delete_after.status(), 204);
 }
 
+/// A session whose sub-agent its parent is running, held at work on a command that waits for
+/// `released` in the parent's directory: the server, that directory, the sub-agent's id, and the
+/// parent's turn, which ends once the file is written. The sub-agent is found at work on the server
+/// feed, which says so as its run begins.
+fn a_sub_agent_held_at_work() -> (
+    ServeTestHarness,
+    std::path::PathBuf,
+    String,
+    std::thread::JoinHandle<(u16, serde_json::Value)>,
+) {
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "tu_1", "name": "agent_spawn" },
+            { "type": "tool_use_end", "input": {"prompt": "wait for the file"} },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "tool_use_start", "id": "tu_2", "name": "shell_execute" },
+            { "type": "tool_use_end", "input": {
+                "command": support::wait_for_file_command("released")
+            }},
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "worker done" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ],
+        [
+            { "type": "text", "text": "dispatched" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let harness = ServeTestHarness::spawn("", script);
+    let work = harness.root().join("work");
+    std::fs::create_dir_all(&work).expect("the session's directory");
+    let parent = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({"working_directory": work, "permission": "unrestricted"}))
+        .send()
+        .expect("create")
+        .json::<serde_json::Value>()
+        .expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let feed = open_server_feed(&harness, None);
+    let turn = request_on_a_thread(
+        &harness,
+        reqwest::Method::POST,
+        &format!("/v1/sessions/{parent}/turns"),
+        serde_json::json!({"message": "delegate"}),
+    );
+    let at_work = |text: &str| {
+        sse_events(text)
+            .into_iter()
+            .find(|(event, record)| {
+                event.starts_with("session.")
+                    && record["parent_id"] == parent.as_str()
+                    && record["turn_in_flight"] == true
+            })
+            .and_then(|(_, record)| record["id"].as_str().map(str::to_string))
+    };
+    let body = read_feed_until(feed, |text| at_work(text).is_some());
+    let worker = at_work(&body)
+        .unwrap_or_else(|| panic!("the server feed says the sub-agent is at work: {body}"));
+    (harness, work, worker, turn)
+}
+
+/// Let go of the sub-agent [`a_sub_agent_held_at_work`] holds, and see its parent's turn end.
+fn release_the_sub_agent(
+    work: &std::path::Path,
+    turn: std::thread::JoinHandle<(u16, serde_json::Value)>,
+) {
+    std::fs::write(work.join("released"), "").expect("release the sub-agent");
+    let (status, answer) = turn.join().expect("the parent's turn");
+    assert_eq!(status, 200, "{answer}");
+}
+
+/// A sub-agent its parent is running is the parent's to hold, as a session another process runs
+/// is: a `DELETE` of it is refused as `session-locked`, and it stays.
+#[test]
+fn deleting_a_sub_agent_at_work_is_refused_as_held() {
+    let (harness, work, worker, turn) = a_sub_agent_held_at_work();
+    let refused = harness
+        .request(reqwest::Method::DELETE, &format!("/v1/sessions/{worker}"))
+        .send()
+        .expect("send");
+    assert_eq!(refused.status(), 409);
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/session-locked",
+        "{problem}"
+    );
+    release_the_sub_agent(&work, turn);
+    let kept = harness
+        .request(reqwest::Method::GET, &format!("/v1/sessions/{worker}"))
+        .send()
+        .expect("send");
+    assert_eq!(kept.status(), 200, "the refused delete removed nothing");
+}
+
 /// DELETE /v1/sessions/{id} requires `sessions:w` scope; a `sessions:r`-only token gets 403.
 #[test]
 fn delete_without_write_scope_returns_403() {
@@ -7895,6 +8110,58 @@ fn compact_replaces_the_window_with_a_summary() {
     assert_eq!(listed, &body, "the answer is the history's entry");
 }
 
+/// A compaction asked to keep the recent rounds leaves them in the context after its summary; one
+/// not asked leaves the summary alone.
+#[test]
+fn a_compaction_keeps_the_recent_rounds_only_when_asked() {
+    for (keep_recent, kept) in [(true, true), (false, false)] {
+        let harness =
+            ServeTestHarness::spawn("\n[session]\ncompact_checkpoint = false\n", mock_turns(6));
+        let id = session_with_one_turn(&harness);
+        // A third turn too long for the tail's budget, so the tail stops there and the two turns
+        // before it are enough to summarize.
+        let long = "x".repeat(100_000);
+        for message in ["second question", long.as_str(), "fourth question"] {
+            let turn = harness
+                .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+                .json(&serde_json::json!({"message": message, "stream": false}))
+                .send()
+                .expect("send");
+            assert_eq!(turn.status(), 200);
+        }
+        let compacted = harness
+            .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/compact"))
+            .json(&serde_json::json!({"keep_recent": keep_recent}))
+            .send()
+            .expect("send");
+        assert_eq!(
+            compacted.status(),
+            200,
+            "{}",
+            compacted.text().unwrap_or_default()
+        );
+        let context: serde_json::Value = harness
+            .request(
+                reqwest::Method::GET,
+                &format!("/v1/sessions/{id}/context/messages"),
+            )
+            .send()
+            .expect("send")
+            .json()
+            .expect("parse");
+        let messages = context["messages"].as_array().expect("messages");
+        assert!(
+            messages[0].get("compaction").is_some(),
+            "the context begins at the summary: {context}"
+        );
+        assert_eq!(
+            messages.len() > 1,
+            kept,
+            "keep_recent {keep_recent}: {context}"
+        );
+    }
+}
+
 /// A turn runs on the profile its row names, or not at all: the row is the billing record, and
 /// the guard reads it on this door as on ACP's, so a row moved under a resident session (a
 /// hand-edit, since every other writer is refused by the lock) cannot bill a profile that is gone.
@@ -8792,6 +9059,24 @@ fn rewind_to_a_turn_the_context_does_not_hold_is_422() {
     assert_eq!(body["type"], "https://meka.bot/errors/invalid-body");
 }
 
+/// A rewind to a turn the context does not hold names that turn and its session, so a client
+/// tells which of its requests was refused.
+#[test]
+fn a_rewind_to_a_turn_the_context_lacks_names_the_turn() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let id = session_with_one_turn(&harness);
+    let turn = uuid::Uuid::new_v4();
+    let response = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/rewind"))
+        .json(&serde_json::json!({"turn_id": turn}))
+        .send()
+        .expect("send");
+    assert_eq!(response.status(), 422);
+    let problem: serde_json::Value = response.json().expect("parse");
+    assert_eq!(problem["turn_id"], turn.to_string(), "{problem}");
+    assert_eq!(problem["session_id"], id.as_str(), "{problem}");
+}
+
 #[test]
 fn rewind_names_the_turn_it_goes_back_before() {
     let harness = ServeTestHarness::spawn("", mock_simple_turn());
@@ -8892,6 +9177,61 @@ fn import_rejects_a_malformed_envelope() {
         response.status(),
         422,
         "a bad envelope is the caller's input, so it is a 4xx, not a 500"
+    );
+}
+
+/// An archive of more sessions than one request imports is refused before anything is written,
+/// naming the command that imports it whole.
+#[test]
+fn an_archive_of_more_sessions_than_a_request_imports_is_refused() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let mut envelope = exported_archive(&harness);
+    let session = envelope["sessions"][0].clone();
+    envelope["sessions"] = serde_json::Value::Array(vec![session; 1001]);
+    let refused = harness
+        .request(reqwest::Method::POST, "/v1/sessions/import")
+        .json(&envelope)
+        .send()
+        .expect("send");
+    assert_eq!(refused.status(), 422);
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert!(
+        problem["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("`meka session import`")),
+        "{problem}"
+    );
+    let listing: serde_json::Value = harness
+        .request(reqwest::Method::GET, "/v1/sessions")
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(
+        listing["sessions"].as_array().map(Vec::len),
+        Some(1),
+        "only the exported session: {listing}"
+    );
+}
+
+/// An archive the import refuses for what it holds is the caller's to fix: one of no session is a
+/// 422, and nothing is written.
+#[test]
+fn an_archive_of_no_session_is_refused_as_the_callers() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let mut envelope = exported_archive(&harness);
+    envelope["sessions"] = serde_json::json!([]);
+    let refused = harness
+        .request(reqwest::Method::POST, "/v1/sessions/import")
+        .json(&envelope)
+        .send()
+        .expect("send");
+    let status = refused.status();
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert_eq!(status, 422, "{problem}");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/invalid-body",
+        "{problem}"
     );
 }
 
@@ -9187,6 +9527,164 @@ fn creating_a_schedule_is_refused_when_scheduling_is_disabled() {
             .expect("schedules")
             .is_empty(),
         "the refused schedule must not have been persisted"
+    );
+}
+
+/// A listing asked for one session holds that session's schedules and no other's.
+#[test]
+fn a_schedule_listing_for_a_session_holds_its_schedules_alone() {
+    let harness = ServeTestHarness::spawn_with("", "", mock_simple_turn(), "sk_test_token", &[
+        "sessions:r",
+        "sessions:w",
+        "schedule:r",
+        "schedule:w",
+    ]);
+    let plant = |prompt: &str| -> String {
+        let id = create_session_id(&harness);
+        let created = harness
+            .request(reqwest::Method::POST, "/v1/schedules")
+            .json(&serde_json::json!({"session_id": id, "prompt": prompt, "every": "1h"}))
+            .send()
+            .expect("send");
+        assert_eq!(created.status(), 201);
+        id
+    };
+    let first = plant("the first session's");
+    plant("the second session's");
+
+    let listed: serde_json::Value = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/schedules?session={first}"),
+        )
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    let prompts: Vec<&str> = listed["schedules"]
+        .as_array()
+        .expect("schedules")
+        .iter()
+        .map(|schedule| schedule["prompt"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(prompts, vec!["the first session's"], "{listed}");
+}
+
+/// A refused schedule names what it was refused on, the session or the schedule, and says the
+/// remedy in this API's words: a prompt to write, a schedule to cancel, the session's level to
+/// raise with the route that raises it.
+#[test]
+fn a_refused_schedule_names_its_session_and_the_remedy() {
+    let harness = ServeTestHarness::spawn_with(
+        "",
+        "\n[schedule]\nmax_schedules = 1\n",
+        mock_simple_turn(),
+        "sk_test_token",
+        &["sessions:r", "sessions:w", "schedule:r", "schedule:w"],
+    );
+    let session = |permission: &str| -> String {
+        harness
+            .request(reqwest::Method::POST, "/v1/sessions")
+            .json(&serde_json::json!({
+                "working_directory": std::env::temp_dir().to_string_lossy(),
+                "permission": permission,
+            }))
+            .send()
+            .expect("send")
+            .json::<serde_json::Value>()
+            .expect("parse")["id"]
+            .as_str()
+            .expect("id")
+            .to_string()
+    };
+    let send = |method: reqwest::Method,
+                path: &str,
+                body: Option<serde_json::Value>|
+     -> (u16, serde_json::Value) {
+        let mut request = harness.request(method, path);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().expect("send");
+        let status = response.status().as_u16();
+        (status, response.json().unwrap_or_default())
+    };
+    let id = session("read");
+
+    let (status, problem) = send(
+        reqwest::Method::POST,
+        "/v1/schedules",
+        Some(serde_json::json!({"session_id": id, "prompt": " ", "every": "1h"})),
+    );
+    assert_eq!(status, 422, "{problem}");
+    assert_eq!(problem["detail"], "`prompt` cannot be empty", "{problem}");
+
+    let (status, created) = send(
+        reqwest::Method::POST,
+        "/v1/schedules",
+        Some(serde_json::json!({"session_id": id, "prompt": "first", "every": "1h"})),
+    );
+    assert_eq!(status, 201, "{created}");
+    let (status, problem) = send(
+        reqwest::Method::POST,
+        "/v1/schedules",
+        Some(serde_json::json!({"session_id": id, "prompt": "second", "every": "1h"})),
+    );
+    assert_eq!(status, 422, "{problem}");
+    assert_eq!(
+        problem["detail"],
+        "session already has 1 schedules, the configured limit; cancel one first",
+        "{problem}"
+    );
+    assert_eq!(problem["session_id"], id.as_str(), "{problem}");
+
+    let idle = session("none");
+    let (status, problem) = send(
+        reqwest::Method::POST,
+        "/v1/schedules",
+        Some(serde_json::json!({"session_id": idle, "prompt": "remind me", "every": "1h"})),
+    );
+    assert_eq!(status, 403, "{problem}");
+    assert_eq!(
+        problem["detail"],
+        "this session is at none, where no tool runs; raise it with `PATCH /v1/sessions/{id}` \
+         first",
+        "{problem}"
+    );
+    assert_eq!(problem["session_id"], idle.as_str(), "{problem}");
+
+    let missing = "deadbeef-0000-0000-0000-000000000000";
+    let (status, problem) = send(
+        reqwest::Method::DELETE,
+        &format!("/v1/schedules/{missing}"),
+        None,
+    );
+    assert_eq!(status, 404, "{problem}");
+    assert_eq!(
+        problem["detail"],
+        format!("no schedule has id '{missing}'"),
+        "{problem}"
+    );
+    assert_eq!(problem["schedule_id"], missing, "{problem}");
+
+    let off = ServeTestHarness::spawn_with(
+        "",
+        "\n[schedule]\nenabled = false\n",
+        mock_simple_turn(),
+        "sk_test_token",
+        &["sessions:r", "sessions:w", "schedule:r", "schedule:w"],
+    );
+    let id = create_session_id(&off);
+    let refused = off
+        .request(reqwest::Method::POST, "/v1/schedules")
+        .json(&serde_json::json!({"session_id": id, "prompt": "never runs", "every": "1h"}))
+        .send()
+        .expect("send");
+    assert_eq!(refused.status(), 404);
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert_eq!(
+        problem["detail"], "scheduling is disabled on this server (`[schedule] enabled = false`)",
+        "{problem}"
     );
 }
 
@@ -10010,6 +10508,23 @@ fn background_task_cancel_on_unknown_id_is_404() {
     assert_eq!(response.status(), 404);
 }
 
+/// A task id nothing has is named back on its 404.
+#[test]
+fn an_unknown_task_is_named_in_its_404() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let missing = harness
+        .request(reqwest::Method::DELETE, "/v1/tasks/does-not-exist")
+        .send()
+        .expect("send");
+    assert_eq!(missing.status(), 404);
+    let problem: serde_json::Value = missing.json().expect("parse");
+    assert_eq!(
+        problem["detail"], "no background task has id 'does-not-exist'",
+        "{problem}"
+    );
+    assert_eq!(problem["task_id"], "does-not-exist", "{problem}");
+}
+
 /// Read-only capability endpoints must 404 on an unknown session rather than reviving or
 /// inventing one.
 #[test]
@@ -10360,6 +10875,46 @@ fn with_skills_off_a_skill_is_neither_written_nor_deleted() {
         "{problem}"
     );
     assert!(kept.join("SKILL.md").exists(), "nothing was deleted");
+}
+
+/// With skills switched off no skill is offered: the palette is empty and a skill on disk reads
+/// as absent, as it does to every session's agent.
+#[test]
+fn with_skills_off_no_skill_is_listed_or_read() {
+    let harness = ServeTestHarness::spawn_with(
+        "",
+        "\n[skills]\nenabled = false\n",
+        mock_simple_turn(),
+        "sk_test_token",
+        STORE_SCOPES,
+    );
+    let kept = harness.root().join("meka").join("skills").join("kept");
+    std::fs::create_dir_all(&kept).expect("mkdir");
+    std::fs::write(
+        kept.join("SKILL.md"),
+        "---\nname: kept\ndescription: written by hand\n---\nKEPT\n",
+    )
+    .expect("seed");
+
+    let listed = harness
+        .request(reqwest::Method::GET, "/v1/skills")
+        .send()
+        .expect("send");
+    assert_eq!(listed.status(), 200);
+    let listed: serde_json::Value = listed.json().expect("parse");
+    assert_eq!(listed, serde_json::json!([]), "nothing is offered");
+
+    let read = harness
+        .request(reqwest::Method::GET, "/v1/skills/kept")
+        .send()
+        .expect("send");
+    assert_eq!(read.status(), 404);
+    let problem: serde_json::Value = read.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/not-found",
+        "{problem}"
+    );
+    assert_eq!(problem["detail"], "no skill named 'kept'", "{problem}");
 }
 
 /// `GET /v1/skills/{name}` must not report a `SKILL.md` that is present but unparseable as absent.
@@ -11075,6 +11630,24 @@ fn mcp_tools_for_an_unknown_server_is_404() {
             .status(),
         404
     );
+}
+
+/// A refusal about an MCP server's connection names the server it was about, so a client managing
+/// several reads which one without parsing the sentence.
+#[test]
+fn an_unknown_mcp_server_is_named_on_its_tools_and_its_reconnect() {
+    let harness = ServeTestHarness::spawn_with("", "", mock_simple_turn(), "sk_test_token", &[
+        "mcp:r", "mcp:w",
+    ]);
+    for (method, path) in [
+        (reqwest::Method::GET, "/v1/mcp/nope/tools"),
+        (reqwest::Method::POST, "/v1/mcp/nope/reconnect"),
+    ] {
+        let response = harness.request(method.clone(), path).send().expect("send");
+        assert_eq!(response.status(), 404, "{method} {path}");
+        let problem: serde_json::Value = response.json().expect("parse");
+        assert_eq!(problem["server"], "nope", "{method} {path}: {problem}");
+    }
 }
 
 /// Reconnect is a write: it respawns a process or reopens a socket, so a read token must not
@@ -14953,6 +15526,62 @@ fn canceling_a_running_background_task_stops_it() {
     );
 }
 
+/// Canceling a task that has ended already is a success with nothing done, so a client that
+/// retries a cancel whose answer it missed is told the same thing again; and a listing asked for
+/// another session holds none of the task.
+#[test]
+fn canceling_a_task_that_ended_already_is_a_success() {
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "tu_1", "name": "shell_execute" },
+            { "type": "tool_use_end", "input": {"command": "sleep 120", "background": true} },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "started" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let harness = ServeTestHarness::spawn("\n[background]\nenabled = true\n", script);
+    let id = start_streaming_session(&harness);
+    let turn = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "run it", "stream": false}))
+        .send()
+        .expect("send");
+    assert_eq!(turn.status(), 200);
+    let listed: serde_json::Value = harness
+        .request(reqwest::Method::GET, &format!("/v1/tasks?session={id}"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    let task_id = listed["tasks"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the turn started a task: {listed}"))
+        .to_string();
+    for attempt in ["the cancel", "the cancel again"] {
+        let cancel = harness
+            .request(reqwest::Method::DELETE, &format!("/v1/tasks/{task_id}"))
+            .send()
+            .expect("send");
+        assert_eq!(cancel.status(), 204, "{attempt}");
+    }
+
+    let other = create_session_id(&harness);
+    let listed: serde_json::Value = harness
+        .request(reqwest::Method::GET, &format!("/v1/tasks?session={other}"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(
+        listed["tasks"],
+        serde_json::json!([]),
+        "another session's listing holds none of this one's tasks: {listed}"
+    );
+}
+
 /// A canceled task reports on the next turn, without spending one of its own.
 ///
 /// The predicate test in `background.rs` covers only `wakes_a_host`; every branch that consults it
@@ -16367,6 +16996,47 @@ fn polling_a_session_s_tools_does_not_keep_it_loaded() {
     let problem = last.expect("polled");
     assert_eq!(
         problem["type"], "https://meka.bot/errors/session-not-loaded",
+        "{problem}"
+    );
+}
+
+/// A sub-agent's catalog is its parent's run's: the tools of one at work are not listed here, as a
+/// session this server has not loaded lists none.
+#[test]
+fn a_sub_agent_at_work_lists_no_tools_here() {
+    let (harness, work, worker, turn) = a_sub_agent_held_at_work();
+    let refused = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/sessions/{worker}/tools"),
+        )
+        .send()
+        .expect("send");
+    assert_eq!(refused.status(), 409);
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/session-not-loaded",
+        "{problem}"
+    );
+    release_the_sub_agent(&work, turn);
+}
+
+/// The tools of a session the store does not have are not found, rather than not loaded.
+#[test]
+fn the_tools_of_a_session_the_store_lacks_are_not_found() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let missing = uuid::Uuid::new_v4();
+    let response = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/sessions/{missing}/tools"),
+        )
+        .send()
+        .expect("send");
+    assert_eq!(response.status(), 404);
+    let problem: serde_json::Value = response.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/session-not-found",
         "{problem}"
     );
 }
@@ -18344,6 +19014,42 @@ fn a_sub_agent_transcript_can_be_rewound_over_http() {
     );
 }
 
+/// A sub-agent its parent is running is the parent's to hold: a rewind of it is refused as
+/// `session-locked`, as a rewind of a session another process runs is, and cuts nothing.
+#[test]
+fn rewinding_a_sub_agent_at_work_is_refused_as_held() {
+    let (harness, work, worker, turn) = a_sub_agent_held_at_work();
+    let refused = harness
+        .request(
+            reqwest::Method::POST,
+            &format!("/v1/sessions/{worker}/rewind"),
+        )
+        .json(&serde_json::json!({"turn_id": harness.newest_turn(&worker, 1)}))
+        .send()
+        .expect("send");
+    assert_eq!(refused.status(), 409);
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/session-locked",
+        "{problem}"
+    );
+    release_the_sub_agent(&work, turn);
+    let turns: serde_json::Value = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/sessions/{worker}/turns"),
+        )
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(
+        turns["turns"].as_array().map(Vec::len),
+        Some(1),
+        "the refused rewind cut nothing: {turns}"
+    );
+}
+
 /// A worker whose lock is held answers 422, not 409.
 ///
 /// The ordering test for the re-attach door, and the reason `ensure_session_loaded` refuses before
@@ -18722,6 +19428,72 @@ fn an_unopenable_lock_is_a_server_fault_rather_than_a_conflict() {
 
     std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))
         .expect("restore the lock file");
+}
+
+/// A session another process runs keeps its profile and its conversation, and each refusal says
+/// which was refused: a move of its profile and a rewind are `session-locked` in words of their
+/// own. The session is an import, which this server does not hold.
+#[test]
+fn a_session_another_process_runs_is_refused_a_move_and_a_rewind_in_their_words() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let source = session_with_one_turn(&harness);
+    let archive: serde_json::Value = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/sessions/{source}/export"),
+        )
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    let id = imported_session(&harness, &archive);
+    let turn = harness.newest_turn(&id, 1);
+    let lock_path = harness
+        .install
+        .data_dir()
+        .join("locks")
+        .join(format!("{id}.lock"));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap_or_else(|error| panic!("open {}: {error}", lock_path.display()));
+    held.try_lock()
+        .expect("the imported session's lock is free for this test to take");
+    for (method, path, body, words) in [
+        (
+            reqwest::Method::PATCH,
+            format!("/v1/sessions/{id}"),
+            serde_json::json!({"profile": "mock"}),
+            "so its profile or project cannot be changed from here",
+        ),
+        (
+            reqwest::Method::POST,
+            format!("/v1/sessions/{id}/rewind"),
+            serde_json::json!({"turn_id": turn}),
+            "so its conversation cannot be rewound from here",
+        ),
+    ] {
+        let refused = harness
+            .request(method.clone(), &path)
+            .json(&body)
+            .send()
+            .expect("send");
+        assert_eq!(refused.status(), 409, "{method} {path}");
+        let problem: serde_json::Value = refused.json().expect("parse");
+        assert_eq!(
+            problem["type"], "https://meka.bot/errors/session-locked",
+            "{problem}"
+        );
+        assert!(
+            problem["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.ends_with(words)),
+            "{method} {path}: {problem}"
+        );
+    }
 }
 
 /// A skill whose file stops being readable between the catalog and the turn is a sanitized 500.
@@ -19694,6 +20466,54 @@ fn a_rewind_is_refused_under_a_stale_tag_and_announced_under_a_fresh_one() {
     );
 }
 
+/// A fork is decided on a conversation, as a rewind is: under a stale tag it is refused with the
+/// conversation's position and makes no copy, and under the current tag it is made.
+#[test]
+fn a_fork_is_refused_under_a_stale_tag_and_made_under_a_fresh_one() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let id = session_with_one_turn(&harness);
+    let history = harness
+        .request(reqwest::Method::GET, &format!("/v1/sessions/{id}/history"))
+        .send()
+        .expect("send");
+    let tag = history
+        .headers()
+        .get("etag")
+        .expect("tag")
+        .to_str()
+        .expect("ascii")
+        .to_string();
+    let history: serde_json::Value = history.json().expect("parse");
+    let fork = |tag: &str| {
+        harness
+            .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/fork"))
+            .header("If-Match", tag)
+            .send()
+            .expect("send")
+    };
+    let stale = fork("\"999\"");
+    assert_eq!(stale.status(), 412);
+    let problem: serde_json::Value = stale.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/precondition-failed",
+        "{problem}"
+    );
+    assert_eq!(problem["position"], history["position"], "{problem}");
+    let listing: serde_json::Value = harness
+        .request(reqwest::Method::GET, "/v1/sessions")
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(
+        listing["sessions"].as_array().map(Vec::len),
+        Some(1),
+        "a refused fork makes no copy: {listing}"
+    );
+    let fresh = fork(&tag);
+    assert_eq!(fresh.status(), 201, "{}", fresh.text().unwrap_or_default());
+}
+
 /// `If-Match` takes a list and compares strongly: a list whose tags are all stale, the current
 /// one's weak form among them, is refused with the position, and a list that holds the current tag
 /// is honored.
@@ -20093,6 +20913,20 @@ fn the_listing_filters_by_parent() {
     assert_eq!(children.len(), 1, "{children:?}");
     assert_eq!(children[0]["parent_id"], parent, "{children:?}");
     let worker = children[0]["id"].as_str().expect("id");
+    let roots: serde_json::Value = harness
+        .request(reqwest::Method::GET, "/v1/sessions")
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert!(
+        roots["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .all(|session| session["parent_id"].is_null()),
+        "a listing that did not ask for sub-agents holds none: {roots}"
+    );
     assert!(
         children_of(&harness, worker).is_empty(),
         "the worker spawned nothing"
@@ -22546,6 +23380,28 @@ fn a_detached_turn_is_accepted_at_admission_and_read_from_its_resource() {
     );
 }
 
+/// A turn that did not begin on a session is refused naming the session it was looked for on.
+#[test]
+fn a_turn_not_begun_on_a_session_is_refused_naming_the_session() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let id = session_with_one_turn(&harness);
+    let turn = uuid::Uuid::new_v4();
+    let unknown = harness
+        .request(
+            reqwest::Method::GET,
+            &format!("/v1/sessions/{id}/turns/{turn}"),
+        )
+        .send()
+        .expect("send");
+    assert_eq!(unknown.status(), 404);
+    let problem: serde_json::Value = unknown.json().expect("parse");
+    assert_eq!(
+        problem["detail"],
+        format!("no turn {turn} began on session {id}"),
+        "{problem}"
+    );
+}
+
 /// A detached request's key is committed with its admission: a replay answers the same 202,
 /// during the turn and after it, and starts nothing; the same key with another body conflicts.
 #[test]
@@ -23035,6 +23891,46 @@ fn sessions_carry_their_project_over_http() {
     );
 }
 
+/// A project's add and rename answer the project they wrote, whatever else the store holds, and a
+/// project the store lacks is a 404 on the path, not a refusal of the body.
+#[test]
+fn a_project_write_answers_the_project_it_wrote() {
+    let harness = ServeTestHarness::spawn_with("", "", mock_simple_turn(), "sk_test_token", &[
+        "memory:r", "memory:w",
+    ]);
+    let send = |method, path: &str, body| installation_send(&harness, method, path, body);
+    for name in ["alpha", "beta"] {
+        let (status, body) = send(
+            reqwest::Method::POST,
+            "/v1/projects",
+            Some(serde_json::json!({"name": name})),
+        );
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(body["name"], name, "{body}");
+    }
+    let (status, body) = send(
+        reqwest::Method::PATCH,
+        "/v1/projects/beta",
+        Some(serde_json::json!({"name": "gamma"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["name"], "gamma", "{body}");
+    for (method, body) in [
+        (
+            reqwest::Method::PATCH,
+            Some(serde_json::json!({"name": "delta"})),
+        ),
+        (reqwest::Method::DELETE, None),
+    ] {
+        let (status, problem) = send(method.clone(), "/v1/projects/ghost", body);
+        assert_eq!(status, 404, "{method}: {problem}");
+        assert_eq!(
+            problem["type"], "https://meka.bot/errors/not-found",
+            "{method}: {problem}"
+        );
+    }
+}
+
 /// A project is added, renamed and removed over HTTP: the add answers the row, a name a project
 /// has or the entry rule refuses is a 422, the rename answers the row under its new name with the
 /// session that followed it, a name the store lacks is a 404 on the path, and the removal is
@@ -23416,6 +24312,63 @@ fn a_project_patch_during_a_turn_is_refused_like_a_profile_s() {
         moved["project"], "movie",
         "after the turn, the move lands: {moved}"
     );
+}
+
+/// A change that waits for the session to be idle, refused while a turn runs, says what it was
+/// refused, whichever of the working directory, the profile and the project it named.
+#[test]
+fn a_change_that_waits_for_idle_is_refused_mid_turn_in_its_words() {
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "tu_1", "name": "shell_execute" },
+            { "type": "tool_use_end", "input": {
+                "command": support::wait_for_file_command("released")
+            }},
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "done" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let harness = ServeTestHarness::spawn("", script);
+    let work = harness.root().join("work");
+    std::fs::create_dir_all(&work).expect("the session's directory");
+    let id = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({"working_directory": work, "permission": "unrestricted"}))
+        .send()
+        .expect("create")
+        .json::<serde_json::Value>()
+        .expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let feed = open_feed(&harness, &id, None, Duration::from_secs(30));
+    let turn = request_on_a_thread(
+        &harness,
+        reqwest::Method::POST,
+        &format!("/v1/sessions/{id}/turns"),
+        serde_json::json!({"message": "wait"}),
+    );
+    read_feed_until(feed, |text| text.contains("event: tool_call.executing"));
+
+    let refused = harness
+        .request(reqwest::Method::PATCH, &format!("/v1/sessions/{id}"))
+        .json(&serde_json::json!({"profile": "mock"}))
+        .send()
+        .expect("send");
+    assert_eq!(refused.status(), 409);
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert_eq!(
+        problem["detail"],
+        "cannot change the session's working directory, profile or project while a turn is in \
+         flight; cancel it first",
+        "{problem}"
+    );
+    std::fs::write(work.join("released"), "").expect("release the turn");
+    let (status, answer) = turn.join().expect("the turn");
+    assert_eq!(status, 200, "{answer}");
 }
 
 /// A dormant `PATCH` naming a profile and an unknown project writes nothing: both names are
@@ -27339,6 +28292,71 @@ fn an_unreachable_token_endpoint_is_a_bad_gateway_not_a_refused_code() {
     );
     assert_eq!(status, 502, "{body}");
     assert_eq!(body["type"], "https://meka.bot/errors/provider", "{body}");
+}
+
+/// How a login ended reads in this API's words: an exchange that got no answer says where its
+/// reason is, and a login whose account a write removed is gone, so its id reads as none. A login
+/// is read by its id as it was handed out, in no other spelling.
+#[test]
+fn a_login_s_ending_reads_in_this_api_s_words() {
+    let dead = support::ephemeral_port();
+    let harness = ServeTestHarness::spawn_bare("", "", mock_simple_turn(), "sk_test_token", &[
+        "config:r", "config:w",
+    ]);
+    let send = |method, path: &str, body| installation_send(&harness, method, path, body);
+    let begin = |name: &str| -> serde_json::Value {
+        let (status, body) = send(
+            reqwest::Method::POST,
+            "/v1/accounts",
+            Some(
+                serde_json::json!({"name": name, "backend": "claude-subscription", "oauth_token_url": format!("http://127.0.0.1:{dead}/token")}),
+            ),
+        );
+        assert_eq!(status, 201, "{body}");
+        let (status, started) = send(
+            reqwest::Method::POST,
+            &format!("/v1/accounts/{name}/login"),
+            Some(serde_json::json!({})),
+        );
+        assert_eq!(status, 202, "{started}");
+        started
+    };
+
+    let started = begin("claude");
+    let state = query_parameter(started["authorization_url"].as_str().unwrap(), "state");
+    let login_id = started["login_id"].as_str().unwrap();
+    let (status, body) = send(
+        reqwest::Method::POST,
+        &format!("/v1/accounts/claude/login/{login_id}"),
+        Some(serde_json::json!({"code": format!("abc#{state}")})),
+    );
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(
+        body["detail"], "the token exchange got no answer; the reason is in the Meka log",
+        "{body}"
+    );
+
+    let started = begin("other");
+    let login_id = started["login_id"].as_str().unwrap();
+    let (status, body) = send(
+        reqwest::Method::GET,
+        &format!("/v1/accounts/other/login/{}", login_id.to_uppercase()),
+        None,
+    );
+    assert_eq!(status, 404, "an id is read as it was handed out: {body}");
+    let (status, body) = send(reqwest::Method::DELETE, "/v1/accounts/other", None);
+    assert_eq!(status, 204, "{body}");
+    let (status, body) = send(
+        reqwest::Method::GET,
+        &format!("/v1/accounts/other/login/{login_id}"),
+        None,
+    );
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(
+        body["detail"],
+        format!("no login '{login_id}' is pending for account 'other'"),
+        "{body}"
+    );
 }
 
 /// A subscription account is not renamed while a resident session may run on it through its

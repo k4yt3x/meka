@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     host::http::{
-        errors::{ErrorKind, ProblemDetail, api_wording, status_of},
+        errors::{ErrorKind, ProblemDetail, api_wording, log_failure, status_of},
         feed::Gap,
         handlers::{
             messages::{message_body, recorded_history_item, tool_result_views},
@@ -898,7 +898,7 @@ pub(crate) fn terminal_parts(
             session,
         ),
         TurnStatus::Failed => {
-            let problem = failure_problem(closing, relay_provider_errors, false)
+            let problem = failure_problem(closing, relay_provider_errors)
                 .instance(format!("/v1/sessions/{session}/turns"));
             let mut data = Map::from_iter([
                 ("turn_id".into(), json!(turn_id.to_string())),
@@ -948,30 +948,36 @@ fn detached(turn: Uuid, session: Uuid) -> SseEvent {
 }
 
 /// What a failed turn failed on, as the problem a response carries: the error itself, live, else
-/// what its record keeps of it. `logged` logs it, as a held turn's answer does.
-fn failure_problem(
-    closing: &TurnClosing,
-    relay_provider_errors: bool,
-    logged: bool,
-) -> ProblemDetail {
-    let answer = |error: &MekaError| {
-        if logged {
-            ProblemDetail::for_logged_error(error, relay_provider_errors)
-        } else {
-            ProblemDetail::for_error(error, relay_provider_errors)
-        }
-    };
+/// what its record keeps of it. Logs nothing, however many read it: the failure is logged once,
+/// where the turn's end is seen once ([`log_turn_failure`]).
+fn failure_problem(closing: &TurnClosing, relay_provider_errors: bool) -> ProblemDetail {
     match (&closing.failure, &closing.ending.error) {
-        (Some(failure), _) => answer(failure),
+        (Some(failure), _) => ProblemDetail::for_logged_error(failure, relay_provider_errors),
         (None, Some(recorded)) => ProblemDetail::new(
             recorded.kind,
             status_of(recorded.kind),
             recorded.failure.sentence(api_wording),
         ),
-        (None, None) => answer(&MekaError::Internal(
-            "the turn failed with nothing on record of why".to_string(),
-        )),
+        (None, None) => {
+            ProblemDetail::for_logged_error(&nothing_on_record(), relay_provider_errors)
+        }
     }
+}
+
+/// Log what the failed turn `closing` ended failed on, for the operator: the error itself, live;
+/// a turn with nothing live and nothing on record, as the fault it is; one only its record holds,
+/// not at all, since it was logged where it was concluded.
+pub(crate) fn log_turn_failure(closing: &TurnClosing) {
+    match (&closing.failure, &closing.ending.error) {
+        (Some(failure), _) => log_failure(failure),
+        (None, Some(_)) => {}
+        (None, None) => log_failure(&nothing_on_record()),
+    }
+}
+
+/// What a failed turn with nothing live and nothing on record of why is.
+fn nothing_on_record() -> MekaError {
+    MekaError::Internal("the turn failed with nothing on record of why".to_string())
 }
 
 /// What a turn spent, as a turn's end says it.
@@ -1173,8 +1179,7 @@ fn inbox_said(change: &InboxChange, relay_provider_errors: bool) -> Option<Inbox
                 frame,
             })
         }
-        // The session's own put-off, the one write told that leaves an item as it was.
-        (Some(InboxState::Pending), InboxState::Pending, _) => {
+        _ if change.is_put_off() => {
             let mut fields = Map::from_iter([
                 ("item_ids".into(), json!([item.id.to_string()])),
                 ("session_id".into(), json!(session)),
@@ -1296,7 +1301,7 @@ impl HeldAnswer {
         };
         match closing.ending.status {
             TurnStatus::Failed => {
-                return withdrawn(failure_problem(closing, self.relay_provider_errors, true));
+                return withdrawn(failure_problem(closing, self.relay_provider_errors));
             }
             TurnStatus::Canceled => {
                 return withdrawn(ProblemDetail::for_logged_error(

@@ -562,24 +562,42 @@ pub(crate) async fn context_view(
                 Some(said) => (said.turn_id, said.created_at),
                 None => (stamp.turn_id, stamp.created_at),
             };
-            ContextMessage {
+            context_message(
                 position,
                 created_at,
                 // A summary stands for the turns before it, not for the turn whose compaction
                 // wrote it, which a rewind to that turn would otherwise take the summary with.
-                turn_id: turn_id.filter(|_| marker.is_none()),
-                role: message.role.name().to_string(),
-                content: message.content.iter().map(view_for_block).collect(),
-                compaction: marker.map(|marker| {
+                turn_id.filter(|_| marker.is_none()),
+                message,
+                marker.map(|marker| {
                     crate::view::CompactionView::new(
                         &marker.record,
                         compactions_before.saturating_add(1),
                     )
                 }),
-            }
+            )
         })
         .collect();
     Ok(ContextView { position, messages })
+}
+
+/// A message of the context as the API says it, stamped with the history item it shows, and on a
+/// summary the compaction that wrote it.
+pub(crate) fn context_message(
+    position: i64,
+    created_at: String,
+    turn_id: Option<Uuid>,
+    message: &Message,
+    compaction: Option<crate::view::CompactionView>,
+) -> ContextMessage {
+    ContextMessage {
+        position,
+        created_at,
+        turn_id,
+        role: message.role.name().to_string(),
+        content: message.content.iter().map(view_for_block).collect(),
+        compaction,
+    }
 }
 
 /// The conversation's position: its log's last row, which every change to its history or its
@@ -613,22 +631,32 @@ pub(crate) fn check_if_match(
     position: i64,
     session_id: Uuid,
 ) -> Result<(), ProblemDetail> {
-    let mut tags = headers
+    let tags = if_match_tags(headers);
+    if tags.is_empty() {
+        return Ok(());
+    }
+    let current = conversation_etag(position);
+    let current = current.to_str().unwrap_or_default();
+    if tags.iter().any(|tag| *tag == "*" || *tag == current) {
+        return Ok(());
+    }
+    Err(precondition_failed(session_id, position))
+}
+
+/// The tags `If-Match` lists, in the order sent: none when there is no such header.
+pub(crate) fn if_match_tags(headers: &HeaderMap) -> Vec<&str> {
+    headers
         .get_all(header::IF_MATCH)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
         .map(str::trim)
-        .peekable();
-    if tags.peek().is_none() {
-        return Ok(());
-    }
-    let current = conversation_etag(position);
-    let current = current.to_str().unwrap_or_default();
-    if tags.any(|tag| tag == "*" || tag == current) {
-        return Ok(());
-    }
-    Err(ProblemDetail::new(
+        .collect()
+}
+
+/// The 412 for an edit decided on a conversation that has moved on since, to `position`.
+pub(crate) fn precondition_failed(session_id: Uuid, position: i64) -> ProblemDetail {
+    ProblemDetail::new(
         ErrorKind::PreconditionFailed,
         StatusCode::PRECONDITION_FAILED,
         format!(
@@ -636,7 +664,7 @@ pub(crate) fn check_if_match(
         ),
     )
     .with("session_id", session_id.to_string())
-    .with("position", position))
+    .with("position", position)
 }
 
 /// The hash an image view names. A message read back holds a reference into the store; one
@@ -1023,21 +1051,31 @@ pub(crate) async fn get_blob(
         .await
         .map_err(|error| ProblemDetail::internal_sanitized("failed to load the image", error))?;
     match blob {
-        Some(blob) => Ok((
-            [
-                (header::CONTENT_TYPE, blob.media_type),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            ],
-            blob.bytes,
-        )
-            .into_response()),
-        None => Err(ProblemDetail::new(
-            ErrorKind::NotFound,
-            StatusCode::NOT_FOUND,
-            format!("session '{id}' has no image blob '{hash}'"),
-        )
-        .with("session_id", id.to_string())),
+        Some(blob) => Ok(blob_response(blob.media_type, blob.bytes)),
+        None => Err(blob_not_found(id, &hash)),
     }
+}
+
+/// An image's bytes as the blob route answers with them, under their media type.
+pub(crate) fn blob_response(media_type: String, bytes: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, media_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// The 404 for an image no message of session `id` holds.
+pub(crate) fn blob_not_found(id: Uuid, hash: &str) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::NotFound,
+        StatusCode::NOT_FOUND,
+        format!("session '{id}' has no image blob '{hash}'"),
+    )
+    .with("session_id", id.to_string())
 }
 
 #[cfg(test)]

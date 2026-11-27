@@ -1,5 +1,6 @@
-//! A session's history on the runtime: `GET /v1/sessions/{id}/history`, read from the catalog in
-//! the rows a live observer is sent.
+//! A session's conversation on the runtime, read from the catalog in the rows a live observer is
+//! sent: `GET /v1/sessions/{id}/history`, `GET /v1/sessions/{id}/context/messages` and
+//! `GET /v1/sessions/{id}/blobs/{hash}`.
 
 use axum::{
     Json,
@@ -7,7 +8,7 @@ use axum::{
     http::header,
     response::{IntoResponse, Response},
 };
-use meka_base::error::MekaError;
+use meka_base::error::{ErrorKind, MekaError};
 use uuid::Uuid;
 
 use super::state::ServeState;
@@ -15,12 +16,14 @@ use crate::{
     host::http::{
         errors::ProblemDetail,
         handlers::messages::{
-            HISTORY_PAGE_ENTRIES, HISTORY_PAGE_MOST_ENTRIES, HistoryQuery, HistoryResponse,
-            both_edges, conversation_etag, recorded_history_item,
+            ContextMessagesResponse, HISTORY_PAGE_ENTRIES, HISTORY_PAGE_MOST_ENTRIES, HistoryQuery,
+            HistoryResponse, blob_not_found, blob_response, both_edges, context_message,
+            conversation_etag, recorded_history_item,
         },
         scope,
     },
     runtime::{event::RowPosition, history::HistoryEdge},
+    view::CompactionView,
 };
 
 pub(crate) async fn history(
@@ -67,4 +70,67 @@ pub(crate) async fn history(
         }),
     )
         .into_response())
+}
+
+pub(crate) async fn context_messages(
+    State(state): State<ServeState>,
+    _scoped: scope::Scoped<scope::SessionsRead>,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ProblemDetail> {
+    let view = state
+        .runtime
+        .catalog()
+        .context(id)
+        .await
+        .map_err(|error| refusal("failed to read the context", error))?;
+    let messages = view
+        .messages
+        .iter()
+        .map(|entry| {
+            context_message(
+                entry.position.0,
+                entry.at.to_rfc3339(),
+                entry.turn_id,
+                &entry.message,
+                entry
+                    .summary
+                    .as_ref()
+                    .map(|summary| CompactionView::new(&summary.record, summary.generation)),
+            )
+        })
+        .collect();
+    Ok((
+        [(header::ETAG, conversation_etag(view.position.0))],
+        Json(ContextMessagesResponse {
+            session_id: id,
+            position: view.position.0,
+            messages,
+        }),
+    )
+        .into_response())
+}
+
+pub(crate) async fn blob(
+    State(state): State<ServeState>,
+    _scoped: scope::Scoped<scope::SessionsRead>,
+    Path((id, hash)): Path<(Uuid, String)>,
+) -> Result<Response, ProblemDetail> {
+    match state.runtime.catalog().blob(id, &hash).await {
+        Ok(blob) => Ok(blob_response(blob.media_type, blob.bytes)),
+        Err(error @ MekaError::BlobNotFound { .. }) => {
+            tracing::debug!("answered 404 for image {hash} of session {id}: {error}");
+            Err(blob_not_found(id, &hash))
+        }
+        Err(error) => Err(refusal("failed to load the image", error)),
+    }
+}
+
+/// What a call on the catalog is answered when it fails with `error`: a refusal as every route
+/// words it, and a fault as a 500 whose cause goes to the log, under `context`.
+pub(crate) fn refusal(context: &str, error: MekaError) -> ProblemDetail {
+    if error.kind() == ErrorKind::Internal {
+        ProblemDetail::internal_sanitized(context, error)
+    } else {
+        ProblemDetail::for_error(&error, false)
+    }
 }

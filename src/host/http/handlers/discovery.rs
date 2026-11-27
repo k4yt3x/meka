@@ -55,9 +55,14 @@ pub(crate) struct ReadyResponse {
 /// case `required` exists to allow. `Pending` doesn't count either, since it resolves on its own
 /// and a probe that flaps during startup is worse than one that waits.
 fn any_required_server_failed(not_connected: &[meka_mcp::NotConnected]) -> bool {
-    not_connected.iter().any(|server| {
-        server.required && matches!(server.state, meka_mcp::ServerState::Failed { .. })
-    })
+    not_connected
+        .iter()
+        .any(|server| blocks_turns(server.required, &server.state))
+}
+
+/// Whether a server in `state` makes the instance unready: one `required` that failed.
+pub(crate) fn blocks_turns(required: bool, state: &meka_mcp::ServerState) -> bool {
+    required && matches!(state, meka_mcp::ServerState::Failed { .. })
 }
 
 /// Readiness probe. Returns 200 iff the server is in a state where new turn requests can
@@ -92,6 +97,16 @@ pub(crate) async fn ready(State(state): State<ServerState>) -> impl IntoResponse
         None => true,
     };
 
+    readiness(session_db, profile_configured, mcp_healthy)
+}
+
+/// The readiness probe's answer, from whether the session database answered, whether a profile
+/// is configured, and whether every required MCP server is healthy.
+pub(crate) fn readiness(
+    session_db: bool,
+    profile_configured: bool,
+    mcp_healthy: bool,
+) -> (StatusCode, Json<ReadyResponse>) {
     let healthy = session_db && profile_configured && mcp_healthy;
     let body = ReadyResponse {
         status: if healthy {

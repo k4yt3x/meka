@@ -373,20 +373,25 @@ async fn shown(state: &ServeState, session_id: Uuid) -> Result<Listed, ProblemDe
 fn refused(state: &ServeState, session_id: Uuid, error: MekaError) -> ProblemDetail {
     match error {
         MekaError::TurnInFlight { .. } => turn_in_flight_conflict(session_id, "run a turn"),
-        MekaError::TooManyTurns { retry_after } => ProblemDetail::new(
-            ErrorKind::ConcurrencyLimit,
-            StatusCode::TOO_MANY_REQUESTS,
-            format!(
-                "process-wide concurrent-turn limit of {cap} reached; retry shortly",
-                cap = state.config.max_concurrent_turns.unwrap_or_default()
-            ),
-        )
-        .with_retry_after(u32::try_from(retry_after.as_secs()).unwrap_or(u32::MAX)),
+        MekaError::TooManyTurns { retry_after } => at_the_cap(state, retry_after),
         MekaError::EmptyPrompt => {
             ProblemDetail::for_error(&error, state.config.relay_provider_errors)
         }
         error => agent_build_problem(session_id, "failed to run the turn", error),
     }
+}
+
+/// The 429 for a turn refused at the process's cap, told to ask again after `retry_after`.
+pub(crate) fn at_the_cap(state: &ServeState, retry_after: std::time::Duration) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::ConcurrencyLimit,
+        StatusCode::TOO_MANY_REQUESTS,
+        format!(
+            "process-wide concurrent-turn limit of {cap} reached; retry shortly",
+            cap = state.config.max_concurrent_turns.unwrap_or_default()
+        ),
+    )
+    .with_retry_after(u32::try_from(retry_after.as_secs()).unwrap_or(u32::MAX))
 }
 
 /// The invocation of the installed skill `name` a turn opens on, `directive` its words, as the

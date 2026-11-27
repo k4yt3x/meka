@@ -104,22 +104,34 @@ pub(crate) async fn info(
     scoped: scope::Scoped<scope::AnyRead>,
 ) -> Result<Json<InfoResponse>, ProblemDetail> {
     let config = &state.shared.config;
-    let mut scopes: Vec<String> = scoped.principal.scopes.to_vec();
-    scopes.sort_unstable();
-    let default_working_directory = sees_session_directories(&scoped.principal)
-        .then(super::sessions::default_working_directory)
-        .and_then(stated_directory);
-    Ok(Json(InfoResponse {
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        default_permission: config.permission.to_string(),
-        enabled_permissions: config
-            .enabled_permissions
-            .iter()
-            .map(|p| p.to_string())
-            .collect(),
-        scopes,
-        default_working_directory,
-    }))
+    Ok(Json(InfoResponse::new(
+        &scoped.principal,
+        config.permission,
+        &config.enabled_permissions,
+    )))
+}
+
+impl InfoResponse {
+    /// What `principal` is told of a server whose sessions start at `default` and may take the
+    /// levels `enabled`.
+    pub(crate) fn new(
+        principal: &Principal,
+        default: meka_base::permission::Permission,
+        enabled: &meka_base::permission::EnabledPermissions,
+    ) -> Self {
+        let mut scopes: Vec<String> = principal.scopes.to_vec();
+        scopes.sort_unstable();
+        let default_working_directory = sees_session_directories(principal)
+            .then(super::sessions::default_working_directory)
+            .and_then(stated_directory);
+        Self {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            default_permission: default.to_string(),
+            enabled_permissions: enabled.iter().map(|p| p.to_string()).collect(),
+            scopes,
+            default_working_directory,
+        }
+    }
 }
 
 /// `GET /v1/skills`: installed skill palette. Mirrors what the screen's `/skill` command and

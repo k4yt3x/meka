@@ -56,6 +56,18 @@ pub(crate) struct CompactRequestBody {
     pub(crate) keep_recent: Option<bool>,
 }
 
+/// The body of `POST /v1/sessions/{id}/compact`, refused as a 422 when it is not one.
+pub(crate) fn compact_body(raw_body: &[u8]) -> Result<CompactRequestBody, ProblemDetail> {
+    // An empty body means "compact with no guidance", which is the common case; `serde_json` would
+    // reject the zero-length slice, so treat it as `{}` rather than making every client send one.
+    if raw_body.is_empty() {
+        Ok(CompactRequestBody::default())
+    } else {
+        serde_json::from_slice(raw_body)
+            .map_err(|error| ProblemDetail::invalid_body("compact", error))
+    }
+}
+
 /// `POST /v1/sessions/{id}/compact`: summarize the conversation now.
 #[utoipa::path(
     post,
@@ -87,14 +99,7 @@ pub(crate) async fn compact(
     Path(id): Path<Uuid>,
     raw_body: Bytes,
 ) -> Result<Response, ProblemDetail> {
-    // An empty body means "compact with no guidance", which is the common case; `serde_json` would
-    // reject the zero-length slice, so treat it as `{}` rather than making every client send one.
-    let body: CompactRequestBody = if raw_body.is_empty() {
-        CompactRequestBody::default()
-    } else {
-        serde_json::from_slice(&raw_body)
-            .map_err(|error| ProblemDetail::invalid_body("compact", error))?
-    };
+    let body = compact_body(&raw_body)?;
 
     // Acquired under the sessions read-lock, the way `submit_turn` does it (see the note there).
     // `DELETE`'s write-lock blocks behind any reader, so taking the guard inside the read lock is
@@ -660,6 +665,17 @@ fn rewound(item: HistoryItem) -> Response {
         .into_response()
 }
 
+/// The 409 for a rewind of a session another process is running.
+pub(crate) fn rewind_held_elsewhere(id: Uuid) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::SessionLocked,
+        StatusCode::CONFLICT,
+        "another Meka process is running this session, so its conversation cannot be rewound from \
+         here",
+    )
+    .with("session_id", id.to_string())
+}
+
 /// Rewind a session this server has not loaded, without loading it.
 ///
 /// `Ok(None)` means the session became resident while this was deciding, and the caller must take
@@ -701,13 +717,7 @@ async fn rewind_dormant_session(
         .store
         .lock_session(id)
         .map_err(|error| match error {
-            meka_base::error::MekaError::SessionLocked(_) => ProblemDetail::new(
-                ErrorKind::SessionLocked,
-                StatusCode::CONFLICT,
-                "another Meka process is running this session, so its conversation cannot be \
-             rewound from here",
-            )
-            .with("session_id", id.to_string()),
+            meka_base::error::MekaError::SessionLocked(_) => rewind_held_elsewhere(id),
             other => ProblemDetail::internal_sanitized("failed to lock session for rewind", other)
                 .with("session_id", id.to_string()),
         })?;
@@ -788,7 +798,7 @@ pub(crate) async fn turns(
 ) -> Result<Json<TurnsResponse>, ProblemDetail> {
     // Read-only, like `/history`: a listing never revives a session.
     require_session_exists(&state, id).await?;
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let limit = turns_limit(query.limit);
     let (turns, next_before) = state
         .shared
         .store
@@ -807,6 +817,11 @@ pub(crate) async fn turns(
             .collect(),
         next_before,
     }))
+}
+
+/// How many turns a page of `GET /v1/sessions/{id}/turns` holds for `limit`.
+pub(crate) fn turns_limit(limit: Option<u32>) -> u32 {
+    limit.unwrap_or(50).clamp(1, 200)
 }
 
 /// `GET /v1/sessions/{id}/turns/{turn_id}`: one turn, the resource a detached request's
@@ -867,14 +882,17 @@ pub(crate) async fn turn(
                 .in_flight_turn(entry.agent.cells().permission.get())
         })
         .filter(|turn| turn.id == turn_id);
-    live.map(view).ok_or_else(|| {
-        ProblemDetail::new(
-            ErrorKind::NotFound,
-            StatusCode::NOT_FOUND,
-            format!("no turn {turn_id} began on session {id}"),
-        )
-        .with("session_id", id.to_string())
-    })
+    live.map(view).ok_or_else(|| turn_not_found(id, turn_id))
+}
+
+/// The 404 for a turn that did not begin on session `id`.
+pub(crate) fn turn_not_found(id: Uuid, turn_id: Uuid) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::NotFound,
+        StatusCode::NOT_FOUND,
+        format!("no turn {turn_id} began on session {id}"),
+    )
+    .with("session_id", id.to_string())
 }
 
 /// `GET /v1/sessions/{id}/export`: the session's archive.
@@ -936,6 +954,19 @@ fn store_too_large(count: usize) -> ProblemDetail {
     )
 }
 
+/// The archive the body of `POST /v1/sessions/import` holds, refused as a 422 when it is none or
+/// holds more sessions than one request imports.
+pub(crate) fn import_archive(
+    raw_body: &[u8],
+) -> Result<meka_store::export::SessionExport, ProblemDetail> {
+    let export = meka_store::export::parse_session_export(raw_body)
+        .map_err(|error| ProblemDetail::invalid_body("session import", error))?;
+    if export.sessions.len() > meka_store::export::MAX_IMPORT_SESSIONS {
+        return Err(store_too_large(export.sessions.len()));
+    }
+    Ok(export)
+}
+
 /// `POST /v1/sessions/import`: recreate a session tree from an export envelope.
 #[utoipa::path(
     post,
@@ -957,11 +988,7 @@ pub(crate) async fn import(
     _scoped: scope::Scoped<scope::SessionsWrite>,
     raw_body: Bytes,
 ) -> Result<(StatusCode, Json<ImportResponse>), ProblemDetail> {
-    let export = meka_store::export::parse_session_export(&raw_body)
-        .map_err(|error| ProblemDetail::invalid_body("session import", error))?;
-    if export.sessions.len() > meka_store::export::MAX_IMPORT_SESSIONS {
-        return Err(store_too_large(export.sessions.len()));
-    }
+    let export = import_archive(&raw_body)?;
     // Version mismatch, an empty session list and a profile this server does not configure all
     // surface here, as 422 rather than 500: the envelope is the caller's, so a rejection is a
     // statement about their input. An archive that names no profile adopts this server's default,

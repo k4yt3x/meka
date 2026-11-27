@@ -1,19 +1,23 @@
 //! The webhooks on the runtime: one subscriber of the process stream that misses nothing, whose
-//! deliveries today's sender sends. A task's end is announced once across every process on the
-//! store, by whichever wins its claim.
+//! deliveries today's sender sends, and which sees every turn's end once whoever else reads it, so
+//! a root session's failed turn is logged there. A task's end is announced once across every
+//! process on the store, by whichever wins its claim.
 
-use meka_base::task::BackgroundTask;
+use meka_base::{
+    task::BackgroundTask,
+    turn::{TurnSource, TurnStatus},
+};
 
 use super::{
-    frames::{Delivery, Webhooks},
+    frames::{Delivery, Webhooks, log_turn_failure},
     state::ServeState,
 };
 use crate::{
     host::http::webhook::{ANNOUNCE_RETRY_DELAYS, WebhookDispatcher},
     runtime::{
-        event::{Published, ReadFrom},
+        event::{Published, ReadFrom, TurnEvent},
         process::Runtime,
-        stream::{ProcessEvent, ProcessSubscription},
+        stream::{ProcessEvent, ProcessSubscription, Sharing},
         tree::Tasks,
     },
 };
@@ -30,9 +34,10 @@ pub(crate) fn spawn(state: &ServeState) -> tokio::task::JoinHandle<()> {
     ))
 }
 
-/// Read `subscription` promptly, as a subscriber that misses nothing must, and send what each event
-/// delivers. The tasks ended and announced by nobody are read at the start and each time a session
-/// becomes resident here, which is when a task left by an earlier process can first be told.
+/// Read `subscription` promptly, as a subscriber that misses nothing must, log each root session's
+/// failed turn, and send what each event delivers. The tasks ended and announced by nobody are read
+/// at the start and each time a session becomes resident here, which is when a task left by an
+/// earlier process can first be told.
 async fn deliver(
     runtime: Runtime,
     sender: WebhookDispatcher,
@@ -41,6 +46,18 @@ async fn deliver(
 ) {
     sweep(&runtime, &sender, &mut webhooks).await;
     while let Some(published) = subscription.next().await {
+        // A compaction's failure is logged by the route that answers it, and a sub-agent's is its
+        // parent's tool result.
+        if let ProcessEvent::Turn {
+            whose: Sharing::Root,
+            event: TurnEvent::Ended(closing),
+            ..
+        } = &*published.event
+            && closing.ending.status == TurnStatus::Failed
+            && closing.source != TurnSource::Compaction
+        {
+            log_turn_failure(closing);
+        }
         for delivery in webhooks.deliveries(&published) {
             send(&runtime.tasks(), &sender, delivery);
         }

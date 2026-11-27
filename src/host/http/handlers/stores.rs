@@ -28,7 +28,7 @@ use crate::{
 
 /// Turn a store-layer `Err(String)` into a 422. Every one of them is a statement about the caller's
 /// input (bad name, empty description, a symlink in the way), not a server fault.
-fn store_error(message: String) -> ProblemDetail {
+pub(crate) fn store_error(message: String) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::InvalidBody,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -36,7 +36,7 @@ fn store_error(message: String) -> ProblemDetail {
     )
 }
 
-fn not_found(noun: &str, name: &str) -> ProblemDetail {
+pub(crate) fn not_found(noun: &str, name: &str) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::NotFound,
         StatusCode::NOT_FOUND,
@@ -49,7 +49,7 @@ fn not_found(noun: &str, name: &str) -> ProblemDetail {
 /// `not-found` rather than `invalid-body`: nothing is wrong with the request, there is simply
 /// nowhere to write. A client switching on `type` would read `invalid-body` as "fix your JSON" and
 /// retry forever against a store that does not exist.
-fn store_disabled(noun: &str) -> ProblemDetail {
+pub(crate) fn store_disabled(noun: &str) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::NotFound,
         StatusCode::NOT_FOUND,
@@ -330,7 +330,7 @@ pub(crate) struct MemoryListResponse {
 }
 
 /// Turn a store error into a 500 that says which call failed without leaking the query.
-fn memory_failure(error: meka_base::error::MekaError) -> ProblemDetail {
+pub(crate) fn memory_failure(error: meka_base::error::MekaError) -> ProblemDetail {
     ProblemDetail::internal_sanitized("memory store unavailable", error)
 }
 
@@ -361,12 +361,55 @@ pub(crate) struct MemoryListQuery {
     pub(crate) project: Option<String>,
 }
 
+impl MemoryListQuery {
+    /// The memories the query selects: the same filter the agent's tool and the CLI take, so the
+    /// three doors select the same rows.
+    pub(crate) fn filter(&self) -> Result<meka_store::memory::MemoryFilter, ProblemDetail> {
+        Ok(meka_store::memory::MemoryFilter {
+            view: meka_store::memory::MemoryView::for_operator(self.project.as_deref()),
+            referencing: self
+                .referencing
+                .clone()
+                .filter(|target| !target.trim().is_empty()),
+            unverified_for: match self
+                .unverified
+                .as_deref()
+                .filter(|window| !window.trim().is_empty())
+            {
+                Some(window) => Some(
+                    meka_base::memory::parse_unverified_window(window)
+                        .map_err(|message| store_error(format!("unverified: {message}")))?,
+                ),
+                None => None,
+            },
+            expired: self.expired.unwrap_or(false),
+        })
+    }
+
+    /// The words to search for, none for the whole index.
+    pub(crate) fn words(&self) -> Option<String> {
+        self.q.clone().filter(|words| !words.trim().is_empty())
+    }
+
+    /// How many a search answers with at most.
+    pub(crate) fn limit(&self) -> usize {
+        self.limit.unwrap_or(10).clamp(1, 25) as usize
+    }
+}
+
 /// `?project=` on the single-memory routes: the tier the name is in, for a name that is in
 /// several projects; the global tier for an empty value.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub(crate) struct MemoryLookupQuery {
     #[serde(default)]
     pub(crate) project: Option<String>,
+}
+
+impl MemoryLookupQuery {
+    /// The tiers the name is looked for in, as an operator sees them.
+    pub(crate) fn view(&self) -> meka_store::memory::MemoryView {
+        meka_store::memory::MemoryView::for_operator(self.project.as_deref())
+    }
 }
 
 /// A store refusal a client can act on is a 422 carrying the store's sentence: a name in several
@@ -397,20 +440,8 @@ pub(crate) async fn list_memories(
     Query(query): Query<MemoryListQuery>,
 ) -> Result<Json<MemoryListResponse>, ProblemDetail> {
     let memories = &state.shared.memories;
-    // The same filter the agent's tool and the CLI take, so the three doors select the same rows.
-    let filter = meka_store::memory::MemoryFilter {
-        view: meka_store::memory::MemoryView::for_operator(query.project.as_deref()),
-        referencing: query.referencing.filter(|target| !target.trim().is_empty()),
-        unverified_for: match query.unverified.filter(|window| !window.trim().is_empty()) {
-            Some(window) => Some(
-                meka_base::memory::parse_unverified_window(&window)
-                    .map_err(|message| store_error(format!("unverified: {message}")))?,
-            ),
-            None => None,
-        },
-        expired: query.expired.unwrap_or(false),
-    };
-    let Some(words) = query.q.filter(|words| !words.trim().is_empty()) else {
+    let filter = query.filter()?;
+    let Some(words) = query.words() else {
         let listed = memories.list(&filter).await.map_err(memory_failure)?;
         return Ok(Json(MemoryListResponse {
             memories: listed
@@ -419,7 +450,7 @@ pub(crate) async fn list_memories(
                 .collect(),
         }));
     };
-    let limit = query.limit.unwrap_or(10).clamp(1, 25) as usize;
+    let limit = query.limit();
     // The same ladder the agent climbs, so an operator and the model find the same memories for
     // the same words. A query with no searchable words finds nothing, as the tool says.
     let found = memories
@@ -473,10 +504,7 @@ pub(crate) async fn get_memory(
     let memory = state
         .shared
         .memories
-        .get(
-            &name,
-            &meka_store::memory::MemoryView::for_operator(query.project.as_deref()),
-        )
+        .get(&name, &query.view())
         .await
         .map_err(memory_refusal)?
         .ok_or_else(|| not_found("memory", &name))?;
@@ -539,6 +567,28 @@ pub(crate) struct WriteMemoryRequest {
     /// would share is refused.
     #[serde(default)]
     pub(crate) project: Option<String>,
+}
+
+impl WriteMemoryRequest {
+    /// The write of memory `name` the body asks for, as the memory door takes it: every door's
+    /// rules are the door's to ask, an existing memory updated or moved.
+    pub(crate) fn into_write(self, name: String) -> meka_store::memory::MemoryWrite {
+        meka_store::memory::MemoryWrite {
+            name,
+            view: meka_store::memory::MemoryView::All,
+            project: self.project,
+            description: Some(self.description),
+            tags: self.tags,
+            body: self.body,
+            priority: self.priority,
+            load: self.load,
+            references: self.references,
+            source: self.source,
+            expires: self.expires,
+            verified: self.verified.unwrap_or(false),
+            if_exists: meka_store::memory::IfExists::Replace,
+        }
+    }
 }
 
 /// `PUT /v1/memories/{name}`: create or update a memory.
@@ -679,10 +729,7 @@ pub(crate) async fn delete_memory(
     if state
         .shared
         .memories
-        .delete(
-            &name,
-            &meka_store::memory::MemoryView::for_operator(query.project.as_deref()),
-        )
+        .delete(&name, &query.view())
         .await
         .map_err(memory_refusal)?
         .is_none()
@@ -737,14 +784,7 @@ pub(crate) async fn list_tools(
         .await
         .get(&id)
         .cloned()
-        .ok_or_else(|| {
-            ProblemDetail::new(
-                ErrorKind::SessionNotLoaded,
-                StatusCode::CONFLICT,
-                "session is not loaded; submit a turn to load it",
-            )
-            .with("session_id", id.to_string())
-        })?;
+        .ok_or_else(|| tools_need_a_loaded_session(id))?;
     // The hoisted clone, not `runtime.tool_registry`: a streaming turn holds the runtime mutex from
     // admission to completion, so reading through it would make this hang for minutes on exactly
     // the sessions a client is most likely to ask about. The registry is `Arc`-backed, so this
@@ -758,6 +798,16 @@ pub(crate) async fn list_tools(
             })
             .collect(),
     }))
+}
+
+/// The 409 for the tools of a session that is not loaded: a catalog needs a live registry.
+pub(crate) fn tools_need_a_loaded_session(id: uuid::Uuid) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::SessionNotLoaded,
+        StatusCode::CONFLICT,
+        "session is not loaded; submit a turn to load it",
+    )
+    .with("session_id", id.to_string())
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -784,16 +834,28 @@ pub(crate) struct InstructionsResponse {
 fn instructions_response(state: &ServerState, shows_paths: bool) -> InstructionsResponse {
     let found = meka_base::sync::read(&state.shared.instructions).clone();
     let path = crate::installation::instructions_target(&state.shared.config).ok();
-    InstructionsResponse {
-        source: found
-            .as_ref()
-            .filter(|_| shows_paths)
-            .map(|found| found.source.to_string()),
-        content: found.map(|found| found.text),
-        writable: path.is_some(),
-        path: path
-            .filter(|_| shows_paths)
-            .map(|path| path.display().to_string()),
+    InstructionsResponse::new(found, path, shows_paths)
+}
+
+impl InstructionsResponse {
+    /// The instructions `found`, which a write would land in `path` for, with both of where they
+    /// are shown only when `shows_paths`.
+    pub(crate) fn new(
+        found: Option<meka_base::instructions::Instructions>,
+        path: Option<std::path::PathBuf>,
+        shows_paths: bool,
+    ) -> Self {
+        Self {
+            source: found
+                .as_ref()
+                .filter(|_| shows_paths)
+                .map(|found| found.source.to_string()),
+            content: found.map(|found| found.text),
+            writable: path.is_some(),
+            path: path
+                .filter(|_| shows_paths)
+                .map(|path| path.display().to_string()),
+        }
     }
 }
 
@@ -950,7 +1012,7 @@ pub(crate) struct ProjectNameRequest {
 /// resource that is not there, said in the words every door refuses an unknown project with;
 /// every other refusal is the store's own sentence about what was sent, and a database fault is
 /// the sanitized 500.
-fn project_refusal(error: meka_base::error::MekaError, relay: bool) -> ProblemDetail {
+pub(crate) fn project_refusal(error: meka_base::error::MekaError, relay: bool) -> ProblemDetail {
     match error {
         unknown @ meka_base::error::MekaError::UnknownProject { .. } => ProblemDetail::new(
             ErrorKind::NotFound,

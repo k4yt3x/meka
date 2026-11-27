@@ -63,6 +63,8 @@ fn state(runtime: &Runtime) -> ServeState {
         writes: Writes::default(),
         webhooks: WebhookDispatcher::new(Vec::new()),
         leaving: tokio_util::sync::CancellationToken::new(),
+        clock: meka_base::clock::Clock::system(),
+        logins: crate::host::http::next::installation::HttpLogins::default(),
         #[cfg(any(debug_assertions, feature = "mock-provider"))]
         turn_hold: None,
     }
