@@ -211,6 +211,24 @@ impl Install {
         .runtime
     }
 
+    /// A runtime that serves nothing on its own, with `serving`, a host's own part of serving the
+    /// file, that words an error with `text` inside a sentence of the runtime's own.
+    pub(in crate::runtime) async fn runtime_started_wording(
+        &self,
+        scripts: &Arc<Scripts>,
+        serving: Box<dyn HostServing>,
+        text: ItemErrorText,
+    ) -> Runtime {
+        self.open_as(
+            scripts,
+            (Serves::Nothing, settings(), Vec::new()),
+            CliOverrides::default(),
+            (Some(serving), None, Some(text)),
+        )
+        .await
+        .runtime
+    }
+
     async fn open_as(
         &self,
         scripts: &Arc<Scripts>,
@@ -280,6 +298,17 @@ impl Install {
     /// The installation's `config.toml`.
     pub(in crate::runtime) fn config_file(&self) -> PathBuf {
         self.directories.config_file().expect("a config file")
+    }
+
+    /// Move the modification time of `config.toml` on, as an edit from outside leaves it: the file
+    /// reads as changed since it was last read whole, whatever the file system's clock resolves.
+    pub(in crate::runtime) fn file_moved_on(&self) {
+        let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(self.config_file())
+            .and_then(|file| file.set_modified(later))
+            .expect("its time moved on");
     }
 
     pub(in crate::runtime) fn work(&self) -> PathBuf {

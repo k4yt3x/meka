@@ -594,7 +594,7 @@ impl Runtime {
         // file itself and ends only a login whose subject the file lacks, so after a door that
         // wrote nothing it ends nothing.
         self.end_logins_whose_subject_is_gone();
-        let (done, servers) = written.map_err(MekaError::from)?;
+        let (done, servers) = written.map_err(|failure| self.installation_refusal(failure))?;
         let done = done.into();
         let applied = Applied {
             edit,

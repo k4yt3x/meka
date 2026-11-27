@@ -1114,22 +1114,29 @@ pub(crate) enum InstructionsFailure<E> {
     Reload(meka_base::error::MekaError),
 }
 
-impl From<InstallationFailure<meka_base::error::MekaError>> for meka_base::error::MekaError {
+impl InstallationFailure<meka_base::error::MekaError> {
     /// A write of the installation whose edit speaks in [`meka_base::error::MekaError`], as one:
-    /// the file's own defect as the refusal it is, the edit's and the serving's as they are.
-    fn from(failure: InstallationFailure<meka_base::error::MekaError>) -> Self {
-        match failure {
-            InstallationFailure::Unservable(unservable) => {
-                crate::installation::refusal(unservable.to_string())
+    /// the file's own defect as the refusal it is, a startup refusal inside it in `word`'s terms,
+    /// the edit's and the serving's as they are.
+    pub(crate) fn worded(
+        self,
+        word: impl Fn(&meka_base::error::MekaError) -> String,
+    ) -> meka_base::error::MekaError {
+        match self {
+            Self::Unservable(unservable) => crate::installation::refusal(unservable.worded(word)),
+            Self::Unserved(ServeFailure::Unservable(unservable)) => {
+                crate::installation::refusal(unservable.after_the_write(word))
             }
-            InstallationFailure::Unserved(ServeFailure::Unservable(unservable)) => {
-                crate::installation::refusal(
-                    unservable.after_the_write(meka_base::error::MekaError::sentence),
-                )
-            }
-            InstallationFailure::Edit(error)
-            | InstallationFailure::Unserved(ServeFailure::Fault(error)) => error,
+            Self::Edit(error) | Self::Unserved(ServeFailure::Fault(error)) => error,
         }
+    }
+}
+
+impl From<InstallationFailure<meka_base::error::MekaError>> for meka_base::error::MekaError {
+    /// [`InstallationFailure::worded`] in the shell's words: what a surface that states an error by
+    /// its own sentence answers.
+    fn from(failure: InstallationFailure<meka_base::error::MekaError>) -> Self {
+        failure.worded(meka_base::error::MekaError::sentence)
     }
 }
 

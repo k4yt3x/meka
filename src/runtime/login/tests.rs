@@ -1105,6 +1105,34 @@ async fn a_write_not_served_ends_a_login_whose_subject_it_removed() {
     ));
 }
 
+/// A login begun on a file that cannot be served is refused with what startup refuses the file
+/// for, in the process's words.
+#[tokio::test(start_paused = true)]
+async fn a_login_begun_on_an_unservable_file_is_refused_in_the_process_s_words() {
+    let install = Install::with(LOGINS);
+    let broken = Arc::new(AtomicBool::new(false));
+    let runtime = install
+        .runtime_started_wording(
+            &Scripts::new(),
+            Box::new(RefusesOnceTold(Arc::clone(&broken))),
+            Arc::new(|_: &MekaError| "the host's own words".to_string()),
+        )
+        .await;
+    let _flows = Flows::on(&runtime);
+    // Changed since it was read whole, the file is held to everything as the begin reads it.
+    broken.store(true, Ordering::SeqCst);
+    install.file_moved_on();
+    let refusal = within(runtime.logins().begin(docs(), Arc::new(Desk::default())))
+        .await
+        .expect_err("refused");
+    assert!(
+        refusal
+            .to_string()
+            .ends_with("repair it first: the host's own words"),
+        "{refusal}"
+    );
+}
+
 /// An edit that ends a login is answered while the login's flow still ignores its end and holds
 /// its listener: nothing waits on a login but who asked for its end.
 #[tokio::test(start_paused = true)]

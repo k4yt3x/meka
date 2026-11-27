@@ -478,7 +478,7 @@ impl Runtime {
         let file = installation
             .installation_as_written()
             .map_err(|unservable| {
-                MekaError::from(InstallationFailure::<MekaError>::Unservable(unservable))
+                self.installation_refusal(InstallationFailure::Unservable(unservable))
             })?;
         let assembly = self.assembly();
         let flow = match subject {

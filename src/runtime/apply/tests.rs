@@ -839,6 +839,41 @@ async fn an_edit_whose_file_turns_unservable_before_its_serving_is_answered_writ
     assert!(file_of(&install).contains("[profiles.third]"));
 }
 
+/// What startup refuses a file for reads in the process's words inside an edit's refusal, whether
+/// the file is found unservable after the write or ahead of it.
+#[tokio::test(start_paused = true)]
+async fn what_startup_refuses_an_unservable_file_for_reads_in_the_process_s_words() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let broken = Arc::new(AtomicBool::new(false));
+    let runtime = install
+        .runtime_started_wording(
+            &scripts,
+            Box::new(RefusesOnceTold(Arc::clone(&broken))),
+            Arc::new(|_: &MekaError| "the host's own words".to_string()),
+        )
+        .await;
+    // Unchanged since it was read whole, the file is asked of the hook only as it is served.
+    broken.store(true, Ordering::SeqCst);
+    let after_the_write = refused(&runtime, a_profile("third", false)).await;
+    assert!(
+        after_the_write
+            .to_string()
+            .ends_with("repair it: the host's own words"),
+        "{after_the_write}"
+    );
+    // Changed since then, it is held to everything as the next edit reads it, ahead of its write.
+    install.file_moved_on();
+    let ahead_of_it = refused(&runtime, a_profile("fourth", false)).await;
+    assert!(
+        ahead_of_it
+            .to_string()
+            .ends_with("repair it first: the host's own words"),
+        "{ahead_of_it}"
+    );
+    assert!(!file_of(&install).contains("[profiles.fourth]"));
+}
+
 /// A profile rename written and then not served, the file turned unservable between the two, is
 /// answered so and nothing applied is told, and it reaches the resident sessions all the same, an
 /// unwritten one included: the rows and the file hold the new name.

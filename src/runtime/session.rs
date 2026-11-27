@@ -2240,10 +2240,7 @@ impl Session {
     /// `error` as the process words it in the reason of an item given up on for it: its own
     /// sentence when the process words none.
     fn worded(&self, error: &MekaError) -> String {
-        match &self.item_reason_text {
-            Some(text) => text(error),
-            None => error.sentence(),
-        }
+        super::process::worded(self.item_reason_text.as_ref(), error)
     }
 
     /// Withdraw the waiting item `id` for `reason`, recording `error` as why, and publish it when

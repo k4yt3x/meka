@@ -83,9 +83,10 @@ pub(crate) struct RuntimeSetup {
     /// row keeps it: none, and a put-off records nothing while a give-up keeps what an earlier
     /// attempt recorded.
     pub(crate) item_error_text: Option<ItemErrorText>,
-    /// How the process words the error in the reason an inbox item keeps once it is given up on
-    /// for that error, after the account of the give-up: none, the error's own sentence
-    /// ([`MekaError::sentence`]).
+    /// How the process words an error inside a sentence of the runtime's own ([`worded`]): the
+    /// reason an inbox item keeps once it is given up on for that error, after the account of the
+    /// give-up, and what startup refuses a `config.toml` that cannot be served for. None, the
+    /// error's own sentence ([`MekaError::sentence`]).
     pub(crate) item_reason_text: Option<ItemErrorText>,
     /// The process ends with one turn's answer: its sessions, and the sub-agents they spawn, tell
     /// their model that nothing is approved and nothing delivered later.
@@ -104,6 +105,16 @@ pub(crate) struct RuntimeSetup {
 /// How a process states an error on an inbox item, from the error to the text the item's row keeps,
 /// which the store does not read.
 pub(crate) type ItemErrorText = Arc<dyn Fn(&MekaError) -> String + Send + Sync>;
+
+/// `error` as a process that words errors with `text` words it inside a sentence of the runtime's
+/// own: its own sentence when the process words none. A refusal whose remedy is a command reads
+/// in the surface's terms there, as it does where the surface answers the error itself.
+pub(super) fn worded(text: Option<&ItemErrorText>, error: &MekaError) -> String {
+    match text {
+        Some(text) => text(error),
+        None => error.sentence(),
+    }
+}
 
 /// Which sessions the process opens turns for on its own, for the work that waits for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,8 +280,7 @@ struct Process {
     serves: Serves,
     /// How the process states an error on an inbox item it puts off or gives up on.
     item_error_text: Option<ItemErrorText>,
-    /// How the process words the error in the reason an item keeps once it is given up on for
-    /// that error.
+    /// How the process words an error inside a sentence of the runtime's own.
     item_reason_text: Option<ItemErrorText>,
     /// The highest event id issued, which every session's publisher numbers on from.
     mark: HighWaterMark,
@@ -619,6 +629,15 @@ impl Runtime {
     /// The serving of the installation and the queue of its edits, which `apply.rs` runs.
     pub(super) fn installation_edits(&self) -> (&SharedDeps, &EditQueue) {
         (&self.process.installation, &self.process.edits)
+    }
+
+    /// Why a write of the installation, or a door that begins one, did not end with the file
+    /// served, as one error: what startup refuses the file for reads in the process's words.
+    pub(super) fn installation_refusal(
+        &self,
+        failure: super::assembly::InstallationFailure<MekaError>,
+    ) -> MekaError {
+        failure.worded(|error| worded(self.process.item_reason_text.as_ref(), error))
     }
 
     /// The browser logins, which `login.rs` runs.
