@@ -23,6 +23,7 @@ use std::{
 use futures::{StreamExt, stream::FuturesUnordered};
 use meka_base::{
     error::{MekaError, Result},
+    inbox::InboxState,
     permission::Permission,
     schedule::Schedule,
 };
@@ -32,8 +33,9 @@ use uuid::Uuid;
 
 use super::{
     assembly::Assembly,
+    event::InboxChange,
     handle::{SessionHandle, SessionStatus},
-    process::{Runtime, Serves, Tree, WeakRuntime},
+    process::{ItemErrorText, Runtime, Serves, Tree, WeakRuntime},
     session::put_off_for_the_longest_wait,
     stream::{ProcessEvent, ProcessStream},
 };
@@ -83,6 +85,7 @@ impl Watcher {
         assembly: &Assembly,
         serves: Serves,
         inbox_retry_ceiling: Duration,
+        item_error_text: Option<ItemErrorText>,
     ) -> Option<Self> {
         if serves == Serves::Nothing {
             return None;
@@ -94,6 +97,7 @@ impl Watcher {
             store: store.clone(),
             stream: Arc::clone(runtime.stream()),
             inbox_retry_ceiling,
+            item_error_text,
             outcomes: assembly.config.background.enabled,
             poll_interval: assembly.config.schedule.poll_interval,
         }));
@@ -171,6 +175,8 @@ struct Watching {
     /// Where what it does to a session nobody holds here is told.
     stream: Arc<ProcessStream>,
     inbox_retry_ceiling: Duration,
+    /// How the process states an error on an inbox item it puts off or gives up on.
+    item_error_text: Option<ItemErrorText>,
     /// `[background].enabled`: whether outcomes are looked for.
     outcomes: bool,
     /// `[schedule].poll_interval`, which every poller of the store has polled at.
@@ -186,9 +192,22 @@ enum Due {
     Unasked,
 }
 
-/// The openings the watcher started, each answered once it has ended.
-type Openings =
-    FuturesUnordered<Pin<Box<dyn Future<Output = (Uuid, Result<SessionStatus>)> + Send>>>;
+/// The openings the watcher started, each answered once it has ended, with the fire it was started
+/// for when it was one.
+type Openings = FuturesUnordered<
+    Pin<Box<dyn Future<Output = (Uuid, Option<QueuedFire>, Result<SessionStatus>)> + Send>>,
+>;
+
+/// What became of the work the watcher was told of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    /// Handed to the session, resident here, which tells it.
+    Handed,
+    /// Handed to an opening the watcher started, which [`Watching::opened`] hears the end of.
+    Opening,
+    /// Handed to nobody: what waits is found again at the next pass.
+    Neither,
+}
 
 /// The watcher's one loop: at each tick, the sessions with work in the store; at each message, the
 /// session it names; at each answer, an opening it started. Ends when the process is gone.
@@ -214,12 +233,17 @@ async fn watch(
                 let Some(runtime) = runtime.upgrade() else {
                     return;
                 };
-                watching
+                let reached = watching
                     .reach(&runtime, session, waiting, Due::Unasked, &mut openings)
                     .await;
+                // A fire is told as arrived once: by the session it was handed to, by `opened`
+                // for an opening that ends without one, and here for every other ending.
+                if let (Waiting::Fire(fire), Reached::Neither) = (waiting, reached) {
+                    watching.tell_arrived(session, fire).await;
+                }
             }
-            Some((session, answered)) = openings.next(), if !openings.is_empty() => {
-                watching.opened(session, answered).await;
+            Some((session, fire, answered)) = openings.next(), if !openings.is_empty() => {
+                watching.opened(session, fire, answered).await;
             }
         }
     }
@@ -275,7 +299,8 @@ impl Watching {
     /// elsewhere holds it. Work `due` does not say is due is asked of the store first, ahead of any
     /// probe: a fire that joined one waiting out a retry, or an item put off, opens nothing, and
     /// the poll finds it once it is due. Nothing for a session leaving or held: what waits is found
-    /// again at the next pass.
+    /// again at the next pass. Answers what became of the work; the session it is handed to tells
+    /// a fire, and the caller tells one handed to nobody.
     async fn reach(
         &self,
         runtime: &Runtime,
@@ -283,24 +308,23 @@ impl Watching {
         waiting: Waiting,
         mut due: Due,
         openings: &mut Openings,
-    ) {
+    ) -> Reached {
         loop {
             if runtime.is_leaving() {
-                return;
+                return Reached::Neither;
             }
             if let Some((handle, _)) = runtime.lookup(session) {
                 waiting.tell(&handle);
-                return;
+                return Reached::Handed;
             }
             if self.serves != Serves::Unheld || matches!(waiting, Waiting::Outcome) {
-                return;
+                return Reached::Neither;
             }
             if due == Due::Now {
-                self.open(runtime, session, waiting, openings);
-                return;
+                return self.open(runtime, session, waiting, openings);
             }
             if !self.has_work_due(session).await {
-                return;
+                return Reached::Neither;
             }
             // Asked of the registry again: the read awaited, and the session may be resident or
             // the process leaving since.
@@ -309,17 +333,31 @@ impl Watching {
     }
 
     /// Open `session`, which has work due and no entry in the registry, then tell it of
-    /// `waiting`, when no other process holds its lock; the opening's answer joins `openings`.
-    fn open(&self, runtime: &Runtime, session: Uuid, waiting: Waiting, openings: &mut Openings) {
+    /// `waiting`, when no other process holds its lock; the opening's answer joins `openings`,
+    /// with the fire it was started for. Answers whether an opening was started.
+    fn open(
+        &self,
+        runtime: &Runtime,
+        session: Uuid,
+        waiting: Waiting,
+        openings: &mut Openings,
+    ) -> Reached {
         // Never probed with an entry here, in whatever phase: this process may hold its lock, and
         // a probe would take it for another's.
         if runtime.is_registered(session) || !lock_is_free(&self.store, session) {
-            return;
+            return Reached::Neither;
         }
         let handle = runtime.session(session);
         waiting.tell(&handle);
+        let fire = match waiting {
+            Waiting::Fire(fire) => Some(fire),
+            Waiting::Item | Waiting::Outcome => None,
+        };
         // Behind the wake, so answered once the opening has ended, with its refusal if it failed.
-        openings.push(Box::pin(async move { (session, handle.status().await) }));
+        openings.push(Box::pin(
+            async move { (session, fire, handle.status().await) },
+        ));
+        Reached::Opening
     }
 
     /// Whether `session` has an item a turn may take now, as the poll asks of every session.
@@ -339,12 +377,24 @@ impl Watching {
         }
     }
 
-    /// An opening the watcher started has ended. One that failed for a reason of the session's own
-    /// has its due items put off by the longest wait, counting the attempt, or given up on past the
-    /// ceiling, so a session that cannot be opened is not opened again at every pass. A session
-    /// another process holds, a sub-agent's (its parent drives it), one let go meanwhile and a
-    /// process that is leaving are not this: nothing is written.
-    async fn opened(&self, session: Uuid, answered: Result<SessionStatus>) {
+    /// An opening the watcher started has ended. One that failed, for whatever reason, tells the
+    /// `fire` it was started for as arrived, which the session would have told had it opened. One
+    /// that failed for a reason of the session's own then has its due items put off by the longest
+    /// wait, counting the attempt, or given up on past the ceiling, so a session that cannot be
+    /// opened is not opened again at every pass. A session another process holds, a sub-agent's
+    /// (its parent drives it), one let go meanwhile and a process that is leaving are not this:
+    /// nothing of its items is written.
+    async fn opened(
+        &self,
+        session: Uuid,
+        fire: Option<QueuedFire>,
+        answered: Result<SessionStatus>,
+    ) {
+        if answered.is_err()
+            && let Some(fire) = fire
+        {
+            self.tell_arrived(session, fire).await;
+        }
         let refused = match answered {
             Ok(_)
             | Err(
@@ -377,8 +427,9 @@ impl Watching {
         );
         // Written without the session's lock, as every door that leaves an item writes it: only
         // an item still due and as it was read is touched.
+        let stated = self.item_error_text.as_ref().map(|text| text(&refused));
         let changes =
-            put_off_for_the_longest_wait(&self.store, &due, self.inbox_retry_ceiling).await;
+            put_off_for_the_longest_wait(&self.store, &due, self.inbox_retry_ceiling, stated).await;
         tracing::debug!(
             "{count} inbox item(s) of session {session} put off or given up on",
             count = changes.len()
@@ -388,6 +439,21 @@ impl Watching {
                 session,
                 change: change.failed(&refused),
             });
+        }
+    }
+
+    /// Tell `fire` of `session` as arrived, while it still waits, as its session tells it: for a
+    /// fire handed to no session, so it is told once all the same.
+    async fn tell_arrived(&self, session: Uuid, fire: QueuedFire) {
+        match self.store.inbox_store().get(fire.item_id).await {
+            Ok(Some(item)) if item.state() == InboxState::Pending => {
+                self.stream.publish(ProcessEvent::Inbox {
+                    session,
+                    change: InboxChange::arrived(item, fire.replaces),
+                });
+            }
+            Ok(_) => tracing::debug!("inbox item {} was taken before it was told", fire.item_id),
+            Err(error) => tracing::warn!("failed to read inbox item {}: {error}", fire.item_id),
         }
     }
 }

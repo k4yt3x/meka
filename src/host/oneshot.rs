@@ -93,8 +93,10 @@ pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Asked) {
             reattach_grace: BACKGROUND_EXIT_GRACE,
             shutdown_grace: BACKGROUND_EXIT_GRACE,
             replay_events: 0,
+            default_directory: None,
         },
         serving: None,
+        item_error_text: None,
         one_shot: true,
         mcp_without_servers: false,
         #[cfg(test)]
@@ -207,7 +209,7 @@ impl Run {
     ) -> anyhow::Result<Leaving> {
         let asked = &self.asked;
         // Ahead of every side effect: a run refused for an empty prompt opens no session.
-        let input = TurnInput::sent(vec![opening])?;
+        let input = TurnInput::sent(vec![opening], Vec::new())?;
         let launch_directory = meka_base::workspace::launch_directory()?;
         // A pick needs the screen; a scripted run has to say which session it means.
         if asked.resume == Some(SessionResume::Pick) {
@@ -250,6 +252,7 @@ impl Run {
                         readable_roots: asked.readable_roots.clone(),
                         answers: ClientAnswers::default(),
                         write_row: WriteRow::AtFirstTurn,
+                        token_id: None,
                     })
                     .await?
             }

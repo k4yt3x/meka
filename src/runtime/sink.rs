@@ -63,6 +63,13 @@ const SINK_BUFFER_REPORTS: usize = 1024;
 /// several.
 const READ_BACK_ENTRIES: usize = 64;
 
+/// The shortest time between two events of one call's running command's output. The first chunk
+/// goes at once; what arrives within this of the last event sent is held, and goes with the next
+/// chunk that arrives after it or just ahead of the call's result. A chatty command writes
+/// thousands of small chunks a second, and an event each would fill an observer's queue and push
+/// out of it the numbered events it holds.
+const OUTPUT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+
 // What the channel carries.
 
 /// What the turn's side tells the session's side, in the order the engine did it.
@@ -298,7 +305,8 @@ impl Sink {
 #[async_trait]
 impl Frontend for Sink {
     async fn emit(&self, event: FrontendEvent) {
-        self.send(|drafts| drafts.translate(event)).await;
+        self.send(|drafts| drafts.translate(event, tokio::time::Instant::now()))
+            .await;
     }
 
     async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
@@ -546,6 +554,17 @@ struct Drafts {
     answered: HashMap<String, MessageRef>,
     /// The compaction in progress, by the id its events carry.
     compaction: Option<String>,
+    /// Each running command's output held back, by its call's id, and when the last event of it
+    /// was sent ([`OUTPUT_INTERVAL`]).
+    output: HashMap<String, HeldOutput>,
+}
+
+/// One call's running command's output held back since the last event of it.
+#[derive(Default)]
+struct HeldOutput {
+    held: String,
+    /// None until the first event of it is sent, so the first chunk is never held.
+    sent_at: Option<tokio::time::Instant>,
 }
 
 /// What kind of part the reply is streaming into.
@@ -565,6 +584,7 @@ impl Drafts {
         self.results = None;
         self.calls.clear();
         self.answered.clear();
+        self.output.clear();
     }
 
     fn new_ref(&mut self) -> MessageRef {
@@ -649,8 +669,9 @@ impl Drafts {
         self.next_part(results)
     }
 
-    /// What the engine's `event` becomes, under what the turn's side knows by now.
-    fn translate(&mut self, event: FrontendEvent) -> Vec<Report> {
+    /// What the engine's `event` becomes, under what the turn's side knows by now, `now` being
+    /// when it arrived.
+    fn translate(&mut self, event: FrontendEvent, now: tokio::time::Instant) -> Vec<Report> {
         let mut out = Vec::new();
         match event {
             FrontendEvent::SessionStarted { id } => {
@@ -786,6 +807,7 @@ impl Drafts {
                 }));
             }
             FrontendEvent::ToolCallDropped { id, started: _ } => {
+                self.output.remove(&id);
                 if let Some((part, result)) = self.calls.remove(&id) {
                     out.push(part_event(PartEvent::Dropped { part }));
                     if let Some(part) = result {
@@ -795,10 +817,18 @@ impl Drafts {
             }
             FrontendEvent::ToolCallOutputDelta { id, chunk } => {
                 if let Some(part) = self.result_of(&id) {
-                    out.push(part_event(PartEvent::Delta {
-                        part,
-                        delta: PartDelta::Output(chunk),
-                    }));
+                    let output = self.output.entry(id).or_default();
+                    output.held.push_str(&chunk);
+                    let held = output
+                        .sent_at
+                        .is_some_and(|sent| now.duration_since(sent) < OUTPUT_INTERVAL);
+                    if !held {
+                        output.sent_at = Some(now);
+                        out.push(part_event(PartEvent::Delta {
+                            part,
+                            delta: PartDelta::Output(std::mem::take(&mut output.held)),
+                        }));
+                    }
                 }
             }
             FrontendEvent::McpProgress(progress) => {
@@ -836,6 +866,14 @@ impl Drafts {
             } => {
                 let started = self.calls.remove(&id).and_then(|(_, result)| result);
                 let part = started.unwrap_or_else(|| self.result_part(&id));
+                if let Some(output) = self.output.remove(&id)
+                    && !output.held.is_empty()
+                {
+                    out.push(part_event(PartEvent::Delta {
+                        part,
+                        delta: PartDelta::Output(output.held),
+                    }));
+                }
                 out.push(part_event(PartEvent::Completed {
                     part,
                     block: Box::new(ContentBlock::ToolResult {

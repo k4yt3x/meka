@@ -76,7 +76,7 @@ pub(super) enum Command {
         answer: Answer<Subscription>,
     },
     Set {
-        change: SettingChange,
+        changes: Vec<SettingChange>,
         answer: Answer<SessionRecord>,
     },
     Tools {
@@ -126,8 +126,12 @@ pub(super) enum Command {
         items: Vec<Uuid>,
     },
     /// A profile or a project was renamed in the installation and on the rows: the session takes
-    /// the new name where it holds the old one. No answer.
+    /// the new name where it holds the old one, and tells its record once the rename is served.
+    /// No answer.
     Renamed(Renaming),
+    /// The renames taken since the last one told are served: the session tells its record. No
+    /// answer.
+    RenamesServed,
     /// A prompt its root holds for a sub-agent's work opened or closed: the sub-agent publishes
     /// it. No answer.
     Mirror(PromptEvent),
@@ -406,7 +410,14 @@ impl SessionHandle {
     /// only while no turn runs ([`MekaError::TurnInFlight`]). A change is written to the row
     /// before anything a turn reads moves, so a write the store refuses is a refused change.
     pub(crate) fn set(&self, change: SettingChange) -> Pending<SessionRecord> {
-        self.send(|answer| Command::Set { change, answer })
+        self.set_all(vec![change])
+    }
+
+    /// Change several settings at once, all or none: each is checked as [`Self::set`] checks one,
+    /// all of them before anything is written, then the row is written once and one record is
+    /// published. Answered with the session's record after them.
+    pub(crate) fn set_all(&self, changes: Vec<SettingChange>) -> Pending<SessionRecord> {
+        self.send(|answer| Command::Set { changes, answer })
     }
 
     /// The tools the session's turns may call.
@@ -487,11 +498,19 @@ impl SessionHandle {
     }
 
     /// Tell the session that `renaming` was made in the installation and on the rows, which it
-    /// takes where it holds the old name: what an edit of the installation sends, and waits on
-    /// nothing.
+    /// takes where it holds the old name, telling nothing of it yet: what an edit of the
+    /// installation sends, and waits on nothing.
     pub(super) fn renamed(&self, renaming: Renaming) {
         if self.mailbox.send(Command::Renamed(renaming)).is_err() {
             tracing::debug!("a rename reached a session that is gone");
+        }
+    }
+
+    /// Tell the session that the renames it took are served, so it tells its record: what an
+    /// edit of the installation sends once the file is served, and waits on nothing.
+    pub(super) fn renames_served(&self) {
+        if self.mailbox.send(Command::RenamesServed).is_err() {
+            tracing::debug!("a served rename reached a session that is gone");
         }
     }
 
@@ -722,9 +741,10 @@ impl TurnInput {
     }
 
     /// What a host sends as blocks: an invocation of a skill, or words and what is attached among
-    /// them; [`MekaError::EmptyPrompt`] for blocks that say nothing.
-    pub(crate) fn sent(blocks: Vec<ContentBlock>) -> Result<Self> {
-        meka_agent::TurnInput::sent(blocks, Vec::new()).map(Self)
+    /// them, with the images attached to them; [`MekaError::EmptyPrompt`] for blocks that say
+    /// nothing and no image.
+    pub(crate) fn sent(blocks: Vec<ContentBlock>, images: Vec<ImageSource>) -> Result<Self> {
+        meka_agent::TurnInput::sent(blocks, images).map(Self)
     }
 
     /// The engine's input, for the turn's task.

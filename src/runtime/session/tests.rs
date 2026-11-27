@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::runtime::{
-    event::{PartKind, Published},
+    event::{PartKind, Published, ReadFrom},
     handle::TurnInput,
     process::WeakRuntime,
     prompt::{AllowingAsks, Asking, Asks},
@@ -108,6 +108,8 @@ pub(in crate::runtime) struct Setup {
     arriving: bool,
     /// Whether the turn's task dies as it asks its first put-back, before the session is asked.
     dies_at_the_put_back: bool,
+    /// How the process states an error on an inbox item it puts off or gives up on.
+    item_error_text: Option<ItemErrorText>,
 }
 
 /// A session opened in a test, and what the test reads beside it.
@@ -212,7 +214,14 @@ impl Setup {
             )),
             arriving: false,
             dies_at_the_put_back: false,
+            item_error_text: None,
         }
+    }
+
+    /// Stating an error on an inbox item it puts off or gives up on as `text` does.
+    fn stating(mut self, text: ItemErrorText) -> Self {
+        self.item_error_text = Some(text);
+        self
     }
 
     /// With an engine that asks the session what arrives, as a process builds it: an interrupt a
@@ -643,6 +652,7 @@ impl Setup {
             }),
             reattach_grace: GRACE,
             inbox_retry_ceiling: CEILING,
+            item_error_text: self.item_error_text,
             opens_turns: self.opens_turns,
             intake,
             reports,
@@ -1496,13 +1506,13 @@ async fn a_turn_opens_on_an_invocation_sent_as_it_is() {
         provider_fields: None,
     };
     assert!(matches!(
-        TurnInput::sent(vec![blank]),
+        TurnInput::sent(vec![blank], Vec::new()),
         Err(MekaError::EmptyPrompt)
     ));
     let session = Setup::new(vec![text_round("ok")]).open().await;
     let mut events = watch(&session.handle).await;
     within(session.handle.start(NewTurn {
-        input: TurnInput::sent(vec![invocation.clone()]).expect("it says something"),
+        input: TurnInput::sent(vec![invocation.clone()], Vec::new()).expect("it says something"),
         ..says("unused")
     }))
     .await
@@ -1602,6 +1612,50 @@ async fn a_start_the_engine_refuses_is_told_to_nobody() {
         .expect("the words alone are admitted");
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+}
+
+/// A turn opened on blocks sent as they are carries the images sent with them, into the row of its
+/// prompt.
+#[tokio::test(start_paused = true)]
+async fn a_turn_sent_as_blocks_carries_its_images() {
+    let session = Setup::new(vec![text_round("I see it")]).open().await;
+    let mut events = watch(&session.handle).await;
+    let input = TurnInput::sent(
+        vec![ContentBlock::Text {
+            text: "look".to_string(),
+            provider_fields: None,
+        }],
+        vec![ImageSource::Base64 {
+            media_type: "image/png".to_string(),
+            data: "QUJD".to_string(),
+        }],
+    )
+    .expect("blocks and an image");
+    within(session.handle.start(NewTurn {
+        input,
+        ..says("look")
+    }))
+    .await
+    .expect("admitted");
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let prompt = seen
+        .iter()
+        .find_map(|event| match &**event {
+            Event::Recorded(Recorded {
+                row: Row::Message { body, .. },
+                ..
+            }) if body.role == Role::User => Some(Arc::clone(body)),
+            _ => None,
+        })
+        .expect("the prompt's row");
+    assert!(
+        prompt
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Image { .. })),
+        "{prompt:?}"
+    );
 }
 
 /// Commands called while the engine admits a turn are served once it has answered, so nobody is
@@ -2119,7 +2173,7 @@ async fn the_first_event_of_a_subscription_is_the_snapshot() {
     assert!(is_started(&started.event));
     until_ended(&mut early).await;
     let (_, snapshot) = attach(&session.handle, Observer {
-        after: started.id,
+        reads_from: ReadFrom::After(started.id.expect("numbered")),
         ..Observer::default()
     })
     .await;
@@ -2146,7 +2200,7 @@ async fn an_observer_resuming_after_an_event_is_handed_what_followed_it() {
     }
     let after = ids.first().copied().flatten();
     let (mut late, snapshot) = attach(&session.handle, Observer {
-        after,
+        reads_from: ReadFrom::After(after.expect("numbered")),
         ..Observer::default()
     })
     .await;
@@ -2208,7 +2262,7 @@ async fn a_late_joiner_draws_the_turn_in_flight_from_its_snapshot() {
     };
     assert_eq!(in_flight.opening.turn_id, opening.turn_id);
     assert_eq!(in_flight.opening.started_at, opening.started_at);
-    let message = in_flight.message.expect("the opening message");
+    let message = in_flight.message.expect("the opening message").event;
     let Row::Message { body, .. } = &message.row else {
         panic!("a message: {message:?}");
     };
@@ -2236,6 +2290,46 @@ async fn a_late_joiner_draws_the_turn_in_flight_from_its_snapshot() {
         })
         .collect();
     assert_eq!(more, "three", "the live parts continue the snapshot's");
+}
+
+/// A snapshot names the id each of its numbered events was published with: the turn in flight's
+/// opening message, and the last turn's end, so a host can tell whether a reader resuming after an
+/// id already has them.
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_names_the_ids_of_the_last_end_and_of_the_opening_message() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![held(&gate)]).open().await;
+    let mut early = watch(&session.handle).await;
+    within(session.handle.start(says("count")))
+        .await
+        .expect("admitted");
+    let opening = loop {
+        let published = next(&mut early).await;
+        if matches!(&*published.event, Event::Recorded(recorded)
+            if matches!(&recorded.row, Row::Message { body, .. } if body.role == Role::User))
+        {
+            break published.id.expect("numbered");
+        }
+    };
+    // Something numbered after it, so the id the snapshot names is no later one's.
+    seen_until(&mut early, |event| matches!(event, Event::Part(_))).await;
+    let (_, snapshot) = attach(&session.handle, Observer::default()).await;
+    let message = snapshot
+        .turn
+        .and_then(|in_flight| in_flight.message)
+        .expect("the opening message");
+    assert_eq!(message.id, opening);
+    assert!(snapshot.event > opening, "published after it");
+
+    gate.cancel();
+    let ended = loop {
+        let published = next(&mut early).await;
+        if is_ended(&published.event) {
+            break published.id.expect("numbered");
+        }
+    };
+    let (_, snapshot) = attach(&session.handle, Observer::default()).await;
+    assert_eq!(snapshot.last_turn.expect("its end").id, ended);
 }
 
 /// A turn that compacts ahead of its opening writes rows of its own before its prompt: the
@@ -2280,7 +2374,8 @@ async fn the_snapshot_of_a_turn_that_compacted_ahead_of_its_opening_names_its_pr
     let message = snapshot
         .turn
         .and_then(|in_flight| in_flight.message)
-        .expect("the opening message");
+        .expect("the opening message")
+        .event;
     let Row::Message { body, .. } = &message.row else {
         panic!("a message: {message:?}");
     };
@@ -2724,7 +2819,8 @@ async fn a_join_hands_the_opening_messages_place_to_the_message_it_joined() {
     let message = snapshot
         .turn
         .and_then(|in_flight| in_flight.message)
-        .expect("the opening message");
+        .expect("the opening message")
+        .event;
     assert_eq!(message.position, joined, "the message the join made");
 }
 
@@ -3442,7 +3538,7 @@ async fn waiting_in_a_tool() -> (Opened, Arc<Notify>, Arc<Notify>) {
 async fn how_it_ended(session: &Opened) -> TurnClosing {
     let (mut events, snapshot) = attach(&session.handle, Observer::default()).await;
     match snapshot.last_turn {
-        Some(closing) if snapshot.turn.is_none() => closing,
+        Some(closing) if snapshot.turn.is_none() => closing.event,
         _ => until_ended(&mut events).await.1,
     }
 }
@@ -3611,6 +3707,91 @@ async fn one_of_two_observers_falling_behind_stops_nothing() {
     );
 }
 
+/// Beside a lone reader of a held turn, a reader whose attachment holds no turn is not counted: the
+/// lone one falling behind stops the turn at once, both reading nothing.
+#[tokio::test(start_paused = true)]
+async fn a_reader_holding_no_turn_is_not_counted_beside_a_lone_reader_that_falls_behind() {
+    let never = CancellationToken::new();
+    let closing = Trap::at(Spot::RowsClose, Act::Hold);
+    let session = Setup::new(vec![streaming(0..FLOOD, Some(&never))])
+        .trapped(Arc::clone(&closing))
+        .open()
+        .await;
+    let (mut slow, _) = attach(&session.handle, Observer::default()).await;
+    let (_beside, _) = attach(&session.handle, Observer {
+        holds_no_turn: true,
+        ..Observer::default()
+    })
+    .await;
+    within(session.handle.start(holding_on("flood")))
+        .await
+        .expect("admitted");
+    // The turn reaches its end without anyone reading: only a stop lets the round go on.
+    within(closing.reached.notified()).await;
+    closing.open.notify_one();
+    let (_, ended) = until_ended(&mut slow).await;
+    assert_eq!(
+        (ended.ending.status, ended.ending.reason),
+        (TurnStatus::Canceled, Some(CancelReason::SseLag))
+    );
+}
+
+/// A reader whose attachment holds no turn is never the lone reader whose falling behind stops a
+/// held turn: alone, it goes on from its gap and the turn ends as it would have.
+#[tokio::test(start_paused = true)]
+async fn a_reader_holding_no_turn_falling_behind_alone_stops_nothing() {
+    let closing = Trap::at(Spot::RowsClose, Act::Hold);
+    let session = Setup::new(vec![streaming(0..FLOOD, None)])
+        .holding(1)
+        .trapped(Arc::clone(&closing))
+        .open()
+        .await;
+    let (mut reading_on, _) = attach(&session.handle, Observer {
+        holds_no_turn: true,
+        ..Observer::default()
+    })
+    .await;
+    let start = tokio::time::Instant::now();
+    within(session.handle.start(holding_on("flood")))
+        .await
+        .expect("admitted");
+    // Read only once the flood has been published past its buffer.
+    within(closing.reached.notified()).await;
+    closing.open.notify_one();
+    let (seen, ended) = until_ended(&mut reading_on).await;
+    assert!(
+        seen.iter()
+            .any(|event| matches!(**event, Event::Gap { .. })),
+        "it fell behind"
+    );
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert_eq!(tokio::time::Instant::now(), start, "on no timer");
+}
+
+/// A reader whose attachment holds no turn keeps no held turn from being stopped as abandoned:
+/// attached alone as the turn is announced, the grace runs from then, and another attaching
+/// within it starts no grace again.
+#[tokio::test(start_paused = true)]
+async fn a_reader_holding_no_turn_keeps_no_held_turn_from_being_abandoned() {
+    let (session, reached, stopped) = waiting_in_a_tool().await;
+    let reading_on = Observer {
+        holds_no_turn: true,
+        ..Observer::default()
+    };
+    let (_first, _) = attach(&session.handle, reading_on.clone()).await;
+    let start = tokio::time::Instant::now();
+    started_with_nobody_attached(&session, &reached, holding_on("wait")).await;
+    tokio::time::advance(GRACE - Duration::from_millis(1)).await;
+    let (_second, _) = attach(&session.handle, reading_on).await;
+    within(stopped.notified()).await;
+    assert_eq!(tokio::time::Instant::now() - start, GRACE);
+    let ended = how_it_ended(&session).await;
+    assert_eq!(
+        (ended.ending.status, ended.ending.reason),
+        (TurnStatus::Canceled, Some(CancelReason::Abandoned))
+    );
+}
+
 /// A turn that is not held is not stopped when its only observer falls behind.
 #[tokio::test(start_paused = true)]
 async fn a_turn_that_is_not_held_is_not_stopped_when_its_observer_falls_behind() {
@@ -3749,7 +3930,7 @@ async fn a_row_read_ahead_of_the_first_prompts_row_does_not_swallow_its_title() 
         shown,
     );
     session.read_the_title_told().await;
-    let mut reader = session.publisher.attach(None);
+    let mut reader = session.publisher.attach(ReadFrom::Now);
     // The store takes the turn's opening message.
     store
         .save_events_atomic(
@@ -4407,6 +4588,133 @@ async fn an_item_tried_and_waiting_past_the_ceiling_is_given_up_as_the_session_w
             Some("no turn could deliver it in 1 attempt(s) within the retry ceiling of 1 minute")
         )
     );
+}
+
+/// Each inbox change `seen` told: the item, the state it is in, why it was withdrawn and whether a
+/// failure came with it.
+fn withdrawals(seen: &[Arc<Event>]) -> Vec<(Uuid, InboxState, Option<Withdrawal>, bool)> {
+    seen.iter()
+        .filter_map(|event| match &**event {
+            Event::Inbox(change) => Some((
+                change.item.id,
+                change.item.state(),
+                change.withdrawal,
+                change.failure.is_some(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Why an item was withdrawn is told on the change that withdrew it, and on no other: given up on
+/// past the ceiling as the session wakes, with no failure to tell it from one that was asked for;
+/// asked for, through the handle; the turn opened on it stopped. A put-off withdraws nothing.
+#[tokio::test(start_paused = true)]
+async fn an_item_withdrawn_is_told_why_and_no_other_change_says_a_withdrawal() {
+    let session = Setup::new(Vec::new()).gated_by_a_server_down().open().await;
+    let row = session.row.expect("the row");
+    let followup = meka_base::conversation::InboxClass::Followup;
+    let tried = left_for(&session.store, row, followup).await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    tokio::time::advance(CEILING + Duration::from_secs(1)).await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    let asked = left_for(&session.store, row, followup).await;
+    within(session.handle.withdraw(asked))
+        .await
+        .expect("withdrawn");
+    assert_eq!(withdrawals(&waiting(&mut events)), [
+        (tried, InboxState::Pending, None, true),
+        (
+            tried,
+            InboxState::Withdrawn,
+            Some(Withdrawal::GivenUp),
+            false
+        ),
+        (asked, InboxState::Withdrawn, Some(Withdrawal::Asked), false),
+    ]);
+
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate)]).open().await;
+    let row = session.row.expect("the row");
+    let opened_on = left_for(&session.store, row, followup).await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    let (seen, _) = until_ended(&mut events).await;
+    assert_eq!(
+        withdrawals(&seen).last(),
+        Some(&(
+            opened_on,
+            InboxState::Withdrawn,
+            Some(Withdrawal::TurnStopped),
+            false
+        ))
+    );
+}
+
+/// An item put off or given up on keeps its error as the process states it: put off for a refusal,
+/// then given up on past the ceiling with what that attempt recorded, and given up on for a turn
+/// that failed for good. A process that states none records none, as a put-off always has.
+#[tokio::test(start_paused = true)]
+async fn an_item_put_off_or_given_up_keeps_its_error_as_the_process_states_it() {
+    let stating: ItemErrorText = Arc::new(|error: &MekaError| format!("stated: {error}"));
+    let followup = meka_base::conversation::InboxClass::Followup;
+    let session = Setup::new(Vec::new())
+        .gated_by_a_server_down()
+        .stating(Arc::clone(&stating))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let id = left_for(&session.store, row, followup).await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    let put_off = item(&session.store, id).await;
+    assert_eq!(put_off.state(), InboxState::Pending);
+    let stated = put_off.last_error.clone().expect("the refusal, stated");
+    assert!(stated.starts_with("stated: "), "{stated}");
+    tokio::time::advance(CEILING + Duration::from_secs(1)).await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    let given_up = item(&session.store, id).await;
+    assert_eq!(
+        (given_up.state(), given_up.last_error),
+        (InboxState::Withdrawn, Some(stated))
+    );
+
+    let session = Setup::new(vec![vec![MockEvent::Fail {
+        message: "no".to_string(),
+    }]])
+    .stating(stating)
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let id = left_for(&session.store, row, followup).await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    until_ended(&mut events).await;
+    let given_up = item(&session.store, id).await;
+    assert_eq!(given_up.state(), InboxState::Withdrawn);
+    assert!(
+        given_up
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("stated: ")),
+        "{given_up:?}"
+    );
+
+    let session = Setup::new(Vec::new()).gated_by_a_server_down().open().await;
+    let row = session.row.expect("the row");
+    let id = left_for(&session.store, row, followup).await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    let put_off = item(&session.store, id).await;
+    assert_eq!((put_off.attempts, put_off.last_error), (1, None));
 }
 
 /// The mailbox is not read while a turn a wake opened waits for the engine's admission, as it is

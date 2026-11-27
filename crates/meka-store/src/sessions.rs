@@ -209,6 +209,10 @@ pub struct HistoryEntry {
     /// The turn that said the entry: the one that wrote the row, or for a copy standing alone, the
     /// one its said stamp names; `None` for one said between turns or before turns were recorded.
     pub turn_id: Option<Uuid>,
+    /// The turn that wrote the row, whatever it says: `turn_id` but for a copy standing alone,
+    /// which the turn that compacted wrote; `None` for a row written between turns or before turns
+    /// were recorded.
+    pub written_in: Option<Uuid>,
     /// When the entry was said, RFC 3339: when the row was written, or for a copy standing alone,
     /// when its said stamp says.
     pub created_at: String,
@@ -311,6 +315,7 @@ pub(crate) fn history_entries(
         entries.push(HistoryEntry {
             position: row.id,
             turn_id,
+            written_in: row.turn_id,
             created_at,
             kind,
         });

@@ -137,6 +137,7 @@ fn message(
     Recorded {
         position,
         turn_id,
+        written_in: turn_id,
         at,
         row: Row::Message {
             body: Arc::new(body),
@@ -233,6 +234,7 @@ async fn each_kind_of_row_reads_back_as_the_row_it_records() {
         Recorded {
             position: compaction.0,
             turn_id: Some(first),
+            written_in: Some(first),
             at: compaction.1,
             row: Row::Compaction {
                 record: CompactionRecord::for_test(),
@@ -243,6 +245,7 @@ async fn each_kind_of_row_reads_back_as_the_row_it_records() {
         Recorded {
             position: stopped.0,
             turn_id: Some(first),
+            written_in: Some(first),
             at: stopped.1,
             row: Row::CompactionFailed {
                 failure: failed(None),
@@ -253,6 +256,7 @@ async fn each_kind_of_row_reads_back_as_the_row_it_records() {
         Recorded {
             position: refused.0,
             turn_id: Some(first),
+            written_in: Some(first),
             at: refused.1,
             row: Row::CompactionFailed {
                 failure: failed(error),
@@ -263,6 +267,7 @@ async fn each_kind_of_row_reads_back_as_the_row_it_records() {
         Recorded {
             position: rewind.0,
             turn_id: None,
+            written_in: None,
             at: rewind.1,
             row: Row::Rewind {
                 rows: vec![taken[0]..=taken[1]],
@@ -273,6 +278,7 @@ async fn each_kind_of_row_reads_back_as_the_row_it_records() {
         Recorded {
             position: join.0,
             turn_id: Some(third),
+            written_in: Some(third),
             at: join.1,
             row: Row::Join {
                 rows: vec![withdrawn..=withdrawn],
@@ -454,11 +460,63 @@ async fn a_page_s_position_is_the_log_s_end_however_little_of_it_history_shows()
     assert_eq!(nobody.position, RowPosition(0));
 }
 
+/// A copy a compaction kept, standing alone once the sweep took the rows it copies, reads back with
+/// the turn that said it and the turn that wrote it, the one that compacted; an ordinary row reads
+/// back with the same turn twice.
+#[tokio::test(start_paused = true)]
+async fn a_copy_standing_alone_reads_back_with_the_turn_that_said_it_and_the_one_that_wrote_it() {
+    let log = Log::new().await;
+    let kept = log.turn().await;
+    let words = [Message::user("kept"), Message::assistant_text("about kept")];
+    for message in &words {
+        log.save(Event::Append(message.clone()), Some(kept)).await;
+    }
+    log.store
+        .turn_store()
+        .close_turn(
+            kept,
+            &meka_base::turn::TurnEnding::succeeded(
+                meka_base::conversation::StopReason::EndTurn,
+                meka_base::turn::TurnUsage::default(),
+            ),
+        )
+        .await
+        .expect("closed");
+    tokio::time::advance(Duration::from_secs(90 * 24 * 60 * 60)).await;
+    let compacting = log.turn().await;
+    log.compact(&words, Some(compacting)).await;
+    let recent = log.turn().await;
+    log.save(Event::Append(Message::user("recent")), Some(recent))
+        .await;
+    log.store
+        .delete_expired_turns(log.store.clock().now() - chrono::Duration::days(30), None)
+        .await
+        .expect("swept");
+
+    let read: Vec<(String, Option<Uuid>, Option<Uuid>)> = log
+        .whole()
+        .await
+        .iter()
+        .filter_map(|recorded| match &recorded.row {
+            Row::Message { body, .. } => {
+                Some((body.text_content(), recorded.turn_id, recorded.written_in))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(read, [
+        ("kept".to_string(), Some(kept), Some(compacting)),
+        ("about kept".to_string(), Some(kept), Some(compacting)),
+        ("recent".to_string(), Some(recent), Some(recent)),
+    ]);
+}
+
 #[test]
 fn a_row_whose_time_does_not_parse_is_kept_at_the_unix_epoch() {
     let entry = HistoryEntry {
         position: 7,
         turn_id: None,
+        written_in: None,
         created_at: "yesterday".to_string(),
         kind: HistoryKind::Message {
             message: Message::user("words"),

@@ -32,7 +32,7 @@ use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 
 use super::*;
 use crate::runtime::{
-    event::{HighWaterMark, Publisher, Reader},
+    event::{HighWaterMark, Publisher, ReadFrom, Reader},
     prompt::AllowingAsks,
 };
 
@@ -109,7 +109,7 @@ impl Stand {
             .expect("the intake opens");
         let start = intake.published_through;
         let mut publisher = Publisher::new(store.clock(), &HighWaterMark::default(), 64);
-        let reader = publisher.attach(None);
+        let reader = publisher.attach(ReadFrom::Now);
         Self {
             store,
             intake,
@@ -2528,6 +2528,113 @@ async fn a_call_nothing_will_run_has_both_its_parts_dropped() {
         "dropped 1.0",
         "dropped 2.0"
     ]);
+}
+
+/// A call to a command that streams, as the engine starts it.
+fn command_started(id: &str) -> FrontendEvent {
+    FrontendEvent::ToolCallStarted {
+        id: id.to_string(),
+        name: "shell_execute".to_string(),
+        input: serde_json::json!({"command": "make"}),
+        display_summary: None,
+        unparsed: None,
+    }
+}
+
+fn output_of(id: &str, chunk: &str) -> FrontendEvent {
+    FrontendEvent::ToolCallOutputDelta {
+        id: id.to_string(),
+        chunk: chunk.to_string(),
+    }
+}
+
+/// What `reports` say of the commands' output and their results: each output event as its call's
+/// id and its text, each result as its call's id alone, in the order sent.
+fn outputs(reports: &[Report]) -> Vec<(String, Option<String>)> {
+    let mut calls = HashMap::new();
+    let mut said = Vec::new();
+    for report in reports {
+        match event_of(report) {
+            Some(Event::Part(PartEvent::Started {
+                part,
+                kind: PartKind::ToolResult { call },
+            })) => {
+                calls.insert(*part, call.clone());
+            }
+            Some(Event::Part(PartEvent::Delta {
+                part,
+                delta: PartDelta::Output(text),
+            })) => said.push((calls[part].clone(), Some(text.clone()))),
+            Some(Event::Part(PartEvent::Completed { part, .. })) if calls.contains_key(part) => {
+                said.push((calls[part].clone(), None));
+            }
+            _ => {}
+        }
+    }
+    said
+}
+
+/// A running command's output is coalesced per call: its first chunk at once, then one event at
+/// most each interval, taken as a chunk arrives with everything held since; what is still held
+/// goes just ahead of the call's result. Each call is held apart.
+#[tokio::test(start_paused = true)]
+async fn a_command_s_output_is_coalesced_per_call_and_flushed_ahead_of_its_result() {
+    let (sink, mut reports) = Sink::new(
+        store().await,
+        Arc::new(AllowingAsks),
+        Arc::new(AtomicBool::new(false)),
+    );
+    sink.emit(command_started("one")).await;
+    sink.emit(command_started("two")).await;
+    sink.emit(output_of("one", "a")).await;
+    sink.emit(output_of("one", "b")).await;
+    sink.emit(output_of("two", "x")).await;
+    tokio::time::advance(OUTPUT_INTERVAL - std::time::Duration::from_millis(1)).await;
+    sink.emit(output_of("one", "c")).await;
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    sink.emit(output_of("one", "d")).await;
+    sink.emit(output_of("one", "e")).await;
+    sink.emit(FrontendEvent::ToolCallCompleted {
+        id: "one".to_string(),
+        name: "shell_execute".to_string(),
+        is_error: false,
+        content: Vec::new(),
+        metadata: None,
+        display: None,
+    })
+    .await;
+    let reports: Vec<Report> = std::iter::from_fn(|| reports.try_recv().ok()).collect();
+    let said = |call: &str, text: Option<&str>| (call.to_string(), text.map(str::to_string));
+    assert_eq!(outputs(&reports), [
+        said("one", Some("a")),
+        said("two", Some("x")),
+        said("one", Some("bcd")),
+        said("one", Some("e")),
+        said("one", None),
+    ]);
+}
+
+/// The output held for a call that is dropped is dropped with it: nothing of it is sent.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_call_drops_the_output_held_for_it() {
+    let reports = emitted(vec![
+        command_started("one"),
+        output_of("one", "a"),
+        output_of("one", "b"),
+        FrontendEvent::ToolCallDropped {
+            id: "one".to_string(),
+            started: true,
+        },
+    ])
+    .await;
+    assert_eq!(outputs(&reports), [(
+        "one".to_string(),
+        Some("a".to_string())
+    )]);
+    assert_eq!(
+        reported(&reports).last().map(String::as_str),
+        Some("dropped 2.0")
+    );
 }
 
 #[tokio::test(start_paused = true)]

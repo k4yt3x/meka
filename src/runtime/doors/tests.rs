@@ -11,7 +11,7 @@ use meka_store::memory::{IfExists, MemoryFilter, MemoryView, MemoryWrite};
 
 use super::{Doors, Memories, Skills};
 use crate::runtime::{
-    assembly::Assembly,
+    assembly::{Assembly, SharedDeps},
     process::tests::{logged, text},
 };
 
@@ -78,6 +78,11 @@ impl Installation {
         }
     }
 
+    /// The installation served over this assembly, as a process opened on it serves it.
+    fn served(&self) -> SharedDeps {
+        SharedDeps::over(self.assembly.clone(), false, None)
+    }
+
     fn memories(&self) -> Memories {
         Memories::new(&self.assembly)
     }
@@ -133,10 +138,14 @@ impl Installation {
         )
         .await
         .expect("a client");
-        Doors::new(&Assembly {
-            mcp_manager: Some(manager),
-            ..self.assembly.clone()
-        })
+        Doors::new(&SharedDeps::over(
+            Assembly {
+                mcp_manager: Some(manager),
+                ..self.assembly.clone()
+            },
+            false,
+            None,
+        ))
     }
 
     fn skills(&self) -> Skills {
@@ -1206,7 +1215,7 @@ fn auth_status_from_credential() {
 #[tokio::test(start_paused = true)]
 async fn the_installation_s_reads_follow_an_edit_served_since_the_door_was_made() {
     let installation = Installation::new().await;
-    let doors = Doors::new(&installation.assembly);
+    let doors = Doors::new(&installation.served());
     installation.edit_the_file(
         "[accounts.b]\nbackend = \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\
          [profiles.q]\naccount = \"b\"\nmodel = \"n\"\n",
@@ -1254,7 +1263,7 @@ async fn a_credential_the_file_claims_is_no_orphan_though_it_is_not_served() {
     installation.edit_the_file(
         "[accounts.c]\nbackend = \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n",
     );
-    let listed = Doors::new(&installation.assembly)
+    let listed = Doors::new(&installation.served())
         .installation
         .accounts()
         .await
@@ -1335,7 +1344,7 @@ async fn an_mcp_entry_is_answered_as_its_view_and_its_detail_and_never_with_its_
     // every name is.
     let unknown = [
         doors.installation.mcp_server("late").await,
-        Doors::new(&installation.assembly)
+        Doors::new(&installation.served())
             .installation
             .mcp_server("local")
             .await,
@@ -1460,7 +1469,7 @@ async fn an_account_s_credential_is_judged_by_the_store_s_clock() {
     installation.assembly.providers.install_scripted(Arc::new(
         meka_provider::mock::MockProvider::from_rounds(Vec::new()),
     ));
-    let accounts = Doors::new(&installation.assembly).accounts;
+    let accounts = Doors::new(&installation.served()).accounts;
     match accounts.identity("a").await {
         Err(error @ MekaError::AccountLoginRequired { .. }) => assert_eq!(
             error.to_string(),
@@ -1492,7 +1501,7 @@ async fn an_account_s_credential_is_judged_by_the_store_s_clock() {
 #[tokio::test(start_paused = true)]
 async fn recall_keeps_the_lines_typed_and_answers_them() {
     let installation = Installation::new().await;
-    let recall = Doors::new(&installation.assembly)
+    let recall = Doors::new(&installation.served())
         .recall()
         .expect("the recall");
     for line in ["build it", "test it"] {
@@ -1513,6 +1522,97 @@ async fn recall_keeps_the_lines_typed_and_answers_them() {
     assert_eq!(recall.clear().expect("cleared"), 2);
 }
 
+/// The file as served says where it is, when it was read whole, whether it has changed since and
+/// what of it only a restart applies; serving it again reads it whole, and it is unchanged again.
+#[tokio::test(start_paused = true)]
+async fn the_file_as_served_says_when_it_was_read_and_whether_it_changed_since() {
+    let installation = Installation::new().await;
+    let served = installation.served();
+    let door = Doors::new(&served).installation;
+    let directories = installation.directories();
+    let file = door.file();
+    assert_eq!(file.path, directories.config_file());
+    assert_eq!(file.data_directory.as_deref(), directories.data_dir());
+    assert_eq!(file.read_at, installation.assembly.config.read_at);
+    assert!(!file.changed, "{file:?}");
+    assert!(file.restart_required.is_empty(), "{file:?}");
+
+    installation.edit_the_file("[shell]\nsandbox = false\n");
+    let path = directories.config_file().expect("a config file");
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(later))
+        .expect("its time moved on");
+    let file = door.file();
+    assert!(file.changed, "{file:?}");
+    assert_eq!(
+        file.modified_at,
+        Some(chrono::DateTime::<chrono::Utc>::from(later))
+    );
+    assert_eq!(file.restart_required, ["shell"]);
+
+    served
+        .write_installation(async |_| Ok::<(), MekaError>(()))
+        .await
+        .expect("served again");
+    let file = door.file();
+    assert!(!file.changed, "{file:?}");
+    assert_eq!(
+        file.restart_required,
+        ["shell"],
+        "only a restart applies it"
+    );
+}
+
+/// The standing instructions are read as served, with the file a write lands in; with none served,
+/// none, and the file all the same.
+#[tokio::test(start_paused = true)]
+async fn the_standing_instructions_are_read_as_served_with_where_a_write_lands() {
+    let installation = Installation::new().await;
+    let served = installation.served();
+    let door = Doors::new(&served).installation;
+    let target = installation
+        .directory
+        .path()
+        .join("config")
+        .join("instructions.md");
+    let none = door.instructions();
+    assert!(none.found.is_none(), "{none:?}");
+    assert_eq!(none.written_to.as_deref(), Some(target.as_path()));
+
+    served
+        .write_instructions(|| {
+            std::fs::write(&target, "Be brief.").map_err(|error| MekaError::io(error.to_string()))
+        })
+        .await
+        .map_err(|_| "failed")
+        .expect("written and read again");
+    let served = door.instructions();
+    assert_eq!(
+        served.found.map(|found| found.text).as_deref(),
+        Some("Be brief.")
+    );
+    assert_eq!(served.written_to, Some(target));
+}
+
+/// The skills door says whether skills are on, and the levels whether approvals start on, each as
+/// the installation configures it.
+#[tokio::test(start_paused = true)]
+async fn the_doors_say_whether_skills_are_enabled_and_whether_approvals_start_on() {
+    for enabled in [true, false] {
+        let installation = Installation::with_skills(enabled).await;
+        assert_eq!(installation.skills().is_enabled(), enabled);
+    }
+    for approvals in [true, false] {
+        let installation =
+            Installation::with(true, &format!("[permissions]\napprovals = {approvals}\n")).await;
+        let levels = Doors::new(&installation.served()).installation.levels();
+        assert_eq!(levels.approvals, approvals);
+    }
+}
+
 /// The doors are made once, as the process opens: a runtime hands out the same skill cache at
 /// every ask, which with skills off is one it walked the roots to build, and the same recall.
 #[tokio::test(start_paused = true)]
@@ -1527,6 +1627,7 @@ async fn a_runtime_hands_out_the_doors_it_made_as_it_opened() {
         one_shot: false,
         mcp_without_servers: true,
         serving: None,
+        item_error_text: None,
         config,
         clock: Clock::following_tokio_for_test("2030-01-01T00:00:00Z".parse().expect("a time")),
         serves: crate::runtime::process::Serves::Nothing,
@@ -1538,6 +1639,7 @@ async fn a_runtime_hands_out_the_doors_it_made_as_it_opened() {
             reattach_grace: std::time::Duration::from_secs(60),
             shutdown_grace: std::time::Duration::from_secs(5),
             replay_events: 64,
+            default_directory: None,
         },
         providers: None,
         tools: Vec::new(),
@@ -1605,7 +1707,7 @@ async fn the_recall_is_opened_at_the_first_ask_and_kept() {
     let away = installation.directory.path().join("away");
     // The store keeps the connections it holds; a new one to its file cannot be opened.
     std::fs::rename(&data, &away).expect("moved away");
-    let doors = Doors::new(&installation.assembly);
+    let doors = Doors::new(&installation.served());
     std::fs::rename(&away, &data).expect("moved back");
     let first = doors.recall().expect("opened at the first ask");
     let second = doors.clone().recall().expect("kept");
@@ -1620,7 +1722,7 @@ async fn doors_whose_recall_cannot_be_opened_answer_all_the_same() {
     let data = installation.directory.path().join("data");
     let away = installation.directory.path().join("away");
     std::fs::rename(&data, &away).expect("moved away");
-    let doors = Doors::new(&installation.assembly);
+    let doors = Doors::new(&installation.served());
     assert!(doors.recall().is_err(), "the store's file is not there");
     std::fs::rename(&away, &data).expect("moved back");
     assert!(doors.recall().is_err(), "the first answer is kept");
@@ -1636,7 +1738,7 @@ async fn doors_whose_recall_cannot_be_opened_answer_all_the_same() {
 #[tokio::test(start_paused = true)]
 async fn the_recall_answers_no_more_than_it_is_asked_for() {
     let installation = Installation::new().await;
-    let recall = Doors::new(&installation.assembly)
+    let recall = Doors::new(&installation.served())
         .recall()
         .expect("the recall");
     for line in ["build it", "test it", "ship it"] {
@@ -1716,7 +1818,7 @@ async fn with_no_mcp_client_no_entry_is_listed_and_the_file_judges_the_orphans()
     )
     .await;
     installation.store_credentials().await;
-    let listed = Doors::new(&installation.assembly)
+    let listed = Doors::new(&installation.served())
         .installation
         .mcp_servers()
         .await
@@ -1856,7 +1958,7 @@ fn token(expiry: &str) -> meka_store::AuthCredential {
 async fn an_account_the_catalog_lacks_is_refused_by_name_at_each_door() {
     let installation = Installation::new().await;
     Reporting::installed(&installation, None, false);
-    let accounts = Doors::new(&installation.assembly).accounts;
+    let accounts = Doors::new(&installation.served()).accounts;
     let expected = format!(
         "configuration error: {}",
         meka_base::text::unknown_name("account", "absent", ["a"])
@@ -1876,7 +1978,7 @@ async fn an_account_the_catalog_lacks_is_refused_by_name_at_each_door() {
 async fn an_account_s_usage_and_history_are_what_its_provider_reports() {
     let installation = Installation::new().await;
     Reporting::installed(&installation, None, false);
-    let accounts = Doors::new(&installation.assembly).accounts;
+    let accounts = Doors::new(&installation.served()).accounts;
     assert_eq!(
         accounts.usage("a").await.expect("the usage"),
         Some(reported_usage())
@@ -1893,7 +1995,7 @@ async fn an_account_s_usage_and_history_are_what_its_provider_reports() {
 async fn an_account_s_credential_is_read_after_its_identity_whether_or_not_one_is_given() {
     let installation = Installation::new().await;
     let token_store = installation.assembly.store.token_store();
-    let accounts = Doors::new(&installation.assembly).accounts;
+    let accounts = Doors::new(&installation.served()).accounts;
     for identity_fails in [false, true] {
         // Expired by the store's clock; the call rotates it for one that is valid.
         token_store
@@ -1918,7 +2020,7 @@ async fn an_account_s_credential_is_read_after_its_identity_whether_or_not_one_i
 async fn a_logged_out_account_is_told_once() {
     let installation = Installation::new().await;
     Reporting::installed(&installation, None, true);
-    let accounts = Doors::new(&installation.assembly).accounts;
+    let accounts = Doors::new(&installation.served()).accounts;
     let (logged, _guard) = logged();
     match accounts.identity("a").await {
         Err(MekaError::AccountLoginRequired { .. }) => {}

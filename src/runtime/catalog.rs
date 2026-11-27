@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use meka_base::{
     conversation::{AnnotatedView, CompactionRecord, Message, materialize_annotated},
     error::{MekaError, Result},
-    inbox::{InboxItem, InboxState},
+    inbox::InboxItem,
     permission::Permission,
     turn::{CancelReason, TurnRecord},
 };
@@ -27,7 +27,7 @@ use super::{
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
         InboxChange, ProfileFit, Recorded, RowPosition, SessionRecord, SessionSettings,
-        SessionState,
+        SessionState, Withdrawal,
     },
     handle::{
         ContextGauge, Enqueued, Live, NewInboxItem, Pending, SessionHandle, SettingChange, Stopped,
@@ -35,7 +35,7 @@ use super::{
     },
     history::{HistoryEdge, HistoryPage, history, recorded, written_at},
     process::{Claim, Route, Runtime, refuse_a_disabled_level, session_row, settings_of},
-    session::{Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
+    session::{Checked, Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
     stream::ProcessEvent,
     watcher::Waiting,
 };
@@ -86,6 +86,19 @@ pub(crate) struct Listed {
     pub(crate) record: SessionRecord,
     /// None for a session not resident here, or leaving.
     pub(crate) live: Option<Live>,
+    /// How many inbox items wait for the session, as the store counts them when it is shown,
+    /// resident here or not; none in a listing, which counts nothing per row.
+    pub(crate) inbox_pending: Option<u64>,
+}
+
+/// What an import wrote: its root's new id, how many sessions it wrote, and the record of each it
+/// read back, the root's first.
+#[derive(Debug, Clone)]
+pub(crate) struct Imported {
+    pub(crate) root: Uuid,
+    /// Every session written, the root and its sub-agents', whether or not it read back.
+    pub(crate) written: usize,
+    pub(crate) records: Vec<SessionRecord>,
 }
 
 /// A session a search found, with the words it was found by.
@@ -241,10 +254,17 @@ impl Catalog {
         })
     }
 
-    /// Session `id`, as a listing shows it.
+    /// Session `id`, as a listing shows it, with how many inbox items wait for it.
     pub(crate) fn show(&self, id: Uuid) -> Pending<Listed> {
         let catalog = self.clone();
-        answered(async move { Ok(catalog.listed(session_row(catalog.store(), id).await?)) })
+        answered(async move {
+            let listed = catalog.listed(session_row(catalog.store(), id).await?);
+            let pending = catalog.store().inbox_store().pending_count(id).await?;
+            Ok(Listed {
+                inbox_pending: Some(pending),
+                ..listed
+            })
+        })
     }
 
     /// A page of session `id`'s history, from its rows: what the session's task holds of it is
@@ -381,6 +401,7 @@ impl Catalog {
         Listed {
             record: self.record(settings, Some(row)),
             live,
+            inbox_pending: None,
         }
     }
 
@@ -450,11 +471,19 @@ impl Catalog {
     /// session another process holds too. Nothing a dormant session's change moves is published on
     /// a session's feed: there is none.
     pub(crate) fn set(&self, id: Uuid, change: SettingChange) -> Pending<SessionRecord> {
-        let sent = change.clone();
+        self.set_all(id, vec![change])
+    }
+
+    /// Change several settings of session `id` at once, all or none, answered with its record
+    /// after them: each is checked as [`Self::set`] checks one, all of them before anything is
+    /// written, and the row is written once and one record told. Dormant, the session's lock is
+    /// taken once, and not at all when every change is a label.
+    pub(crate) fn set_all(&self, id: Uuid, changes: Vec<SettingChange>) -> Pending<SessionRecord> {
+        let sent = changes.clone();
         self.edit(
             id,
-            move |handle| handle.set(sent.clone()),
-            move |catalog, claim| async move { catalog.set_dormant(claim, id, change).await },
+            move |handle| handle.set_all(sent.clone()),
+            move |catalog, claim| async move { catalog.set_dormant(claim, id, changes).await },
         )
     }
 
@@ -617,12 +646,7 @@ impl Catalog {
                 if !enqueued.replayed {
                     catalog.runtime.announce(ProcessEvent::Inbox {
                         session: id,
-                        change: InboxChange {
-                            item: enqueued.item.clone(),
-                            was: None,
-                            replaces: None,
-                            failure: None,
-                        },
+                        change: InboxChange::arrived(enqueued.item.clone(), None),
                     });
                     catalog.runtime.tell(id, Waiting::Item);
                 }
@@ -650,29 +674,25 @@ impl Catalog {
                 let after = take_back_item(store, item).await?;
                 catalog.runtime.announce(ProcessEvent::Inbox {
                     session: id,
-                    change: InboxChange {
-                        item: after.clone(),
-                        was: Some(InboxState::Pending),
-                        replaces: None,
-                        failure: None,
-                    },
+                    change: InboxChange::withdrawn(after.clone(), Withdrawal::Asked),
                 });
                 Ok(after)
             },
         )
     }
 
-    /// Recreate the sessions of `archive` under new ids, bound as `bind` says, answered with each
-    /// one's record, the root first, each told created once. Every refusal comes before the write:
-    /// a level not enabled here, and what the store's planner refuses (a format it cannot bring
-    /// forward, no session, an id twice, a profile or a project this installation lacks). A row
-    /// that cannot be read back after the write is left out of the answer and logged, as the
-    /// import that wrote it cannot be answered as one that did not.
+    /// Recreate the sessions of `archive` under new ids, bound as `bind` says, answered with the
+    /// root's new id, how many sessions were written and each one's record, the root first, each
+    /// told created once. Every refusal comes before the write: a level not enabled here, and what
+    /// the store's planner refuses (a format it cannot bring forward, no session, an id twice, a
+    /// profile or a project this installation lacks). A row that cannot be read back after the
+    /// write is left out of the records and logged, as the import that wrote it cannot be answered
+    /// as one that did not; the root and the count are what was written.
     pub(crate) fn import(
         &self,
         archive: meka_store::export::SessionExport,
         bind: ImportBinding,
-    ) -> Pending<Vec<SessionRecord>> {
+    ) -> Pending<Imported> {
         let catalog = self.clone();
         answered(async move {
             let config = &catalog.assembly().config;
@@ -697,6 +717,8 @@ impl Catalog {
                 let root = imported.remove(at);
                 imported.insert(0, root);
             }
+            let root = plan.root_new_id;
+            let written = imported.len();
             store.import_sessions(plan.records, plan.blobs).await?;
             let mut records = Vec::with_capacity(imported.len());
             for id in imported {
@@ -715,7 +737,11 @@ impl Catalog {
                     }
                 }
             }
-            Ok(records)
+            Ok(Imported {
+                root,
+                written,
+                records,
+            })
         })
     }
 
@@ -745,28 +771,35 @@ impl Catalog {
         &self,
         mut claim: Claim,
         id: Uuid,
-        change: SettingChange,
+        changes: Vec<SettingChange>,
     ) -> Result<SessionRecord> {
         let store = self.store();
         let config = &self.assembly().config;
         self.require(id).await?;
         let profiles = self.runtime.profiles_for(id);
-        let label = change.is_label();
-        let checked = check_change(change, Checking {
-            idle: true,
-            enabled: config.enabled_permissions,
-            profiles: &profiles,
-            store,
-            session: Some(id),
-        })
-        .await?;
-        if !label {
+        let labels = changes.iter().all(SettingChange::is_label);
+        let mut checked = Vec::with_capacity(changes.len());
+        for change in changes {
+            checked.push(
+                check_change(change, Checking {
+                    idle: true,
+                    enabled: config.enabled_permissions,
+                    profiles: &profiles,
+                    store,
+                    session: Some(id),
+                })
+                .await?,
+            );
+        }
+        if !labels {
             claim.hold(store.lock_session(id)?);
         }
         let settings = settings_of(&session_row(store, id).await?, config);
-        let changes = checked.held(&settings) != settings;
+        let changes = Checked::held_all(&checked, &settings) != settings;
         if changes {
-            store.update_session(id, checked.patch()).await?;
+            store
+                .update_session(id, Checked::patch_all(&checked))
+                .await?;
         }
         let row = session_row(store, id).await?;
         let record = self.record(settings_of(&row, config), Some(row));

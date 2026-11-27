@@ -5,8 +5,9 @@
 //! [`MemoryStore::put`], [`SkillCache::write`] and [`SkillCache::delete`]. The doors are made once,
 //! as the process is opened, and handed out as clones.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
+use chrono::{DateTime, Utc};
 use meka_base::{
     config::ResolvedConfig,
     error::{MekaError, Result},
@@ -15,7 +16,7 @@ use meka_base::{
 };
 use meka_store::memory::{BodyWrite, MemoryFilter, MemoryStore, MemoryView, MemoryWrite};
 
-use super::assembly::Assembly;
+use super::assembly::{Assembly, SharedDeps};
 
 /// The memories a process keeps, as the shell, HTTP and the screen read and write them.
 #[derive(Clone)]
@@ -177,6 +178,8 @@ fn as_refusal(error: MekaError) -> MekaError {
 #[derive(Clone)]
 pub(crate) struct Skills {
     cache: Arc<SkillCache>,
+    /// `[skills].enabled`, read at startup alone.
+    enabled: bool,
 }
 
 /// One skill and its body as stored, frontmatter stripped and nothing added.
@@ -192,7 +195,8 @@ impl Skills {
     /// the same roots: that switch decides whether an agent sees skills, not whether the operator's
     /// doors reach the store.
     pub(crate) fn new(assembly: &Assembly) -> Self {
-        let cache = if assembly.skills.enabled() {
+        let enabled = assembly.skills.enabled();
+        let cache = if enabled {
             Arc::clone(&assembly.skills)
         } else {
             SkillCache::discover(
@@ -200,7 +204,13 @@ impl Skills {
                 assembly.config.skills_additional_directories.clone(),
             )
         };
-        Self { cache }
+        Self { cache, enabled }
+    }
+
+    /// Whether `[skills].enabled` is on: whether the sessions' agents are offered skills. The
+    /// door reaches the skills either way.
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Every skill the roots hold, and the directories that failed to load with why.
@@ -268,14 +278,16 @@ pub(crate) struct Doors {
 }
 
 impl Doors {
-    /// Every door over `assembly`.
-    pub(crate) fn new(assembly: &Assembly) -> Self {
+    /// Every door over `served`, the installation as the process serves it, and its assembly.
+    pub(crate) fn new(served: &SharedDeps) -> Self {
+        let assembly: &Assembly = served;
         Self {
             installation: Installation {
                 config: Arc::clone(&assembly.config),
                 store: assembly.store.clone(),
                 providers: Arc::clone(&assembly.providers),
                 mcp: assembly.mcp_manager.clone(),
+                served: served.clone(),
             },
             mcp: Mcp {
                 manager: assembly.mcp_manager.clone(),
@@ -343,6 +355,8 @@ pub(crate) struct Installation {
     store: meka_store::Store,
     providers: Arc<meka_provider::ProviderRegistry>,
     mcp: Option<Arc<meka_mcp::McpClientManager>>,
+    /// The serving of the file: when it was last read whole, and the standing instructions.
+    served: SharedDeps,
 }
 
 /// The accounts this process serves, and the names a credential is stored under that no account
@@ -353,11 +367,44 @@ pub(crate) struct AccountList {
     pub(crate) orphaned_credentials: Vec<String>,
 }
 
-/// The permission levels a session may take, and the one it starts at.
+/// The permission levels a session may take, the one it starts at, and whether it starts with
+/// approvals on.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Levels {
     pub(crate) default: meka_base::permission::Permission,
     pub(crate) enabled: meka_base::permission::EnabledPermissions,
+    /// Whether a call above the level is put to a person rather than refused, for a session that
+    /// says nothing of its own.
+    pub(crate) approvals: bool,
+}
+
+/// `config.toml` as the process serves it: where it is, when it was last read whole and served,
+/// whether it has changed since, and what of it only a restart applies.
+#[derive(Debug, Clone)]
+pub(crate) struct ServedFile {
+    /// The file; none for an installation with no config directory.
+    pub(crate) path: Option<PathBuf>,
+    /// The data directory; none for an installation with none.
+    pub(crate) data_directory: Option<PathBuf>,
+    /// When the file served was read whole: as the process started, or at the last serving since.
+    pub(crate) read_at: DateTime<Utc>,
+    /// When the file was last modified, as it stands now; none when that cannot be told.
+    pub(crate) modified_at: Option<DateTime<Utc>>,
+    /// Whether the file has changed since it was read whole: an edit not served yet.
+    pub(crate) changed: bool,
+    /// The sections read at startup alone that now state something else than the file the process
+    /// started on.
+    pub(crate) restart_required: Vec<&'static str>,
+}
+
+/// The standing instructions as the process serves them, and where a write of them lands.
+#[derive(Debug, Clone)]
+pub(crate) struct ServedInstructions {
+    /// The instructions served, with where they came from; none when there are none.
+    pub(crate) found: Option<meka_base::instructions::Instructions>,
+    /// The file a write lands in; none when another source decides what is served, so a write
+    /// would change nothing.
+    pub(crate) written_to: Option<PathBuf>,
 }
 
 /// The MCP server entries this process serves, each as it runs under the `[mcp]` defaults, and the
@@ -404,11 +451,39 @@ impl Installation {
         self.providers.settings(profile)
     }
 
-    /// The levels `[permissions]` enables and starts a session at, read at startup alone.
+    /// The levels `[permissions]` enables and starts a session at, and whether approvals start on,
+    /// read at startup alone.
     pub(crate) fn levels(&self) -> Levels {
         Levels {
             default: self.config.permission,
             enabled: self.config.enabled_permissions,
+            approvals: self.config.approvals,
+        }
+    }
+
+    /// `config.toml` as served now: the last whole read of it against the file as it stands.
+    pub(crate) fn file(&self) -> ServedFile {
+        // The record ahead of the file: a serving that lands between the two then reads as a
+        // change the record predates, where the other order would call a file just read whole
+        // changed.
+        let read = self.served.whole_read();
+        let directories = &self.config.directories;
+        let modified = meka_base::config::config_file_modified(directories);
+        ServedFile {
+            path: directories.config_file(),
+            data_directory: directories.data_dir().map(PathBuf::from),
+            read_at: read.at,
+            modified_at: modified.map(DateTime::<Utc>::from),
+            changed: modified != read.modified,
+            restart_required: self.served.sections_awaiting_restart(),
+        }
+    }
+
+    /// The standing instructions as served now, and where a write of them lands.
+    pub(crate) fn instructions(&self) -> ServedInstructions {
+        ServedInstructions {
+            found: meka_base::sync::read(&self.served.instructions).clone(),
+            written_to: crate::installation::instructions_target(&self.config).ok(),
         }
     }
 

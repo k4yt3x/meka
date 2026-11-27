@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::runtime::{
-    event::{PartEvent, PartKind, Snapshot, TurnEvent},
+    event::{PartEvent, PartKind, ReadFrom, Snapshot, TurnEvent},
     handle::{SettingChange, Undelivered},
     observer::{ElicitationKinds, Subscription},
     session::tests::{
@@ -1094,7 +1094,7 @@ async fn a_held_turn_nobody_watches_is_stopped_and_its_prompt_closes_ahead_of_it
     // ends.
     within(given_back.notified()).await;
     let (mut again, _) = attach(&session.handle, Observer {
-        after: seen.id,
+        reads_from: ReadFrom::After(seen.id.expect("numbered")),
         ..Observer::default()
     })
     .await;

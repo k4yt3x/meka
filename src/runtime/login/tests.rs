@@ -22,6 +22,7 @@ use super::*;
 use crate::runtime::{
     apply::InstallationEdit,
     assembly::{HostServing, Unservable},
+    event::ReadFrom,
     process::tests::{Install, Scripts, logged, text, within},
     stream::{ProcessEvent, ProcessSubscription},
 };
@@ -728,7 +729,7 @@ async fn a_login_ended_as_its_flow_returns_commits_nothing() {
     let install = Install::with(LOGINS);
     let (runtime, flows) = scripted(&install).await;
     flows.then(Act::CommitsWhenLetGo);
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let first = begun(&runtime, spare()).await;
     within(flows.paused.notified()).await;
     // Let go and replaced at once: the flow's answer and the login's end meet in one poll.
@@ -859,13 +860,77 @@ async fn a_commit_queued_as_leaving_begins_ends_its_login_shut_down() {
     assert_eq!(stored_token(&runtime, "spare").await, None);
 }
 
+/// Beginning to leave ends each login waiting as shut down, no shutdown called, and from then on
+/// none begins.
+#[tokio::test(start_paused = true)]
+async fn leaving_ends_every_waiting_login_as_shut_down_and_begins_none() {
+    let install = Install::with(LOGINS);
+    let (runtime, flows) = scripted(&install).await;
+    flows.then(Act::IgnoresItsEnd);
+    let login = begun(&runtime, spare()).await;
+    assert!(
+        matches!(
+            runtime.logins().status(login),
+            Some(LoginState::Waiting { .. })
+        ),
+        "{:?}",
+        runtime.logins().status(login)
+    );
+
+    runtime.begin_leaving();
+    assert!(
+        matches!(
+            runtime.logins().status(login),
+            Some(LoginState::Ended(LoginEnd::ShutDown))
+        ),
+        "{:?}",
+        runtime.logins().status(login)
+    );
+    assert!(matches!(end_of(&runtime, login).await, LoginEnd::ShutDown));
+    let refused = within(runtime.logins().begin(spare(), Arc::new(Desk::default())))
+        .await
+        .expect_err("refused");
+    assert!(matches!(refused, MekaError::Leaving), "{refused:?}");
+}
+
+/// Leaving leaves a login whose commit has begun to its commit: it still waits on it, committing,
+/// and ends with the commit's answer, which leaving gives it.
+#[tokio::test(start_paused = true)]
+async fn leaving_leaves_a_login_whose_commit_has_begun_to_its_commit() {
+    let install = Install::with(LOGINS);
+    let (runtime, flows) = scripted(&install).await;
+    flows.then(Act::Commits);
+    let entry = docs_entry(&runtime);
+    let hold = entry.state.read().await;
+    let removal = remove_docs(&runtime);
+    let login = begun(&runtime, spare()).await;
+    let mut ended = runtime.logins().ended(login);
+    assert!(still_waits(&mut ended).await, "the commit waits");
+
+    runtime.begin_leaving();
+    assert!(
+        matches!(
+            runtime.logins().status(login),
+            Some(LoginState::Waiting {
+                committing: true,
+                ..
+            })
+        ),
+        "{:?}",
+        runtime.logins().status(login)
+    );
+    drop(hold);
+    within(removal).await.expect("removed");
+    assert!(matches!(within(ended).await, Ok(LoginEnd::ShutDown)));
+}
+
 /// A login tells the process stream nothing but the `Applied` its commit tells: an account's as
 /// its credential stored; one that failed tells nothing.
 #[tokio::test(start_paused = true)]
 async fn a_login_tells_the_process_stream_its_commit_s_applied_alone() {
     let install = Install::with(SPARE);
     let (runtime, flows) = scripted(&install).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     flows.then(Act::Fails).then(Act::Commits);
     let failed = begun(&runtime, spare()).await;
     assert!(matches!(
@@ -1071,7 +1136,7 @@ async fn a_shutdown_ends_every_login_and_lets_its_listener_go() {
     flows.then(Act::IgnoresItsEnd);
     let login = begun(&runtime, spare()).await;
     let logins = runtime.logins();
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let shutdown = tokio::spawn(runtime.shutdown());
     while within(process.next()).await.is_some() {}
     assert_eq!(

@@ -96,8 +96,8 @@ async fn woken(task: tokio::task::JoinHandle<Option<String>>) -> Option<String> 
 #[tokio::test(start_paused = true)]
 async fn every_reader_is_handed_each_event_in_the_order_published() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let mut first = publisher.attach(None);
-    let mut second = publisher.attach(None);
+    let mut first = publisher.attach(ReadFrom::Now);
+    let mut second = publisher.attach(ReadFrom::Now);
     for word in ["one", "two", "three"] {
         publisher.publish(notice(word));
     }
@@ -110,7 +110,7 @@ async fn every_reader_is_handed_each_event_in_the_order_published() {
 async fn each_event_is_numbered_one_above_the_last_and_a_command_s_output_is_not() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
     let before = publisher.last_issued();
-    let mut reader = publisher.attach(None);
+    let mut reader = publisher.attach(ReadFrom::Now);
     let first = publisher.publish(notice("first")).id.expect("numbered");
     let streamed = publisher.publish(output("streamed")).id;
     let second = publisher.publish(notice("second")).id.expect("numbered");
@@ -134,15 +134,15 @@ async fn each_event_is_numbered_one_above_the_last_and_a_command_s_output_is_not
             .collect();
     assert_eq!(handed, [Some(first), None, Some(second)]);
     // Output is not kept: a reader coming back after the first is replayed the second alone.
-    let mut returning = publisher.attach(Some(first));
+    let mut returning = publisher.attach(ReadFrom::After(first));
     assert_eq!(drain(&mut returning), ["second"]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_reader_whose_buffer_is_full_is_told_its_gap_and_goes_on_from_the_newest_event() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let mut slow = publisher.attach(None);
-    let mut keeping_up = publisher.attach(None);
+    let mut slow = publisher.attach(ReadFrom::Now);
+    let mut keeping_up = publisher.attach(ReadFrom::Now);
     let published = OBSERVER_BUFFER_EVENTS + 5;
     let mut kept_up = Vec::new();
     // Publishing returns at once whoever reads: nothing here reads the slow one.
@@ -163,8 +163,8 @@ async fn a_reader_whose_buffer_is_full_is_told_its_gap_and_goes_on_from_the_newe
 #[tokio::test(start_paused = true)]
 async fn the_owner_is_told_which_reader_fell_behind_and_when() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let slow = publisher.attach(None);
-    let mut keeping_up = publisher.attach(None);
+    let slow = publisher.attach(ReadFrom::Now);
+    let mut keeping_up = publisher.attach(ReadFrom::Now);
     let mut behind = Vec::new();
     for n in 0..=OBSERVER_BUFFER_EVENTS {
         let publication = publisher.publish(notice(&n.to_string()));
@@ -186,7 +186,7 @@ async fn the_owner_is_told_which_reader_fell_behind_and_when() {
 #[tokio::test(start_paused = true)]
 async fn a_reader_behind_on_a_command_s_output_alone_is_told_of_no_gap() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let mut slow = publisher.attach(None);
+    let mut slow = publisher.attach(ReadFrom::Now);
     for n in 0..=OBSERVER_BUFFER_EVENTS {
         publisher.publish(output(&n.to_string()));
     }
@@ -206,10 +206,10 @@ async fn a_reader_attaching_after_an_id_still_held_is_handed_what_followed_it() 
         .collect();
     publisher.publish(output("streamed"));
 
-    let mut returning = publisher.attach(Some(ids[1]));
+    let mut returning = publisher.attach(ReadFrom::After(ids[1]));
     assert_eq!(drain(&mut returning), ["2", "3", "4"]);
-    let mut current = publisher.attach(Some(publisher.last_issued()));
-    let mut joining = publisher.attach(None);
+    let mut current = publisher.attach(ReadFrom::After(publisher.last_issued()));
+    let mut joining = publisher.attach(ReadFrom::Now);
     assert_eq!(drain(&mut current), Vec::<String>::new());
     assert_eq!(drain(&mut joining), Vec::<String>::new());
     publisher.publish(notice("live"));
@@ -223,12 +223,13 @@ async fn a_reader_attaching_after_a_snapshot_taken_before_any_event_is_owed_ever
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
     let snapshot = publisher.last_issued();
     publisher.publish(notice("first"));
-    let mut reader = publisher.attach(Some(snapshot));
+    let mut reader = publisher.attach(ReadFrom::After(snapshot));
     assert_eq!(drain(&mut reader), ["first"]);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_reader_attaching_after_an_id_no_longer_held_is_told_of_the_gap_and_nothing_else() {
+async fn a_reader_attaching_after_an_id_no_longer_held_is_told_of_the_gap_and_then_handed_what_is_held()
+ {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 3);
     let ids: Vec<EventId> = (0..6)
         .map(|n| {
@@ -239,18 +240,50 @@ async fn a_reader_attaching_after_an_id_no_longer_held_is_told_of_the_gap_and_no
         })
         .collect();
 
-    // The ring holds the last three; the two after the first are gone, so all five it was owed
-    // are missed.
-    let mut behind = publisher.attach(Some(ids[0]));
-    assert_eq!(drain(&mut behind), [format!("gap {:?}", Some(5))]);
-    let mut at_the_edge = publisher.attach(Some(ids[2]));
+    // The ring holds the last three; the two after the first are gone, and only they are missed.
+    let mut behind = publisher.attach(ReadFrom::After(ids[0]));
+    assert_eq!(drain(&mut behind), [
+        format!("gap {:?}", Some(2)),
+        "3".to_string(),
+        "4".to_string(),
+        "5".to_string()
+    ]);
+    let mut at_the_edge = publisher.attach(ReadFrom::After(ids[2]));
     assert_eq!(drain(&mut at_the_edge), ["3", "4", "5"]);
     // Positions this publisher never issued: none can say how much was missed.
-    let mut ahead = publisher.attach(Some(EventId(ids[5].0 + 10)));
-    let mut earlier = publisher.attach(Some(EventId(ids[0].0 - 10)));
+    let mut ahead = publisher.attach(ReadFrom::After(EventId(ids[5].0 + 10)));
+    let mut earlier = publisher.attach(ReadFrom::After(EventId(ids[0].0 - 10)));
     for reader in [&mut ahead, &mut earlier] {
-        assert_eq!(drain(reader), [format!("gap {:?}", None::<u64>)]);
+        assert_eq!(drain(reader), [
+            format!("gap {:?}", None::<u64>),
+            "3".to_string(),
+            "4".to_string(),
+            "5".to_string()
+        ]);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reader_attaching_to_everything_held_is_handed_the_ring_and_no_gap() {
+    let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 3);
+    for n in 0..5 {
+        publisher.publish(notice(&n.to_string()));
+    }
+    publisher.publish(output("streamed"));
+
+    let mut joining = publisher.attach(ReadFrom::Held);
+    assert_eq!(drain(&mut joining), ["2", "3", "4"]);
+    publisher.publish(notice("live"));
+    assert_eq!(drain(&mut joining), ["live"]);
+
+    // Missing nothing is beside it, and its own: the ring, then whatever it has not read.
+    let mut whole = publisher.attach(ReadFrom::Held).missing_nothing();
+    for n in 0..=OBSERVER_BUFFER_EVENTS {
+        publisher.publish(notice(&format!("more {n}")));
+    }
+    let read = drain(&mut whole);
+    assert_eq!(read.len(), 3 + OBSERVER_BUFFER_EVENTS + 1, "{read:?}");
+    assert_eq!(&read[..4], ["3", "4", "live", "more 0"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -279,10 +312,8 @@ async fn the_ring_lets_its_oldest_events_go_past_its_byte_bound() {
     // told of the hole.
     keep(&mut ring, notice(&"y".repeat(size * 3)));
     assert!(ring.events.is_empty());
-    assert_eq!(
-        ring.after(kept[2], &ids).map(|replay| replay.len()),
-        Err(Some(1))
-    );
+    let (gap, replay) = ring.replay(ReadFrom::After(kept[2]), &ids);
+    assert_eq!((gap, replay.len()), (Some(Some(1)), 0));
 }
 
 #[tokio::test(start_paused = true)]
@@ -322,7 +353,7 @@ async fn ids_never_repeat_for_a_session_opened_again_in_the_same_instant() {
 #[tokio::test(start_paused = true)]
 async fn closed_is_the_last_event_a_reader_is_handed() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let mut reader = publisher.attach(None);
+    let mut reader = publisher.attach(ReadFrom::Now);
     publisher.publish(notice("one"));
     publisher.publish(notice("two"));
     publisher.close(ClosedBecause::Deleted);
@@ -335,7 +366,7 @@ async fn closed_is_the_last_event_a_reader_is_handed() {
 
     // Also to one that fell behind, after its gap; and one dropped without a reason was released.
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let mut behind = publisher.attach(None);
+    let mut behind = publisher.attach(ReadFrom::Now);
     for n in 0..=OBSERVER_BUFFER_EVENTS {
         publisher.publish(notice(&n.to_string()));
     }
@@ -351,8 +382,8 @@ async fn closed_is_the_last_event_a_reader_is_handed() {
 #[tokio::test(start_paused = true)]
 async fn a_dropped_reader_is_reported_to_the_owner_and_no_longer_counted() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let mut staying = publisher.attach(None);
-    let leaving = publisher.attach(None);
+    let mut staying = publisher.attach(ReadFrom::Now);
+    let leaving = publisher.attach(ReadFrom::Now);
     let left = leaving.id();
     assert_ne!(staying.id(), left);
     assert_eq!(publisher.attached(), 2);
@@ -372,7 +403,7 @@ async fn a_dropped_reader_is_reported_to_the_owner_and_no_longer_counted() {
 #[tokio::test(start_paused = true)]
 async fn a_reader_waiting_for_its_next_event_is_woken_when_one_is_published() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let task = waiting(publisher.attach(None)).await;
+    let task = waiting(publisher.attach(ReadFrom::Now)).await;
     publisher.publish(notice("published"));
     assert_eq!(woken(task).await.as_deref(), Some("published"));
 }
@@ -380,7 +411,7 @@ async fn a_reader_waiting_for_its_next_event_is_woken_when_one_is_published() {
 #[tokio::test(start_paused = true)]
 async fn a_reader_waiting_for_its_next_event_is_woken_when_its_publisher_is_dropped() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let task = waiting(publisher.attach(None)).await;
+    let task = waiting(publisher.attach(ReadFrom::Now)).await;
     drop(publisher);
     assert_eq!(
         woken(task).await,
@@ -397,7 +428,7 @@ async fn a_command_s_output_pushes_no_numbered_event_out_of_the_ring() {
     for n in 0..5 {
         publisher.publish(output(&n.to_string()));
     }
-    let mut returning = publisher.attach(Some(before));
+    let mut returning = publisher.attach(ReadFrom::After(before));
     assert_eq!(drain(&mut returning), ["one", "two"]);
 }
 
@@ -409,7 +440,7 @@ async fn a_reader_replayed_more_than_its_buffer_is_not_behind_and_then_has_its_b
     for n in 0..replayed {
         publisher.publish(notice(&n.to_string()));
     }
-    let mut returning = publisher.attach(Some(before));
+    let mut returning = publisher.attach(ReadFrom::After(before));
     publisher.publish(notice("live"));
     let mut expected: Vec<String> = (0..replayed).map(|n| n.to_string()).collect();
     expected.push("live".to_string());
@@ -436,8 +467,8 @@ async fn a_reader_replayed_more_than_its_buffer_is_not_behind_and_then_has_its_b
 #[tokio::test(start_paused = true)]
 async fn gaps_before_a_read_add_up_and_one_that_cannot_be_counted_stays_uncounted() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let mut twice = publisher.attach(None);
-    let mut uncounted = publisher.attach(Some(EventId(publisher.last_issued().0 + 10)));
+    let mut twice = publisher.attach(ReadFrom::Now);
+    let mut uncounted = publisher.attach(ReadFrom::After(EventId(publisher.last_issued().0 + 10)));
     // Each reader overflows twice before it reads: a buffer's worth is dropped each time.
     for n in 0..2 * OBSERVER_BUFFER_EVENTS + 1 {
         publisher.publish(notice(&n.to_string()));
@@ -458,9 +489,9 @@ async fn a_ring_that_keeps_nothing_replays_nothing() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 0);
     let first = publisher.publish(notice("one")).id.expect("numbered");
     let second = publisher.publish(notice("two")).id.expect("numbered");
-    let mut behind = publisher.attach(Some(first));
+    let mut behind = publisher.attach(ReadFrom::After(first));
     assert_eq!(drain(&mut behind), [format!("gap {:?}", Some(1))]);
-    let mut current = publisher.attach(Some(second));
+    let mut current = publisher.attach(ReadFrom::After(second));
     assert_eq!(drain(&mut current), Vec::<String>::new());
 }
 
@@ -469,8 +500,8 @@ async fn a_ring_that_keeps_nothing_replays_nothing() {
 #[tokio::test(start_paused = true)]
 async fn readers_dropped_are_let_go_of_by_one_call_and_their_detaches_with_them() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let kept: Reader = publisher.attach(None);
-    let dropped: Vec<Reader> = (0..3).map(|_| publisher.attach(None)).collect();
+    let kept: Reader = publisher.attach(ReadFrom::Now);
+    let dropped: Vec<Reader> = (0..3).map(|_| publisher.attach(ReadFrom::Now)).collect();
     drop(dropped);
     assert_eq!(publisher.held_for_test(), (4, 3));
     publisher.forget_detached();
@@ -483,7 +514,7 @@ async fn readers_dropped_are_let_go_of_by_one_call_and_their_detaches_with_them(
 #[tokio::test(start_paused = true)]
 async fn a_reader_that_misses_nothing_holds_whatever_it_has_not_read() {
     let mut publisher = Publisher::new(&clock(), &HighWaterMark::default(), 16);
-    let mut whole = publisher.attach(None).missing_nothing();
+    let mut whole = publisher.attach(ReadFrom::Now).missing_nothing();
     let published = 2 * OBSERVER_BUFFER_EVENTS + 5;
     for n in 0..published {
         let publication = publisher.publish(notice(&n.to_string()));

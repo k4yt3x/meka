@@ -319,7 +319,8 @@ impl Logins {
     /// [`MekaError::Leaving`] once leaving has begun, as the file's own refusal when it cannot be
     /// served, as not found for a subject the file lacks, and as
     /// [`MekaError::AccountCredentialKind`] for an account that takes a key. A login waiting on
-    /// the subject ends [`LoginEnd::Replaced`].
+    /// the subject ends [`LoginEnd::Replaced`]. One still beginning as leaving begins is answered
+    /// with its id all the same, ended [`LoginEnd::ShutDown`].
     pub(crate) fn begin(
         &self,
         subject: LoginSubject,
@@ -651,24 +652,31 @@ impl Runtime {
         }
     }
 
+    /// As the process begins leaving: no login begins from here, and each one waiting ends as
+    /// shut down; one whose commit has begun is left to its commit.
+    pub(super) fn end_waiting_logins(&self) {
+        let mut held = self.login_table().held();
+        held.closed = true;
+        for (login, entry) in &mut held.logins {
+            if entry.is_waiting() {
+                entry.end(*login, LoginEnd::ShutDown);
+            }
+        }
+    }
+
     /// At shutdown, ahead of the edits' drain: no login begins from here, each waiting one ends,
     /// and every task not waiting on a commit is waited out, each within the grace its end gives
     /// it. A commit queued is the drain's to answer.
     pub(super) async fn end_logins_at_shutdown(&self) {
-        let ending: Vec<CancellationToken> = {
-            let mut held = self.login_table().held();
-            held.closed = true;
-            for (login, entry) in &mut held.logins {
-                if entry.is_waiting() {
-                    entry.end(*login, LoginEnd::ShutDown);
-                }
-            }
-            held.logins
-                .values()
-                .filter(|entry| !matches!(entry.phase, Phase::Committing))
-                .map(|entry| entry.finished.clone())
-                .collect()
-        };
+        self.end_waiting_logins();
+        let ending: Vec<CancellationToken> = self
+            .login_table()
+            .held()
+            .logins
+            .values()
+            .filter(|entry| !matches!(entry.phase, Phase::Committing))
+            .map(|entry| entry.finished.clone())
+            .collect();
         for finished in ending {
             finished.cancelled().await;
         }

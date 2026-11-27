@@ -107,6 +107,7 @@ pub(super) fn recorded(entry: HistoryEntry) -> Recorded {
     Recorded {
         position: RowPosition(entry.position),
         turn_id: entry.turn_id,
+        written_in: entry.written_in,
         at,
         row,
         preview: None,

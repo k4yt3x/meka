@@ -6,15 +6,16 @@ use std::{sync::Arc, time::Duration};
 use meka_base::frontend::ElicitationKind;
 
 use super::{
-    event::{Event, EventId, ObserverId, Published, Reader, Snapshot},
+    event::{Event, ObserverId, Published, ReadFrom, Reader, Snapshot},
     prompt::FileService,
 };
 
 /// What an observer says of itself as it attaches.
 #[derive(Clone, Default)]
 pub(crate) struct Observer {
-    /// Resume after this event: what the session still holds since then is handed over first.
-    pub(crate) after: Option<EventId>,
+    /// Where it reads from: what the session still holds of the events published before it
+    /// attached is handed over first, as this says.
+    pub(crate) reads_from: ReadFrom,
     /// Answers approvals, letting one expire after this long; `Some(None)`: never lets one expire
     /// (a person at the screen).
     pub(crate) attends: Option<Option<Duration>>,
@@ -32,6 +33,11 @@ pub(crate) struct Observer {
     /// this process that can read nothing again; a client on a wire can stop reading for good, and
     /// is bounded.
     pub(crate) misses_nothing: bool,
+    /// Its attachment holds no turn: it is not counted where a held turn asks whether anybody is
+    /// still attached, attaching it resets no grace, and it is never the lone reader whose falling
+    /// behind stops a held turn. For a reader that reads a turn on to its end for someone who is
+    /// no longer there.
+    pub(crate) holds_no_turn: bool,
 }
 
 impl Observer {
@@ -50,13 +56,14 @@ impl std::fmt::Debug for Observer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Observer")
-            .field("after", &self.after)
+            .field("reads_from", &self.reads_from)
             .field("attends", &self.attends)
             .field("elicits", &self.elicits)
             .field("files", &self.files.is_some())
             .field("shows_reasoning", &self.shows_reasoning)
             .field("keeps_loaded", &self.keeps_loaded)
             .field("misses_nothing", &self.misses_nothing)
+            .field("holds_no_turn", &self.holds_no_turn)
             .finish()
     }
 }
@@ -86,8 +93,9 @@ impl ElicitationKinds {
     }
 }
 
-/// One observer's events: `Attached`, then what the session still held after the observer's
-/// `after` (or `Gap`), then live events, then `Closed`. Dropping it detaches.
+/// One observer's events: `Attached`, then what the session still held of what it reads from (with
+/// a `Gap` ahead of it when that was no longer all held), then live events, then `Closed`.
+/// Dropping it detaches.
 #[derive(Debug)]
 pub(crate) struct Subscription {
     /// The snapshot, until it is handed over.

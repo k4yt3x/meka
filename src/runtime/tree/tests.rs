@@ -20,7 +20,9 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::runtime::{
-    event::{ChildEvent, Event, PartEvent, PromptEvent, PromptOutcome, SessionState, TurnEvent},
+    event::{
+        ChildEvent, Event, PartEvent, PromptEvent, PromptOutcome, ReadFrom, SessionState, TurnEvent,
+    },
     handle::{NewTurn, SessionHandle, TurnInput, TurnOrigin, Undelivered},
     observer::{Observer, Subscription},
     process::{
@@ -950,7 +952,7 @@ async fn a_delete_with_a_run_at_work_tells_nothing_of_it_behind_its_deletion() {
     let mut events = watch(&session.handle).await;
     let task = task_told(&turn(&session, &mut events, "build it").await);
     within(run.reached.notified()).await;
-    let mut process = session.stream.subscribe(None);
+    let mut process = session.stream.subscribe(ReadFrom::Now);
 
     tokio::time::timeout(RUN_GRACE - Duration::from_secs(1), session.handle.delete())
         .await
@@ -992,7 +994,7 @@ async fn a_delete_deletes_no_row_until_the_run_it_stopped_has_ended() {
     let mut events = watch(&session.handle).await;
     turn(&session, &mut events, "build it").await;
     within(run.reached.notified()).await;
-    let mut process = session.stream.subscribe(None);
+    let mut process = session.stream.subscribe(ReadFrom::Now);
 
     let deleting = session.handle.delete();
     within(held.reached.notified()).await;
@@ -2243,6 +2245,37 @@ async fn stopping_the_root_stops_the_sub_agent_inside_it() {
     assert_eq!(turn.reason, Some(CancelReason::Parent));
 }
 
+/// Stopping every turn asks the roots alone: a sub-agent's turn in flight under a root's is not
+/// counted, and is stopped by its parent's stop.
+#[tokio::test(start_paused = true)]
+async fn stopping_every_turn_asks_the_roots_alone_and_a_sub_agent_stops_with_its_parent() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let asked = within(runtime.stop_every_turn(CancelReason::ServerShutdown))
+        .await
+        .expect("asked");
+    assert_eq!(asked, 1, "the root's turn alone");
+    let (_, closing) = until_ended(&mut events).await;
+    assert_eq!(closing.ending.reason, Some(CancelReason::ServerShutdown));
+    let turn = last_turn_of(&runtime, child).await;
+    assert_eq!(turn.reason, Some(CancelReason::Parent));
+}
+
 /// A sub-agent whose call's future is dropped, as the turn running it is aborted, has its turn
 /// stopped as its parent's, recorded, and closes.
 #[tokio::test(start_paused = true)]
@@ -2909,7 +2942,7 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
         .await
         .expect("approvals on");
     scripts.give_child(vec![tool_round(vec![writing("w1")]), text_round("denied")]);
-    let mut stream = runtime.subscribe(None);
+    let mut stream = runtime.subscribe(ReadFrom::Now);
     let mut events = within(root.attach(attending())).await.expect("attached");
     within(root.start(says("delegate")))
         .await
@@ -3604,7 +3637,7 @@ async fn a_task_canceled_by_its_row_alone_is_told_on_the_process_stream() {
             .await
             .expect("started");
     }
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let one = within(runtime.tasks().cancel(&tasks[0].id))
         .await
         .expect("canceled");
@@ -3649,7 +3682,7 @@ async fn a_sub_agent_is_told_of_the_prompt_its_root_holds_for_it() {
         text_round("done"),
     ])
     .await;
-    let mut stream = runtime.subscribe(None);
+    let mut stream = runtime.subscribe(ReadFrom::Now);
     within(root.set(crate::runtime::handle::SettingChange::Approvals(true)))
         .await
         .expect("approvals on");
@@ -3874,7 +3907,7 @@ async fn a_delete_under_a_sub_agent_at_work_ends_it_before_the_tree_s_rows_go() 
     let child = started_child(&mut events).await;
     until_ended(&mut events).await;
     requests_reach(&child_script, 1).await;
-    let mut stream = runtime.subscribe(None);
+    let mut stream = runtime.subscribe(ReadFrom::Now);
 
     within(runtime.catalog().delete(root_id))
         .await
@@ -4059,7 +4092,7 @@ async fn agent_steer_to_a_sub_agent_at_work_is_told_on_its_stream_and_cuts_at_on
     let mut watching = within(runtime.observe(child, Observer::default()))
         .await
         .expect("attached");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let from = tokio::time::Instant::now();
 
     within(root.start(says("steer it")))
@@ -4202,7 +4235,7 @@ async fn a_steer_to_a_sub_agent_that_closes_is_left_pending_and_told_once() {
     let child = started_child(&mut events).await;
     within(closing.reached.notified()).await;
     let store = runtime.store_for_test();
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     let weak = runtime.downgrade();
     let mut steered = Box::pin(steer_a_child(
@@ -4231,7 +4264,7 @@ async fn a_steer_to_an_opening_refused_as_not_drivable_is_left_for_its_next_foll
     let root = stored(&install, &runtime).await;
     let child = a_child_of(&install, &runtime, root).await;
     let store = runtime.store_for_test();
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     // Registered as the call returns and refused once its task runs: the steer is sent between.
     let opening = runtime.session(child);
@@ -4264,7 +4297,7 @@ async fn agent_steer_to_a_sub_agent_not_at_work_is_left_and_told_once() {
     })
     .await;
     let mut events = watch(&root).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(root.start(says("steer it")))
         .await
@@ -4321,7 +4354,7 @@ async fn agent_delete_tells_each_row_of_the_sub_agent_s_tree_deleted_once() {
     .await;
     let grandchild = a_child_of(&install, &runtime, child).await;
     let mut events = watch(&root).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(root.start(says("delete it")))
         .await
@@ -4658,7 +4691,7 @@ async fn task_cancel_whose_session_is_gone_is_made_by_the_rows() {
     let runs = SessionRuns::new(sender.clone(), store.clone(), runtime.downgrade());
     let one = meka_store::background::testing::task_fixture(&store, session, "one").await;
     let two = meka_store::background::testing::task_fixture(&store, session, "two").await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     let canceled = meka_tools::task_tools::Tasks::cancel(&runs, &one)
         .await

@@ -45,6 +45,19 @@ pub(crate) struct RowPosition(pub(crate) i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct EventId(pub(crate) u64);
 
+/// Where a reader begins: which of the events published before it attached it is handed first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ReadFrom {
+    /// What is published from now on, and nothing before.
+    #[default]
+    Now,
+    /// What followed this event, when the ring still holds all of it; otherwise a `Gap`, then
+    /// everything the ring holds.
+    After(EventId),
+    /// Everything the ring holds, and no `Gap`.
+    Held,
+}
+
 /// One observer attached to a session, as its publisher numbers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ObserverId(u64);
@@ -322,6 +335,10 @@ pub(crate) struct Recorded {
     /// The turn that said it: the one that wrote the row, or for a copy a compaction kept that
     /// stands alone, the one that said what it copies.
     pub(crate) turn_id: Option<Uuid>,
+    /// The turn that wrote the row, whatever it says: `turn_id` but for a copy standing alone,
+    /// which the turn that compacted wrote; none for a row written between turns or before turns
+    /// were recorded.
+    pub(crate) written_in: Option<Uuid>,
     pub(crate) at: DateTime<Utc>,
     pub(crate) row: Row,
     /// Live only: what was published ahead of this row and stood for it until now. A row read
@@ -398,30 +415,71 @@ pub(crate) struct CheckpointCall {
 
 // Records that change state.
 
-/// An inbox item as it is now, the state it left, and which waiting fire a new one replaced.
+/// An inbox item as it is now, the state it left, which waiting fire a new one replaced, and why
+/// it was withdrawn when this change withdrew it.
 #[derive(Debug, Clone)]
 pub(crate) struct InboxChange {
     pub(crate) item: InboxItem,
     pub(crate) was: Option<InboxState>,
     pub(crate) replaces: Option<Uuid>,
+    /// Why the item was withdrawn: on every change that made it withdrawn, and on no other.
+    pub(crate) withdrawal: Option<Withdrawal>,
     /// Live only: the error of the failed turn or the refused opening that put the item off or
     /// gave up on it, which the item's row keeps none of.
     pub(crate) failure: Option<Arc<MekaError>>,
 }
 
+/// Why an inbox item was withdrawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Withdrawal {
+    /// Somebody asked: the item was withdrawn, or the schedule whose fire it was was canceled.
+    Asked,
+    /// The turn opened on it was stopped.
+    TurnStopped,
+    /// Waiting would not help: the turn opened on it failed in a way waiting cannot change, or its
+    /// next attempt would land past the retry ceiling.
+    GivenUp,
+}
+
 impl From<meka_store::inbox::ChangedItem> for InboxChange {
-    /// What a write changed, as the write answered it.
+    /// What a write changed, as the write answered it. A write that withdrew the item was asked
+    /// for: what the session withdraws for a turn of its own, it tells with [`Self::withdrawn`].
     fn from(changed: meka_store::inbox::ChangedItem) -> Self {
+        let withdrawn = changed.item.state() == InboxState::Withdrawn
+            && changed.was != Some(InboxState::Withdrawn);
         Self {
             item: changed.item,
             was: changed.was,
             replaces: None,
+            withdrawal: withdrawn.then_some(Withdrawal::Asked),
             failure: None,
         }
     }
 }
 
 impl InboxChange {
+    /// A new item, in the place of the waiting fire `replaces` when it replaced one.
+    pub(crate) fn arrived(item: InboxItem, replaces: Option<Uuid>) -> Self {
+        Self {
+            item,
+            was: None,
+            replaces,
+            withdrawal: None,
+            failure: None,
+        }
+    }
+
+    /// A waiting item that was withdrawn, as the withdrawal left it, for `withdrawal`.
+    pub(crate) fn withdrawn(item: InboxItem, withdrawal: Withdrawal) -> Self {
+        Self {
+            item,
+            was: Some(InboxState::Pending),
+            replaces: None,
+            withdrawal: Some(withdrawal),
+            failure: None,
+        }
+    }
+
     /// What is told of a row that a write which is not the session's own changed: the change, when
     /// the write changed the item's state, and nothing otherwise. The store answers every row a
     /// write changed, whatever changed in it.
@@ -626,8 +684,8 @@ pub(crate) struct Snapshot {
     pub(crate) session: SessionRecord,
     pub(crate) state: SessionState,
     pub(crate) turn: Option<TurnInFlight>,
-    /// The latest ending, however long ago.
-    pub(crate) last_turn: Option<TurnClosing>,
+    /// The latest ending, however long ago, under the id its `Turn(Ended)` was published with.
+    pub(crate) last_turn: Option<Numbered<TurnClosing>>,
     pub(crate) prompts: Vec<Prompt>,
     pub(crate) checklist: Vec<ChecklistItem>,
     pub(crate) context: Option<(u64, Option<u64>)>,
@@ -638,6 +696,14 @@ pub(crate) struct Snapshot {
     pub(crate) position: RowPosition,
     /// Live events continue after it ([`Publisher::last_issued`]).
     pub(crate) event: EventId,
+}
+
+/// What a snapshot holds of an event the session published, with the id it was published under,
+/// so a host can tell whether a reader that resumes after an id has it already.
+#[derive(Debug, Clone)]
+pub(crate) struct Numbered<T> {
+    pub(crate) id: EventId,
+    pub(crate) event: T,
 }
 
 /// Whether a session is busy, and with what. The least the snapshot needs; the session's task
@@ -663,8 +729,9 @@ pub(crate) enum Work {
 #[derive(Debug, Clone)]
 pub(crate) struct TurnInFlight {
     pub(crate) opening: TurnOpening,
-    /// Its opening message, once its row is written.
-    pub(crate) message: Option<Recorded>,
+    /// Its opening message, once its row is written, under the id its `Recorded` was published
+    /// with.
+    pub(crate) message: Option<Numbered<Recorded>>,
     /// The parts of the reply so far, as they were published.
     pub(crate) reply: Vec<PartEvent>,
 }
@@ -777,11 +844,18 @@ impl<E: Vocabulary> Ring<E> {
         self.events.push_back((published, size));
     }
 
-    /// What an observer resuming after `after` is owed: every event since, when the ring still
-    /// holds them all, or the gap otherwise, counted when `after` is a position of `ids`.
-    fn after(&self, after: EventId, ids: &EventIds) -> Result<Vec<Published<E>>, Option<u64>> {
+    /// What a reader that reads `from` there is owed: the gap to say first, if there is one, and
+    /// the events to hand it. After an event, every event since when the ring still holds them
+    /// all; otherwise the gap, counted when `after` is a position of `ids` as the ids between it
+    /// and what the ring holds, then everything the ring holds.
+    fn replay(&self, from: ReadFrom, ids: &EventIds) -> (Option<Option<u64>>, Vec<Published<E>>) {
+        let after = match from {
+            ReadFrom::Now => return (None, Vec::new()),
+            ReadFrom::Held => return (None, self.held()),
+            ReadFrom::After(after) => after,
+        };
         if !ids.is_position(after) {
-            return Err(None);
+            return (Some(None), self.held());
         }
         let oldest = self
             .events
@@ -789,14 +863,23 @@ impl<E: Vocabulary> Ring<E> {
             .and_then(|(published, _)| published.id)
             .unwrap_or(EventId(ids.next));
         if oldest.0 > after.0.saturating_add(1) {
-            return Err(Some(ids.last().0 - after.0));
+            return (Some(Some(oldest.0 - after.0 - 1)), self.held());
         }
-        Ok(self
+        let since = self
             .events
             .iter()
             .filter(|(published, _)| published.id.is_some_and(|id| id > after))
             .map(|(published, _)| published.clone())
-            .collect())
+            .collect();
+        (None, since)
+    }
+
+    /// Every event the ring holds, oldest first.
+    fn held(&self) -> Vec<Published<E>> {
+        self.events
+            .iter()
+            .map(|(published, _)| published.clone())
+            .collect()
     }
 }
 
@@ -1020,19 +1103,16 @@ impl<E: Vocabulary> Publisher<E> {
         self.ids.last()
     }
 
-    /// A reader of the events published from now on. After `Some(id)` it is first handed what
-    /// followed `id`, when the ring still holds all of it, and otherwise a `Gap` alone, counted
-    /// when `id` is a position of this publisher's, one it issued or the one before its first:
-    /// the snapshot it is attached with, and history, say the rest. With `None` it is owed
-    /// nothing before now.
-    pub(crate) fn attach(&mut self, after: Option<EventId>) -> Reader<E> {
+    /// A reader of the events published from now on, first handed what it is owed of the earlier
+    /// ones as it reads `from` there: after an id, what followed it when the ring still holds all
+    /// of it, and otherwise a `Gap`, counted when the id is a position of this publisher's (one it
+    /// issued or the one before its first), then everything the ring holds, the snapshot it is
+    /// attached with and history saying the rest; everything held, with no `Gap`; or nothing.
+    pub(crate) fn attach(&mut self, from: ReadFrom) -> Reader<E> {
         let id = ObserverId(self.next_reader);
         self.next_reader = self.next_reader.saturating_add(1);
-        let (events, gap) = match after.map(|after| self.ring.after(after, &self.ids)) {
-            None => (VecDeque::new(), None),
-            Some(Ok(replay)) => (VecDeque::from(replay), None),
-            Some(Err(missed)) => (VecDeque::new(), Some(missed)),
-        };
+        let (gap, events) = self.ring.replay(from, &self.ids);
+        let events = VecDeque::from(events);
         let outlet = Arc::new(Outlet {
             queue: Mutex::new(Queue {
                 allowance: Some(OBSERVER_BUFFER_EVENTS.saturating_add(events.len())),
@@ -1050,6 +1130,14 @@ impl<E: Vocabulary> Publisher<E> {
             outlet,
             detaches: self.detaches.clone(),
         }
+    }
+
+    /// The readers attached, none that has detached among them.
+    pub(crate) fn attached_readers(&self) -> impl Iterator<Item = ObserverId> + '_ {
+        self.readers
+            .iter()
+            .filter(|(_, outlet)| !outlet.is_detached())
+            .map(|(reader, _)| *reader)
     }
 
     /// How many readers are attached.

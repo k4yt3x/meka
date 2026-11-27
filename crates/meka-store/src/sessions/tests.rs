@@ -6789,6 +6789,70 @@ async fn a_kept_turn_s_copy_stands_in_history_once_its_rows_are_swept() {
     assert_eq!(history, ["kept", "about kept"]);
 }
 
+/// A copy a compaction kept says two turns once it stands alone: the turn it was said in, and the
+/// turn that wrote it, the one that compacted; an ordinary row says the same turn twice.
+#[tokio::test]
+async fn a_copy_standing_alone_says_the_turn_that_said_it_and_the_turn_that_wrote_it() {
+    use meka_base::conversation::{Event, Message};
+    let store = Store::for_test().await;
+    let session = bare_session(&store).await;
+    let (kept, _) = closed_turn(&store, session, "kept", days_ago(90)).await;
+    let compacting = Uuid::new_v4();
+    store
+        .turn_store()
+        .open_turn(
+            session,
+            compacting,
+            meka_base::turn::TurnSource::Compaction,
+            meka_base::permission::Permission::Read,
+            &days_ago(2),
+        )
+        .await
+        .expect("open");
+    let compaction = Event::CompactBoundary {
+        summary: Message::user("summary"),
+        replaced_count: 2,
+        record: meka_base::conversation::CompactionRecord::for_test(),
+        loaded_tools_snapshot: Default::default(),
+        checklist_snapshot: Default::default(),
+    };
+    store
+        .save_compaction(
+            session,
+            &compaction,
+            &[Message::user("kept"), Message::assistant_text("about kept")],
+            Some(compacting),
+        )
+        .await
+        .expect("compaction");
+    let (recent, _) = closed_turn(&store, session, "recent", days_ago(1)).await;
+    store
+        .delete_expired_turns(thirty_days_ago(), None)
+        .await
+        .expect("sweep");
+
+    let page = store
+        .history_page(session, HistoryEdge::Before(None), 10)
+        .await
+        .expect("history");
+    let turns: Vec<(String, Option<Uuid>, Option<Uuid>)> = page
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            HistoryKind::Message { message, .. } => {
+                Some((message.text_content(), entry.turn_id, entry.written_in))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turns, [
+        ("kept".to_string(), Some(kept), Some(compacting)),
+        ("about kept".to_string(), Some(kept), Some(compacting)),
+        ("recent".to_string(), Some(recent), Some(recent)),
+        ("about recent".to_string(), Some(recent), Some(recent)),
+    ]);
+}
+
 /// Without a boundary the whole log is the model's view, so a session that was never compacted
 /// keeps every turn however old it is.
 #[tokio::test]

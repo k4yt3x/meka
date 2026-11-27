@@ -154,7 +154,25 @@ impl Install {
             scripts,
             (serves, settings, tools),
             CliOverrides::default(),
-            None,
+            (None, None),
+        )
+        .await
+    }
+
+    /// A runtime that serves `serves` and runs its sessions as `settings` says, stating an error on
+    /// an inbox item it puts off or gives up on with `text`.
+    pub(in crate::runtime) async fn open_stating(
+        &self,
+        scripts: &Arc<Scripts>,
+        serves: Serves,
+        settings: RuntimeSettings,
+        text: ItemErrorText,
+    ) -> Opened {
+        self.open_as(
+            scripts,
+            (serves, settings, Vec::new()),
+            CliOverrides::default(),
+            (None, Some(text)),
         )
         .await
     }
@@ -171,7 +189,7 @@ impl Install {
             scripts,
             (Serves::Nothing, settings(), Vec::new()),
             overrides,
-            serving,
+            (serving, None),
         )
         .await
         .runtime
@@ -182,13 +200,14 @@ impl Install {
         scripts: &Arc<Scripts>,
         (serves, settings, tools): (Serves, RuntimeSettings, Vec<Arc<dyn meka_tools::Tool>>),
         overrides: CliOverrides,
-        serving: Option<Box<dyn HostServing>>,
+        (serving, item_error_text): (Option<Box<dyn HostServing>>, Option<ItemErrorText>),
     ) -> Opened {
         let config = ResolvedConfig::resolve(overrides, &Environment::default(), &self.directories);
         Runtime::open(RuntimeSetup {
             one_shot: false,
             mcp_without_servers: true,
             serving,
+            item_error_text,
             config,
             clock: Clock::following_tokio_for_test(start_of_the_tests()),
             serves,
@@ -243,6 +262,7 @@ impl Install {
             readable_roots: Vec::new(),
             answers: ClientAnswers::default(),
             write_row: WriteRow::Now,
+            token_id: None,
         }
     }
 }
@@ -257,6 +277,7 @@ pub(in crate::runtime) fn settings() -> RuntimeSettings {
         reattach_grace: Duration::from_secs(30),
         shutdown_grace: Duration::from_secs(5),
         replay_events: 256,
+        default_directory: None,
     }
 }
 
@@ -1192,6 +1213,82 @@ async fn a_session_opens_in_its_recorded_directory_else_the_fallback() {
     assert_eq!(directory(&runtime).await, fallback);
 }
 
+/// An opening that names no fallback opens a session whose row records no directory in the
+/// process's default one, and one whose recorded directory is gone in that one as recorded.
+#[tokio::test(start_paused = true)]
+async fn an_opening_without_a_fallback_takes_the_default_directory_only_for_a_row_with_none() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let default = install.root.path().join("default");
+    std::fs::create_dir_all(&default).expect("the default directory");
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            default_directory: Some(default.clone()),
+            ..settings()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let directory = |runtime: &Runtime| {
+        let handle = runtime.session(id);
+        async move {
+            let status = within(handle.status()).await.expect("opens");
+            within(handle.release(Undelivered::Stay))
+                .await
+                .expect("released");
+            status.record.settings.directory
+        }
+    };
+
+    let gone = install.root.path().join("gone");
+    store
+        .update_session(id, SessionPatch {
+            cwd: Some(gone.clone()),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("recorded");
+    assert_eq!(directory(&runtime).await, gone);
+    store
+        .run_sql_for_test(&format!(
+            "UPDATE sessions SET working_directory = NULL WHERE id = '{id}'"
+        ))
+        .await;
+    assert_eq!(directory(&runtime).await, default);
+}
+
+/// An opening's own fallback is ahead of the process's default directory: a row that records no
+/// directory, opened with a fallback while a default is set, opens in the fallback.
+#[tokio::test(start_paused = true)]
+async fn an_opening_s_fallback_is_ahead_of_the_default_directory() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let default = install.root.path().join("default");
+    let fallback = install.root.path().join("fallback");
+    for directory in [&default, &fallback] {
+        std::fs::create_dir_all(directory).expect("a directory");
+    }
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            default_directory: Some(default),
+            ..settings()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    store
+        .run_sql_for_test(&format!(
+            "UPDATE sessions SET working_directory = NULL WHERE id = '{id}'"
+        ))
+        .await;
+    let handle = runtime.session_with(id, OpenOptions {
+        fallback_directory: Some(fallback.clone()),
+        ..OpenOptions::default()
+    });
+    let status = within(handle.status()).await.expect("opens");
+    assert_eq!(status.record.settings.directory, fallback);
+}
+
 /// A session's roots are the run's when it gives them, else the row's; what it reads beyond them
 /// is what the run gives.
 #[tokio::test(start_paused = true)]
@@ -1641,6 +1738,7 @@ async fn opened_as(
         one_shot,
         mcp_without_servers,
         serving: None,
+        item_error_text: None,
         config,
         clock: Clock::following_tokio_for_test(start_of_the_tests()),
         serves: Serves::Nothing,
@@ -1988,6 +2086,50 @@ async fn after_begin_leaving_a_start_is_refused_as_leaving_and_a_running_turn_go
     assert_eq!(closing.ending.status, TurnStatus::Succeeded);
 }
 
+/// Stopping every turn asks the turn running in each root session resident here to stop, for the
+/// reason given, answers how many it asked, and touches nothing else: an idle session is left
+/// idle, nothing begins leaving, and a turn started after it runs.
+#[tokio::test(start_paused = true)]
+async fn stopping_every_turn_stops_each_root_s_turn_for_the_reason_and_nothing_else() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let gate = CancellationToken::new();
+    let mut running = Vec::new();
+    for _ in 0..2 {
+        let id = stored(&install, &runtime).await;
+        let provider = scripts.give(id, vec![holding(&gate)]);
+        let handle = runtime.session(id);
+        let events = within(handle.attach(Observer::default()))
+            .await
+            .expect("attached");
+        within(handle.start(says("hold"))).await.expect("admitted");
+        within(provider.streams_reach(1)).await;
+        running.push(events);
+    }
+    let idle = stored(&install, &runtime).await;
+    scripts.give(idle, vec![text_round("later")]);
+    let idle = runtime.session(idle);
+    within(idle.status()).await.expect("open");
+
+    let asked = within(runtime.stop_every_turn(meka_base::turn::CancelReason::ServerShutdown))
+        .await
+        .expect("asked");
+    assert_eq!(asked, 2);
+    for events in &mut running {
+        let closing = next_end(events).await;
+        assert_eq!(
+            (closing.ending.status, closing.ending.reason),
+            (
+                TurnStatus::Canceled,
+                Some(meka_base::turn::CancelReason::ServerShutdown)
+            )
+        );
+    }
+    assert!(!runtime.is_leaving());
+    run_a_turn(&idle, "now").await;
+}
+
 /// A session whose row names a profile the configuration lost: a start at the cap is refused for
 /// the cap, the slot asked for first; once a slot is free, for its profile, before any turn is
 /// announced, and the slot is given back.
@@ -2115,6 +2257,86 @@ async fn a_wake_s_turn_refused_for_its_profile_puts_its_items_off_by_the_longest
                 && change.was == Some(InboxState::Pending)
                 && change.item.attempts == 1)),
         "the change is told"
+    );
+}
+
+/// A wake's turn refused for what it runs on puts its item off recording the refusal as the process
+/// states it, and gives it up once the next attempt would land past the ceiling, told as given up
+/// and recording that attempt's refusal, not the one before.
+#[tokio::test(start_paused = true)]
+async fn a_refused_wake_puts_off_then_gives_up_recording_each_refusal_as_the_process_states_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let stated = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runtime = install
+        .open_stating(
+            &scripts,
+            Serves::Held,
+            RuntimeSettings {
+                inbox_retry_ceiling: Duration::from_secs(7 * 60),
+                ..settings()
+            },
+            Arc::new({
+                let stated = Arc::clone(&stated);
+                move |error: &MekaError| {
+                    let count = stated.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    format!("stated {count}: {error}")
+                }
+            }),
+        )
+        .await
+        .runtime;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let handle = runtime.session(id);
+    let mut watching = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(watching.next()).await.expect("the snapshot");
+    lose_its_profile(&store, id).await;
+    let left = within(handle.enqueue(item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    within(handle.status()).await.expect("serves");
+    let read = || async {
+        store
+            .inbox_store()
+            .get(left.id)
+            .await
+            .expect("read")
+            .expect("the item")
+    };
+    let put_off = read().await;
+    assert_eq!(
+        (put_off.state(), put_off.attempts),
+        (InboxState::Pending, 1)
+    );
+    assert!(
+        put_off
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("stated 1: ")),
+        "{put_off:?}"
+    );
+
+    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    handle.wake();
+    within(handle.status()).await.expect("serves");
+    let given_up = read().await;
+    assert_eq!(given_up.state(), InboxState::Withdrawn);
+    assert!(
+        given_up
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("stated 2: ")),
+        "{given_up:?}"
+    );
+    assert!(
+        told(&mut watching).iter().any(|event| matches!(&**event,
+            Event::Inbox(change) if change.item.id == left.id
+                && change.withdrawal == Some(crate::runtime::event::Withdrawal::GivenUp))),
+        "told as given up"
     );
 }
 

@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::runtime::{
-    event::{Event, TurnEvent},
+    event::{Event, ReadFrom, TurnEvent},
     handle::{NewTurn, SettingChange, TurnInput, TurnOrigin, Undelivered},
     observer::{Observer, Subscription},
     process::{NewSession, RuntimeSettings, RuntimeSetup, WriteRow},
@@ -117,6 +117,7 @@ impl Install {
             one_shot: false,
             mcp_without_servers: true,
             serving: None,
+            item_error_text: None,
             config,
             clock: self.clock.clone(),
             serves,
@@ -144,6 +145,7 @@ impl Install {
             readable_roots: Vec::new(),
             answers: ClientAnswers::default(),
             write_row: WriteRow::Now,
+            token_id: None,
         }
     }
 }
@@ -159,6 +161,7 @@ fn settings() -> RuntimeSettings {
         reattach_grace: Duration::from_secs(30),
         shutdown_grace: Duration::from_secs(5),
         replay_events: 256,
+        default_directory: None,
     }
 }
 
@@ -279,6 +282,7 @@ fn watching(store: &Store, serves: Serves) -> Watching {
         store: store.clone(),
         stream: Arc::new(ProcessStream::new(store.clock(), 256)),
         inbox_retry_ceiling: Duration::from_secs(3600),
+        item_error_text: None,
         outcomes: true,
         poll_interval: POLL,
     }
@@ -682,6 +686,32 @@ async fn an_item_for_a_dormant_session_opens_it_under_unheld_and_not_under_held(
     }
 }
 
+/// A dormant session whose row records no working directory is opened for its item in the
+/// process's default directory.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_row_records_no_directory_opens_in_the_process_s_default_directory() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .open_with(&scripts, Serves::Unheld, RuntimeSettings {
+            default_directory: Some(install.work()),
+            ..settings()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let id = store
+        .create_session(None, "test-profile")
+        .await
+        .expect("a row that records no directory");
+    let provider = scripts.give(id, vec![text_round("read")]);
+    left(&store, id, "a message").await;
+
+    wait(POLL.as_secs() + 1).await;
+    within(provider.streams_reach(1)).await;
+    let (_, live) = runtime.lookup(id).expect("resident here now");
+    assert_eq!(live.settings.expect("open").directory, install.work());
+}
+
 /// A session that is not resident here is opened only for work that is due now: an item told for
 /// a dormant session, put off for a retry, opens nothing, and the poll opens the session once the
 /// item is due.
@@ -726,6 +756,231 @@ async fn a_fire_told_for_a_dormant_session_opens_it_only_once_it_is_due() {
 
     wait(61).await;
     within(provider.streams_reach(1)).await;
+}
+
+/// The process stream's changes of inbox item `item` up to the first that `until` takes, waited
+/// for, then whatever else it holds now: each as the state it was in, the state it is in, and how
+/// many attempts it counts.
+async fn changes_of(
+    process: &mut crate::runtime::stream::ProcessSubscription,
+    item: Uuid,
+    until: impl Fn(&InboxChange) -> bool,
+) -> Vec<(Option<InboxState>, InboxState, u32)> {
+    let mut seen = Vec::new();
+    let mut waiting = true;
+    loop {
+        let published = if waiting {
+            within(process.next()).await
+        } else {
+            futures::FutureExt::now_or_never(process.next()).flatten()
+        };
+        let Some(published) = published else {
+            return seen;
+        };
+        if let ProcessEvent::Inbox { change, .. } = &*published.event
+            && change.item.id == item
+        {
+            seen.push((change.was, change.item.state(), change.item.attempts));
+            waiting = waiting && !until(change);
+        }
+    }
+}
+
+/// A fire for a dormant session that cannot be opened, for a reason of its own, is told on the
+/// process stream as arrived, then as put off, each once; a fire for a session that opens is told
+/// once, by the session.
+#[tokio::test(start_paused = true)]
+async fn a_fire_is_told_arrived_once_whether_or_not_its_session_opens() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Unheld).await;
+    let store = runtime.store_for_test();
+    let unopened = store
+        .create_session(None, "test-profile")
+        .await
+        .expect("a row that records no directory");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    let fire = queued_fire(&store, unopened).await;
+    runtime.tell(unopened, Waiting::Fire(fire));
+    assert_eq!(
+        changes_of(&mut process, fire.item_id, |change| change.item.attempts
+            > 0)
+        .await,
+        [
+            (None, InboxState::Pending, 0),
+            (Some(InboxState::Pending), InboxState::Pending, 1)
+        ],
+        "arrived, then put off"
+    );
+
+    let opened = stored(&install, &runtime).await;
+    scripts.give(opened, vec![text_round("checked")]);
+    let fire = queued_fire(&store, opened).await;
+    runtime.tell(opened, Waiting::Fire(fire));
+    assert_eq!(
+        changes_of(&mut process, fire.item_id, |change| {
+            change.item.state() == InboxState::Delivered
+        })
+        .await
+        .iter()
+        .filter(|(was, ..)| was.is_none())
+        .count(),
+        1,
+        "arrived once"
+    );
+}
+
+/// A fire for a session resident here is told as arrived once, by the session it is handed to.
+#[tokio::test(start_paused = true)]
+async fn a_fire_for_a_session_resident_here_is_told_arrived_once() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Unheld).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let _handle = resident(&runtime, id).await;
+    scripts.give(id, vec![text_round("checked")]);
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    let fire = queued_fire(&store, id).await;
+    runtime.tell(id, Waiting::Fire(fire));
+    assert_eq!(
+        changes_of(&mut process, fire.item_id, |change| {
+            change.item.state() == InboxState::Delivered
+        })
+        .await
+        .iter()
+        .filter(|(was, ..)| was.is_none())
+        .count(),
+        1,
+        "arrived once"
+    );
+}
+
+/// The fire of `schedule`'s next occurrence, queued as the sweep queues it, by a door that tells no
+/// watcher: one joins the fire of the schedule still waiting.
+async fn fired(store: &Store, schedule: &Schedule) -> QueuedFire {
+    let now = store.clock().now();
+    let due_at = schedule.next_fire_at;
+    let schedules = store.schedule_store();
+    assert!(
+        schedules
+            .claim_occurrence(
+                &schedule.id,
+                due_at,
+                "test",
+                now,
+                now + chrono::Duration::hours(1)
+            )
+            .await
+            .expect("claimed")
+    );
+    let fire = meka_base::inbox::Fire {
+        schedule_id: schedule.id.clone(),
+        gate_output: None,
+        occurrences: 1,
+        due_at,
+        fired_at: now,
+    };
+    match schedules
+        .queue_fire(
+            schedule,
+            "test",
+            Some(due_at + chrono::Duration::hours(1)),
+            None,
+            fire,
+        )
+        .await
+        .expect("queued")
+    {
+        meka_store::schedule::ClaimClosed::Yes(queued) => queued,
+        closed => panic!("not queued: {closed:?}"),
+    }
+}
+
+/// How many times the process stream tells inbox item `item` as arrived, read until the first is
+/// told and then without waiting, with the waiting fire it said it replaced.
+async fn arrivals_of(
+    process: &mut crate::runtime::stream::ProcessSubscription,
+    item: Uuid,
+) -> Vec<Option<Uuid>> {
+    let arrived = |published: &crate::runtime::event::Published<ProcessEvent>| match &*published
+        .event
+    {
+        ProcessEvent::Inbox { change, .. } if change.item.id == item && change.was.is_none() => {
+            Some(change.replaces)
+        }
+        _ => None,
+    };
+    let mut told = Vec::new();
+    loop {
+        let published = within(process.next()).await.expect("the stream goes on");
+        if let Some(replaces) = arrived(&published) {
+            told.push(replaces);
+            break;
+        }
+    }
+    while let Some(Some(published)) = futures::FutureExt::now_or_never(process.next()) {
+        told.extend(arrived(&published));
+    }
+    told
+}
+
+/// A fire that joins one waiting out a retry on a dormant session opens nothing, and is told as
+/// arrived once, naming the fire it replaces.
+#[tokio::test(start_paused = true)]
+async fn a_fire_that_joins_one_put_off_is_told_arrived_once_and_opens_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Unheld).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let schedule = due_every(&store, id, Duration::from_secs(3600), None).await;
+    let first = fired(&store, &schedule).await;
+    put_off_for_a_minute(&store, first.item_id).await;
+    let second = fired(&store, &schedule_now(&store, id, &schedule.id).await).await;
+    assert_eq!(second.replaces, Some(first.item_id), "it joined the first");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    runtime.tell(id, Waiting::Fire(second));
+    assert_eq!(arrivals_of(&mut process, second.item_id).await, [Some(
+        first.item_id
+    )]);
+    assert!(!runtime.is_registered(id), "opened for a fire not due");
+}
+
+/// A fire for a session another process holds is told as arrived once, and nothing of its items
+/// is written; so is one for a sub-agent's session, whose opening is refused as not drivable.
+#[tokio::test(start_paused = true)]
+async fn a_fire_for_a_session_this_process_cannot_hold_is_told_arrived_once_and_writes_nothing() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Unheld).await;
+    let other = install.open(&scripts, Serves::Nothing).await;
+    let store = runtime.store_for_test();
+    let held = stored(&install, &runtime).await;
+    resident(&other, held).await;
+    let parent = stored(&install, &runtime).await;
+    let (child, lock) = store
+        .create_child_session_for_test(
+            parent,
+            Some(install.work()),
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    drop(lock);
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    for session in [held, child] {
+        let fire = queued_fire(&store, session).await;
+        runtime.tell(session, Waiting::Fire(fire));
+        assert_eq!(arrivals_of(&mut process, fire.item_id).await, [None]);
+        assert!(untouched(&item_now(&store, fire.item_id).await));
+    }
 }
 
 /// A background outcome never opens a dormant session, told directly or found: it waits for the
@@ -957,7 +1212,7 @@ async fn an_opening_s_refusal_puts_items_off_only_for_a_reason_of_the_session_s_
         let said = refused.to_string();
 
         watching(&store, Serves::Unheld)
-            .opened(id, Err(refused))
+            .opened(id, None, Err(refused))
             .await;
         let after = item_now(&store, item.id).await;
         assert_eq!(after.attempts, u32::from(puts_off), "{said}: {after:?}");
@@ -997,8 +1252,8 @@ async fn two_put_offs_over_one_read_count_one_attempt_and_tell_one_change() {
         .expect("read");
     let ceiling = Duration::from_secs(3600);
 
-    let first = put_off_for_the_longest_wait(&store, &read, ceiling).await;
-    let second = put_off_for_the_longest_wait(&store, &read, ceiling).await;
+    let first = put_off_for_the_longest_wait(&store, &read, ceiling, None).await;
+    let second = put_off_for_the_longest_wait(&store, &read, ceiling, None).await;
     assert_eq!(first.len(), 1, "{first:?}");
     assert!(second.is_empty(), "{second:?}");
     assert_eq!(item_now(&store, item.id).await.attempts, 1);
@@ -1302,7 +1557,7 @@ async fn the_items_an_opening_s_refusal_puts_off_are_told_with_the_refusal() {
     let id = meka_store::testing::plain_session(&store, "hello").await;
     let item = left(&store, id, "a message").await;
     let stream = Arc::new(ProcessStream::new(store.clock(), 256));
-    let mut process = stream.subscribe(None);
+    let mut process = stream.subscribe(ReadFrom::Now);
 
     Watching {
         stream: Arc::clone(&stream),
@@ -1310,6 +1565,7 @@ async fn the_items_an_opening_s_refusal_puts_off_are_told_with_the_refusal() {
     }
     .opened(
         id,
+        None,
         Err(MekaError::Usage("no working directory".to_string())),
     )
     .await;
@@ -1326,4 +1582,30 @@ async fn the_items_an_opening_s_refusal_puts_off_are_told_with_the_refusal() {
         }
         other => panic!("an inbox change is told: {other:?}"),
     }
+}
+
+/// The items an opening's refusal puts off keep the refusal as the process states an error on an
+/// item.
+#[tokio::test(start_paused = true)]
+async fn the_items_an_opening_s_refusal_puts_off_keep_it_as_the_process_states_it() {
+    let store =
+        Store::with_clock_for_test(Clock::following_tokio_for_test(start_of_the_tests())).await;
+    let id = meka_store::testing::plain_session(&store, "hello").await;
+    let item = left(&store, id, "a message").await;
+
+    Watching {
+        item_error_text: Some(Arc::new(|error: &MekaError| format!("stated: {error}"))),
+        ..watching(&store, Serves::Unheld)
+    }
+    .opened(
+        id,
+        None,
+        Err(MekaError::Usage("no working directory".to_string())),
+    )
+    .await;
+    let put_off = item_now(&store, item.id).await;
+    assert_eq!(
+        (put_off.attempts, put_off.last_error.as_deref()),
+        (1, Some("stated: no working directory"))
+    );
 }

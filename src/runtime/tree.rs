@@ -554,6 +554,27 @@ impl Runtime {
             signaled
         })
     }
+
+    /// Ask the turn running in each root session resident here to stop for `reason`, and answer
+    /// how many were running: a sub-agent's turn is stopped by its parent's, and nothing else is
+    /// touched. No leaving begins and nothing closes.
+    pub(crate) fn stop_every_turn(&self, reason: CancelReason) -> Pending<usize> {
+        let sent: Vec<_> = self
+            .serving(Tree::Roots)
+            .iter()
+            .map(|handle| handle.stop(None, reason))
+            .collect();
+        answered(async move {
+            let mut asked = 0;
+            for stopped in sent {
+                match stopped.await {
+                    Ok(stopped) => asked += usize::from(stopped.turn.is_some()),
+                    Err(error) => tracing::debug!("a session closed under the stop: {error}"),
+                }
+            }
+            Ok(asked)
+        })
+    }
 }
 
 /// The door for background tasks. Every operation answers with a [`Pending`], sent when it is
@@ -1284,12 +1305,7 @@ pub(super) async fn steer_a_child(
     let item = steered(child, class, body)?;
     let enqueued = store.inbox_store().enqueue(item).await?;
     if let (Some(runtime), Some(item)) = (runtime, &enqueued.item) {
-        let change = InboxChange {
-            item: item.clone(),
-            was: None,
-            replaces: None,
-            failure: None,
-        };
+        let change = InboxChange::arrived(item.clone(), None);
         runtime.announce(ProcessEvent::Inbox {
             session: child,
             change,

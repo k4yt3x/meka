@@ -142,33 +142,40 @@ fn removed(number: usize) -> ProcessEvent {
 // The stream.
 
 /// A subscriber that comes back after an id is handed what followed it while the ring holds all of
-/// it, a counted `Gap` once it does not, and an uncounted one for an id this stream never issued;
-/// one that read nothing comes back after where it began and misses nothing.
+/// it; once it does not, a `Gap` counting what it is not handed, and an uncounted one for an id
+/// this stream never issued, each followed by everything the ring holds. One that read nothing
+/// comes back after where it began and misses nothing, and one that asks for everything held is
+/// handed the ring and no gap.
 #[tokio::test(start_paused = true)]
-async fn a_subscriber_coming_back_after_an_id_is_handed_what_followed_it_or_told_its_gap() {
+async fn a_subscriber_coming_back_past_the_ring_s_reach_is_told_its_gap_then_handed_the_ring() {
     let stream = ProcessStream::new(&clock(), 4);
-    let began = stream.subscribe(None).joined_after();
+    let began = stream.subscribe(ReadFrom::Now).joined_after();
     stream.publish(removed(0));
     stream.publish(removed(1));
-    let mut again = stream.subscribe(Some(began));
+    let mut again = stream.subscribe(ReadFrom::After(began));
     assert_eq!(told(&mut again), ["removed 0", "removed 1"]);
 
     for number in 2..7 {
         stream.publish(removed(number));
     }
-    let mut behind = stream.subscribe(Some(began));
-    assert_eq!(told(&mut behind), ["gap Some(7)"]);
-    let mut stranger = stream.subscribe(Some(EventId(1)));
-    assert_eq!(told(&mut stranger), ["gap None"]);
+    let ring = ["removed 3", "removed 4", "removed 5", "removed 6"];
+    let mut behind = stream.subscribe(ReadFrom::After(began));
+    assert_eq!(told(&mut behind), [&["gap Some(3)"][..], &ring].concat());
+    let mut stranger = stream.subscribe(ReadFrom::After(EventId(1)));
+    assert_eq!(told(&mut stranger), [&["gap None"][..], &ring].concat());
+    let mut joining = stream.subscribe(ReadFrom::Held);
+    assert_eq!(told(&mut joining), ring);
     stream.publish(removed(7));
-    assert_eq!(told(&mut behind), ["removed 7"], "and goes on");
+    for subscription in [&mut behind, &mut stranger, &mut joining] {
+        assert_eq!(told(subscription), ["removed 7"], "and goes on");
+    }
 }
 
 /// A sub-agent's tee shares what its session publishes but its prompts, which are its root's.
 #[tokio::test(start_paused = true)]
 async fn a_sub_agent_s_tee_shares_no_prompt() {
     let stream = Arc::new(ProcessStream::new(&clock(), 16));
-    let mut subscription = stream.subscribe(None);
+    let mut subscription = stream.subscribe(ReadFrom::Now);
     let id = Uuid::new_v4();
     let mut tee = Tee::new(&stream, Sharing::Child, Entering::Stored(id));
     tee.share(&Event::Prompt(PromptEvent::Closed {
@@ -189,7 +196,7 @@ async fn a_sub_agent_s_tee_shares_no_prompt() {
 #[tokio::test(start_paused = true)]
 async fn the_stream_tells_a_server_s_status_as_given_and_its_removal_as_a_removal() {
     let stream = ProcessStream::new(&clock(), 16);
-    let mut subscription = stream.subscribe(None);
+    let mut subscription = stream.subscribe(ReadFrom::Now);
     let failed = ServerStatus::Failed {
         error: "down".to_string(),
         needs: None,
@@ -210,12 +217,12 @@ async fn the_stream_tells_a_server_s_status_as_given_and_its_removal_as_a_remova
 #[tokio::test(start_paused = true)]
 async fn a_dropped_subscription_is_let_go_of_at_the_next_push_or_subscription() {
     let stream = ProcessStream::new(&clock(), 16);
-    drop(stream.subscribe(None));
+    drop(stream.subscribe(ReadFrom::Now));
     assert_eq!(stream.held_for_test(), (1, 1));
     stream.publish(removed(0));
     assert_eq!(stream.held_for_test(), (0, 0), "let go of at the push");
-    drop(stream.subscribe(None));
-    let _kept = stream.subscribe(None);
+    drop(stream.subscribe(ReadFrom::Now));
+    let _kept = stream.subscribe(ReadFrom::Now);
     assert_eq!(
         stream.held_for_test(),
         (1, 0),
@@ -318,6 +325,7 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
             Event::Recorded(Recorded {
                 position: RowPosition(1),
                 turn_id: Some(turn),
+                written_in: Some(turn),
                 at: start_of_the_tests(),
                 row: Row::Rewind {
                     rows: Vec::new(),
@@ -328,12 +336,7 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
             None,
         ),
         (
-            Event::Inbox(InboxChange {
-                item: item.clone(),
-                was: None,
-                replaces: None,
-                failure: None,
-            }),
+            Event::Inbox(InboxChange::arrived(item.clone(), None)),
             Some(format!("inbox {} None Pending", item.id)),
         ),
         (
@@ -368,7 +371,7 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
         (record(Some(row)), Some(format!("session {id}"))),
     ];
     let stream = Arc::new(ProcessStream::new(&clock(), 64));
-    let mut subscription = stream.subscribe(None);
+    let mut subscription = stream.subscribe(ReadFrom::Now);
     let mut tee = Tee::new(&stream, Sharing::Root, Entering::Stored(id));
     let mut expected = vec![format!("resident {id}")];
     for (event, shared) in table {
@@ -451,7 +454,7 @@ async fn a_session_s_shared_events_reach_the_process_stream_in_its_own_order_and
     .open()
     .await;
     let row = session.row.expect("the row");
-    let mut process = session.stream.subscribe(None);
+    let mut process = session.stream.subscribe(ReadFrom::Now);
     let (mut events, _) = attach(&session.handle, Observer {
         attends: Some(None),
         ..Observer::default()
@@ -518,7 +521,7 @@ async fn the_items_a_failed_turn_puts_off_or_gives_up_on_are_told_with_its_failu
     .await;
     let row = session.row.expect("the row");
     let item = left_for(&session.store, row).await;
-    let mut process = session.stream.subscribe(None);
+    let mut process = session.stream.subscribe(ReadFrom::Now);
     let mut events = attach(&session.handle, Observer::default()).await.0;
     for state in [InboxState::Pending, InboxState::Withdrawn] {
         session.handle.wake();
@@ -569,7 +572,7 @@ async fn the_items_a_wake_refused_for_its_profile_puts_off_are_told_with_the_ref
     let handle = runtime.session(id);
     answered(handle.status()).await.expect("opens");
     lose_its_profile(&store, id).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let left = answered(handle.enqueue(item("waiting work")))
         .await
         .expect("left")
@@ -604,7 +607,7 @@ async fn a_session_created_with_its_row_is_told_created_then_resident_and_opened
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let handle = answered(runtime.create(install.session()))
         .await
         .expect("created");
@@ -638,7 +641,7 @@ async fn a_session_created_at_its_first_turn_is_told_created_then_resident_ahead
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     scripts.give_unwritten(vec![text_round("hello")]);
     let handle = answered(runtime.create(NewSession {
         write_row: WriteRow::AtFirstTurn,
@@ -671,7 +674,7 @@ async fn an_opening_that_fails_tells_nothing() {
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
     let id = stored(&install, &runtime).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let refused = answered(
         runtime
             .session_with(id, OpenOptions {
@@ -695,7 +698,7 @@ async fn a_runtime_tells_its_process_stream_that_a_server_failed_to_connect() {
     );
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(Some(runtime.stream().began_for_test()));
+    let mut process = runtime.subscribe(ReadFrom::After(runtime.stream().began_for_test()));
     let told = answered(process.next()).await.expect("the stream goes on");
     assert!(
         matches!(&*told.event, ProcessEvent::McpServer { name, status: ServerStatus::Failed { .. } } if name == "local"),
@@ -741,7 +744,7 @@ async fn a_session_deleted_for_idleness_is_told_deleted_row_by_row_then_released
         .map(|row| format!("deleted {}", row.id))
         .collect();
     assert!(tree.contains(&format!("deleted {child}")), "{tree:?}");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     wait(61).await;
     assert!(!store.session_exists(id).await.expect("reads"), "deleted");
     let mut expected = tree;
@@ -756,7 +759,7 @@ async fn a_dormant_session_s_change_is_told_once_written_and_not_when_it_changes
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
     let id = stored(&install, &runtime).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let catalog = runtime.catalog();
     for _ in 0..2 {
         answered(catalog.set(id, SettingChange::Pinned(true)))
@@ -783,7 +786,7 @@ async fn a_subscriber_that_reads_nothing_is_told_its_gap_and_holds_nothing_up() 
         .await
         .expect("created");
     let id = handle.id().expect("its row is written");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     for number in 0..300 {
         answered(handle.set(SettingChange::Title(Some(format!("title {number}")))))
             .await
@@ -814,7 +817,7 @@ async fn a_shutdown_closes_the_stream_after_telling_each_session_released() {
             .expect("created");
         ids.push(handle.id().expect("its row is written"));
     }
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let later = runtime.clone();
     answered(runtime.shutdown()).await;
     let mut released = Vec::new();
@@ -825,5 +828,9 @@ async fn a_shutdown_closes_the_stream_after_telling_each_session_released() {
     let mut expected: Vec<String> = ids.iter().map(|id| format!("released {id}")).collect();
     expected.sort();
     assert_eq!(released, expected);
-    assert!(answered(later.subscribe(None).next()).await.is_none());
+    assert!(
+        answered(later.subscribe(ReadFrom::Now).next())
+            .await
+            .is_none()
+    );
 }

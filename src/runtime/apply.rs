@@ -8,7 +8,9 @@
 //! parse that sequence hands over: what the edit names is required there, and what depends on
 //! what runs here is asked there, ahead of anything the door writes. A rename written is then told
 //! to what holds the old name, served or not: each session resident here takes it on its own task,
-//! and nothing here waits for it.
+//! and nothing here waits for it. Every record it changed, a resident session's by that session and
+//! a row no session here holds by the edit, is told once the file is served, and not at all when
+//! it is not.
 
 use std::{collections::HashSet, sync::Mutex};
 
@@ -242,7 +244,7 @@ impl InstallationEdit {
 
 /// An edit of the installation as it was applied to what runs here: what a host answers it with,
 /// and nothing a session's own record says. Each session a rename moved is told by its `Session`
-/// record: one nobody holds here ahead of this, one resident here as it takes the rename on its
+/// record once the file is served: one nobody holds here ahead of this, one resident here on its
 /// own task, in no order against this. The names alone: nothing secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Applied {
@@ -463,20 +465,26 @@ impl Runtime {
                 .await?
             }
             InstallationEdit::RenameProfile { name, to } => {
-                self.through_the_file(edited, async |file| {
-                    require_profile(file, &name)?;
-                    self.refuse_under_the_started_profile(Some(&name), false)?;
-                    let moved = profile::rename_profile(&name, &to, &store, &directories).await?;
-                    // What follows a rename follows its write, as HTTP's does, whether or not the
-                    // file is then served: the rows and the file hold the new name from here.
-                    let renaming = Renaming::Profile {
-                        from: name.clone(),
-                        to: to.clone(),
-                    };
-                    self.follow_the_rename(renaming, &moved).await;
-                    Ok(())
-                })
-                .await?
+                let mut moved = Vec::new();
+                let mut taking = Vec::new();
+                let served = self
+                    .through_the_file(edited, async |file| {
+                        require_profile(file, &name)?;
+                        self.refuse_under_the_started_profile(Some(&name), false)?;
+                        moved = profile::rename_profile(&name, &to, &store, &directories).await?;
+                        // The sessions here take the rename as it is written, whether or not the
+                        // file is then served: the rows and the file hold the new name from here.
+                        taking = self.tell_the_residents(Renaming::Profile {
+                            from: name.clone(),
+                            to: to.clone(),
+                        });
+                        Ok(())
+                    })
+                    .await?;
+                // Told once the file is served, so a reader that asks for the profile a record
+                // names on hearing it finds it; a file written and not served tells nothing.
+                self.tell_the_records(&moved, &taking).await;
+                served
             }
             InstallationEdit::RemoveProfile { name } => {
                 self.through_the_file(edited, async |file| {
@@ -560,8 +568,8 @@ impl Runtime {
             }
             InstallationEdit::RenameProject { name, to } => {
                 let renamed = store.rename_project(&name, &to).await?;
-                self.follow_the_rename(Renaming::Project { from: name, to }, &renamed.sessions)
-                    .await;
+                let taking = self.tell_the_residents(Renaming::Project { from: name, to });
+                self.tell_the_records(&renamed.sessions, &taking).await;
                 (without_the_file(edited), Done::default())
             }
             InstallationEdit::RemoveProject { name } => {
@@ -662,16 +670,25 @@ impl Runtime {
 
     // What follows a rename.
 
-    /// Tell what holds the old name of `renaming`, now moved on the rows and in the file: every
-    /// session resident here, a leaving one's included, takes it on its own task, and nothing
-    /// waits for it, a sub-agent at work here among them; and each row of
-    /// `moved` no session here took it for is told by its record.
-    async fn follow_the_rename(&self, renaming: Renaming, moved: &[Uuid]) {
+    /// Tell every session resident here, a leaving one's included, that the old name of
+    /// `renaming` is moved on the rows and in the file: each takes it on its own task, and nothing
+    /// waits for it, a sub-agent at work here among them. Answers the sessions told.
+    fn tell_the_residents(&self, renaming: Renaming) -> Vec<SessionHandle> {
         let residents = self.residents();
         for handle in &residents {
             handle.renamed(renaming.clone());
         }
-        let taken: HashSet<Uuid> = residents.iter().filter_map(SessionHandle::id).collect();
+        residents
+    }
+
+    /// Tell the records a rename changed, once it is served: each of the sessions `taking` tells
+    /// its own on its task, and nothing waits for it; each row of `moved` none of them holds is
+    /// told by its record here.
+    async fn tell_the_records(&self, moved: &[Uuid], taking: &[SessionHandle]) {
+        for handle in taking {
+            handle.renames_served();
+        }
+        let taken: HashSet<Uuid> = taking.iter().filter_map(SessionHandle::id).collect();
         let catalog = self.catalog();
         for id in moved.iter().filter(|id| !taken.contains(id)) {
             match session_row(&self.assembly().store, *id).await {

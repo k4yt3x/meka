@@ -17,7 +17,7 @@ use super::{
     apply::Applied,
     event::{
         ChildEvent, ClosedBecause, Event, EventId, HighWaterMark, InboxChange, PromptEvent,
-        Published, Publisher, Reader, SessionRecord, TurnEvent, Vocabulary,
+        Published, Publisher, ReadFrom, Reader, SessionRecord, TurnEvent, Vocabulary,
     },
     process::Runtime,
 };
@@ -146,16 +146,18 @@ impl ProcessStream {
         }
     }
 
-    /// A subscription to what is published from now on, and, after `after`, first to what followed
-    /// it when the ring still holds all of it, or a `Gap` otherwise, counted when `after` is an id
-    /// this stream issued. Once the stream is closed, a subscription that ends at once.
-    pub(crate) fn subscribe(&self, after: Option<EventId>) -> ProcessSubscription {
+    /// A subscription to what is published from now on, first handed what it is owed of the
+    /// earlier events as it reads `from` there ([`Publisher::attach`]): after an id, what followed
+    /// it when the ring still holds all of it, or a `Gap`, counted when the id is one this stream
+    /// issued, then everything the ring holds; or everything held. Once the stream is closed, a
+    /// subscription that ends at once.
+    pub(crate) fn subscribe(&self, from: ReadFrom) -> ProcessSubscription {
         match &mut *meka_base::sync::lock(&self.streaming) {
             Streaming::Open(publisher) => {
                 publisher.forget_detached();
                 ProcessSubscription {
                     joined_after: publisher.last_issued(),
-                    reader: Some(publisher.attach(after)),
+                    reader: Some(publisher.attach(from)),
                 }
             }
             Streaming::Closed(last) => ProcessSubscription {
@@ -341,11 +343,11 @@ impl Drop for Tee {
 // What the runtime announces itself.
 
 impl Runtime {
-    /// What this process does from now on, and after `after` first what followed it, or `Gap`:
-    /// see [`ProcessStream::subscribe`]. The subscription holds no snapshot: a host that wants
-    /// where things stand subscribes first and reads the doors after.
-    pub(crate) fn subscribe(&self, after: Option<EventId>) -> ProcessSubscription {
-        self.stream().subscribe(after)
+    /// What this process does from now on, first handed what it is owed of what came before as it
+    /// reads `from` there: see [`ProcessStream::subscribe`]. The subscription holds no snapshot: a
+    /// host that wants where things stand subscribes first and reads the doors after.
+    pub(crate) fn subscribe(&self, from: ReadFrom) -> ProcessSubscription {
+        self.stream().subscribe(from)
     }
 
     /// Announce `event`, which no resident session's task publishes: a change to a dormant

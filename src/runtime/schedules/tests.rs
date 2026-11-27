@@ -8,7 +8,7 @@ use meka_provider::mock::text_round;
 
 use super::*;
 use crate::runtime::{
-    event::Event,
+    event::{Event, ReadFrom, Withdrawal},
     handle::SettingChange,
     process::{
         Serves,
@@ -144,7 +144,7 @@ async fn a_tool_cancel_tells_its_waiting_fire_withdrawn_once() {
     ]);
     let handle = runtime.session(id);
     let mut events = watch(&handle).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(handle.start(says("cancel it")))
         .await
@@ -183,7 +183,7 @@ async fn a_host_cancel_of_a_resident_session_s_schedule_is_told_by_the_session_o
     let (schedule, fire) = with_a_waiting_fire(&store, id).await;
     let handle = runtime.session(id);
     let mut events = watch(&handle).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     let canceled = within(runtime.schedules().cancel(schedule.short_id(), None))
         .await
@@ -213,7 +213,7 @@ async fn a_dormant_cancel_announces_each_fire_withdrawn_once() {
     let id = stored(&install, &runtime).await;
     let store = runtime.store_for_test();
     let (schedule, fire) = with_a_waiting_fire(&store, id).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(runtime.schedules().cancel(&schedule.id, None))
         .await
@@ -226,6 +226,33 @@ async fn a_dormant_cancel_announces_each_fire_withdrawn_once() {
         InboxState::Withdrawn
     )]);
     assert!(!registered(&runtime, id), "nothing holds the session after");
+}
+
+/// A fire a cancel withdrew is told withdrawn because somebody asked, as the store's write
+/// answered it: what a dormant cancel and a tool's cancel tell.
+#[tokio::test(start_paused = true)]
+async fn a_fire_a_cancel_withdrew_is_told_withdrawn_as_asked() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = runtime(&install, &scripts).await;
+    let id = stored(&install, &runtime).await;
+    let store = runtime.store_for_test();
+    let (schedule, fire) = with_a_waiting_fire(&store, id).await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    within(runtime.schedules().cancel(&schedule.id, None))
+        .await
+        .expect("canceled");
+    let withdrawals: Vec<Option<Withdrawal>> =
+        std::iter::from_fn(|| process.next().now_or_never().flatten())
+            .filter_map(|published| match &*published.event {
+                ProcessEvent::Inbox { change, .. } if change.item.id == fire => {
+                    Some(change.withdrawal)
+                }
+                _ => None,
+            })
+            .collect();
+    assert_eq!(withdrawals, [Some(Withdrawal::Asked)]);
 }
 
 /// A dormant cancel holds a claim on its session until it has withdrawn the fire: nothing here
@@ -261,7 +288,7 @@ async fn a_dormant_cancel_of_a_session_another_process_holds_is_made_and_told() 
     let _held = elsewhere
         .lock_session(id)
         .expect("another process holds it");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(runtime.schedules().cancel(&schedule.id, None))
         .await
@@ -286,7 +313,7 @@ async fn a_schedule_gone_before_a_dormant_cancel_deletes_it_is_not_found_and_tel
     let store = runtime.store_for_test();
     let (schedule, _fire) = with_a_waiting_fire(&store, id).await;
     let (there, go_on) = runtime.catalog().hold_dormant_edit_for_test(id);
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     let canceled = runtime.schedules().cancel(&schedule.id, None);
     within(there).await.expect("held");
@@ -322,7 +349,7 @@ async fn a_cancel_of_a_schedule_whose_row_names_no_session_is_made_and_tells_not
             schedule.id
         ))
         .await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(runtime.schedules().cancel(&schedule.id, None))
         .await

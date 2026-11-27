@@ -68,6 +68,7 @@ fn row(row: Row) -> Event {
     Event::Recorded(Recorded {
         position: RowPosition(1),
         turn_id: None,
+        written_in: None,
         at: chrono::Utc::now(),
         row,
         preview: None,
@@ -711,6 +712,7 @@ async fn a_resumed_session_s_prompts_are_this_run_s_whatever_its_row_says() {
             shows_reasoning: false,
         },
         write_row: WriteRow::Now,
+        token_id: None,
     }))
     .await
     .expect("created");

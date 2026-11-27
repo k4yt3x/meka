@@ -37,7 +37,8 @@ use meka_base::{
 };
 use meka_provider::ResolvedProfile;
 use meka_store::{
-    SessionPatch, SessionSummary, SourceLock, Store, export::SessionExport, inbox::Withdrawal,
+    SessionPatch, SessionSummary, SourceLock, Store, export::SessionExport,
+    inbox::Withdrawal as StoreWithdrawal,
 };
 use meka_tools::subagent::ChildEnding;
 use tokio::{
@@ -53,10 +54,10 @@ use super::{
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
         Answer as PromptAnswer, ChildEvent, ClosedBecause, CompactionEvent, Event, EventId,
-        HighWaterMark, InboxChange, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview,
-        ProfileFit, Prompt, PromptEvent, PromptId, PromptOutcome, Publisher, Recorded, Row,
-        RowPosition, SessionRecord, SessionSettings, SessionState, Snapshot, TurnClosing,
-        TurnEvent, TurnInFlight, TurnOpening, Work,
+        HighWaterMark, InboxChange, Numbered, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef,
+        Preview, ProfileFit, Prompt, PromptEvent, PromptId, PromptOutcome, Publisher, Recorded,
+        Row, RowPosition, SessionRecord, SessionSettings, SessionState, Snapshot, TurnClosing,
+        TurnEvent, TurnInFlight, TurnOpening, Withdrawal, Work,
     },
     handle::{
         Answer, Command, ContextGauge, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released,
@@ -64,7 +65,7 @@ use super::{
         TurnOrigin, Undelivered, reply,
     },
     observer::{Observer, Subscription},
-    process::settings_of,
+    process::{ItemErrorText, settings_of},
     prompt::{self, Ask, ClientAnswers, CurrentTurn, Desk, Due, Prompts},
     sink::{EngineFact, Intake, Report, Taken},
     stream::Tee,
@@ -199,10 +200,12 @@ pub(crate) struct SessionParts {
     /// The settings the session was opened with, which it holds from here on.
     pub(crate) settings: SessionSettings,
     pub(crate) profiles: Arc<dyn Profiles>,
-    /// How long a held turn runs on once nobody is attached.
+    /// How long a held turn runs on once no observer whose attachment holds it is attached.
     pub(crate) reattach_grace: Duration,
     /// How long an inbox item is tried again for after a turn on it failed, from its enqueue.
     pub(crate) inbox_retry_ceiling: Duration,
+    /// How the process states an error on an inbox item it puts off or gives up on.
+    pub(crate) item_error_text: Option<ItemErrorText>,
     /// Whether the session opens turns on its own for the work that waits for it: the process
     /// serves it.
     pub(crate) opens_turns: bool,
@@ -431,6 +434,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             | Command::ToolsChanged
             | Command::InterruptsWaiting { .. }
             | Command::Renamed(_)
+            | Command::RenamesServed
             | Command::Mirror(_) => {}
             #[cfg(test)]
             Command::AbortTurn | Command::AbortAfterTheTake => {}
@@ -809,8 +813,10 @@ struct Session {
     observers: HashMap<ObserverId, Observer>,
     reattach_grace: Duration,
     inbox_retry_ceiling: Duration,
+    item_error_text: Option<ItemErrorText>,
     opens_turns: bool,
-    /// When the held turn in flight is stopped as abandoned, while nobody is attached.
+    /// When the held turn in flight is stopped as abandoned, while no observer whose attachment
+    /// holds it is attached.
     abandon_at: Option<Instant>,
     /// Whether a title has been told: the row the session started with had one, or the last record
     /// published did. What a read of the row finds moves it not: only what observers were told.
@@ -818,9 +824,12 @@ struct Session {
     /// The row of a turn's opening message was published while no title had been told: the
     /// store derives one from the first prompt once its row is written.
     title_owed: bool,
+    /// A rename changed the settings and the record is not told yet: it is once the rename is
+    /// served.
+    rename_untold: bool,
     /// The turn in flight as a late joiner is told it, kept as the session publishes.
     in_flight: Option<InFlight>,
-    last_turn: Option<TurnClosing>,
+    last_turn: Option<Numbered<TurnClosing>>,
     checklist: Vec<ChecklistItem>,
     context: Option<(u64, Option<u64>)>,
     /// The prompts open and the answers kept for the session.
@@ -882,6 +891,7 @@ impl Session {
             profiles,
             reattach_grace,
             inbox_retry_ceiling,
+            item_error_text,
             opens_turns,
             intake,
             reports,
@@ -927,10 +937,12 @@ impl Session {
             observers: HashMap::new(),
             reattach_grace,
             inbox_retry_ceiling,
+            item_error_text,
             opens_turns,
             abandon_at: None,
             title_told: false,
             title_owed: false,
+            rename_untold: false,
             in_flight: None,
             last_turn: None,
             checklist: Vec::new(),
@@ -1039,7 +1051,7 @@ impl Session {
             Command::Attach {
                 observer, answer, ..
             } => reply(answer, self.attach(observer).await),
-            Command::Set { change, answer } => reply(answer, self.change(change).await),
+            Command::Set { changes, answer } => reply(answer, self.change(changes).await),
             Command::Tools { answer } => reply(answer, self.tools()),
             Command::Enqueue { item, answer } => {
                 let enqueued = self.enqueue(item).await;
@@ -1086,7 +1098,8 @@ impl Session {
             Command::Arrived { item, replaces } => self.arrived(item, replaces).await,
             Command::ToolsChanged => self.tools_changed(),
             Command::InterruptsWaiting { items } => self.interrupts_wait(&items),
-            Command::Renamed(renaming) => self.renamed(renaming).await,
+            Command::Renamed(renaming) => self.renamed(renaming),
+            Command::RenamesServed => self.renames_served().await,
             Command::Mirror(event) => self.mirrored(event),
             Command::Release {
                 leave,
@@ -1302,10 +1315,11 @@ impl Session {
 
     /// Take `renaming`, made in the installation and on the rows, where the session holds the old
     /// name: in its engine's cell, which only this task writes, wherever the cell holds it, a
-    /// fallback serving the turn included; in its settings, and then in its record, published.
-    /// Busy or not, as the row moved under it: what a reply records names the profile from now on,
-    /// and the turn in flight keeps the provider it was admitted on.
-    async fn renamed(&mut self, renaming: Renaming) {
+    /// fallback serving the turn included; and in its settings, its record told once the rename is
+    /// served ([`Self::renames_served`]), never before: until then the process may not serve the
+    /// name it holds. Busy or not, as the row moved under it: what a reply records names the
+    /// profile from now on, and the turn in flight keeps the provider it was admitted on.
+    fn renamed(&mut self, renaming: Renaming) {
         if let Renaming::Profile { from, to } = &renaming {
             self.agent.cells().profile.rename_profile(from, to);
         }
@@ -1322,6 +1336,14 @@ impl Session {
             Renaming::Profile { .. } | Renaming::Project { .. } => return,
         }
         self.show();
+        self.rename_untold = true;
+    }
+
+    /// The renames taken are served: the record, which they changed, is told, once.
+    async fn renames_served(&mut self) {
+        if !std::mem::take(&mut self.rename_untold) {
+            return;
+        }
         match self.record().await {
             Ok(record) => self.publish(Event::Session(Box::new(record))),
             Err(error) => {
@@ -1381,7 +1403,7 @@ impl Session {
         self.prompts.may_attach(&observer)?;
         let record = self.record().await?;
         let snapshot = self.snapshot(record, self.publisher.last_issued());
-        let reader = self.publisher.attach(observer.after);
+        let reader = self.publisher.attach(observer.reads_from);
         // In the step the reader is attached in, so nothing is published to it bounded.
         let reader = if observer.misses_nothing {
             reader.missing_nothing()
@@ -1389,10 +1411,13 @@ impl Session {
             reader
         };
         let subscription = Subscription::new(snapshot, reader);
+        let holds_no_turn = observer.holds_no_turn;
         self.observers.insert(subscription.id(), observer);
         self.prompts.attached(subscription.id(), &self.observers);
         self.show_reasoning_if_anyone_does();
-        self.abandon_at = None;
+        if !holds_no_turn {
+            self.abandon_at = None;
+        }
         Ok(subscription)
     }
 
@@ -1521,12 +1546,7 @@ impl Session {
         self.held_at(HeldAt::Enqueued).await;
         let item = &enqueued.item;
         if !enqueued.replayed {
-            self.publish(Event::Inbox(InboxChange {
-                item: item.clone(),
-                was: None,
-                replaces: None,
-                failure: None,
-            }));
+            self.publish(Event::Inbox(InboxChange::arrived(item.clone(), None)));
         }
         // Left through the handle: the turn in flight is cut for it at once.
         if item.class == InboxClass::Interrupt && item.state() == InboxState::Pending {
@@ -1555,12 +1575,10 @@ impl Session {
         // channel holds is taken meanwhile, since the turn's side may be waiting to send it.
         let _order = self.in_the_write_order().await;
         let after = take_back_item(&self.store, item).await?;
-        self.publish(Event::Inbox(InboxChange {
-            item: after.clone(),
-            was: Some(InboxState::Pending),
-            replaces: None,
-            failure: None,
-        }));
+        self.publish(Event::Inbox(InboxChange::withdrawn(
+            after.clone(),
+            Withdrawal::Asked,
+        )));
         Ok(after)
     }
 
@@ -2034,7 +2052,10 @@ impl Session {
             Err(refused) => {
                 tracing::debug!("the work waiting for session {session} is put off: {refused}");
                 let ceiling = self.inbox_retry_ceiling;
-                for change in put_off_for_the_longest_wait(&self.store, &offered, ceiling).await {
+                let stated = self.stated(&refused);
+                for change in
+                    put_off_for_the_longest_wait(&self.store, &offered, ceiling, stated).await
+                {
                     self.publish(Event::Inbox(change.failed(&refused)));
                 }
             }
@@ -2051,12 +2072,7 @@ impl Session {
         }
         match self.store.inbox_store().get(item).await {
             Ok(Some(found)) if found.state() == InboxState::Pending => {
-                self.publish(Event::Inbox(InboxChange {
-                    item: found,
-                    was: None,
-                    replaces,
-                    failure: None,
-                }));
+                self.publish(Event::Inbox(InboxChange::arrived(found, replaces)));
             }
             // A turn took it first, and told it as it did.
             Ok(_) => tracing::debug!("inbox item {item} was taken before it was told"),
@@ -2132,6 +2148,7 @@ impl Session {
                     "the turn opened on it was canceled".to_string(),
                     None,
                     None,
+                    Withdrawal::TurnStopped,
                 )
                 .await;
             }
@@ -2151,7 +2168,8 @@ impl Session {
         let attempts = offered.iter().map(|item| item.attempts).max().unwrap_or(0);
         let delay = inbox_retry_delay(attempts, error.resumes_after());
         let not_before = self.store.clock().now() + chrono_duration(delay);
-        let changes = put_off(&self.store, waiting, not_before, ceiling).await;
+        let stated = self.stated(error);
+        let changes = put_off(&self.store, waiting, not_before, ceiling, stated).await;
         #[cfg(test)]
         self.held_at(HeldAt::PutOff).await;
         for change in changes {
@@ -2195,22 +2213,32 @@ impl Session {
         }
     }
 
-    /// Give up on `item` for `reason`, which `failure` caused when one did. What it records of the
-    /// error is chosen here: the runtime words no route, so it keeps what an earlier attempt
-    /// recorded, and what HTTP's listing shows there is phase 4's.
+    /// Give up on `item` for `reason`, which `failure` caused when one did. It records the error
+    /// as the process states one on an item, and otherwise what an earlier attempt recorded.
     async fn give_up(&mut self, item: &InboxItem, reason: String, failure: Option<&MekaError>) {
-        self.take_back(item.id, reason, item.last_error.clone(), failure)
+        let error = failure
+            .and_then(|failure| self.stated(failure))
+            .or_else(|| item.last_error.clone());
+        self.take_back(item.id, reason, error, failure, Withdrawal::GivenUp)
             .await;
     }
 
+    /// `error` as the process states an error on an item it puts off or gives up on: none when
+    /// it states none.
+    fn stated(&self, error: &MekaError) -> Option<String> {
+        self.item_error_text.as_ref().map(|text| text(error))
+    }
+
     /// Withdraw the waiting item `id` for `reason`, recording `error` as why, and publish it when
-    /// it was still waiting, with `failure`, what caused it when something failed.
+    /// it was still waiting, as withdrawn for `withdrawal`, with `failure`, what caused it when
+    /// something failed.
     async fn take_back(
         &mut self,
         id: Uuid,
         reason: String,
         error: Option<String>,
         failure: Option<&MekaError>,
+        withdrawal: Withdrawal,
     ) {
         match self
             .store
@@ -2218,12 +2246,13 @@ impl Session {
             .withdraw(id, Some(reason), error)
             .await
         {
-            Ok(Withdrawal::Withdrawn(Some(item))) => self.publish(Event::Inbox(InboxChange {
-                item: *item,
-                was: Some(InboxState::Pending),
-                replaces: None,
-                failure: failure.cloned().map(Arc::new),
-            })),
+            Ok(StoreWithdrawal::Withdrawn(Some(item))) => {
+                let change = InboxChange::withdrawn(*item, withdrawal);
+                self.publish(Event::Inbox(match failure {
+                    Some(failure) => change.failed(failure),
+                    None => change,
+                }));
+            }
             Ok(_) => {}
             Err(error) => tracing::warn!("failed to withdraw inbox item {id}: {error}"),
         }
@@ -2231,29 +2260,38 @@ impl Session {
 
     // The settings.
 
-    /// Change a setting, in this order: check it, write it to the row when there is one, store it
-    /// into what a turn reads, hold it, and publish the record. Nothing a turn reads moves before
-    /// the write has landed, so a write the store refuses is a refused change with nothing
-    /// applied, and no tool acts on a level that is then taken back. A change to what the
-    /// session already holds writes and publishes nothing. No step emits or writes through the
-    /// sink, whose channel only this task reads, so all of it runs on this task.
-    async fn change(&mut self, change: SettingChange) -> Result<SessionRecord> {
+    /// Change settings, all or none, in this order: check every one, write them to the row in one
+    /// write when there is one, store each into what a turn reads in the order given, hold them,
+    /// and publish one record. A refusal of any refuses all before anything is written, and
+    /// nothing a turn reads moves before the write has landed, so a write the store refuses is a
+    /// refused change with nothing applied, and no tool acts on a level that is then taken back.
+    /// Changes to what the session already holds write and publish nothing. No step emits or
+    /// writes through the sink, whose channel only this task reads, so all of it runs on this
+    /// task.
+    async fn change(&mut self, changes: Vec<SettingChange>) -> Result<SessionRecord> {
         if matches!(self.state, State::Closing { .. }) {
             return Err(MekaError::SessionClosed);
         }
-        let checked = self.check(change).await?;
-        let settings = checked.held(&self.settings);
+        let mut checked = Vec::with_capacity(changes.len());
+        for change in changes {
+            checked.push(self.check(change).await?);
+        }
+        let settings = Checked::held_all(&checked, &self.settings);
         if settings == self.settings {
             return self.record().await;
         }
         let row = match self.id.get().copied() {
-            Some(id) => Some(self.write(id, checked.patch()).await?),
+            Some(id) => Some(self.write(id, Checked::patch_all(&checked)).await?),
             // Held: the engine writes the row from the cells at the first turn, and the title and
             // the pin once it has ([`Self::row_written`]).
             None => None,
         };
-        let moves_the_window = matches!(checked, Checked::Profile(_));
-        checked.apply(&self.agent);
+        let moves_the_window = checked
+            .iter()
+            .any(|checked| matches!(checked, Checked::Profile(_)));
+        for checked in checked {
+            checked.apply(&self.agent);
+        }
         if moves_the_window {
             self.show_gauge();
         }
@@ -2375,11 +2413,15 @@ impl Session {
 
     // Absence.
 
-    /// Start the grace of the held turn in flight when it has been announced and nobody is
-    /// attached, unless it runs already.
+    /// Start the grace of the held turn in flight when it has been announced and nobody whose
+    /// attachment holds it is attached, unless it runs already.
     fn abandon_if_nobody_is_attached(&mut self) {
         let grace = self.reattach_grace;
-        if !self.observers.is_empty() || self.abandon_at.is_some() {
+        let holding = self
+            .observers
+            .values()
+            .any(|observer| !observer.holds_no_turn);
+        if holding || self.abandon_at.is_some() {
             return;
         }
         if self
@@ -2398,11 +2440,21 @@ impl Session {
         }
     }
 
-    /// Readers fell behind on what was just published. The only one attached to a held turn has
-    /// it stopped at once: what it missed cannot be sent to it again in order, and a host that
-    /// ends its stream there can say the turn was stopped. One of several goes on from its gap.
-    fn fell_behind(&mut self) {
-        if self.publisher.attached() != 1 {
+    /// The readers `behind` fell behind on what was just published. The only one attached whose
+    /// attachment holds a turn has a held turn stopped at once: what it missed cannot be sent to
+    /// it again in order, and a host that ends its stream there can say the turn was stopped. One
+    /// of several goes on from its gap, and so does one whose attachment holds no turn.
+    fn fell_behind(&mut self, behind: &[ObserverId]) {
+        let holding: Vec<ObserverId> = self
+            .publisher
+            .attached_readers()
+            .filter(|reader| {
+                self.observers
+                    .get(reader)
+                    .is_none_or(|observer| !observer.holds_no_turn)
+            })
+            .collect();
+        if !matches!(holding.as_slice(), [lone] if behind.contains(lone)) {
             return;
         }
         if let Some(flight) = self.turn_flight()
@@ -3493,13 +3545,32 @@ impl Session {
     // What the session keeps as it publishes.
 
     fn publish(&mut self, event: Event) {
-        self.note(&event);
+        let kept = self.note(&event);
         self.tee.share(&event);
         if let Event::Prompt(prompt) = &event {
             self.mirror(prompt);
         }
-        if !self.publisher.publish(event).behind.is_empty() {
-            self.fell_behind();
+        let publication = self.publisher.publish(event);
+        if let (Some(kept), Some(id)) = (kept, publication.id) {
+            self.keep_numbered(kept, id);
+        }
+        if !publication.behind.is_empty() {
+            self.fell_behind(&publication.behind);
+        }
+    }
+
+    /// Keep what a snapshot names of an event under the id it was just published with: a turn's
+    /// end, and the opening message of the turn in flight.
+    fn keep_numbered(&mut self, kept: Kept, id: EventId) {
+        match kept {
+            Kept::LastTurn(closing) => {
+                self.last_turn = Some(Numbered { id, event: closing });
+            }
+            Kept::OpeningMessage(message) => {
+                if let Some(in_flight) = &mut self.in_flight {
+                    in_flight.message = Some(Numbered { id, event: message });
+                }
+            }
         }
     }
 
@@ -3543,8 +3614,9 @@ impl Session {
     }
 
     /// Keep what an observer that attaches later is told of `event`, and show what of it a reader
-    /// without a command is shown, before any observer is handed it.
-    fn note(&mut self, event: &Event) {
+    /// without a command is shown, before any observer is handed it; answer what is kept under
+    /// the id it is published with.
+    fn note(&mut self, event: &Event) -> Option<Kept> {
         match event {
             Event::Session(record) => {
                 if let Some(id) = record.id() {
@@ -3580,7 +3652,7 @@ impl Session {
             }
             Event::Turn(TurnEvent::Ended(closing)) => {
                 self.in_flight = None;
-                self.last_turn = Some(closing.clone());
+                return Some(Kept::LastTurn(closing.clone()));
             }
             Event::Part(part) => {
                 if let Some(in_flight) = &mut self.in_flight {
@@ -3590,13 +3662,16 @@ impl Session {
             Event::Recorded(recorded) => {
                 if let Some(in_flight) = &mut self.in_flight
                     && in_flight.recorded(recorded)
-                    && !self.title_told
                 {
-                    self.title_owed = true;
+                    if !self.title_told {
+                        self.title_owed = true;
+                    }
+                    return Some(Kept::OpeningMessage(recorded.clone()));
                 }
             }
             _ => {}
         }
+        None
     }
 
     fn know_id(&self, id: Uuid) {
@@ -3778,52 +3853,53 @@ fn past_ceiling(at: DateTime<Utc>, item: &InboxItem, ceiling: Duration) -> bool 
 }
 
 /// Put `items` off by the longest wait, counting the attempt, or give up on each whose next attempt
-/// would land past `ceiling`: what becomes of the items of a turn refused for what it runs on, for
-/// a session that is resident and one that cannot be opened alike. Answers each change.
+/// would land past `ceiling`, recording `error` as why when the process states one: what becomes of
+/// the items of a turn refused for what it runs on, for a session that is resident and one that
+/// cannot be opened alike. Answers each change.
 pub(crate) async fn put_off_for_the_longest_wait(
     store: &Store,
     items: &[InboxItem],
     ceiling: Duration,
+    error: Option<String>,
 ) -> Vec<InboxChange> {
     let not_before = store.clock().now() + chrono_duration(INBOX_RETRY_LONGEST_WAIT);
-    put_off(store, items.to_vec(), not_before, ceiling).await
+    put_off(store, items.to_vec(), not_before, ceiling, error).await
 }
 
 /// Put `items` off until `not_before`, counting the attempt, each only while it is still as its
 /// caller read it, giving up first on each whose next attempt would land past `ceiling`, so
-/// whoever waits for it hears at once. Answers each change, the items given up on first.
+/// whoever waits for it hears at once. Answers each change, the items given up on first. Each
+/// records `error`, the error as the process states it; with none stated, an item given up on
+/// keeps what an earlier attempt recorded, and one put off records nothing.
 async fn put_off(
     store: &Store,
     items: Vec<InboxItem>,
     not_before: DateTime<Utc>,
     ceiling: Duration,
+    error: Option<String>,
 ) -> Vec<InboxChange> {
     let inbox = store.inbox_store();
     let (hopeless, retried): (Vec<_>, Vec<_>) = items
         .into_iter()
         .partition(|item| past_ceiling(not_before, item, ceiling));
     let mut changes = Vec::new();
-    // What an item records of the error is chosen here: the runtime words no route, so it keeps
-    // what an earlier attempt recorded, and what HTTP's listing shows there is phase 4's.
     for item in &hopeless {
         let reason = ceiling_reason(item.attempts + 1, ceiling);
-        match inbox
-            .withdraw(item.id, Some(reason), item.last_error.clone())
-            .await
-        {
-            Ok(Withdrawal::Withdrawn(Some(withdrawn))) => changes.push(InboxChange {
-                item: *withdrawn,
-                was: Some(InboxState::Pending),
-                replaces: None,
-                failure: None,
-            }),
+        let recorded = error.clone().or_else(|| item.last_error.clone());
+        match inbox.withdraw(item.id, Some(reason), recorded).await {
+            Ok(StoreWithdrawal::Withdrawn(Some(withdrawn))) => {
+                changes.push(InboxChange::withdrawn(*withdrawn, Withdrawal::GivenUp));
+            }
             Ok(_) => {}
             Err(error) => tracing::warn!("failed to withdraw inbox item {}: {error}", item.id),
         }
     }
     // As read: the items of a session nobody holds are written without its lock, so another
     // process that read them alike puts them off at the same time, and only one counts.
-    match inbox.defer_as_read(&retried, not_before, None).await {
+    match inbox
+        .defer_as_read(&retried, not_before, error.as_deref())
+        .await
+    {
         Ok(deferred) => changes.extend(deferred.into_iter().map(InboxChange::from)),
         Err(error) => tracing::warn!("failed to put off inbox items: {error}"),
     }
@@ -3919,9 +3995,9 @@ pub(super) async fn owned_item(store: &Store, session: Uuid, item: Uuid) -> Resu
 pub(super) async fn take_back_item(store: &Store, item: Uuid) -> Result<InboxItem> {
     let not_open = MekaError::InboxItemNotOpen { item };
     match store.inbox_store().withdraw(item, None, None).await? {
-        Withdrawal::Withdrawn(after) => after.map(|after| *after).ok_or(not_open),
-        Withdrawal::AlreadyAppended => Err(MekaError::InboxItemAppended { item }),
-        Withdrawal::Closed | Withdrawal::Missing => Err(not_open),
+        StoreWithdrawal::Withdrawn(after) => after.map(|after| *after).ok_or(not_open),
+        StoreWithdrawal::AlreadyAppended => Err(MekaError::InboxItemAppended { item }),
+        StoreWithdrawal::Closed | StoreWithdrawal::Missing => Err(not_open),
     }
 }
 
@@ -3944,6 +4020,7 @@ fn is_activity(command: &Command) -> bool {
         | Command::ToolsChanged
         | Command::InterruptsWaiting { .. }
         | Command::Renamed(_)
+        | Command::RenamesServed
         | Command::Mirror(_)
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,
@@ -4078,39 +4155,30 @@ impl Checked {
         held
     }
 
-    /// What the row is written with.
-    pub(super) fn patch(&self) -> SessionPatch {
-        match self {
-            Self::Level(level) => SessionPatch {
-                permission: Some(*level),
-                ..SessionPatch::default()
-            },
-            Self::Approvals(approvals) => SessionPatch {
-                approvals: Some(*approvals),
-                ..SessionPatch::default()
-            },
-            Self::Title(title) => SessionPatch {
-                title: Some(title.clone()),
-                ..SessionPatch::default()
-            },
-            Self::Pinned(pinned) => SessionPatch {
-                pinned: Some(*pinned),
-                ..SessionPatch::default()
-            },
-            Self::Profile(resolved) => SessionPatch {
-                profile: Some(resolved.profile.clone()),
-                ..SessionPatch::default()
-            },
-            // The row's spelling of no project is the empty name.
-            Self::Project(project) => SessionPatch {
-                project: Some(project.clone().unwrap_or_default()),
-                ..SessionPatch::default()
-            },
-            Self::Directory(directory) => SessionPatch {
-                cwd: Some(directory.clone()),
-                ..SessionPatch::default()
-            },
+    /// `settings` with each of `checked` made, in order: a later change of a setting wins.
+    pub(super) fn held_all(checked: &[Self], settings: &SessionSettings) -> SessionSettings {
+        checked.iter().fold(settings.clone(), |settings, checked| {
+            checked.held(&settings)
+        })
+    }
+
+    /// What the row is written with for each of `checked`, in one write: a later change of a
+    /// setting wins.
+    pub(super) fn patch_all(checked: &[Self]) -> SessionPatch {
+        let mut patch = SessionPatch::default();
+        for checked in checked {
+            match checked {
+                Self::Level(level) => patch.permission = Some(*level),
+                Self::Approvals(approvals) => patch.approvals = Some(*approvals),
+                Self::Title(title) => patch.title = Some(title.clone()),
+                Self::Pinned(pinned) => patch.pinned = Some(*pinned),
+                Self::Profile(resolved) => patch.profile = Some(resolved.profile.clone()),
+                // The row's spelling of no project is the empty name.
+                Self::Project(project) => patch.project = Some(project.clone().unwrap_or_default()),
+                Self::Directory(directory) => patch.cwd = Some(directory.clone()),
+            }
         }
+        patch
     }
 
     /// Store the change into the cells `agent`'s turns read, and through them its sub-agents'. A
@@ -4395,12 +4463,19 @@ fn closing_of(
 
 // The turn in flight, as a late joiner is told it.
 
+/// What the session keeps of an event under the id it is published with.
+enum Kept {
+    LastTurn(TurnClosing),
+    OpeningMessage(Recorded),
+}
+
 /// What a late joiner needs to draw the turn in flight, kept as the session publishes it.
 struct InFlight {
     opening: TurnOpening,
-    /// The turn's opening message, once its row is published: the turn's first user-role row that
-    /// stands under no preview, or the message a join took it for.
-    message: Option<Recorded>,
+    /// The turn's opening message, once its row is published, under the id it was published
+    /// with: the turn's first user-role row that stands under no preview, or the message a join
+    /// took it for.
+    message: Option<Numbered<Recorded>>,
     /// The parts of every message no row has come for yet, as published, each part's deltas of
     /// one kind joined into one: the size of the reply, not of its stream.
     parts: Vec<PartEvent>,
@@ -4424,14 +4499,14 @@ impl InFlight {
     }
 
     /// Keep what `recorded` changes of the turn, answering whether it is the turn's opening
-    /// message.
+    /// message, which the session keeps once it knows the id it is published with.
     fn recorded(&mut self, recorded: &Recorded) -> bool {
         // A join took the opening message: the message it joined, the next row, takes its place.
         if let Row::Join { rows } = &recorded.row
-            && self
-                .message
-                .as_ref()
-                .is_some_and(|message| rows.iter().any(|taken| taken.contains(&message.position)))
+            && self.message.as_ref().is_some_and(|message| {
+                rows.iter()
+                    .any(|taken| taken.contains(&message.event.position))
+            })
         {
             self.message = None;
         }
@@ -4439,9 +4514,6 @@ impl InFlight {
             && recorded.turn_id == Some(self.opening.turn_id)
             && recorded.preview.is_none()
             && matches!(&recorded.row, Row::Message { body, .. } if body.role == Role::User);
-        if opening {
-            self.message = Some(recorded.clone());
-        }
         // The row holds what its parts drew, and history says it from here on.
         if let Some(Preview::Message(message)) = &recorded.preview {
             self.parts.retain(|kept| part_ref(kept).message != *message);

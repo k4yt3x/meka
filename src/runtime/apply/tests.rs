@@ -23,8 +23,9 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::runtime::{
     assembly::{HostServing, Unservable},
+    event::{Event, ReadFrom},
     handle::Undelivered,
-    observer::Observer,
+    observer::{Observer, Subscription},
     process::{
         NewSession, WriteRow,
         tests::{Install, Scripts, holding, next_end, says, showing, stored, within},
@@ -855,7 +856,7 @@ async fn a_rename_written_and_not_served_reaches_the_resident_sessions_all_the_s
         .await;
     let written = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
     let unwritten = resident_on(&install, &runtime, "other-profile", WriteRow::AtFirstTurn).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     broken.store(true, Ordering::SeqCst);
 
     let refusal = refused(&runtime, renamed("other-profile", "renamed")).await;
@@ -884,7 +885,7 @@ async fn an_edit_runs_to_its_end_unwaited_and_the_edits_run_in_the_order_asked()
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     drop(runtime.apply(a_profile("third", false)));
     let second = runtime.apply(its_model("third", "edited-model"));
     within(second).await.expect("the profile the first added");
@@ -915,7 +916,7 @@ async fn a_revocation_is_sent_once_the_edit_is_told_and_the_edit_answered_after_
     let runtime = soon(install.runtime(&scripts)).await;
     let issuer = soon(Issuer::start()).await;
     soon(issuer.grant(&runtime, "docs")).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let mut logout = runtime.apply(InstallationEdit::LogoutServer {
         name: "docs".to_string(),
     });
@@ -1080,7 +1081,7 @@ async fn a_shutdown_waits_for_the_edit_running_and_tells_it_before_the_stream_en
     let scripts = Scripts::new();
     let (runtime, entry, checked) = a_server_to_hold(&install, &scripts).await;
     let held = entry.state.read().await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let running = runtime.apply(InstallationEdit::RemoveServer {
         name: "docs".to_string(),
     });
@@ -1131,7 +1132,7 @@ async fn a_renamed_profile_reaches_the_resident_sessions_and_the_rows_and_dorman
         within(handle.closed()).await;
         id
     };
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     applied(&runtime, renamed("other-profile", "renamed")).await;
     let told = held(&mut process);
@@ -1156,6 +1157,183 @@ async fn a_renamed_profile_reaches_the_resident_sessions_and_the_rows_and_dorman
     }
     scripts.give(id, vec![text_round("hello")]);
     within(written.start(says("hi"))).await.expect("admitted");
+}
+
+/// A host's part of serving that, as each file is served, reads what the process stream holds by
+/// then: where a rename's moved rows stand against the serving.
+#[derive(Default)]
+struct ReadsAtTheServing {
+    stream: Mutex<Option<ProcessSubscription>>,
+    /// What the stream held as each file was served, oldest first.
+    seen: Mutex<Vec<Vec<Arc<ProcessEvent>>>>,
+    /// Refuses every file it is asked to hold, once set.
+    broken: AtomicBool,
+}
+
+impl HostServing for Arc<ReadsAtTheServing> {
+    fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(Unservable::Startup(MekaError::Config(
+                "the host's own section is broken".to_string(),
+            )));
+        }
+        Ok(())
+    }
+
+    fn serve(&self, _file: &ConfigFile) {
+        let seen = meka_base::sync::lock(&self.stream)
+            .as_mut()
+            .map(held)
+            .unwrap_or_default();
+        meka_base::sync::lock(&self.seen).push(seen);
+    }
+}
+
+/// Whether `told` holds the record of session `id` on the profile `profile`.
+fn told_on(told: &[Arc<ProcessEvent>], id: Uuid, profile: &str) -> bool {
+    told.iter().any(|event| {
+        matches!(&**event, ProcessEvent::Session(record)
+            if record.id() == Some(id) && record.settings.profile == profile)
+    })
+}
+
+/// The rows a profile's rename moved that no session here holds are told by their records once
+/// the file is served, never before; and not at all when the file is written and not served.
+#[tokio::test(start_paused = true)]
+async fn a_rename_tells_the_rows_it_moved_once_the_file_is_served_and_not_when_it_is_not() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let host = Arc::new(ReadsAtTheServing::default());
+    let runtime = install
+        .runtime_started(
+            &scripts,
+            CliOverrides::default(),
+            Some(Box::new(Arc::clone(&host))),
+        )
+        .await;
+    let dormant = {
+        let handle = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
+        let id = handle.id().expect("its row");
+        within(handle.release(Undelivered::Stay))
+            .await
+            .expect("released");
+        within(handle.closed()).await;
+        id
+    };
+    *meka_base::sync::lock(&host.stream) = Some(runtime.subscribe(ReadFrom::Now));
+
+    applied(&runtime, renamed("other-profile", "renamed")).await;
+    let seen = std::mem::take(&mut *meka_base::sync::lock(&host.seen));
+    let [at_the_serving] = seen.as_slice() else {
+        panic!("one serving: {seen:?}");
+    };
+    assert!(
+        !told_on(at_the_serving, dormant, "renamed"),
+        "told before the file was served: {at_the_serving:?}"
+    );
+    let after = meka_base::sync::lock(&host.stream)
+        .as_mut()
+        .map(held)
+        .unwrap_or_default();
+    assert!(
+        told_on(&after, dormant, "renamed"),
+        "told once served: {after:?}"
+    );
+
+    host.broken.store(true, Ordering::SeqCst);
+    let refusal = refused(&runtime, renamed("renamed", "again")).await;
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("the change is written, but"),
+        "{refusal}"
+    );
+    assert_eq!(
+        runtime
+            .store_for_test()
+            .recorded_profile(dormant)
+            .await
+            .expect("reads")
+            .as_deref(),
+        Some("again"),
+        "the row moved"
+    );
+    let after = meka_base::sync::lock(&host.stream)
+        .as_mut()
+        .map(held)
+        .unwrap_or_default();
+    assert!(!told_on(&after, dormant, "again"), "{after:?}");
+}
+
+/// The records `feed` holds now, read without waiting: each one's profile, and whether the process
+/// serves it.
+fn records_held(feed: &mut Subscription) -> Vec<(String, bool)> {
+    std::iter::from_fn(|| feed.next().now_or_never().flatten())
+        .filter_map(|published| match &*published.event {
+            Event::Session(record) => Some((
+                record.settings.profile.clone(),
+                record.profile.refused.is_none(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A resident session takes a profile's rename as it is written, and tells its record once the
+/// file is served, naming a profile the process serves; with the serving refused, it tells none,
+/// and holds the new name all the same.
+#[tokio::test(start_paused = true)]
+async fn a_resident_session_tells_its_rename_once_the_file_is_served_and_not_when_it_is_not() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let host = Arc::new(ReadsAtTheServing::default());
+    let runtime = install
+        .runtime_started(
+            &scripts,
+            CliOverrides::default(),
+            Some(Box::new(Arc::clone(&host))),
+        )
+        .await;
+    let resident = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
+    let id = resident.id().expect("its row");
+    let mut feed = within(resident.attach(Observer::default()))
+        .await
+        .expect("attached");
+    records_held(&mut feed);
+    *meka_base::sync::lock(&host.stream) = Some(runtime.subscribe(ReadFrom::Now));
+
+    applied(&runtime, renamed("other-profile", "renamed")).await;
+    let seen = std::mem::take(&mut *meka_base::sync::lock(&host.seen));
+    let [at_the_serving] = seen.as_slice() else {
+        panic!("one serving: {seen:?}");
+    };
+    assert!(
+        !told_on(at_the_serving, id, "renamed"),
+        "told before the file was served: {at_the_serving:?}"
+    );
+    assert_eq!(profile_held(&resident).await, "renamed");
+    assert_eq!(records_held(&mut feed), [("renamed".to_string(), true)]);
+    let after = meka_base::sync::lock(&host.stream)
+        .as_mut()
+        .map(held)
+        .unwrap_or_default();
+    assert!(told_on(&after, id, "renamed"), "{after:?}");
+
+    host.broken.store(true, Ordering::SeqCst);
+    let refusal = refused(&runtime, renamed("renamed", "again")).await;
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("the change is written, but"),
+        "{refusal}"
+    );
+    assert_eq!(profile_held(&resident).await, "again", "taken all the same");
+    assert_eq!(records_held(&mut feed), [], "told nothing");
+    let after = meka_base::sync::lock(&host.stream)
+        .as_mut()
+        .map(held)
+        .unwrap_or_default();
+    assert!(!told_on(&after, id, "again"), "{after:?}");
 }
 
 /// A renamed project reaches a session resident here through its own task.
@@ -1235,7 +1413,7 @@ async fn a_session_that_takes_a_rename_mid_turn_records_its_reply_on_the_new_nam
         .expect("attached");
     within(handle.start(says("hi"))).await.expect("admitted");
     within(provider.streams_reach(1)).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     applied(&runtime, renamed("test-profile", "renamed")).await;
     // Told on the session's own task, in no order against the edit.
@@ -1261,7 +1439,7 @@ async fn a_moved_row_a_resident_session_took_is_told_by_its_own_record_alone() {
     let runtime = install.runtime(&scripts).await;
     let session = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
     let id = session.id().expect("its row");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     applied(&runtime, renamed("other-profile", "renamed")).await;
     // Taken by now, as the session serves its commands in the order they were sent.
     assert_eq!(profile_held(&session).await, "renamed");
@@ -1284,7 +1462,7 @@ async fn what_an_edit_applied_says_of_the_file_it_served_and_a_failed_one_is_not
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let edited = file_of(&install).replace("default = \"read\"", "default = \"workspace\"");
     std::fs::write(install.config_file(), edited).expect("[permissions] edited by hand");
     drop(runtime.apply(renamed("missing", "found")));
@@ -1315,7 +1493,7 @@ async fn nothing_secret_is_in_what_an_edit_applied_tells() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let mut answers = vec![applied(&runtime, an_api_key_account("added", "sk-secret-key")).await];
     applied(&runtime, InstallationEdit::AddServer {
         server: a_disabled_server("docs"),

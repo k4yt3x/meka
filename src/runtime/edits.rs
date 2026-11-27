@@ -46,6 +46,9 @@ pub(crate) struct Fork {
     pub(crate) directory: Option<PathBuf>,
     /// The copy's workspace roots beyond its directory; none, the source's.
     pub(crate) roots: Option<Vec<PathBuf>>,
+    /// The id of the token that made the copy, for a host that has tokens: written on the copy's
+    /// row, which never takes the source's.
+    pub(crate) token_id: Option<String>,
 }
 
 /// A compaction a session is asked to run between turns.
@@ -201,6 +204,7 @@ pub(super) async fn fork(
         unless_changed,
         directory,
         roots,
+        token_id,
     } = fork;
     let cwd = directory
         .as_deref()
@@ -214,7 +218,7 @@ pub(super) async fn fork(
     let overrides = ForkOverrides {
         cwd,
         additional_roots: roots,
-        token_id: None,
+        token_id,
     };
     let (copy, lock) = store
         .fork_session_locked(id, overrides, source)

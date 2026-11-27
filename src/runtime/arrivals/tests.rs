@@ -89,6 +89,7 @@ impl Install {
             one_shot: false,
             mcp_without_servers: true,
             serving: None,
+            item_error_text: None,
             config,
             clock: self.clock.clone(),
             serves,
@@ -100,6 +101,7 @@ impl Install {
                 reattach_grace: Duration::from_secs(30),
                 shutdown_grace: Duration::from_secs(5),
                 replay_events: 256,
+                default_directory: None,
             },
             providers: Some(scripts.factory()),
             tools: Vec::new(),
@@ -120,6 +122,7 @@ impl Install {
             readable_roots: Vec::new(),
             answers: ClientAnswers::default(),
             write_row: WriteRow::Now,
+            token_id: None,
         }
     }
 }

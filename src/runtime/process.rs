@@ -79,6 +79,10 @@ pub(crate) struct RuntimeSetup {
     /// A host's own part of serving `config.toml`, which every edit of it asks and applies: none,
     /// what every host serves alone.
     pub(crate) serving: Option<Box<dyn HostServing>>,
+    /// How the process states an error on an inbox item it puts off or gives up on, as the item's
+    /// row keeps it: none, and a put-off records nothing while a give-up keeps what an earlier
+    /// attempt recorded.
+    pub(crate) item_error_text: Option<ItemErrorText>,
     /// The process ends with one turn's answer: its sessions, and the sub-agents they spawn, tell
     /// their model that nothing is approved and nothing delivered later.
     pub(crate) one_shot: bool,
@@ -92,6 +96,10 @@ pub(crate) struct RuntimeSetup {
     #[cfg(test)]
     pub(crate) tools: Vec<Arc<dyn meka_tools::Tool>>,
 }
+
+/// How a process states an error on an inbox item, from the error to the text the item's row keeps,
+/// which the store does not read.
+pub(crate) type ItemErrorText = Arc<dyn Fn(&MekaError) -> String + Send + Sync>;
 
 /// Which sessions the process opens turns for on its own, for the work that waits for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,12 +123,16 @@ pub(crate) struct RuntimeSettings {
     pub(crate) max_concurrent_turns: Option<usize>,
     /// How long an inbox item is tried again for after a turn on it failed, from its enqueue.
     pub(crate) inbox_retry_ceiling: Duration,
-    /// How long a held turn runs on, and a prompt stays open, once nobody is attached.
+    /// How long a held turn runs on once no observer whose attachment holds it is attached, and a
+    /// prompt stays open once nobody who could answer it is.
     pub(crate) reattach_grace: Duration,
     /// How long a shutdown waits for what runs.
     pub(crate) shutdown_grace: Duration,
     /// How many of a session's events are kept for an observer that comes back.
     pub(crate) replay_events: usize,
+    /// Where a session whose row records no working directory opens, when its opening names no
+    /// fallback of its own: none, and such a session is refused.
+    pub(crate) default_directory: Option<PathBuf>,
 }
 
 /// A session to create.
@@ -140,6 +152,9 @@ pub(crate) struct NewSession {
     /// Who answers its prompts: stored on its row, when the row is written now.
     pub(crate) answers: ClientAnswers,
     pub(crate) write_row: WriteRow,
+    /// The id of the token that created the session, for a host that has tokens: written on its
+    /// row, when the row is written now.
+    pub(crate) token_id: Option<String>,
 }
 
 /// When a new session's row is written.
@@ -162,7 +177,8 @@ pub(crate) struct OpenOptions {
     pub(crate) profile: Option<String>,
     pub(crate) project: Option<String>,
     /// Where the session opens when its row records no directory, or one that is gone, which is
-    /// warned about. None: the recorded one as it is, and a row with none is refused.
+    /// warned about. None: the recorded one as it is, and for a row with none the process's
+    /// default directory, a row with none refused without one.
     pub(crate) fallback_directory: Option<PathBuf>,
     /// None: the roots the row records.
     pub(crate) roots: Option<Vec<PathBuf>>,
@@ -227,6 +243,8 @@ struct Process {
     doors: super::doors::Doors,
     settings: RuntimeSettings,
     serves: Serves,
+    /// How the process states an error on an inbox item it puts off or gives up on.
+    item_error_text: Option<ItemErrorText>,
     /// The highest event id issued, which every session's publisher numbers on from.
     mark: HighWaterMark,
     /// What this process did, which each session's tee and each announcement publish on.
@@ -298,6 +316,7 @@ impl Runtime {
             serves,
             settings,
             serving,
+            item_error_text,
             one_shot,
             mcp_without_servers,
             #[cfg(test)]
@@ -337,19 +356,21 @@ impl Runtime {
             assembly.store.clone(),
         );
         let slots = Arc::new(Slots::capped(settings.max_concurrent_turns));
+        let installation = SharedDeps::over(assembly.clone(), wrote_device_ids, serving);
         let opened = Opened {
             runtime: Self {
                 process: Arc::new_cyclic(|itself| Process {
                     itself: WeakRuntime {
                         process: itself.clone(),
                     },
-                    doors: super::doors::Doors::new(&assembly),
-                    installation: SharedDeps::over(assembly.clone(), wrote_device_ids, serving),
+                    doors: super::doors::Doors::new(&installation),
+                    installation,
                     edits: EditQueue::default(),
                     logins: Arc::default(),
                     assembly,
                     settings,
                     serves,
+                    item_error_text,
                     mark: HighWaterMark::default(),
                     stream,
                     registry: Arc::new(Registry::default()),
@@ -384,6 +405,7 @@ impl Runtime {
             &process.assembly,
             process.serves,
             process.settings.inbox_retry_ceiling,
+            process.item_error_text.clone(),
         ) && process.watcher.set(watcher).is_err()
         {
             tracing::debug!("the process's watcher was started twice");
@@ -422,10 +444,12 @@ impl Runtime {
         tasks.push(spawned.abort_handle());
     }
 
-    /// Refuse every turn, and every edit of the installation, from now on as
-    /// [`MekaError::Leaving`]; what runs goes on.
+    /// Refuse every turn, every edit of the installation and every login from now on as
+    /// [`MekaError::Leaving`], and end each login waiting as shut down; what runs goes on, a
+    /// login's commit that has begun included.
     pub(crate) fn begin_leaving(&self) {
         self.process.slots.leaving.store(true, Ordering::SeqCst);
+        self.end_waiting_logins();
     }
 
     /// Whether the process is leaving: [`Self::begin_leaving`] or a shutdown was called.
@@ -433,13 +457,14 @@ impl Runtime {
         self.process.slots.leaving.load(Ordering::SeqCst)
     }
 
-    /// Stop every session and shut the process down, in this order: leaving begins; the watcher,
+    /// Stop every session and shut the process down, in this order: leaving begins, which ends
+    /// each login waiting; the watcher,
     /// its schedule sweep and the runtime's own tasks ([`Self::spawn_task`]) end; every session is
     /// released, its turn stopped and waited for up to `shutdown_grace`, then given up on and
     /// settled as a dead one, the outcomes left for its next turn; each answer and each session's
     /// end is waited for, and what had not ended is aborted where it stands; the catalog's edits in
     /// flight are waited for and aborted alike; the leases of the gates the sweep was running are
-    /// handed back; every login not committing ends, none beginning from then, and its task is
+    /// handed back; the task of every login not committing, each ended as leaving began, is
     /// waited out, though an MCP server's probe may live on to its connector's own bound; the edit
     /// of the installation running is waited for to its end, none starting once leaving began, and
     /// the logins whose commit it answered end; the process stream closes; the hourly sweeper
@@ -786,6 +811,7 @@ impl Process {
             runtime: self.itself.clone(),
             assembly: self.assembly.clone(),
             settings: self.settings.clone(),
+            item_error_text: self.item_error_text.clone(),
             opens_turns: self.serves != Serves::Nothing,
             mark: self.mark.clone(),
             stream: Arc::clone(&self.stream),
@@ -1185,6 +1211,7 @@ impl Runtime {
             profiles: Arc::new(profiles),
             reattach_grace: opening.settings.reattach_grace,
             inbox_retry_ceiling: opening.settings.inbox_retry_ceiling,
+            item_error_text: opening.item_error_text.clone(),
             opens_turns: false,
             intake,
             reports: wiring.reports,
@@ -1482,6 +1509,7 @@ struct Opening {
     runtime: WeakRuntime,
     assembly: Assembly,
     settings: RuntimeSettings,
+    item_error_text: Option<ItemErrorText>,
     opens_turns: bool,
     mark: HighWaterMark,
     stream: Arc<ProcessStream>,
@@ -1561,8 +1589,12 @@ impl Opening {
         residence.unless_shut_down()?;
         let (lock, row) = store.open_session_row(id).await?;
         // Needs only the row, and refuses before anything is written.
-        let directory =
-            opening_directory(id, row.cwd.clone(), options.fallback_directory.as_deref())?;
+        let directory = opening_directory(
+            id,
+            row.cwd.clone(),
+            options.fallback_directory.as_deref(),
+            self.settings.default_directory.as_deref(),
+        )?;
         retire_what_was_left(store, id).await;
         // Read before the repins, so a conversation that cannot be read refuses the opening with
         // the row as it was.
@@ -1876,6 +1908,7 @@ impl Opening {
             profiles: Arc::new(profiles),
             reattach_grace: self.settings.reattach_grace,
             inbox_retry_ceiling: self.settings.inbox_retry_ceiling,
+            item_error_text: self.item_error_text,
             opens_turns: self.opens_turns,
             intake,
             reports,
@@ -1993,17 +2026,19 @@ fn settings_held(agent: &Agent) -> SessionSettings {
 }
 
 /// The directory a session opens in: the one its row records, or `fallback` when the row records
-/// none or one that is gone; with no fallback, the recorded one as it is, and a row that records
-/// none is refused.
+/// none or one that is gone; with no fallback, the recorded one as it is, whether or not it is
+/// still there, and for a row that records none the process's `default`, or a refusal without one.
 fn opening_directory(
     id: Uuid,
     recorded: Option<PathBuf>,
     fallback: Option<&Path>,
+    default: Option<&Path>,
 ) -> Result<PathBuf> {
-    match (recorded, fallback) {
-        (recorded, Some(fallback)) => Ok(resume_working_directory(recorded, fallback, Some(id))),
-        (Some(recorded), None) => Ok(recorded),
-        (None, None) => Err(MekaError::Usage(format!(
+    match (recorded, fallback, default) {
+        (recorded, Some(fallback), _) => Ok(resume_working_directory(recorded, fallback, Some(id))),
+        (Some(recorded), None, _) => Ok(recorded),
+        (None, None, Some(default)) => Ok(default.to_path_buf()),
+        (None, None, None) => Err(MekaError::Usage(format!(
             "session {id} records no working directory"
         ))),
     }
@@ -2095,7 +2130,7 @@ async fn write_row(
             new.level.to_string(),
             new.approvals,
             Some(stored_answers_json(&new.answers)),
-            None,
+            new.token_id.clone(),
             profile,
             new.project.clone().unwrap_or_default(),
         )

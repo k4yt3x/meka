@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use futures::FutureExt;
 use meka_base::{
     conversation::{CompactionRecord, Event as LogEvent},
+    inbox::InboxState,
     permission::Permission,
     turn::{CancelReason, TurnSource, TurnStatus},
 };
@@ -18,7 +19,8 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::runtime::{
     event::{
-        Answer as PromptAnswer, ApprovalAnswer, Event, PromptEvent, SessionState, TurnEvent, Work,
+        Answer as PromptAnswer, ApprovalAnswer, Event, PromptEvent, ReadFrom, SessionState,
+        TurnEvent, Work,
     },
     handle::{TurnAdmitted, Undelivered},
     observer::{Observer, Subscription},
@@ -31,6 +33,7 @@ use crate::runtime::{
         },
     },
     session::tests::fire_next,
+    stream::ProcessSubscription,
 };
 
 /// Let every task that can run, run, without the clock moving: what is still unanswered after this
@@ -973,6 +976,160 @@ async fn a_dormant_session_s_change_to_what_its_row_holds_writes_nothing() {
     assert_eq!(row(&store, id).await.updated_at, before.updated_at);
 }
 
+/// How many records `subscription` holds now, read without waiting.
+fn records_told(subscription: &mut Subscription) -> usize {
+    std::iter::from_fn(|| subscription.next().now_or_never().flatten())
+        .filter(|published| matches!(&*published.event, Event::Session(_)))
+        .count()
+}
+
+/// How many records `process` holds now, read without waiting.
+fn records_announced(process: &mut ProcessSubscription) -> usize {
+    std::iter::from_fn(|| process.next().now_or_never().flatten())
+        .filter(|published| matches!(&*published.event, ProcessEvent::Session(_)))
+        .count()
+}
+
+/// Several settings of a resident session change together, written and told once; or not at all,
+/// nothing written or told, when one of them is refused, a profile that is gone or a directory
+/// while a turn runs.
+#[tokio::test(start_paused = true)]
+async fn several_settings_of_a_resident_session_change_together_or_not_at_all() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let gate = CancellationToken::new();
+    scripts.give(id, vec![holding(&gate)]);
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    let catalog = runtime.catalog();
+
+    let record = within(catalog.set_all(id, vec![
+        SettingChange::Level(Permission::Workspace),
+        SettingChange::Title(Some("Both".to_string())),
+    ]))
+    .await
+    .expect("set");
+    assert_eq!(
+        (record.settings.level, record.settings.title.as_deref()),
+        (Permission::Workspace, Some("Both"))
+    );
+    let written = row(&store, id).await;
+    assert_eq!(
+        (written.permission, written.title.as_str()),
+        (Some(Permission::Workspace), "Both")
+    );
+    assert_eq!(records_told(&mut events), 1);
+    assert_eq!(records_announced(&mut process), 1);
+
+    let refused = within(catalog.set_all(id, vec![
+        SettingChange::Level(Permission::Read),
+        SettingChange::Profile("missing".to_string()),
+    ]))
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::ProfileNotConfigured { .. })),
+        "{refused:?}"
+    );
+    within(handle.start(says("hold"))).await.expect("admitted");
+    next_start(&mut events).await;
+    let refused = within(catalog.set_all(id, vec![
+        SettingChange::Level(Permission::Read),
+        SettingChange::Directory(install.work()),
+    ]))
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::TurnInFlight { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        row(&store, id).await.permission,
+        Some(Permission::Workspace)
+    );
+    assert_eq!(
+        handle.live().settings.map(|settings| settings.level),
+        Some(Permission::Workspace)
+    );
+    assert_eq!(records_told(&mut events), 0, "nothing told");
+    assert_eq!(records_announced(&mut process), 0, "nothing announced");
+    gate.cancel();
+    next_end(&mut events).await;
+}
+
+/// Several settings of a dormant session change together, written and announced once; or not at
+/// all when one is refused. Labels alone take no lock, so a session another process holds takes
+/// them; a label beside another setting takes the lock first, and is refused with it.
+#[tokio::test(start_paused = true)]
+async fn several_settings_of_a_dormant_session_change_together_or_not_at_all() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    let catalog = runtime.catalog();
+
+    within(catalog.set_all(id, vec![
+        SettingChange::Level(Permission::Workspace),
+        SettingChange::Approvals(true),
+        SettingChange::Title(Some("Both".to_string())),
+    ]))
+    .await
+    .expect("set");
+    let written = row(&store, id).await;
+    assert_eq!(
+        (
+            written.permission,
+            written.approvals,
+            written.title.as_str()
+        ),
+        (Some(Permission::Workspace), true, "Both")
+    );
+    assert_eq!(records_announced(&mut process), 1);
+    assert_eq!(runtime.registered_for_test(), 0, "nothing registered");
+    assert!(lock_is_free(&store, id).await, "no lock held");
+
+    let refused = within(catalog.set_all(id, vec![
+        SettingChange::Level(Permission::Read),
+        SettingChange::Project(Some("nowhere".to_string())),
+    ]))
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::UnknownProject { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(row(&store, id).await.updated_at, written.updated_at);
+    assert_eq!(records_announced(&mut process), 0, "nothing announced");
+
+    let holder = install.runtime(&scripts).await;
+    within(holder.session(id).status()).await.expect("held");
+    within(catalog.set_all(id, vec![
+        SettingChange::Title(Some("Held".to_string())),
+        SettingChange::Pinned(true),
+    ]))
+    .await
+    .expect("labels alone");
+    let refused = within(catalog.set_all(id, vec![
+        SettingChange::Title(Some("Locked".to_string())),
+        SettingChange::Level(Permission::Read),
+    ]))
+    .await;
+    assert!(
+        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == id),
+        "{refused:?}"
+    );
+    let after = row(&store, id).await;
+    assert_eq!(
+        (after.title.as_str(), after.permission),
+        ("Held", Some(Permission::Workspace))
+    );
+}
+
 /// An opening asked for while an edit holds its claim waits behind it, and opens once the claim
 /// ends.
 #[tokio::test(start_paused = true)]
@@ -1529,6 +1686,75 @@ async fn the_inbox_read_answers_the_items_open() {
     ]);
 }
 
+/// An item of a dormant session taken back through the catalog is told withdrawn as asked.
+#[tokio::test(start_paused = true)]
+async fn an_item_of_a_dormant_session_taken_back_is_told_withdrawn_as_asked() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let id = stored(&install, &runtime).await;
+    let left = within(runtime.catalog().enqueue(id, item("waiting work")))
+        .await
+        .expect("left")
+        .item;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    within(runtime.catalog().withdraw(id, left.id))
+        .await
+        .expect("withdrawn");
+    let withdrawals: Vec<Option<Withdrawal>> =
+        std::iter::from_fn(|| process.next().now_or_never().flatten())
+            .filter_map(|published| match &*published.event {
+                ProcessEvent::Inbox { change, .. } if change.item.id == left.id => {
+                    Some(change.withdrawal)
+                }
+                _ => None,
+            })
+            .collect();
+    assert_eq!(withdrawals, [Some(Withdrawal::Asked)]);
+}
+
+/// Showing a session counts the inbox items that wait for it, resident here or not; a listing
+/// counts none.
+#[tokio::test(start_paused = true)]
+async fn showing_a_session_counts_the_items_waiting_for_it_and_a_listing_counts_none() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    for words in ["one", "two"] {
+        within(handle.enqueue(item(words))).await.expect("left");
+    }
+    let third = within(handle.enqueue(item("three")))
+        .await
+        .expect("left")
+        .item;
+    within(handle.withdraw(third.id)).await.expect("withdrawn");
+    let catalog = runtime.catalog();
+
+    let shown = within(catalog.show(id)).await.expect("shown");
+    assert!(shown.live.is_some(), "resident here");
+    assert_eq!(shown.inbox_pending, Some(2));
+    let page = within(catalog.list(SessionFilter::default(), Page::default()))
+        .await
+        .expect("listed");
+    assert!(
+        page.sessions
+            .iter()
+            .all(|listed| listed.inbox_pending.is_none()),
+        "a listing counts nothing"
+    );
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let shown = within(catalog.show(id)).await.expect("shown");
+    assert!(shown.live.is_none(), "dormant");
+    assert_eq!(shown.inbox_pending, Some(2));
+}
+
 /// The turns read answers where the next page begins while turns remain, and that page.
 #[tokio::test(start_paused = true)]
 async fn the_turns_read_answers_where_the_next_page_begins() {
@@ -1906,7 +2132,7 @@ async fn a_dormant_rewind_tells_the_process_each_item_it_offers_again() {
     within(runtime.session(id).release(Undelivered::Stay))
         .await
         .expect("released");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     within(runtime.catalog().rewind(id, turns(1), None))
         .await
         .expect("rewound");
@@ -1956,7 +2182,7 @@ async fn a_dormant_rewind_tells_nothing_of_an_item_whose_state_it_leaves() {
     within(runtime.session(id).release(Undelivered::Stay))
         .await
         .expect("released");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     within(runtime.catalog().rewind(id, turns(1), None))
         .await
         .expect("rewound");
@@ -2231,6 +2457,44 @@ async fn a_fork_s_copy_opens_here_after_the_fork() {
         .expect("the copy opens");
 }
 
+/// A session's row records the token that created it, and a fork's copy the token that made the
+/// copy, never the source's: none for a host that has no tokens.
+#[tokio::test(start_paused = true)]
+async fn a_session_created_or_forked_records_the_token_that_did_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(NewSession {
+        token_id: Some("creator".to_string()),
+        ..install.session()
+    }))
+    .await
+    .expect("created");
+    let id = handle.id().expect("its row");
+    assert_eq!(row(&store, id).await.token_id.as_deref(), Some("creator"));
+
+    let catalog = runtime.catalog();
+    let forked = within(catalog.fork(id, Fork {
+        token_id: Some("forker".to_string()),
+        ..Fork::default()
+    }))
+    .await
+    .expect("forked")
+    .id()
+    .expect("the copy's row");
+    assert_eq!(
+        row(&store, forked).await.token_id.as_deref(),
+        Some("forker")
+    );
+    let untokened = within(catalog.fork(id, Fork::default()))
+        .await
+        .expect("forked")
+        .id()
+        .expect("the copy's row");
+    assert_eq!(row(&store, untokened).await.token_id, None);
+}
+
 /// A fork of a sub-agent's session is made, and its copy is a sub-agent's too, which nothing here
 /// opens.
 #[tokio::test(start_paused = true)]
@@ -2477,7 +2741,7 @@ async fn a_resident_delete_closes_the_session_as_deleted_after_its_rows() {
     let watching = within(runtime.session(id).attach(Observer::default()))
         .await
         .expect("attached");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(runtime.catalog().delete(id)).await.expect("deleted");
     assert!(!registered(&runtime, id), "gone from the registry");
@@ -2545,7 +2809,7 @@ async fn a_delete_the_store_refuses_is_answered_its_error_and_leaves_the_rows() 
              'refused'); END",
         )
         .await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     let refused = within(runtime.catalog().delete(id)).await;
     assert!(
@@ -2573,7 +2837,7 @@ async fn a_dormant_delete_takes_its_tree_and_tells_each_row_deleted() {
     let store = runtime.store_for_test();
     let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
     let child = child_of(&install, &store, id).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(runtime.catalog().delete(id)).await.expect("deleted");
     assert_eq!(deletions(&told(&mut process)), [
@@ -2631,7 +2895,7 @@ async fn a_delete_of_a_sub_agent_s_session_takes_it_and_leaves_its_parent() {
     let store = runtime.store_for_test();
     let parent = stored(&install, &runtime).await;
     let child = child_of(&install, &store, parent).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     within(runtime.catalog().delete(child))
         .await
@@ -2652,7 +2916,7 @@ async fn an_item_left_for_a_dormant_session_opens_its_turn_at_once() {
     let scripts = Scripts::new();
     let runtime = install.open(&scripts, Serves::Unheld).await.runtime;
     let id = with_turns(&install, &runtime, &scripts, &[], vec![text_round("read")]).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let asked = tokio::time::Instant::now();
 
     let left = within(runtime.catalog().enqueue(id, item("read this")))
@@ -2693,7 +2957,7 @@ async fn a_replayed_key_on_a_dormant_session_tells_nothing_more() {
         key: Some(("token".to_string(), "once".to_string())),
         ..item("read this")
     };
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     let first = within(runtime.catalog().enqueue(id, keyed()))
         .await
@@ -2765,7 +3029,7 @@ async fn an_item_of_a_session_another_process_holds_is_taken_back_and_told() {
     let holder = install.open(&scripts, Serves::Nothing).await.runtime;
     within(holder.session(id).status()).await.expect("held");
     let left = left_through_the_store(&store, id).await;
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
     let taken = within(runtime.catalog().withdraw(id, left))
         .await
@@ -2814,20 +3078,22 @@ async fn an_import_is_bound_to_a_profile_and_a_level_and_told_created_once() {
     let archive = within(runtime.catalog().export(id))
         .await
         .expect("exported");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
-    let records = within(runtime.catalog().import(archive, ImportBinding {
+    let imported = within(runtime.catalog().import(archive, ImportBinding {
         profile: Some("other-profile".to_string()),
         level: Some(Permission::Workspace),
     }))
     .await
     .expect("imported");
-    let rows: Vec<SessionSummary> = records
+    let rows: Vec<SessionSummary> = imported
+        .records
         .iter()
         .map(|record| record.row.clone().expect("its row"))
         .collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].parent_id, None, "the root first");
+    assert_eq!((imported.root, imported.written), (rows[0].id, 2));
     assert_eq!(rows[1].parent_id, Some(rows[0].id));
     assert!(
         rows.iter().all(|row| row.profile == "other-profile"),
@@ -2893,10 +3159,11 @@ async fn an_archive_exported_and_imported_reads_back_the_same_conversation() {
         .await
         .expect("exported");
 
-    let records = within(runtime.catalog().import(archive, ImportBinding::default()))
+    let imported = within(runtime.catalog().import(archive, ImportBinding::default()))
         .await
         .expect("imported");
-    let copy = records[0].id().expect("the copy's row");
+    let copy = imported.root;
+    assert_eq!(imported.records[0].id(), Some(copy));
     assert_ne!(copy, id);
     let read = |id| {
         let store = store.clone();
@@ -3028,7 +3295,7 @@ async fn a_replayed_key_opens_nothing_where_the_process_opens_turns() {
         )
         .await
         .expect("left");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let asked = tokio::time::Instant::now();
 
     let again = within(runtime.catalog().enqueue(id, NewInboxItem {
@@ -3050,8 +3317,8 @@ async fn a_replayed_key_opens_nothing_where_the_process_opens_turns() {
     );
 }
 
-/// An import answers and tells its root first, whatever the archive's order: here a sub-agent
-/// whose parent the archive lacks is listed ahead of it.
+/// An import answers its root's id, how many sessions it wrote, and tells its root first, whatever
+/// the archive's order: here a sub-agent whose parent the archive lacks is listed ahead of it.
 #[tokio::test(start_paused = true)]
 async fn an_import_answers_its_root_first_whatever_the_archive_s_order() {
     let install = Install::new();
@@ -3068,17 +3335,23 @@ async fn an_import_answers_its_root_first_whatever_the_archive_s_order() {
     sessions.reverse();
     sessions[0]["parent_id"] = serde_json::json!(Uuid::new_v4().to_string());
     let archive = serde_json::from_value(archive).expect("an archive");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
 
-    let records = within(runtime.catalog().import(archive, ImportBinding::default()))
+    let imported = within(runtime.catalog().import(archive, ImportBinding::default()))
         .await
         .expect("imported");
-    let ids: Vec<Uuid> = records
+    let ids: Vec<Uuid> = imported
+        .records
         .iter()
         .map(|record| record.id().expect("its row"))
         .collect();
     assert_eq!(ids.len(), 2);
     assert_eq!(messages(&store, ids[0]).await, 2, "the root first");
+    assert_eq!(
+        (imported.root, imported.written),
+        (ids[0], 2),
+        "the root the archive lists second, and both written"
+    );
     let created: Vec<Uuid> = told(&mut process)
         .iter()
         .filter_map(|event| match &**event {
@@ -3100,7 +3373,7 @@ async fn a_dormant_rewind_tells_the_process_the_session_s_record_after_its_items
     within(runtime.session(id).release(Undelivered::Stay))
         .await
         .expect("released");
-    let mut process = runtime.subscribe(None);
+    let mut process = runtime.subscribe(ReadFrom::Now);
     within(runtime.catalog().rewind(id, turns(1), None))
         .await
         .expect("rewound");
@@ -3138,7 +3411,7 @@ async fn a_fork_s_copy_is_told_created_once_from_a_resident_source_and_a_dormant
                 .expect("released");
             within(handle.closed()).await;
         }
-        let mut process = runtime.subscribe(None);
+        let mut process = runtime.subscribe(ReadFrom::Now);
         let copy = within(runtime.catalog().fork(id, Fork::default()))
             .await
             .expect("forked")
