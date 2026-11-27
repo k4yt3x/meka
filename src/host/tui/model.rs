@@ -2642,5 +2642,10 @@ pub(crate) fn rewound_note(turns: usize) -> String {
     format!("Rewound {turns} turn{}", if turns == 1 { "" } else { "s" })
 }
 
+#[allow(
+    dead_code,
+    reason = "the screen draws a resumed session through build_entries until step 4.7f calls this"
+)]
+pub(crate) mod rows;
 #[cfg(test)]
 mod tests;
