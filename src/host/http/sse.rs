@@ -27,10 +27,10 @@ pub(crate) struct SseEvent {
 
 /// The `context.compacted` payload: the compaction's view under the id it began with.
 #[derive(serde::Serialize)]
-struct ContextCompacted {
-    compaction_id: String,
+pub(crate) struct ContextCompacted {
+    pub(crate) compaction_id: String,
     #[serde(flatten)]
-    compaction: crate::view::CompactionView,
+    pub(crate) compaction: crate::view::CompactionView,
 }
 
 /// Stable event-name strings shipped on the wire. Keep these in lockstep with the HTTP API docs.
@@ -496,14 +496,14 @@ pub(crate) fn translate(
 /// The `tool_call.progress` event's payload. The two optional fields are omitted rather than
 /// `null`, like every optional field on this API.
 #[derive(Debug, Serialize)]
-struct ProgressView {
+pub(crate) struct ProgressView {
     /// The call this belongs to, as its `tool_call.executing` named it.
-    id: String,
-    progress: f64,
+    pub(crate) id: String,
+    pub(crate) progress: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    total: Option<f64>,
+    pub(crate) total: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
+    pub(crate) message: Option<String>,
 }
 
 impl From<ProgressUpdate> for ProgressView {
@@ -521,13 +521,13 @@ impl From<ProgressUpdate> for ProgressView {
 /// for a memory, which has no file; `old` for an entry the call created; `new` for one it deleted;
 /// each omitted rather than `null`.
 #[derive(Debug, Serialize)]
-struct ChangeView {
+pub(crate) struct ChangeView {
     #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<String>,
+    pub(crate) path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    old: Option<String>,
+    pub(crate) old: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    new: Option<String>,
+    pub(crate) new: Option<String>,
 }
 
 #[cfg(test)]

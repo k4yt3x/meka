@@ -172,7 +172,7 @@ impl From<CapabilitiesBody> for SessionCapabilities {
 
 /// Decode the persisted `capabilities_json` column back into a `SessionCapabilities`. NULL or
 /// invalid JSON yields the defaults. Used on the DB-fallback path for evicted sessions.
-fn capabilities_from_row(json: Option<&str>) -> SessionCapabilities {
+pub(crate) fn capabilities_from_row(json: Option<&str>) -> SessionCapabilities {
     json.and_then(|raw| serde_json::from_str::<SessionCapabilities>(raw).ok())
         .unwrap_or_default()
 }

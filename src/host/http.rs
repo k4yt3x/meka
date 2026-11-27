@@ -15,6 +15,12 @@ pub(crate) mod gc;
 pub(crate) mod handlers;
 pub(crate) mod http_frontend;
 pub(crate) mod idempotency;
+#[allow(
+    dead_code,
+    reason = "nothing serves the new host yet; step 4.2d pipes the runtime's subscriptions through \
+              its frames"
+)]
+pub(crate) mod next;
 pub(crate) mod openapi;
 pub(crate) mod reattach;
 pub(crate) mod schedule;

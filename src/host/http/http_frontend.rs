@@ -39,6 +39,21 @@ use super::sse::{EventIdGenerator, SseEvent, SseEventType, translate};
 /// enough to feel instant to a human operator while consuming negligible CPU.
 const DISCONNECT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
+/// Why an approval was refused without asking on a session that declared it shows no prompts:
+/// the remedy its notice names.
+pub(crate) const APPROVALS_DECLARED_OFF: &str = "the session declared \
+                                                 supports_permission_prompts=false; raise its \
+                                                 permission with `PATCH /v1/sessions/{id}`, or \
+                                                 attend the feed with `attend=true`";
+
+/// Why a prompt was not asked with nobody attending: the remedy its notice names.
+pub(crate) const NOBODY_ATTENDING: &str = "no client is attending this turn; open the feed with \
+                                           `attend=true`, or create the session with \
+                                           `answers_prompts_on_return: true`";
+
+/// Why an elicitation was declined on a session that declared it shows none.
+pub(crate) const ELICITATIONS_UNDECLARED: &str = "the session did not declare supports_elicitation";
+
 /// The HTTP host's frontend, one per resident session, held on its `SessionEntry` for as long as
 /// the session is resident. A turn handler reads the turn's facts out of it to assemble the
 /// terminal and the JSON response body.
@@ -1071,11 +1086,9 @@ impl Frontend for HttpFrontend {
             // A streaming client that declared it shows no prompts, or nobody at all.
             let reason = if self.opener().renders && !self.capabilities.supports_permission_prompts
             {
-                "the session declared supports_permission_prompts=false; raise its permission \
-                 with `PATCH /v1/sessions/{id}`, or attend the feed with `attend=true`"
+                APPROVALS_DECLARED_OFF
             } else {
-                "no client is attending this turn; open the feed with `attend=true`, or create \
-                 the session with `answers_prompts_on_return: true`"
+                NOBODY_ATTENDING
             };
             self.record_warn_notice(Notice::approval_refused_without_asking_because(
                 &request.tool_name,
@@ -1199,7 +1212,7 @@ impl Frontend for HttpFrontend {
         if !self.capabilities.supports_elicitation {
             self.emit(FrontendEvent::Notice(Notice::elicitation_declined(
                 &prompt.server_name,
-                "the session did not declare supports_elicitation",
+                ELICITATIONS_UNDECLARED,
             )))
             .await;
             return ElicitationResponse::Decline;
@@ -1207,8 +1220,7 @@ impl Frontend for HttpFrontend {
         if !self.prompt_answerable() {
             self.emit(FrontendEvent::Notice(Notice::elicitation_declined(
                 &prompt.server_name,
-                "no client is attending this turn; open the feed with `attend=true`, or create \
-                 the session with `answers_prompts_on_return: true`",
+                NOBODY_ATTENDING,
             )))
             .await;
             return ElicitationResponse::Decline;

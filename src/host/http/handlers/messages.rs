@@ -231,56 +231,99 @@ pub(crate) struct PositionRange {
     pub(crate) through: i64,
 }
 
-/// `rows` as the ranges an item carries.
-fn position_ranges(rows: &[std::ops::RangeInclusive<i64>]) -> Vec<PositionRange> {
-    rows.iter()
-        .map(|rows| PositionRange {
-            from: *rows.start(),
-            through: *rows.end(),
-        })
+/// `rows` as the ranges an item carries, each run its first and its last position.
+fn position_ranges(rows: impl Iterator<Item = (i64, i64)>) -> Vec<PositionRange> {
+    rows.map(|(from, through)| PositionRange { from, through })
         .collect()
+}
+
+/// A message as a history entry says it, and for a reply what its provider said about it.
+fn message_kind(
+    message: &Message,
+    reply: Option<&meka_base::conversation::ReplyRecord>,
+) -> HistoryItemKind {
+    HistoryItemKind::Message(MessageItem {
+        message: message_body(message),
+        reply: reply.map(|record| Box::new(ReplyView::from(record))),
+    })
+}
+
+/// A compaction, the `generation`th, as a history entry says it.
+fn compaction_kind(
+    record: &meka_base::conversation::CompactionRecord,
+    generation: u64,
+) -> HistoryItemKind {
+    HistoryItemKind::Compaction(CompactionItem {
+        summary: record.written_summary.clone(),
+        checkpoint: record.checkpoint.iter().map(message_item).collect(),
+        summarizer: record.summarizer.iter().map(message_item).collect(),
+        compaction: crate::view::CompactionView::new(record, generation),
+    })
+}
+
+/// A compaction that failed or was stopped, as a history entry says it.
+fn compaction_failed_kind(failure: &meka_base::conversation::FailedCompaction) -> HistoryItemKind {
+    HistoryItemKind::CompactionFailed(CompactionFailedItem {
+        trigger: failure.trigger.name().to_string(),
+        memories_written: failure.memories_written.clone(),
+        checkpoint: failure.checkpoint.iter().map(message_item).collect(),
+        summarizer: failure.summarizer.iter().map(message_item).collect(),
+        error: failure
+            .error
+            .as_ref()
+            .map(|error| error.sentence(crate::host::http::errors::api_wording)),
+    })
 }
 
 /// `entry` as the API says it.
 pub(crate) fn history_item(entry: meka_store::HistoryEntry) -> HistoryItem {
     use meka_store::HistoryKind;
-    let kind = match entry.kind {
-        HistoryKind::Message { message, reply } => HistoryItemKind::Message(MessageItem {
-            message: message_body(&message),
-            reply: reply.map(|record| Box::new(ReplyView::from(&*record))),
-        }),
-        HistoryKind::Compaction { record, generation } => {
-            HistoryItemKind::Compaction(CompactionItem {
-                summary: record.written_summary.clone(),
-                checkpoint: record.checkpoint.iter().map(message_item).collect(),
-                summarizer: record.summarizer.iter().map(message_item).collect(),
-                compaction: crate::view::CompactionView::new(&record, generation),
-            })
-        }
-        HistoryKind::CompactionFailed { failure } => {
-            HistoryItemKind::CompactionFailed(CompactionFailedItem {
-                trigger: failure.trigger.name().to_string(),
-                memories_written: failure.memories_written.clone(),
-                checkpoint: failure.checkpoint.iter().map(message_item).collect(),
-                summarizer: failure.summarizer.iter().map(message_item).collect(),
-                error: failure
-                    .error
-                    .as_ref()
-                    .map(|error| error.sentence(crate::host::http::errors::api_wording)),
-            })
-        }
+    let runs = |rows: &[std::ops::RangeInclusive<i64>]| {
+        position_ranges(rows.iter().map(|rows| (*rows.start(), *rows.end())))
+    };
+    let kind = match &entry.kind {
+        HistoryKind::Message { message, reply } => message_kind(message, reply.as_deref()),
+        HistoryKind::Compaction { record, generation } => compaction_kind(record, *generation),
+        HistoryKind::CompactionFailed { failure } => compaction_failed_kind(failure),
         HistoryKind::Rewind { rows, turns } => HistoryItemKind::Rewind(RewindItem {
-            ranges: position_ranges(&rows),
-            turns,
+            ranges: runs(rows),
+            turns: *turns,
         }),
-        HistoryKind::Join { rows } => HistoryItemKind::Join(JoinItem {
-            ranges: position_ranges(&rows),
-        }),
+        HistoryKind::Join { rows } => HistoryItemKind::Join(JoinItem { ranges: runs(rows) }),
     };
     HistoryItem {
         position: entry.position,
         created_at: entry.created_at,
         turn_id: entry.turn_id,
+        kind,
+    }
+}
+
+/// `recorded`, a row as the runtime tells it, as the API says it: the item [`history_item`] makes
+/// of the same row read back from the store.
+#[allow(
+    dead_code,
+    reason = "called by the new host's frames alone, which nothing serves before step 4.2d"
+)]
+pub(crate) fn recorded_history_item(recorded: &crate::runtime::event::Recorded) -> HistoryItem {
+    use crate::runtime::event::{Row, RowPosition};
+    let runs = |rows: &[std::ops::RangeInclusive<RowPosition>]| {
+        position_ranges(rows.iter().map(|rows| (rows.start().0, rows.end().0)))
+    };
+    let kind = match &recorded.row {
+        Row::Message { body, reply } => message_kind(body, reply.as_ref()),
+        Row::Compaction { record, generation } => compaction_kind(record, *generation),
+        Row::CompactionFailed { failure, .. } => compaction_failed_kind(failure),
+        Row::Rewind { rows, turns } => HistoryItemKind::Rewind(RewindItem {
+            ranges: runs(rows),
+            turns: *turns,
+        }),
+        Row::Join { rows } => HistoryItemKind::Join(JoinItem { ranges: runs(rows) }),
+    };
+    HistoryItem {
+        position: recorded.position.0,
+        created_at: recorded.at.to_rfc3339(),
+        turn_id: recorded.turn_id,
         kind,
     }
 }

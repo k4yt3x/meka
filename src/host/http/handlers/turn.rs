@@ -512,7 +512,7 @@ fn cancel_if_nobody_else_is_reading(
 /// it, as `(event type, payload)`: a `turn.failed` whose `error` is the cataloged `sse-lag`
 /// problem, so a retry is the remedy it invites. A consumer that fell behind while someone else
 /// kept reading gets no terminal, since the turn goes on; it is caught up from the ring instead.
-fn lag_terminal_parts(
+pub(crate) fn lag_terminal_parts(
     skipped: u64,
     turn_id: Uuid,
     session_id: Uuid,
@@ -1467,7 +1467,9 @@ fn panic_terminal(panic: tokio::task::JoinError, turn_id: Uuid, session_id: Uuid
         .unwrap_or_else(|_| Event::default().comment("panic terminal serialize-failed"))
 }
 
-fn canceled_parts(
+/// The `turn.canceled` terminal of a turn `reason` stopped, as `(event type, payload)`, with
+/// `message_withdrawn` when the turn began.
+pub(crate) fn canceled_parts(
     reason: &'static str,
     message_withdrawn: Option<bool>,
     turn_id: Uuid,
@@ -1551,7 +1553,7 @@ pub(crate) fn message_withdrawn(facts: &TurnFacts) -> Option<bool> {
 
 /// What a held turn answers with once it has ended: its record and what it wrote, read back from
 /// the store, beside what only the run knows, the refusal's words and the notices Meka said.
-async fn turn_response(
+pub(crate) async fn turn_response(
     store: &meka_store::Store,
     session_id: Uuid,
     turn_id: Uuid,

@@ -1416,7 +1416,7 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
 /// The hosts that have moved onto the runtime, by path: a file is a moved host's when it is
 /// `<path>.rs` or under `<path>/`. Its production code names no crate below the runtime but as
 /// [`HOST_LEDGER`] allows. Phase 4 moves the hosts onto the runtime, one at a time.
-const MOVED_HOSTS: &[&str] = &["src/host/oneshot"];
+const MOVED_HOSTS: &[&str] = &["src/host/oneshot", "src/host/http/next"];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
 /// among them: its model is every layer's.

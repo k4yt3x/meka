@@ -226,29 +226,36 @@ pub(super) struct HttpHooks {
 }
 
 impl HttpHooks {
-    /// The error an inbox event carries, in two copies. The feed's is the Problem Detail a
-    /// response would get, under the same relay switch, so the two never disagree about what the
-    /// upstream's text may travel in. The webhook's keeps the type, title, status and detail and
-    /// never `provider_response`: a webhook payload carries no content, for the reason
-    /// `notify_turn_end` gives. The failure is the scheduler's to log, and the turn's terminal's.
+    /// The error an inbox event carries, in two copies: see [`event_errors`].
     fn event_errors(
         &self,
         error: &meka_base::error::MekaError,
     ) -> (serde_json::Value, serde_json::Value) {
-        let full =
-            serde_json::to_value(crate::host::http::errors::ProblemDetail::for_logged_error(
-                error,
-                self.state.config.relay_provider_errors,
-            ))
-            .unwrap_or(serde_json::Value::Null);
-        let slim = serde_json::json!({
-            "type": full.get("type"),
-            "title": full.get("title"),
-            "status": full.get("status"),
-            "detail": full.get("detail"),
-        });
-        (full, slim)
+        event_errors(error, self.state.config.relay_provider_errors)
     }
+}
+
+/// The error an inbox event carries, in two copies. The feed's is the Problem Detail a response
+/// would get, under the same relay switch, so the two never disagree about what the upstream's
+/// text may travel in. The webhook's keeps the type, title, status and detail and never
+/// `provider_response`: a webhook payload carries no content, for the reason `notify_turn_end`
+/// gives. The failure is the scheduler's to log, and the turn's terminal's.
+pub(crate) fn event_errors(
+    error: &meka_base::error::MekaError,
+    relay_provider_errors: bool,
+) -> (serde_json::Value, serde_json::Value) {
+    let full = serde_json::to_value(crate::host::http::errors::ProblemDetail::for_logged_error(
+        error,
+        relay_provider_errors,
+    ))
+    .unwrap_or(serde_json::Value::Null);
+    let slim = serde_json::json!({
+        "type": full.get("type"),
+        "title": full.get("title"),
+        "status": full.get("status"),
+        "detail": full.get("detail"),
+    });
+    (full, slim)
 }
 
 #[async_trait::async_trait]
