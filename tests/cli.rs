@@ -6149,3 +6149,410 @@ fn an_interrupted_json_run_reports_the_usage_it_spent() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), report, "{stderr}");
 }
+
+/// A scripted profile at `read`, for the commands below that answer from the store; a test appends
+/// the tables it adds.
+const LISTING_CONFIG: &str = "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \
+                              \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\n\
+                              [profiles.mock]\naccount = \"mock\"\nmodel = \"mock-model\"\n\n\
+                              [permissions]\ndefault = \"read\"\nenabled = [\"read\"]\n";
+
+/// The listings that answer from the store alone, each with what it says over an empty one.
+const EMPTY_LISTINGS: [(&str, &str); 3] = [
+    ("session", "No sessions."),
+    ("project", "No projects."),
+    ("recall", "No recall entries."),
+];
+
+/// A one-shot of `install` in its working directory, on the script [`run_scripted`] writes.
+fn run_scripted_in_work_dir(install: &Install, args: &[&str]) -> std::process::Output {
+    scripted_command(install, args)
+        .current_dir(install.work_dir())
+        .output()
+        .unwrap_or_else(|error| panic!("failed to spawn meka {args:?}: {error}"))
+}
+
+/// A configured MCP server is started by a run and by no listing: `session list`, `project list`
+/// and `recall list` start nothing, and say what they say without the server.
+#[cfg(unix)]
+#[test]
+fn the_listings_start_no_configured_mcp_server() {
+    let config = |marker: &std::path::Path| {
+        format!(
+            "{LISTING_CONFIG}\n[[mcp.servers]]\nname = \"marker\"\ntransport = \"stdio\"\ncommand \
+             = \"sh\"\nargs = [\"-c\", {:?}]\n",
+            format!(": > '{}'", marker.display())
+        )
+    };
+    // The control: the same entry, started by a run, writes its marker.
+    let run = Install::new();
+    let started = run.root().join("started");
+    run.write_config(&config(&started));
+    let output = run_scripted_in_work_dir(&run, &["--oneshot", "-p", "hi"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(started.exists(), "a run starts the configured server");
+
+    let install = Install::new();
+    let marker = install.root().join("started");
+    install.write_config(&config(&marker));
+    let without = Install::new();
+    without.write_config(LISTING_CONFIG);
+    for (command, _) in EMPTY_LISTINGS {
+        let listed = run_isolated(&install, &[command, "list"]);
+        assert!(
+            listed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        assert!(!marker.exists(), "`{command} list` started the server");
+        let plain = run_isolated(&without, &[command, "list"]);
+        assert_eq!(
+            (
+                String::from_utf8_lossy(&listed.stdout),
+                String::from_utf8_lossy(&listed.stderr)
+            ),
+            (
+                String::from_utf8_lossy(&plain.stdout),
+                String::from_utf8_lossy(&plain.stderr)
+            ),
+            "`{command} list` says what it says without the server"
+        );
+    }
+}
+
+/// `[tools]` and `[subagents]` entries that match nothing are warned of by a run, which builds a
+/// registry, and by no listing.
+#[test]
+fn stale_tool_and_sub_agent_entries_are_warned_of_by_a_run_and_by_no_listing() {
+    let install = Install::new();
+    install.write_config(&format!(
+        "{LISTING_CONFIG}\n[tools]\ndisabled_tools = [\"no_such_tool\"]\n\n[subagents]\n\
+         disabled_servers = [\"ghost\"]\ndisabled_tools = [\"no_such_tool\"]\n"
+    ));
+    for (command, empty) in EMPTY_LISTINGS {
+        let listed = run_isolated(&install, &[command, "list"]);
+        assert!(listed.status.success(), "`{command} list`");
+        assert!(listed.stdout.is_empty(), "`{command} list`");
+        assert_eq!(
+            String::from_utf8_lossy(&listed.stderr),
+            format!("{empty}\n"),
+            "`{command} list` says nothing of the entries"
+        );
+    }
+
+    // The control: the entries are stale, as a run says.
+    let output = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hi"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    for entry in [
+        "`[tools].disabled_tools` entry 'no_such_tool'",
+        "`[subagents].disabled_servers` entry 'ghost'",
+        "`[subagents].disabled_tools` entry 'no_such_tool'",
+    ] {
+        assert!(stderr.contains(entry), "a run warns of {entry}: {stderr}");
+    }
+}
+
+/// The listings answer from the store over a `config.toml` that does not load, saying that the
+/// file was not read and what they found, and nothing else.
+#[test]
+fn the_listings_answer_over_a_config_that_does_not_load() {
+    let install = Install::new();
+    install.write_config(&format!("stray_unknown_key = 1\n{LISTING_CONFIG}"));
+    for (command, empty) in EMPTY_LISTINGS {
+        let listed = run_isolated(&install, &[command, "list"]);
+        let stderr = String::from_utf8_lossy(&listed.stderr);
+        assert!(listed.status.success(), "`{command} list`: {stderr}");
+        assert!(listed.stdout.is_empty(), "`{command} list`");
+        let warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains(" WARN "))
+            .collect();
+        assert_eq!(warnings.len(), 1, "`{command} list`: {stderr}");
+        assert!(
+            warnings[0].contains("failed to read config.toml"),
+            "`{command} list`: {stderr}"
+        );
+        assert!(
+            stderr.ends_with(&format!("\n{empty}\n")),
+            "`{command} list`: {stderr}"
+        );
+    }
+}
+
+/// `session export` as Markdown is the session's record, byte for byte: the prompt, what the
+/// model said, its tool calls, one result saved to the scratchpad entry the call named and one
+/// too large to keep inline, which the export reads back from the entry it went to.
+#[test]
+fn a_markdown_export_is_the_session_s_record_byte_for_byte() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    std::fs::write(install.work_dir().join("notes.txt"), "alpha\nbeta\n").expect("notes.txt");
+    let line = "x".repeat(99);
+    std::fs::write(
+        install.work_dir().join("long.txt"),
+        format!("{line}\n").repeat(400),
+    )
+    .expect("long.txt");
+    let output = run_scripted_from(
+        &install,
+        &install.work_dir(),
+        r#"[[{"type":"text","text":"Reading them."},
+             {"type":"tool_use_start","id":"call-1","name":"file_read"},
+             {"type":"tool_use_end","input":{"path":"notes.txt","scratchpad":"notes"}},
+             {"type":"tool_use_start","id":"call-2","name":"file_read"},
+             {"type":"tool_use_end","input":{"path":"long.txt"}},
+             {"type":"message_end","stop_reason":"tool_use"}],
+            [{"type":"text","text":"They say alpha and beta."},
+             {"type":"message_end","stop_reason":"end_turn"}]]"#,
+        &["--oneshot", "-p", "read the notes"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let id = only_session(&install);
+    let spilled: String = store(&install)
+        .query_row(
+            "SELECT content FROM scratchpad_entries WHERE session_id = ?1 AND name != 'notes'",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .expect("the long result went to an entry of its own");
+    assert_eq!(spilled, format!("{line}\n").repeat(400));
+    let export = run_isolated(&install, &[
+        "session", "export", &id, "--format", "markdown", "--output", "-",
+    ]);
+    assert!(
+        export.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    let expected = r#"# Session {id}
+
+## User
+
+read the notes
+
+## Assistant
+
+Reading them.
+
+<details>
+<summary>Tool call: file_read</summary>
+
+```json
+{
+  "path": "notes.txt",
+  "scratchpad": "notes"
+}
+```
+
+</details>
+
+<details>
+<summary>Tool call: file_read</summary>
+
+```json
+{
+  "path": "long.txt"
+}
+```
+
+</details>
+
+<details>
+<summary>Tool result</summary>
+
+```
+Output saved to scratchpad entry 'notes' (11 bytes). Use scratchpad_read to access it.
+```
+
+</details>
+
+<details>
+<summary>Tool result</summary>
+
+```
+{spilled}
+```
+
+</details>
+
+## Assistant
+
+They say alpha and beta.
+
+"#
+    .replace("{id}", &id)
+    .replace("{spilled}", &spilled);
+    assert_eq!(String::from_utf8_lossy(&export.stdout), expected);
+}
+
+/// `account whoami` for an account with no stored credential is refused, naming the login that
+/// stores one, and exits 1.
+#[test]
+fn account_whoami_without_a_credential_is_refused_with_the_login_to_run() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let output = run_isolated(&install, &["account", "whoami", "mock"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: account 'mock' has no stored credential; run `meka account login mock`\n"
+    );
+}
+
+/// `skill remove` of a name with no directory is refused, naming where it looked.
+#[test]
+fn skill_remove_of_a_missing_skill_is_refused_naming_where_it_looked() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let output = run_isolated(&install, &["skill", "remove", "ghost"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let looked = install.config_dir().join("skills").join("ghost");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("Error: no skill named 'ghost' in {}\n", looked.display())
+    );
+}
+
+/// `skill add --force` over a skill directory that is a symlink is refused and warned of, and
+/// what the link points at is left as it was.
+#[cfg(unix)]
+#[test]
+fn skill_add_over_a_symlinked_skill_is_refused_and_leaves_its_target_alone() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let skills = install.config_dir().join("skills");
+    std::fs::create_dir_all(&skills).expect("skills dir");
+    let target = install.root().join("elsewhere");
+    std::fs::create_dir_all(&target).expect("the link's target");
+    std::fs::write(target.join("keep.txt"), "kept").expect("keep.txt");
+    let link = skills.join("demo");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+    let output = run_isolated(&install, &[
+        "skill",
+        "add",
+        "demo",
+        "--description",
+        "d",
+        "--force",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    assert!(
+        lines[0].contains(&format!(
+            "refusing to write through the symlinked skill path {}",
+            link.display()
+        )),
+        "{stderr}"
+    );
+    assert_eq!(
+        lines[1],
+        format!(
+            "Error: skill path {} is a symlink; refusing to write through it",
+            link.display()
+        )
+    );
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .expect("the link")
+            .file_type()
+            .is_symlink()
+    );
+    let left: Vec<_> = std::fs::read_dir(&target)
+        .expect("the target")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("keep.txt")]);
+}
+
+/// `session import` at a level `[permissions].enabled` does not list is refused before the
+/// archive is read, and imports nothing.
+#[test]
+fn a_session_import_at_a_level_not_enabled_is_refused_before_the_archive_is_read() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let missing = install.root().join("missing.json");
+    let output = run_isolated(&install, &[
+        "--permission",
+        "unrestricted",
+        "session",
+        "import",
+        &missing.to_string_lossy(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: configuration error: `--permission`: permission level 'unrestricted' is not \
+         enabled (enabled: read)\n"
+    );
+    let listed = run_isolated(&install, &["session", "list"]);
+    assert_eq!(String::from_utf8_lossy(&listed.stderr), "No sessions.\n");
+}
+
+/// `schedule list --format json` judges no session's level, so a schedule its session's level
+/// holds back carries no `withheld` there; `schedule show` judges it and says why.
+#[test]
+fn schedule_list_json_judges_no_level_and_show_judges_the_session_s() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let session = only_session(&install);
+    let schedule = "7f3a1b2c-0000-4000-8000-000000000000";
+    let now = chrono::Utc::now();
+    let store = store(&install);
+    store
+        .execute(
+            "UPDATE sessions SET permission = 'none' WHERE id = ?1",
+            rusqlite::params![session],
+        )
+        .expect("record the session at `none`");
+    store
+        .execute(
+            "INSERT INTO schedules (id, session_id, kind, spec, prompt, created_at, \
+             next_fire_at) VALUES (?1, ?2, 'every', '1h', 'watch the thing', ?3, ?4)",
+            rusqlite::params![
+                schedule,
+                session,
+                now.to_rfc3339(),
+                (now + chrono::Duration::hours(1)).to_rfc3339()
+            ],
+        )
+        .expect("plant a schedule");
+
+    let listed = json_stdout(run_isolated(&install, &[
+        "schedule", "list", "--format", "json",
+    ]));
+    let row = &listed["schedules"][0];
+    assert_eq!(row["id"], schedule, "{listed}");
+    assert!(row.get("withheld").is_none(), "{row}");
+
+    let shown = json_stdout(run_isolated(&install, &[
+        "schedule", "show", schedule, "--format", "json",
+    ]));
+    assert_eq!(
+        shown["withheld"],
+        "the session is at none, where nothing is executable, so a scheduled turn could neither \
+         act on this nor cancel it",
+        "{shown}"
+    );
+}

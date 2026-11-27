@@ -591,11 +591,32 @@ impl ProviderRegistry {
         self.settings_in(&self.catalog(), profile)
     }
 
+    /// Whether `profile` reads images as the catalog states it, refused as [`Self::settings`]
+    /// refuses it: what a listing says of the profile a session records. No device id is
+    /// resolved, since neither answer reads one and resolving one can write `config.toml`.
+    pub fn reads_images(&self, profile: &str) -> Result<bool> {
+        self.checked_in(&self.catalog(), profile, |_, _| Ok(String::new()))
+            .map(|settings| settings.vision)
+    }
+
     /// [`Self::settings`], as `catalog` states the profile.
     fn settings_in(
         &self,
         catalog: &meka_base::config::ProfileCatalog,
         profile: &str,
+    ) -> Result<meka_base::config::ProfileSettings> {
+        self.checked_in(catalog, profile, |name, account| {
+            self.device_id_for(name, account)
+        })
+    }
+
+    /// `profile` as `catalog` states it, through every check a profile's settings pass, with the
+    /// device id `device_id` answers for its account.
+    fn checked_in(
+        &self,
+        catalog: &meka_base::config::ProfileCatalog,
+        profile: &str,
+        device_id: impl FnOnce(&str, &meka_base::config::AccountConfig) -> Result<String>,
     ) -> Result<meka_base::config::ProfileSettings> {
         let configured = meka_base::config::require_profile(profile, &catalog.profiles)?;
         let account = meka_base::config::account_for(profile, configured, &catalog.accounts)
@@ -605,7 +626,7 @@ impl ProviderRegistry {
             account,
             catalog.session_context_window,
             catalog.default_thinking_budget,
-            self.device_id_for(&configured.account, account)?,
+            device_id(&configured.account, account)?,
         )
         .map_err(MekaError::Config)
     }

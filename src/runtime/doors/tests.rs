@@ -712,6 +712,33 @@ async fn the_skills_door_writes_and_lists_with_skills_switched_off() {
     assert!(installation.skills_root().join("deploy/SKILL.md").is_file());
 }
 
+/// With skills off the door holds a cache of its own, which walks the roots at the door's first
+/// read and not as the door is made: a skill that does not load is warned of then, once, however
+/// many clones of the door read.
+#[tokio::test(start_paused = true)]
+async fn with_skills_off_the_door_walks_the_roots_at_its_first_read_and_once() {
+    let installation = Installation::with_skills(false).await;
+    installation.plant(&installation.skills_root(), "broken", "not a skill at all");
+    let (logs, _guard) = logged();
+    let skills = installation.skills();
+    assert!(
+        !text(&logs).contains("skipping skill 'broken'"),
+        "made, the door walked no root: {}",
+        text(&logs)
+    );
+    let listed = skills.list().await;
+    assert!(listed.skip_reason("broken").is_some(), "{listed:?}");
+    assert_eq!(text(&logs).matches("skipping skill 'broken'").count(), 1);
+    let again = skills.clone().list().await;
+    assert!(again.skip_reason("broken").is_some(), "{again:?}");
+    assert_eq!(
+        text(&logs).matches("skipping skill 'broken'").count(),
+        1,
+        "{}",
+        text(&logs)
+    );
+}
+
 /// What the tool lacked: it clamps a priority, and the write refuses one past nine.
 #[tokio::test(start_paused = true)]
 async fn a_skill_priority_past_nine_is_refused() {
@@ -1874,7 +1901,7 @@ async fn the_doors_say_whether_skills_are_enabled_and_whether_approvals_start_on
 }
 
 /// The doors are made once, as the process opens: a runtime hands out the same skill cache at
-/// every ask, which with skills off is one it walked the roots to build, and the same recall.
+/// every ask, which with skills off is one it builds at the first ask, and the same recall.
 #[tokio::test(start_paused = true)]
 async fn a_runtime_hands_out_the_doors_it_made_as_it_opened() {
     let installation = Installation::with_skills(false).await;

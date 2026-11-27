@@ -306,6 +306,45 @@ impl Assembly {
             wrote_device_ids,
         ))
     }
+
+    /// What a process that opens no session is made of, over `config` and `store`, which its
+    /// caller opened: the provider catalog, the memory store, the tool filter and the agent
+    /// options. Unlike [`Self::build`] it starts, probes, reads and writes nothing, and warns of
+    /// nothing: `config` is not validated, no MCP client is built, no device id is resolved, the
+    /// sandbox is not probed, the read boundary resolves no path, no skill root is walked and no
+    /// standing instructions are read. The parts only a session reads stand empty or
+    /// unconfined.
+    pub(crate) fn for_commands(config: Arc<ResolvedConfig>, store: Store) -> Self {
+        let providers = Arc::new(meka_provider::ProviderRegistry::new(
+            &config,
+            store.token_store(),
+        ));
+        let memories = store.memory_store(config.memory_enabled, config.memory_inline_max_bytes);
+        let builtin_filter = meka_base::config::BuiltinToolFilter::from_config(
+            config.builtin_allowed_tools.clone(),
+            config.builtin_disabled_tools.clone(),
+            config.builtin_tool_permissions.clone(),
+        );
+        let agent_options = AgentOptions::from_config(&config, false, None, None);
+        Self {
+            // With sandboxing off the backend is named and not probed.
+            sandbox: meka_base::sandbox::resolve_backend(config.sandbox_backend, false),
+            read_boundary: meka_base::workspace::ReadBoundary::unconfined(&config.directories),
+            gate_tools: None,
+            instructions: Arc::new(std::sync::RwLock::new(None)),
+            // No cache of the sessions': the skills door builds its own at its first read.
+            skills: meka_base::skills::SkillCache::disabled(),
+            mcp_manager: None,
+            write_locks: meka_base::workspace::WriteLocks::default(),
+            running_subagents: meka_tools::session::RunningSubagents::default(),
+            config,
+            store,
+            providers,
+            memories,
+            builtin_filter,
+            agent_options,
+        }
+    }
 }
 /// [`assemble_agent_with`], its workers built by `ChildAgents` and run inside the call that asked
 /// for them, as a host's tests build an agent.

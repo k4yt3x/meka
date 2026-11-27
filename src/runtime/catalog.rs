@@ -186,10 +186,10 @@ pub(crate) struct ImportBinding {
 /// Whether the profile `name` serves as `providers` configure it now, and reads images: the one
 /// answer every record gives, the session's own and the catalog's of a dormant one.
 pub(super) fn profile_fit(providers: &meka_provider::ProviderRegistry, name: &str) -> ProfileFit {
-    match providers.settings(name) {
-        Ok(settings) => ProfileFit {
+    match providers.reads_images(name) {
+        Ok(reads_images) => ProfileFit {
             refused: None,
-            reads_images: settings.vision,
+            reads_images,
         },
         Err(refused) => ProfileFit {
             refused: Some(refused),

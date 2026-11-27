@@ -2,12 +2,15 @@
 //!
 //! A project is a memory tier beside the global one and nothing more, so the store is where it
 //! lives: `add` writes the row, `rename` moves it with every session and memory on it in one
-//! transaction, and `remove` refuses while any row still names it.
+//! transaction, and `remove` refuses while any row still names it. Each is the runtime's edit of
+//! the installation, and the listing its door's.
 
 use meka_base::text::Precision;
-use meka_store::Store;
 
-use crate::cli::ProjectAction;
+use crate::{
+    cli::ProjectAction,
+    runtime::{apply::InstallationEdit, process::Runtime},
+};
 
 const PROJECT_COLUMNS: [meka_base::text::Column; 4] = [
     meka_base::text::Column::capped("Name", meka_base::text::NAME_WIDTH),
@@ -16,33 +19,38 @@ const PROJECT_COLUMNS: [meka_base::text::Column; 4] = [
     meka_base::text::Column::content("Sessions"),
 ];
 
-pub(crate) async fn run(action: &ProjectAction, store: &Store) -> anyhow::Result<()> {
+pub(crate) async fn run(action: &ProjectAction, runtime: &Runtime) -> anyhow::Result<()> {
     match action {
         ProjectAction::Add { name } => {
-            store.add_project(name).await?;
+            runtime
+                .apply(InstallationEdit::AddProject { name: name.clone() })
+                .await?;
             tracing::info!("added project '{name}'");
         }
-        ProjectAction::List { format } => run_list(store, *format).await?,
+        ProjectAction::List { format } => run_list(runtime, *format).await?,
         ProjectAction::Rename { name, new_name } => {
-            let renamed = store.rename_project(name, new_name).await?;
-            let sessions = renamed.sessions.len();
-            let memories = renamed.memories_moved;
-            tracing::info!(
-                "renamed project '{name}' to '{new_name}'; {sessions} session(s) and {memories} \
-                 memor(ies) follow"
-            );
+            runtime
+                .apply(InstallationEdit::RenameProject {
+                    name: name.clone(),
+                    to: new_name.clone(),
+                })
+                .await?;
+            tracing::info!("renamed project '{name}' to '{new_name}'");
         }
         ProjectAction::Remove { name } => {
-            store.remove_project(name).await?;
+            runtime
+                .apply(InstallationEdit::RemoveProject { name: name.clone() })
+                .await?;
             tracing::info!("removed project '{name}'");
         }
     }
     Ok(())
 }
 
-async fn run_list(store: &Store, format: crate::cli::OutputFormat) -> anyhow::Result<()> {
-    let views: Vec<crate::view::ProjectView> = store
-        .list_projects()
+async fn run_list(runtime: &Runtime, format: crate::cli::OutputFormat) -> anyhow::Result<()> {
+    let views: Vec<crate::view::ProjectView> = runtime
+        .installation()
+        .projects()
         .await?
         .into_iter()
         .map(crate::view::ProjectView::from)

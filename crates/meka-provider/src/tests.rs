@@ -486,6 +486,62 @@ async fn device_ids_are_resolved_ahead_of_the_first_request() {
     );
 }
 
+/// What a listing says of a profile is what its settings say: refused for an unknown profile, a
+/// profile on an account that is not configured and a backend that does not parse, each in the
+/// settings' words, and reading images as the profile states it.
+#[tokio::test]
+async fn whether_a_profile_reads_images_is_answered_as_its_settings_answer() {
+    let mut profiles = profiles(&["seeing", "blind", "orphaned", "misspelled"]);
+    profiles.profile("blind").vision = Some(false);
+    profiles.profile("orphaned").account = "gone".to_string();
+    profiles.account("misspelled").backend = "no-such-backend".to_string();
+    let registry = provider_registry_for_test(profiles).await;
+
+    for (profile, reads_images) in [
+        ("seeing", Some(true)),
+        ("blind", Some(false)),
+        ("orphaned", None),
+        ("misspelled", None),
+        ("unknown", None),
+    ] {
+        let fit = registry
+            .reads_images(profile)
+            .map_err(|error| error.to_string());
+        let settings = registry
+            .settings(profile)
+            .map(|settings| settings.vision)
+            .map_err(|error| error.to_string());
+        assert_eq!(fit, settings, "{profile}");
+        assert_eq!(fit.ok(), reads_images, "{profile}");
+    }
+}
+
+/// Whether a `claude-subscription` profile reads images is answered without its device id: the
+/// account states none, and `config.toml` is left as it was, with no id resolved.
+#[tokio::test]
+async fn whether_a_profile_reads_images_resolves_no_device_id() {
+    let mut profiles = profiles(&["sub"]);
+    profiles.account("sub").backend = "claude-subscription".to_string();
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    // Seeded with the account, so a resolution would take its write path.
+    let config = "[accounts.sub]\nbackend = \"claude-subscription\"\n";
+    std::fs::write(config_dir.path().join("config.toml"), config).expect("write config.toml");
+    let registry = ProviderRegistry {
+        directories: meka_base::paths::Directories::new(
+            Some(config_dir.path().to_path_buf()),
+            None,
+        ),
+        ..provider_registry_for_test(profiles).await
+    };
+
+    assert!(registry.reads_images("sub").expect("the profile serves"));
+
+    let after = std::fs::read_to_string(config_dir.path().join("config.toml"))
+        .expect("read config.toml back");
+    assert_eq!(after, config);
+    assert!(meka_base::sync::lock(&registry.device_ids).is_empty());
+}
+
 /// Keyed on the profile and its overrides alone, the memo lets a built provider outlive the
 /// credential it was built from: `meka account login work` against the store a running `meka
 /// serve` is using rotates the key, and every later build in that process still hands out the

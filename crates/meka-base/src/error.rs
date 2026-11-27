@@ -187,6 +187,11 @@ pub enum MekaError {
     #[error("the session is no longer open here")]
     SessionClosed,
 
+    /// A session was asked of a process that opens none: one that runs a command over the store
+    /// and its doors, where nothing can be built to run a session.
+    #[error("this process opens no session")]
+    OpensNoSession,
+
     /// The session exists, and is not open here: what was asked reads a session's live state, and
     /// does not open one.
     #[error("session {0} is not open here")]
@@ -1288,6 +1293,7 @@ impl MekaError {
             | Self::ToolExecution { .. }
             | Self::ToolRegistration { .. }
             | Self::Internal(_)
+            | Self::OpensNoSession
             | Self::McpConnection { .. }
             | Self::McpToolExecution { .. }
             | Self::McpAuth { .. } => ErrorKind::Internal,
@@ -1424,6 +1430,7 @@ impl MekaError {
             | Self::ToolExecution { .. }
             | Self::ToolRegistration { .. }
             | Self::Internal(_)
+            | Self::OpensNoSession
             | Self::McpConnection { .. }
             | Self::McpToolExecution { .. }
             | Self::McpAuth { .. } => INTERNAL_SENTENCE.to_string(),

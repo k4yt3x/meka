@@ -253,6 +253,26 @@ pub(crate) struct Opened {
     pub(crate) sandbox: meka_base::sandbox::SandboxState,
 }
 
+/// What a process is made over, by each way of opening one.
+struct Parts {
+    assembly: Assembly,
+    /// The preload of device ids wrote `config.toml`.
+    wrote_device_ids: bool,
+    serving: Option<Box<dyn HostServing>>,
+    settings: RuntimeSettings,
+    serves: Serves,
+    item_error_text: Option<ItemErrorText>,
+    item_reason_text: Option<ItemErrorText>,
+    stream: Arc<ProcessStream>,
+    registry: Registry,
+    sweeper: Option<tokio::task::JoinHandle<()>>,
+    opened_store: Option<Store>,
+    #[cfg(test)]
+    providers: Option<meka_provider::ProviderFactory>,
+    #[cfg(test)]
+    tools: Vec<Arc<dyn meka_tools::Tool>>,
+}
+
 // The process.
 
 /// The process: the store, what the sessions share, and the sessions resident in it. Every clone
@@ -288,8 +308,11 @@ struct Process {
     stream: Arc<ProcessStream>,
     registry: Arc<Registry>,
     slots: Arc<Slots>,
-    /// The hourly retention sweeper.
-    sweeper: tokio::task::JoinHandle<()>,
+    /// The hourly retention sweeper: none in a process opened for a command.
+    sweeper: Option<tokio::task::JoinHandle<()>>,
+    /// The store this process opened, which its shutdown checkpoints and closes: none for one it
+    /// was handed, which whoever opened it closes.
+    opened_store: Option<Store>,
     /// The runtime's own tasks, which hold it weakly.
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
     /// What waits for the sessions, and the schedule sweep: none for a process that serves
@@ -309,7 +332,9 @@ struct Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        self.sweeper.abort();
+        if let Some(sweeper) = &self.sweeper {
+            sweeper.abort();
+        }
         for task in meka_base::sync::lock(&self.tasks).drain(..) {
             task.abort();
         }
@@ -393,46 +418,126 @@ impl Runtime {
             RetentionWindows::from_config(&assembly.config),
             assembly.store.clone(),
         );
-        let slots = Arc::new(Slots::capped(settings.max_concurrent_turns));
-        let installation = SharedDeps::over(assembly.clone(), wrote_device_ids, serving);
-        let opened = Opened {
-            runtime: Self {
-                process: Arc::new_cyclic(|itself| Process {
-                    itself: WeakRuntime {
-                        process: itself.clone(),
-                    },
-                    doors: super::doors::Doors::new(&installation),
-                    installation,
-                    edits: EditQueue::default(),
-                    logins: Arc::default(),
-                    assembly,
-                    settings,
-                    serves,
-                    item_error_text,
-                    item_reason_text,
-                    mark: HighWaterMark::default(),
-                    stream,
-                    registry: Arc::new(Registry::default()),
-                    slots,
-                    sweeper,
-                    tasks: std::sync::Mutex::default(),
-                    watcher: std::sync::OnceLock::new(),
-                    #[cfg(test)]
-                    providers,
-                    #[cfg(test)]
-                    tools,
-                    #[cfg(test)]
-                    child_holds: std::sync::Mutex::default(),
-                    #[cfg(test)]
-                    dormant_holds: std::sync::Mutex::default(),
-                }),
-            },
+        let opened_store = assembly.store.clone();
+        let runtime = Self::over(Parts {
+            assembly,
+            wrote_device_ids,
+            serving,
+            settings,
+            serves,
+            item_error_text,
+            item_reason_text,
+            stream,
+            registry: Registry::default(),
+            sweeper: Some(sweeper),
+            opened_store: Some(opened_store),
+            #[cfg(test)]
+            providers,
+            #[cfg(test)]
+            tools,
+        });
+        runtime.start_watching();
+        runtime.start_applying();
+        Ok(Opened {
+            runtime,
             warnings,
             sandbox,
-        };
-        opened.runtime.start_watching();
-        opened.runtime.start_applying();
-        Ok(opened)
+        })
+    }
+
+    /// A process for one command over `store`, which the caller opened and closes, and the
+    /// settings `config` resolves: the catalog on stored sessions, the doors, the installation's
+    /// project edits, and none of what a host's process starts. Nothing is validated, connected,
+    /// probed, swept, watched or read beyond `config` ([`Assembly::for_commands`]), and no session
+    /// opens in it: every door that would make one resident is refused as
+    /// [`MekaError::OpensNoSession`]. Its shutdown leaves the store as it was handed.
+    pub(crate) fn for_commands(config: ResolvedConfig, store: Store) -> Self {
+        let stream = Arc::new(ProcessStream::new(store.clock(), 0));
+        let runtime = Self::over(Parts {
+            assembly: Assembly::for_commands(Arc::new(config), store),
+            wrote_device_ids: false,
+            serving: None,
+            settings: RuntimeSettings {
+                idle_release: None,
+                delete_when_idle: false,
+                max_concurrent_turns: None,
+                // Read by sessions alone, and none opens here; a catalog edit a command stopped
+                // waiting for is given what a shutdown gives every one past the grace.
+                inbox_retry_ceiling: Duration::ZERO,
+                reattach_grace: Duration::ZERO,
+                shutdown_grace: Duration::ZERO,
+                replay_events: 0,
+                default_directory: None,
+            },
+            serves: Serves::Nothing,
+            item_error_text: None,
+            item_reason_text: None,
+            stream,
+            registry: Registry::opening_no_session(),
+            sweeper: None,
+            opened_store: None,
+            #[cfg(test)]
+            providers: None,
+            #[cfg(test)]
+            tools: Vec::new(),
+        });
+        runtime.start_applying();
+        runtime
+    }
+
+    /// The process over `parts`, its own tasks not yet started.
+    fn over(parts: Parts) -> Self {
+        let Parts {
+            assembly,
+            wrote_device_ids,
+            serving,
+            settings,
+            serves,
+            item_error_text,
+            item_reason_text,
+            stream,
+            registry,
+            sweeper,
+            opened_store,
+            #[cfg(test)]
+            providers,
+            #[cfg(test)]
+            tools,
+        } = parts;
+        let slots = Arc::new(Slots::capped(settings.max_concurrent_turns));
+        let installation = SharedDeps::over(assembly.clone(), wrote_device_ids, serving);
+        Self {
+            process: Arc::new_cyclic(|itself| Process {
+                itself: WeakRuntime {
+                    process: itself.clone(),
+                },
+                doors: super::doors::Doors::new(&installation),
+                installation,
+                edits: EditQueue::default(),
+                logins: Arc::default(),
+                assembly,
+                settings,
+                serves,
+                item_error_text,
+                item_reason_text,
+                mark: HighWaterMark::default(),
+                stream,
+                registry: Arc::new(registry),
+                slots,
+                sweeper,
+                opened_store,
+                tasks: std::sync::Mutex::default(),
+                watcher: std::sync::OnceLock::new(),
+                #[cfg(test)]
+                providers,
+                #[cfg(test)]
+                tools,
+                #[cfg(test)]
+                child_holds: std::sync::Mutex::default(),
+                #[cfg(test)]
+                dormant_holds: std::sync::Mutex::default(),
+            }),
+        }
     }
 
     /// Start what waits for the sessions, and the schedule sweep, once the process exists to hold
@@ -507,8 +612,9 @@ impl Runtime {
     /// waited out, though an MCP server's probe may live on to its connector's own bound; the edit
     /// of the installation running is waited for to its end, none starting once leaving began, and
     /// the logins whose commit it answered end; the process stream closes; the hourly sweeper
-    /// stops; the MCP client is shut down; what the sandbox granted is released; the store is
-    /// closed and waited for. No session opens here once its sessions are released.
+    /// stops; the MCP client is shut down; what the sandbox granted is released; the store, when
+    /// this process opened it, is checkpointed, closed and waited for. No session opens here once
+    /// its sessions are released.
     pub(crate) async fn shutdown(self) -> ShutdownReport {
         self.begin_leaving();
         // The watcher and its schedule sweep end here, ahead of the sessions' release, so neither
@@ -594,7 +700,9 @@ impl Runtime {
         // A login whose commit the drain answered ends with that answer.
         self.wait_out_logins().await;
         self.process.stream.close();
-        self.process.sweeper.abort();
+        if let Some(sweeper) = &self.process.sweeper {
+            sweeper.abort();
+        }
         if let Some(manager) = self.process.assembly.mcp_manager.clone() {
             shutdown_mcp_manager(manager).await;
         }
@@ -602,11 +710,12 @@ impl Runtime {
         // process would lose its grants here too.
         meka_base::sandbox::release_process_grants();
         // So the process that starts next does not replay a long log.
-        let store = &self.process.assembly.store;
-        if let Err(error) = store.checkpoint().await {
-            tracing::warn!("failed to checkpoint the store's write-ahead log: {error}");
+        if let Some(store) = &self.process.opened_store {
+            if let Err(error) = store.checkpoint().await {
+                tracing::warn!("failed to checkpoint the store's write-ahead log: {error}");
+            }
+            store.close().await;
         }
-        store.close().await;
         report
     }
 
@@ -660,8 +769,8 @@ impl Runtime {
     pub(crate) fn create(&self, new: NewSession) -> Pending<SessionHandle> {
         let (answer, pending) = answer_later();
         let mut residents = self.process.registry.lock();
-        if residents.closed {
-            reply(answer, Err(MekaError::Leaving));
+        if let Err(refused) = residents.admit_a_session() {
+            reply(answer, Err(refused));
             return pending;
         }
         let (hand, handed) = oneshot::channel();
@@ -710,10 +819,10 @@ impl Runtime {
             Some(resident) if !resident.handle.is_gone() => Some(resident.handle.clone()),
             _ => None,
         };
-        // Once a shutdown has released its sessions, none opens: whatever it would hold, the
-        // store goes from under it.
-        if residents.closed {
-            return session::open(Some(id), async { Err(MekaError::Leaving) }).0;
+        // None opens in a process that opens none, nor once a shutdown has released its sessions:
+        // whatever it would hold, the store goes from under it.
+        if let Err(refused) = residents.admit_a_session() {
+            return session::open(Some(id), async { Err(refused) }).0;
         }
         let key = residents.key();
         let (hand, handed) = oneshot::channel();
@@ -892,6 +1001,16 @@ struct Registry {
 }
 
 impl Registry {
+    /// A registry that admits the catalog's claims and no session: a process's made for a command.
+    fn opening_no_session() -> Self {
+        Self {
+            residents: std::sync::Mutex::new(Residents {
+                opens_none: true,
+                ..Residents::default()
+            }),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Residents> {
         meka_base::sync::lock(&self.residents)
     }
@@ -1008,6 +1127,9 @@ struct Residents {
     next: u64,
     /// A shutdown has released the sessions: none opens from now on.
     closed: bool,
+    /// The process opens no session at all, as one made for a command: the catalog's claims on
+    /// stored sessions are all it admits.
+    opens_none: bool,
 }
 
 /// A session resident here.
@@ -1062,6 +1184,19 @@ impl Resident {
 }
 
 impl Residents {
+    /// Whether a session may take a place here now: refused as [`MekaError::OpensNoSession`] in a
+    /// process that opens none, and as [`MekaError::Leaving`] once a shutdown has released the
+    /// sessions. What every door that makes a session resident asks, before anything is taken.
+    fn admit_a_session(&self) -> Result<()> {
+        if self.opens_none {
+            return Err(MekaError::OpensNoSession);
+        }
+        if self.closed {
+            return Err(MekaError::Leaving);
+        }
+        Ok(())
+    }
+
     fn key(&mut self) -> u64 {
         let key = self.next;
         self.next = self.next.wrapping_add(1);
@@ -1188,9 +1323,7 @@ impl Runtime {
     pub(super) fn open_child(&self, parent: Uuid, child: Option<Uuid>) -> Result<ChildPlace> {
         let mut residents = self.process.registry.lock();
         residents.index_written();
-        if residents.closed {
-            return Err(MekaError::Leaving);
-        }
+        residents.admit_a_session()?;
         let before = match child.and_then(|id| residents.by_id.get(&id).map(|found| (id, found))) {
             Some((id, resident)) if resident.serves() && resident.parent.is_some() => {
                 return Err(super::children::still_running(id));

@@ -3280,8 +3280,13 @@ async fn shutdown_stops_a_turn_waits_up_to_the_grace_and_reports_what_it_abandon
         "closed as shut down"
     );
     assert!(kept.is_leaving());
+    let sweeper = kept
+        .process
+        .sweeper
+        .as_ref()
+        .expect("a host's process sweeps");
     within(async {
-        while !kept.process.sweeper.is_finished() {
+        while !sweeper.is_finished() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
@@ -4186,4 +4191,178 @@ async fn a_session_that_could_not_be_opened_is_left_to_whoever_took_it() {
         !store.session_exists(free).await.expect("reads"),
         "a row nobody holds goes"
     );
+}
+
+// A process for a command.
+
+/// What a process for a command is opened over: a config `validate()` refuses (its default
+/// profile's account is not configured), an MCP server, a retention window, a stale `[tools]`
+/// entry, and a `claude-subscription` account that states no device id.
+const COMMAND_CONFIG: &str = "default_profile = \"orphaned\"\n\n[accounts.sub]\nbackend = \
+                              \"claude-subscription\"\n\n[profiles.orphaned]\naccount = \
+                              \"gone\"\nmodel = \"m\"\n\n[profiles.sub]\naccount = \"sub\"\nmodel \
+                              = \"m\"\n\n[tools]\ndisabled_tools = [\"no_such_tool\"]\n\n\
+                              [session]\nretention = \"1d\"\n\n[[mcp.servers]]\nname = \
+                              \"absent\"\ntransport = \"stdio\"\ncommand = \
+                              \"/nonexistent/meka-test-server\"\n";
+
+/// A process for a command validates nothing, builds no MCP client, spawns no sweeper, starts
+/// no watcher and no task of its own, walks no skill root, resolves no device id and warns of
+/// nothing, while it lists and renames a project with a session on it; and its shutdown leaves the
+/// store it was handed open.
+#[tokio::test(start_paused = true)]
+async fn a_process_for_a_command_starts_reads_and_writes_nothing_a_host_s_process_does() {
+    let install = Install::configured(COMMAND_CONFIG);
+    let skills = install.directories.skills_dir().expect("a skills root");
+    std::fs::create_dir_all(skills.join("broken")).expect("a skill directory");
+    std::fs::write(skills.join("broken").join("SKILL.md"), "not a skill at all").expect("SKILL.md");
+    let store = install.store_again().await;
+    store.add_project("alpha").await.expect("a project");
+    let id = store
+        .create_session(None, "sub".to_string())
+        .await
+        .expect("a session");
+    store
+        .update_session(id, SessionPatch {
+            project: Some("alpha".to_string()),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("on the project");
+    let before = std::fs::read(install.config_file()).expect("config.toml");
+    let config = ResolvedConfig::resolve(
+        CliOverrides::default(),
+        &Environment::default(),
+        &install.directories,
+    );
+    assert!(config.validate().is_err(), "no host starts on this file");
+    assert!(config.retention.is_some() && !config.mcp_servers.is_empty());
+
+    let (logs, _guard) = logged();
+    let runtime = Runtime::for_commands(config, store.clone());
+    assert!(runtime.assembly().mcp_manager.is_none(), "an MCP client");
+    assert!(runtime.process.sweeper.is_none(), "a sweeper");
+    assert!(runtime.process.watcher.get().is_none(), "a watcher");
+    assert!(
+        meka_base::sync::lock(&runtime.process.tasks).is_empty(),
+        "a task of the runtime's own"
+    );
+    let listed = within(runtime.installation().projects())
+        .await
+        .expect("the projects");
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].name.as_str(), listed[0].sessions), ("alpha", 1));
+    within(
+        runtime.apply(crate::runtime::apply::InstallationEdit::RenameProject {
+            name: "alpha".to_string(),
+            to: "beta".to_string(),
+        }),
+    )
+    .await
+    .expect("renamed");
+    let listed = within(runtime.installation().projects())
+        .await
+        .expect("the projects");
+    assert_eq!((listed[0].name.as_str(), listed[0].sessions), ("beta", 1));
+    within(runtime.shutdown()).await;
+
+    assert_eq!(
+        std::fs::read(install.config_file()).expect("config.toml"),
+        before,
+        "config.toml is as it was"
+    );
+    let logged = text(&logs);
+    assert!(!logged.contains(" WARN "), "nothing is warned of: {logged}");
+    within(store.list_projects())
+        .await
+        .expect("the store it was handed still answers");
+}
+
+/// A process for a command refuses every door that would make a session resident, at once and
+/// with nothing taken or written, and a compaction is not asked again; the catalog's edit of a
+/// dormant row, the resolution of an id, the project edits and the recall are served.
+#[tokio::test(start_paused = true)]
+async fn a_process_for_a_command_refuses_every_session_and_serves_the_rest() {
+    let install = Install::new();
+    let store = install.store_again().await;
+    let id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    let before = store.session_info(id).await.expect("read").expect("a row");
+    let config = ResolvedConfig::resolve(
+        CliOverrides::default(),
+        &Environment::default(),
+        &install.directories,
+    );
+    let runtime = Runtime::for_commands(config, store.clone());
+    let refused = |error: &MekaError| matches!(error, MekaError::OpensNoSession);
+
+    let created = within(runtime.create(install.session())).await;
+    assert!(created.as_ref().is_err_and(refused), "create");
+    let status = within(runtime.session(id).status()).await;
+    assert!(status.as_ref().is_err_and(refused), "session: {status:?}");
+    let with = within(
+        runtime
+            .session_with(id, OpenOptions {
+                level: Some(Permission::Read),
+                ..OpenOptions::default()
+            })
+            .status(),
+    )
+    .await;
+    assert!(with.as_ref().is_err_and(refused), "session_with: {with:?}");
+    match runtime.open_child(id, None) {
+        Err(error) => assert!(refused(&error), "open_child: {error:?}"),
+        Ok(_) => panic!("open_child: a child's place was handed out"),
+    }
+    let compacted = within(
+        runtime
+            .catalog()
+            .compact(id, crate::runtime::edits::Compact::default()),
+    )
+    .await;
+    assert!(
+        compacted.as_ref().is_err_and(refused),
+        "compact: {:?}",
+        compacted.err()
+    );
+    assert_eq!(runtime.registered_for_test(), 0, "nothing is registered");
+    assert!(store.lock_session(id).is_ok(), "and no lock is held");
+    let after = store.session_info(id).await.expect("read").expect("a row");
+    assert_eq!(after.updated_at, before.updated_at, "nothing is written");
+    assert_eq!(
+        store.all_session_ids().await.expect("the ids").len(),
+        1,
+        "nothing is created"
+    );
+
+    let record = within(
+        runtime
+            .catalog()
+            .set(id, SettingChange::Title(Some("named".to_string()))),
+    )
+    .await
+    .expect("a dormant row is edited");
+    assert_eq!(record.settings.title.as_deref(), Some("named"));
+    let resolved = within(runtime.resolve(&id.to_string()[..8]))
+        .await
+        .expect("resolved");
+    assert_eq!(resolved, id);
+    for edit in [
+        crate::runtime::apply::InstallationEdit::AddProject {
+            name: "alpha".to_string(),
+        },
+        crate::runtime::apply::InstallationEdit::RemoveProject {
+            name: "alpha".to_string(),
+        },
+    ] {
+        within(runtime.apply(edit)).await.expect("a project edit");
+    }
+    runtime
+        .recall()
+        .expect("the recall")
+        .append("a line")
+        .expect("kept");
+    within(runtime.shutdown()).await;
 }

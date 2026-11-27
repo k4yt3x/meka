@@ -178,7 +178,13 @@ fn as_refusal(error: MekaError) -> MekaError {
 /// The skills a process reads, as the shell, HTTP, ACP and the screen list, show and write them.
 #[derive(Clone)]
 pub(crate) struct Skills {
-    cache: Arc<SkillCache>,
+    /// The cache the door reads and writes: the sessions' own when the assembly holds one, set as
+    /// the door is made; otherwise one of the door's, built at the first call that reads it, since
+    /// building one walks every skill root and warns of each skill that does not load.
+    cache: Arc<std::sync::OnceLock<Arc<SkillCache>>>,
+    /// The installation whose roots a cache of the door's own walks.
+    directories: meka_base::paths::Directories,
+    additional_directories: Vec<PathBuf>,
     /// `[skills].enabled`, read at startup alone.
     enabled: bool,
 }
@@ -192,20 +198,29 @@ pub(crate) struct SourcedSkill {
 
 impl Skills {
     /// The skills every session of `assembly` reads, through the same cache, so a write here is
-    /// what their next read sees. When `[skills].enabled` is off, a cache of the door's own over
-    /// the same roots: that switch decides whether an agent sees skills, not whether the operator's
-    /// doors reach the store.
+    /// what their next read sees. When the assembly holds no cache, as with `[skills].enabled`
+    /// off, a cache of the door's own over the same roots: that switch decides whether an agent
+    /// sees skills, not whether the operator's doors reach the store.
     pub(crate) fn new(assembly: &Assembly) -> Self {
-        let enabled = assembly.skills.enabled();
-        let cache = if enabled {
-            Arc::clone(&assembly.skills)
+        let cache = if assembly.skills.enabled() {
+            std::sync::OnceLock::from(Arc::clone(&assembly.skills))
         } else {
-            SkillCache::discover(
-                &assembly.config.directories,
-                assembly.config.skills_additional_directories.clone(),
-            )
+            std::sync::OnceLock::new()
         };
-        Self { cache, enabled }
+        Self {
+            cache: Arc::new(cache),
+            directories: assembly.config.directories.clone(),
+            additional_directories: assembly.config.skills_additional_directories.clone(),
+            enabled: assembly.config.skills_enabled,
+        }
+    }
+
+    /// The cache the door reads and writes, built once at the first call when it is the door's
+    /// own.
+    fn cache(&self) -> &Arc<SkillCache> {
+        self.cache.get_or_init(|| {
+            SkillCache::discover(&self.directories, self.additional_directories.clone())
+        })
     }
 
     /// Whether `[skills].enabled` is on: whether the sessions' agents are offered skills. The
@@ -216,7 +231,7 @@ impl Skills {
 
     /// Every skill the roots hold, and the directories that failed to load with why.
     pub(crate) async fn list(&self) -> Arc<SkillIndex> {
-        self.cache.current().await
+        self.cache().current().await
     }
 
     /// One skill and its body as stored, which an editing client reads and writes back unchanged:
@@ -232,26 +247,26 @@ impl Skills {
     /// One skill's body as the agent receives it: the base-directory header, then the body.
     pub(crate) async fn body(&self, name: &str) -> Result<String> {
         let skill = self.find(name).await?;
-        meka_base::skills::load_skill_body(&skill, self.cache.root())
+        meka_base::skills::load_skill_body(&skill, self.cache().root())
             .await
             .map_err(MekaError::io)
     }
 
     /// Write one skill into Meka's own root: [`SkillCache::write`].
     pub(crate) async fn write(&self, write: SkillWrite) -> Result<SavedSkill> {
-        self.cache.write(write).await
+        self.cache().write(write).await
     }
 
     /// Delete one skill from Meka's own root: [`SkillCache::delete`].
     pub(crate) async fn delete(&self, name: &str) -> Result<DeletedSkill> {
-        self.cache.delete(name).await
+        self.cache().delete(name).await
     }
 
     /// The skill `name` resolves to, or why none does: one that failed to load says so, in the
     /// one phrasing every reader of a skill uses, and one with no directory is
     /// [`MekaError::SkillNotFound`].
     async fn find(&self, name: &str) -> Result<Skill> {
-        let installed = self.cache.current().await;
+        let installed = self.cache().current().await;
         if let Some(skill) = installed.find(name) {
             return Ok(skill.clone());
         }

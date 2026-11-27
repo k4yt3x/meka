@@ -253,7 +253,14 @@ fn run_on_runtime(
                     crate::cli::profile::run(action, &store, directories).await
                 }
                 cli::Command::Project { action } => {
-                    crate::cli::project::run(action, &store).await
+                    with_commands_runtime(
+                        &store,
+                        cli_ref,
+                        environment,
+                        directories,
+                        async |runtime| cli::project::run(action, runtime).await,
+                    )
+                    .await
                 }
                 cli::Command::Session { action } => {
                     crate::cli::session::run_session_subcommand(
@@ -266,7 +273,14 @@ fn run_on_runtime(
                     .await
                 }
                 cli::Command::Recall { action } => {
-                    cli::recall::run_recall_subcommand(&store, action)
+                    with_commands_runtime(
+                        &store,
+                        cli_ref,
+                        environment,
+                        directories,
+                        async |runtime| cli::recall::run_recall_subcommand(runtime, action),
+                    )
+                    .await
                 }
                 cli::Command::Mcp { action } => {
                     cli::mcp::run_mcp_subcommand(&store, action, cli_ref, environment, directories)
@@ -416,6 +430,23 @@ fn run_on_runtime(
     // takes flat scalars; the functions that compose a line still take an explicit width, so tests
     // never touch it.
     runtime.block_on(async_main(config, skill_invocation, acp_mode, serve_mode))
+}
+
+/// Run `command` on a process made for it over `store`, which this shell command opened, under the
+/// settings the command line, the environment and `config.toml` resolve to; the process is shut
+/// down whatever `command` answered.
+async fn with_commands_runtime(
+    store: &Store,
+    cli: &cli::Cli,
+    environment: &meka_base::config::Environment,
+    directories: &meka_base::paths::Directories,
+    command: impl AsyncFnOnce(&runtime::process::Runtime) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let config = ResolvedConfig::resolve(cli.overrides(), environment, directories);
+    let runtime = runtime::process::Runtime::for_commands(config, store.clone());
+    let answered = command(&runtime).await;
+    runtime.shutdown().await;
+    answered
 }
 
 /// Build the `tracing` filter for Meka.

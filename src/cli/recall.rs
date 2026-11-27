@@ -1,15 +1,12 @@
 //! `meka recall`: the screen's recall.
 
-use meka_store::Store;
+use crate::runtime::process::Runtime;
 
 pub(crate) fn run_recall_subcommand(
-    store: &Store,
+    runtime: &Runtime,
     action: &crate::cli::RecallAction,
 ) -> anyhow::Result<()> {
-    // Capacity only gates the write/prune path, so `0` is fine for read/clear. The table is the
-    // ledger's, and the store this handle came from has already applied it.
-    let recall =
-        meka_store::recall::RecallStore::open(store.database_path(), 0, store.clock().clone())?;
+    let recall = runtime.recall()?;
     match action {
         crate::cli::RecallAction::List { limit, format } => {
             let entries = recall.recent(*limit as usize)?;
@@ -24,7 +21,7 @@ pub(crate) fn run_recall_subcommand(
             }
         }
         crate::cli::RecallAction::Clear => {
-            let removed = recall.clear_all()?;
+            let removed = recall.clear()?;
             let noun = if removed == 1 { "entry" } else { "entries" };
             tracing::info!("cleared {removed} recall {noun}");
         }
