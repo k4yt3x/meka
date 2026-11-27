@@ -524,3 +524,55 @@ async fn a_reader_that_misses_nothing_holds_whatever_it_has_not_read() {
     let expected: Vec<String> = (0..published).map(|n| n.to_string()).collect();
     assert_eq!(drain(&mut whole), expected);
 }
+
+/// An inbox item of session 0, waiting, as the store has one.
+fn waiting_item() -> InboxItem {
+    InboxItem {
+        id: Uuid::from_u128(1),
+        session_id: Uuid::nil(),
+        class: meka_base::conversation::InboxClass::Followup,
+        origin: meka_base::inbox::InboxOrigin::Sent { source: None },
+        body: "do it".to_string(),
+        created_at: start(),
+        attempts: 1,
+        not_before: Some(start()),
+        last_error: None,
+        appended_at: None,
+        delivered_at: None,
+        withdrawn_at: None,
+        failure: None,
+    }
+}
+
+/// An item put off is the one change that leaves an item waiting as it was; an arrival, an item
+/// appended, delivered, withdrawn or given up on is none.
+#[test]
+fn only_an_item_left_waiting_as_it_was_is_put_off() {
+    let changed = |was: Option<InboxState>, item: InboxItem| InboxChange {
+        item,
+        was,
+        replaces: None,
+        withdrawal: None,
+        failure: None,
+    };
+    let put_off = changed(Some(InboxState::Pending), waiting_item());
+    assert!(put_off.is_put_off());
+
+    assert!(!InboxChange::arrived(waiting_item(), None).is_put_off());
+    let appended = InboxItem {
+        appended_at: Some(start()),
+        ..waiting_item()
+    };
+    assert!(!changed(Some(InboxState::Pending), appended.clone()).is_put_off());
+    let delivered = InboxItem {
+        delivered_at: Some(start()),
+        ..appended
+    };
+    assert!(!changed(Some(InboxState::Appended), delivered).is_put_off());
+    let withdrawn = InboxItem {
+        withdrawn_at: Some(start()),
+        ..waiting_item()
+    };
+    assert!(!InboxChange::withdrawn(withdrawn.clone(), Withdrawal::Asked).is_put_off());
+    assert!(!InboxChange::withdrawn(withdrawn, Withdrawal::GivenUp).is_put_off());
+}

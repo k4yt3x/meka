@@ -2708,19 +2708,38 @@ pub(super) async fn build_config_options(
             .unwrap_or_default(),
         None => String::new(),
     };
-    let mut options = vec![
-        permission_config_option(permission),
-        profile_config_option(&shared.providers.catalog().profiles, &current_profile),
-    ];
-    // Offered only where there is a project to pick, so an installation without any shows the
-    // pickers it always had. Read from the store at every build, so a project added while the
-    // server runs is offered on the next update.
+    // Read from the store at every build, so a project added while the server runs is offered on
+    // the next update.
     let projects = shared.store.project_names().await.unwrap_or_else(|error| {
         tracing::warn!("failed to list projects for the config options: {error}");
         Vec::new()
     });
+    config_options(
+        permission,
+        &shared.providers.catalog().profiles,
+        &current_profile,
+        &projects,
+        &current_project,
+    )
+}
+
+/// The `configOptions` list for a session at `permission` on `current_profile` and
+/// `current_project`, choosing among `profiles` and `projects` as they were read for it.
+pub(super) fn config_options(
+    permission: &SharedPermission,
+    profiles: &std::collections::BTreeMap<String, meka_base::config::ProfileConfig>,
+    current_profile: &str,
+    projects: &[String],
+    current_project: &str,
+) -> Vec<SessionConfigOption> {
+    let mut options = vec![
+        permission_config_option(permission),
+        profile_config_option(profiles, current_profile),
+    ];
+    // Offered only where there is a project to pick, so an installation without any shows the
+    // pickers it always had.
     if !projects.is_empty() {
-        options.push(project_config_option(&projects, &current_project));
+        options.push(project_config_option(projects, current_project));
     }
     options.push(approvals_config_option(permission));
     options

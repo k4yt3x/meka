@@ -1416,7 +1416,11 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
 /// The hosts that have moved onto the runtime, by path: a file is a moved host's when it is
 /// `<path>.rs` or under `<path>/`. Its production code names no crate below the runtime but as
 /// [`HOST_LEDGER`] allows. Phase 4 moves the hosts onto the runtime, one at a time.
-const MOVED_HOSTS: &[&str] = &["src/host/oneshot", "src/host/http/next"];
+const MOVED_HOSTS: &[&str] = &[
+    "src/host/oneshot",
+    "src/host/http/next",
+    "src/host/acp/next",
+];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
 /// among them: its model is every layer's.
@@ -1434,12 +1438,20 @@ const SKILL_WRITERS: &[&str] = &["write_skill", "write_skill_body", "delete_skil
 
 /// What a moved host may still name below the runtime, and why: `(file, what it names, why)`. An
 /// honest ledger like [`TOLERATED`]: an entry that stops being true fails the test too.
-const HOST_LEDGER: &[(&str, &str, &str)] = &[(
-    "src/host/oneshot.rs",
-    "meka_tools",
-    "the background report's wording, `render_outcomes`, printed at exit, until step 5.1 or 7.1 \
-     moves it to the runtime",
-)];
+const HOST_LEDGER: &[(&str, &str, &str)] = &[
+    (
+        "src/host/oneshot.rs",
+        "meka_tools",
+        "the background report's wording, `render_outcomes`, printed at exit, until step 5.1 or \
+         7.1 moves it to the runtime",
+    ),
+    (
+        "src/host/acp/next/updates.rs",
+        "meka_tools",
+        "a stored call's title, read off the call alone, as the live card's is; until step 5.1 \
+         or 7.1 gives it a home a host may name",
+    ),
+];
 
 /// Whether `name` stands in `code` as a whole identifier: not part of a longer one on either side.
 fn names_identifier(code: &str, name: &str) -> bool {

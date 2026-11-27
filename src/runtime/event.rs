@@ -520,6 +520,12 @@ impl InboxChange {
             ..self
         }
     }
+
+    /// Whether the session put the item off: the one write told that leaves an item's state as it
+    /// was, waiting before and after.
+    pub(crate) fn is_put_off(&self) -> bool {
+        self.was == Some(InboxState::Pending) && self.item.state() == InboxState::Pending
+    }
 }
 
 /// A child session starting and ending its work.

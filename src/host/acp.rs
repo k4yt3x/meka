@@ -18,6 +18,11 @@
 
 mod elicitation;
 pub(crate) mod frontend;
+#[allow(
+    dead_code,
+    reason = "nothing serves an editor on the runtime until step 4.5d builds the request layer on it"
+)]
+mod next;
 mod prompt;
 mod schedule;
 mod session;

@@ -675,7 +675,7 @@ pub(super) async fn run_prompt_turn(
 /// ACP's word for a turn that ended on a reply of class `stop_reason`. The protocol's set is
 /// closed, so a cut is `max_tokens` whatever cut it, a content filter is a refusal, and a stop
 /// Meka has no class for, or a `tool_use` with no call, ends the turn as an answer does.
-fn acp_stop_reason(stop_reason: meka_base::conversation::StopReason) -> StopReason {
+pub(super) fn acp_stop_reason(stop_reason: meka_base::conversation::StopReason) -> StopReason {
     use meka_base::conversation::StopReason as Class;
     match stop_reason {
         Class::EndTurn | Class::ToolUse | Class::Unknown => StopReason::EndTurn,
@@ -692,16 +692,26 @@ pub(super) fn turn_usage(
     after: &meka_base::stats::SessionStatsSnapshot,
 ) -> Usage {
     let spent = |after: u64, before: u64| after.saturating_sub(before);
-    let input = spent(after.input_tokens, before.input_tokens);
-    let output = spent(after.output_tokens, before.output_tokens);
-    let cache_read = spent(
-        after.cache_read_input_tokens,
-        before.cache_read_input_tokens,
-    );
-    let cache_write = spent(
-        after.cache_creation_input_tokens,
-        before.cache_creation_input_tokens,
-    );
+    usage_of(&meka_base::turn::TurnUsage {
+        input_tokens: spent(after.input_tokens, before.input_tokens),
+        output_tokens: spent(after.output_tokens, before.output_tokens),
+        cache_creation_input_tokens: spent(
+            after.cache_creation_input_tokens,
+            before.cache_creation_input_tokens,
+        ),
+        cache_read_input_tokens: spent(
+            after.cache_read_input_tokens,
+            before.cache_read_input_tokens,
+        ),
+    })
+}
+
+/// [`turn_usage`] for a spend already counted, `spent`, as a turn's end on the runtime carries it.
+pub(super) fn usage_of(spent: &meka_base::turn::TurnUsage) -> Usage {
+    let input = spent.input_tokens;
+    let output = spent.output_tokens;
+    let cache_read = spent.cache_read_input_tokens;
+    let cache_write = spent.cache_creation_input_tokens;
     let mut usage = Usage::new(
         input
             .saturating_add(cache_read)

@@ -371,6 +371,36 @@ impl LiveOutput {
 
     /// Append a delta and return what to send now, or `None` while throttled.
     pub(crate) fn push(&mut self, chunk: &str, now: std::time::Instant) -> Option<String> {
+        if let Some(last) = self.last_sent
+            && now.duration_since(last) < LIVE_OUTPUT_INTERVAL
+        {
+            self.keep(chunk);
+            return None;
+        }
+        self.last_sent = Some(now);
+        self.append(chunk)
+    }
+
+    /// Append a delta and return what to send now, unthrottled: for a reader whose deltas arrive
+    /// already paced, as the runtime coalesces a command's output per call.
+    pub(crate) fn append(&mut self, chunk: &str) -> Option<String> {
+        self.keep(chunk);
+        match self.mode {
+            // Appending: hand over what has accumulated and start empty again, so the same bytes
+            // are never sent twice.
+            LiveOutputMode::Terminal => {
+                if self.text.is_empty() {
+                    None
+                } else {
+                    Some(std::mem::take(&mut self.text))
+                }
+            }
+            LiveOutputMode::Text => Some(self.text.clone()),
+        }
+    }
+
+    /// Hold `chunk` with what is held, keeping only the tail a text view shows.
+    fn keep(&mut self, chunk: &str) {
         self.text.push_str(chunk);
         if self.mode == LiveOutputMode::Text && self.text.len() > LIVE_OUTPUT_TAIL_BYTES {
             let mut cut = self.text.len() - LIVE_OUTPUT_TAIL_BYTES;
@@ -384,24 +414,6 @@ impl LiveOutput {
                 cut += offset + 1;
             }
             self.text.drain(..cut);
-        }
-        if let Some(last) = self.last_sent
-            && now.duration_since(last) < LIVE_OUTPUT_INTERVAL
-        {
-            return None;
-        }
-        self.last_sent = Some(now);
-        match self.mode {
-            // Appending: hand over what has accumulated and start empty again, so the same bytes
-            // are never sent twice.
-            LiveOutputMode::Terminal => {
-                if self.text.is_empty() {
-                    None
-                } else {
-                    Some(std::mem::take(&mut self.text))
-                }
-            }
-            LiveOutputMode::Text => Some(self.text.clone()),
         }
     }
 

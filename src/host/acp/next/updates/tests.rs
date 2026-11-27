@@ -1,0 +1,1145 @@
+//! The translator's rules on events built by hand: the door for what the editor already knows in
+//! both orders, the turn's answer after the host's stop, the notices of a failed inbox turn and of
+//! a refused opening, cards keyed by the provider's ids, and the replay's own rows.
+
+use std::sync::Arc;
+
+use meka_base::{
+    conversation::{
+        CompactionRecord, ContentBlock as MekaBlock, InboxClass, Message, ReasoningPart, Role,
+        StopReason,
+    },
+    inbox::{Fire, InboxOrigin, InboxState},
+    turn::{TurnEnding, TurnStatus, TurnUsage},
+};
+
+use super::{super::tests::lines, *};
+use crate::runtime::event::{
+    EventId, Numbered, ProfileFit, RowPosition, SessionState, TurnInFlight,
+};
+
+fn session_id() -> Uuid {
+    Uuid::from_u128(7)
+}
+
+fn record(level: Permission, title: &str) -> SessionRecord {
+    SessionRecord {
+        settings: SessionSettings {
+            level,
+            approvals: true,
+            profile: "mock".to_string(),
+            project: None,
+            directory: std::path::PathBuf::from("/work"),
+            roots: Vec::new(),
+            title: None,
+            pinned: false,
+        },
+        row: Some(meka_store::SessionSummary {
+            id: session_id(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            title: title.to_string(),
+            title_set: false,
+            cwd: None,
+            permission: Some(level),
+            approvals: true,
+            profile: "mock".to_string(),
+            project: String::new(),
+            capabilities_json: None,
+            additional_roots: Vec::new(),
+            token_id: None,
+            parent_id: None,
+            pinned_at: None,
+            last_turn: None,
+            turn_count: 0,
+            usage: TurnUsage::default(),
+        }),
+        profile: ProfileFit {
+            refused: None,
+            reads_images: true,
+        },
+    }
+}
+
+fn snapshot(record: SessionRecord, turn: Option<TurnOpening>) -> Snapshot {
+    Snapshot {
+        session: record,
+        state: SessionState::Idle,
+        turn: turn.map(|opening| TurnInFlight {
+            opening,
+            message: None,
+            reply: Vec::new(),
+        }),
+        last_turn: None::<Numbered<TurnClosing>>,
+        prompts: Vec::new(),
+        checklist: Vec::new(),
+        context: None,
+        children_at_work: Vec::new(),
+        position: RowPosition(0),
+        event: EventId(0),
+    }
+}
+
+/// The translator of a session at `read`, idle, untitled, in a client that renders nothing of
+/// its own.
+fn translator() -> Updates {
+    Updates::new(
+        &snapshot(record(Permission::Read, ""), None),
+        EditorThread::Empty,
+        SharedClientState::default(),
+        false,
+    )
+}
+
+fn turn() -> Uuid {
+    Uuid::from_u128(1)
+}
+
+fn opening(source: TurnSource, opened_on: OpenedOn) -> TurnOpening {
+    opening_of(turn(), source, opened_on)
+}
+
+fn opening_of(turn: Uuid, source: TurnSource, opened_on: OpenedOn) -> TurnOpening {
+    TurnOpening {
+        turn_id: turn,
+        source,
+        started_at: chrono::Utc::now(),
+        permission: Permission::Read,
+        opened_on,
+    }
+}
+
+fn started(source: TurnSource, opened_on: OpenedOn) -> Event {
+    Event::Turn(TurnEvent::Started(opening(source, opened_on)))
+}
+
+/// The end of turn [`turn`]: `status`, stopped for `reason`, failed on `failure`.
+fn closing(status: TurnStatus, reason: Option<CancelReason>, failure: Option<MekaError>) -> Event {
+    closing_of(turn(), status, reason, failure)
+}
+
+/// A turn's end, which every test builds here: `turn`'s, `status`, stopped for `reason`, failed
+/// on `failure`.
+fn closing_of(
+    turn: Uuid,
+    status: TurnStatus,
+    reason: Option<CancelReason>,
+    failure: Option<MekaError>,
+) -> Event {
+    Event::Turn(TurnEvent::Ended(TurnClosing {
+        turn_id: turn,
+        source: TurnSource::Client,
+        ended_at: chrono::Utc::now(),
+        ending: TurnEnding {
+            status,
+            stop_reason: (status == TurnStatus::Succeeded).then_some(StopReason::EndTurn),
+            error: None,
+            reason,
+            profile: None,
+            usage: TurnUsage::default(),
+        },
+        tree_usage: TurnUsage::default(),
+        refusal_text: None,
+        prompt_withdrawn: false,
+        position: RowPosition(9),
+        failure: failure.map(Arc::new),
+    }))
+}
+
+fn level(updates: &mut Updates, level: Permission) -> Vec<Said> {
+    updates.take(&Event::Session(Box::new(record(level, ""))))
+}
+
+fn part(message: u64, index: usize) -> PartRef {
+    PartRef {
+        turn_id: Some(turn()),
+        message: MessageRef(message),
+        index,
+    }
+}
+
+fn completed(part: PartRef, block: MekaBlock) -> Event {
+    Event::Part(PartEvent::Completed {
+        part,
+        block: Box::new(block),
+        live: None,
+    })
+}
+
+fn tool_use(id: &str, name: &str) -> MekaBlock {
+    MekaBlock::ToolUse {
+        id: id.to_string(),
+        name: name.to_string(),
+        input: serde_json::json!({}),
+        unparsed: None,
+        provider_fields: None,
+    }
+}
+
+fn result(id: &str, text: &str) -> MekaBlock {
+    MekaBlock::ToolResult {
+        tool_use_id: id.to_string(),
+        content: vec![ToolResultContent::Text {
+            text: text.to_string(),
+        }],
+        is_error: false,
+        display: None,
+    }
+}
+
+fn result_started(part: PartRef, call: &str) -> Event {
+    Event::Part(PartEvent::Started {
+        part,
+        kind: PartKind::ToolResult {
+            call: call.to_string(),
+        },
+    })
+}
+
+fn row(position: i64, role: Role, content: Vec<MekaBlock>) -> Recorded {
+    Recorded {
+        position: RowPosition(position),
+        turn_id: Some(turn()),
+        written_in: Some(turn()),
+        at: chrono::Utc::now(),
+        row: Row::Message {
+            body: Arc::new(Message {
+                role,
+                content,
+                provider_fields: None,
+            }),
+            reply: None,
+        },
+        preview: None,
+    }
+}
+
+fn inbox_block(id: u128, text: &str) -> MekaBlock {
+    MekaBlock::Inbox {
+        item_id: Some(Uuid::from_u128(id)),
+        class: Some(InboxClass::Steer),
+        source: None,
+        body: text.to_string(),
+        text: text.to_string(),
+    }
+}
+
+fn item(id: u128, fire: Option<&str>) -> InboxItem {
+    let at: chrono::DateTime<chrono::Utc> = "2030-01-01T00:00:00Z".parse().expect("a time");
+    InboxItem {
+        id: Uuid::from_u128(id),
+        session_id: session_id(),
+        class: InboxClass::Followup,
+        origin: match fire {
+            Some(schedule) => InboxOrigin::Fire(Fire {
+                schedule_id: schedule.to_string(),
+                gate_output: None,
+                occurrences: 1,
+                due_at: at,
+                fired_at: at,
+            }),
+            None => InboxOrigin::Sent { source: None },
+        },
+        body: "do it".to_string(),
+        created_at: at,
+        attempts: 1,
+        not_before: Some(at + chrono::Duration::seconds(30)),
+        last_error: None,
+        appended_at: None,
+        delivered_at: None,
+        withdrawn_at: None,
+        failure: None,
+    }
+}
+
+/// An item put off after a failure, as the session tells it.
+fn put_off(item: InboxItem) -> Event {
+    Event::Inbox(InboxChange {
+        item,
+        was: Some(InboxState::Pending),
+        replaces: None,
+        withdrawal: None,
+        failure: Some(Arc::new(MekaError::Internal(
+            "the provider broke".to_string(),
+        ))),
+    })
+}
+
+/// An item given up on, as the session tells it.
+fn given_up(mut item: InboxItem) -> Event {
+    item.withdrawn_at = Some(item.created_at);
+    item.failure = Some("waiting would not help".to_string());
+    Event::Inbox(InboxChange::withdrawn(item, Withdrawal::GivenUp))
+}
+
+/// The change the editor asked for is told by its request alone when the event comes first:
+/// `session/set_mode` pushes the mode and then the options, and the next change by another hand
+/// is announced.
+#[test]
+fn an_asked_change_whose_event_comes_first_is_told_by_its_answer_alone() {
+    let mut updates = translator();
+    let change = SettingChange::Level(Permission::Workspace);
+    updates.asking(&change);
+    assert!(lines(&level(&mut updates, Permission::Workspace)).is_empty());
+    let record = record(Permission::Workspace, "");
+    let pushed = updates.answered(AskedBy::SetMode, &change, Ok(&record));
+    assert_eq!(lines(&pushed), ["mode workspace", "options workspace"]);
+    assert_eq!(lines(&level(&mut updates, Permission::Read)), [
+        "mode read",
+        "options read"
+    ]);
+}
+
+/// The change the editor asked for is told by its request alone when the answer comes first: the
+/// event that follows draws nothing. `session/set_config_option` on the level pushes the mode
+/// alone.
+#[test]
+fn an_asked_change_whose_answer_comes_first_draws_nothing_when_its_event_follows() {
+    let mut updates = translator();
+    let change = SettingChange::Level(Permission::Workspace);
+    updates.asking(&change);
+    let record = record(Permission::Workspace, "");
+    let pushed = updates.answered(AskedBy::SetConfigOption, &change, Ok(&record));
+    assert_eq!(lines(&pushed), ["mode workspace"]);
+    assert!(lines(&level(&mut updates, Permission::Workspace)).is_empty());
+    assert_eq!(lines(&level(&mut updates, Permission::Read)), [
+        "mode read",
+        "options read"
+    ]);
+}
+
+/// A change the session refused leaves no mark: the next change by another hand to the value it
+/// asked for is told.
+#[test]
+fn a_refused_change_swallows_nothing() {
+    let mut updates = translator();
+    let change = SettingChange::Level(Permission::Workspace);
+    updates.asking(&change);
+    let refused = MekaError::TurnInFlight { doing: "change" };
+    assert!(
+        updates
+            .answered(AskedBy::SetMode, &change, Err(&refused))
+            .is_empty()
+    );
+    assert_eq!(lines(&level(&mut updates, Permission::Workspace)), [
+        "mode workspace",
+        "options workspace"
+    ]);
+}
+
+/// A change to the value the session holds, which the runtime publishes nothing for, pushes what
+/// its request pushes, and leaves no mark for the next change by another hand.
+#[test]
+fn a_change_to_the_value_held_pushes_its_request_s_updates_and_swallows_nothing() {
+    let mut updates = translator();
+    let change = SettingChange::Level(Permission::Read);
+    updates.asking(&change);
+    let record = record(Permission::Read, "");
+    let pushed = updates.answered(AskedBy::SetMode, &change, Ok(&record));
+    assert_eq!(lines(&pushed), ["mode read", "options read"]);
+    assert_eq!(lines(&level(&mut updates, Permission::Workspace)), [
+        "mode workspace",
+        "options workspace"
+    ]);
+    assert_eq!(lines(&level(&mut updates, Permission::Read)), [
+        "mode read",
+        "options read"
+    ]);
+}
+
+/// A turn the host stopped that then failed answers `cancelled`: the stop is what the editor
+/// asked for.
+#[test]
+fn a_turn_that_failed_after_the_host_s_stop_answers_cancelled() {
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    updates.host_stopped(None);
+    let failed = MekaError::Internal("broke while stopping".to_string());
+    let said = updates.take(&closing(TurnStatus::Failed, None, Some(failed.clone())));
+    assert_eq!(lines(&said), ["ended cancelled"]);
+
+    // The next turn's failure is its own.
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    let said = updates.take(&closing(TurnStatus::Failed, None, Some(failed)));
+    assert!(
+        lines(&said)[0].starts_with("ended error"),
+        "{:?}",
+        lines(&said)
+    );
+}
+
+/// A stop sent while the turn is still being opened, before its start is told, is the stop of
+/// that turn; one that found no turn to stop is no turn's, and the next turn's failure is its
+/// own.
+#[test]
+fn a_stop_before_the_start_is_the_turn_s_and_one_that_stopped_nothing_is_none_s() {
+    let failed = || MekaError::Internal("broke".to_string());
+    let mut updates = translator();
+    updates.host_stopped(None);
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    let said = updates.take(&closing(TurnStatus::Failed, None, Some(failed())));
+    assert_eq!(lines(&said), ["ended cancelled"]);
+
+    let mut updates = translator();
+    updates.host_stopped(None);
+    updates.nothing_stopped();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    let said = updates.take(&closing(TurnStatus::Failed, None, Some(failed())));
+    assert!(
+        lines(&said)[0].starts_with("ended error"),
+        "{:?}",
+        lines(&said)
+    );
+}
+
+/// The items an opening the session refused put off are said once the reader has read what was
+/// published: the failure, then each give-up, then one notice for every item put off, as
+/// `run_inbox_turns` says them.
+#[test]
+fn a_refused_opening_s_put_offs_are_said_once_drained_after_its_failure() {
+    let mut updates = translator();
+    assert!(updates.take(&put_off(item(1, None))).is_empty());
+    assert!(updates.take(&given_up(item(2, None))).is_empty());
+    assert!(updates.take(&put_off(item(3, None))).is_empty());
+    let said = lines(&updates.drained());
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(
+        said[0].contains("The inbox turn failed: Meka could not complete this request"),
+        "{said:?}"
+    );
+    assert!(
+        said[1].contains("Gave up on a message: waiting would not help"),
+        "{said:?}"
+    );
+    assert!(
+        said[2].contains("Trying the 2 messages again at"),
+        "{said:?}"
+    );
+    assert!(updates.drained().is_empty(), "said once");
+}
+
+/// While a turn runs, what its failure puts off waits for its end, after the notice of how it
+/// ended: a schedule's turn is named by its schedule.
+#[test]
+fn a_failed_turn_s_put_offs_are_said_at_its_end_after_its_failure() {
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Schedule, OpenedOn::Schedules {
+        items: vec![Uuid::from_u128(1)],
+        schedules: vec!["abcdef1234567890".to_string()],
+    }));
+    updates.take(&put_off(item(1, Some("abcdef1234567890"))));
+    assert!(updates.drained().is_empty(), "held for the turn's end");
+    let failed = MekaError::Internal("broke".to_string());
+    let said = lines(&updates.take(&closing(TurnStatus::Failed, None, Some(failed))));
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[0].contains("Schedule 'abcdef12' failed: "), "{said:?}");
+    assert!(
+        said[1].contains("Trying schedule abcdef12's fire again at"),
+        "{said:?}"
+    );
+    assert!(said[2].starts_with("ended error"), "{said:?}");
+}
+
+/// A first title the session derives while a turn runs is said as the turn ends, ahead of its
+/// answer, and once.
+#[test]
+fn a_title_derived_mid_turn_is_said_at_its_end_and_once() {
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    let titled = Event::Session(Box::new(record(Permission::Read, "fix the build")));
+    assert!(updates.take(&titled).is_empty());
+    let said = lines(&updates.take(&closing(TurnStatus::Succeeded, None, None)));
+    assert_eq!(said, ["title fix the build", "ended end_turn"]);
+    assert!(updates.title_now().is_empty(), "said once");
+}
+
+/// A sub-agent's activity lands on its own call's card when the provider used the id again in a
+/// later round, the earlier call having finished.
+#[test]
+fn a_sub_agent_s_activity_lands_on_its_own_card_when_an_id_comes_again() {
+    let mut updates = translator();
+    for (round, results) in [(1, 2), (3, 4)] {
+        updates.take(&completed(part(round, 0), tool_use("s1", "agent_spawn")));
+        updates.take(&result_started(part(results, 0), "s1"));
+        if round == 1 {
+            updates.take(&completed(part(results, 0), result("s1", "done")));
+        }
+    }
+    let said = lines(&updates.take(&Event::Part(PartEvent::Delta {
+        part: part(4, 0),
+        delta: PartDelta::Activity("file_read: notes.txt".to_string()),
+    })));
+    let [activity] = said.as_slice() else {
+        panic!("{said:?}");
+    };
+    assert!(
+        activity.starts_with("update s1#") && activity.ends_with("file_read: notes.txt"),
+        "the second call's card, minted: {activity}"
+    );
+}
+
+/// A call still running when its turn ends never ran, and its card closes as failed; after the
+/// editor's own stop the editor marks it.
+#[test]
+fn a_call_left_running_at_the_turn_s_end_closes_unless_the_client_stopped_it() {
+    let mut updates = translator();
+    updates.take(&completed(part(1, 0), tool_use("t1", "build")));
+    let said = lines(&updates.take(&closing(TurnStatus::Failed, None, None)));
+    assert_eq!(said[0], "update t1 failed: ");
+
+    let mut updates = translator();
+    updates.take(&completed(part(1, 0), tool_use("t1", "build")));
+    let said = lines(&updates.take(&closing(
+        TurnStatus::Canceled,
+        Some(CancelReason::Client),
+        None,
+    )));
+    assert_eq!(said, ["ended cancelled"]);
+}
+
+/// A call nothing will run closes its card as failed, once its card was shown.
+#[test]
+fn a_dropped_call_s_shown_card_closes_as_failed() {
+    let mut updates = translator();
+    updates.take(&completed(part(1, 0), tool_use("t1", "build")));
+    updates.take(&result_started(part(2, 0), "t1"));
+    let said = lines(&updates.take(&Event::Part(PartEvent::Dropped { part: part(2, 0) })));
+    assert_eq!(said, ["update t1 failed: "]);
+}
+
+/// The row of a message whose parts were drawn says nothing more; one whose parts were not is
+/// drawn whole, and a copy a compaction kept draws nothing.
+#[test]
+fn a_row_is_drawn_once_whether_from_its_parts_or_whole() {
+    let mut updates = translator();
+    updates.take(&Event::Part(PartEvent::Delta {
+        part: part(1, 0),
+        delta: PartDelta::Text("Hi.".to_string()),
+    }));
+    let mut reply = row(5, Role::Assistant, vec![MekaBlock::Text {
+        text: "Hi.".to_string(),
+        provider_fields: None,
+    }]);
+    reply.preview = Some(Preview::Message(MessageRef(1)));
+    assert!(updates.take(&Event::Recorded(reply.clone())).is_empty());
+    reply.preview = None;
+    assert_eq!(lines(&updates.take(&Event::Recorded(reply.clone()))), [
+        "says Hi."
+    ]);
+    let mut kept = row(6, Role::User, vec![inbox_block(1, "steer it")]);
+    kept.written_in = Some(Uuid::from_u128(99));
+    assert!(updates.take(&Event::Recorded(kept)).is_empty());
+}
+
+/// A prompt a turn joined is in the editor's thread already: the joined row that follows echoes
+/// only what it adds, after the advisory of the interrupt that joined it.
+#[test]
+fn a_joined_row_echoes_only_what_it_adds() {
+    let mut updates = translator();
+    let prompt = row(5, Role::User, vec![inbox_block(1, "first")]);
+    assert_eq!(lines(&updates.take(&Event::Recorded(prompt))), [
+        "user first"
+    ]);
+    let mut join = row(6, Role::User, Vec::new());
+    join.row = Row::Join {
+        rows: vec![RowPosition(5)..=RowPosition(5)],
+    };
+    assert!(updates.take(&Event::Recorded(join)).is_empty());
+    let joined = row(7, Role::User, vec![
+        inbox_block(1, "first"),
+        inbox_block(2, "second"),
+    ]);
+    assert!(updates.take(&Event::Recorded(joined)).is_empty(), "held");
+    assert_eq!(
+        lines(&updates.take(&advisory("Interrupted the answer."))),
+        ["notice [Meka] Interrupted the answer.", "user second"]
+    );
+}
+
+/// An approval with no call is asked on a card of its own, closed as the screen says the answer;
+/// after the host's stop the editor marks it, and one that expired closes as failed.
+#[test]
+fn an_approval_s_own_card_opens_with_the_ask_and_closes_with_its_answer() {
+    let prompt = |id: u128| Prompt {
+        id: PromptId(Uuid::from_u128(id)),
+        asked_by: session_id(),
+        turn_id: Some(turn()),
+        opened_at: chrono::Utc::now(),
+        expires_at: None,
+        kind: PromptKind::Approval {
+            tool_name: "file_write".to_string(),
+            input: serde_json::json!({"path": "a.txt"}),
+            primary_param: Some("a.txt".to_string()),
+            call: None,
+        },
+    };
+    let card = |id: u128| format!("permission-{}", Uuid::from_u128(id));
+    let mut updates = translator();
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Opened(prompt(1)))));
+    assert_eq!(said, [
+        format!(
+            "card {} - file_write a.txt: ```json\n{{\n  \"path\": \"a.txt\"\n}}\n```",
+            card(1)
+        ),
+        format!("ask {}", card(1)),
+    ]);
+    let answered = PromptOutcome::Answered(Answer::Approval(ApprovalAnswer::AllowForTheSession));
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
+        id: PromptId(Uuid::from_u128(1)),
+        outcome: answered,
+        asked: crate::runtime::event::Asked::Approval,
+    })));
+    assert_eq!(said, [
+        format!(
+            "update {} completed: file_write allowed for the session",
+            card(1)
+        ),
+        "closed expired=false".to_string(),
+    ]);
+
+    updates.take(&Event::Prompt(PromptEvent::Opened(prompt(2))));
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
+        id: PromptId(Uuid::from_u128(2)),
+        outcome: PromptOutcome::Expired,
+        asked: crate::runtime::event::Asked::Approval,
+    })));
+    assert_eq!(said, [
+        format!("update {} failed: ", card(2)),
+        "closed expired=true".to_string(),
+    ]);
+
+    updates.take(&Event::Prompt(PromptEvent::Opened(prompt(3))));
+    updates.host_stopped(None);
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
+        id: PromptId(Uuid::from_u128(3)),
+        outcome: PromptOutcome::Canceled,
+        asked: crate::runtime::event::Asked::Approval,
+    })));
+    assert_eq!(said, ["closed expired=false"]);
+}
+
+/// An elicitation the editor cannot show is declined in the words it has always been given.
+#[test]
+fn an_elicitation_the_editor_cannot_show_is_declined_in_today_s_words() {
+    let mut updates = translator();
+    let said = lines(&updates.take(&Event::Notice(Notice {
+        level: NoticeLevel::Warn,
+        text: "the runtime's own words".to_string(),
+        kind: NoticeKind::NobodyToAsk {
+            unasked: Unasked::Url {
+                server: "docs".to_string(),
+            },
+            because: crate::runtime::event::Unanswerable::NobodyAttached,
+        },
+    })));
+    assert_eq!(said, [
+        "notice [Meka warn] MCP elicitation from 'docs' declined: the client does not support url \
+         elicitation"
+    ]);
+}
+
+/// A replay says the turns before a compaction, then the compaction where it happened, named by
+/// the generation its row holds, and never its summary as a user turn: the rows of
+/// `a_replay_says_a_compaction_where_it_happened`, read back as history.
+#[test]
+fn a_replay_of_rows_says_a_compaction_where_it_happened() {
+    let mut compaction = row(7, Role::User, Vec::new());
+    compaction.row = Row::Compaction {
+        record: CompactionRecord::for_test(),
+        generation: 3,
+    };
+    let entries = [
+        row(1, Role::User, vec![MekaBlock::Text {
+            text: "first".to_string(),
+            provider_fields: None,
+        }]),
+        row(2, Role::Assistant, vec![MekaBlock::Text {
+            text: "one".to_string(),
+            provider_fields: None,
+        }]),
+        compaction,
+        row(8, Role::User, vec![MekaBlock::Text {
+            text: "third".to_string(),
+            provider_fields: None,
+        }]),
+    ];
+    let said = lines(&translator().replay(&entries, &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    assert_eq!(said.len(), 4, "{said:?}");
+    assert_eq!(said[..2], [
+        "user first".to_string(),
+        "says one".to_string()
+    ]);
+    assert!(
+        said[2].starts_with("card replayed-3 completed "),
+        "{said:?}"
+    );
+    assert_eq!(said[3], "user third");
+}
+
+/// A replay sends a reply's words and reasoning as the live turn sent them: a refusal's words
+/// as the model's, nothing for a part with nothing to read, and a thought that follows another
+/// starting apart from it: the blocks of `a_replay_sends_what_a_reply_holds_as_the_live_turn_did`,
+/// in a row read back.
+#[test]
+fn a_replay_of_a_reply_row_sends_what_it_holds_as_the_live_turn_did() {
+    let reply = row(1, Role::Assistant, vec![
+        MekaBlock::Thinking {
+            parts: vec![ReasoningPart::reasoning("")],
+            opaque: None,
+            provider_fields: None,
+        },
+        MekaBlock::Thinking {
+            parts: vec![ReasoningPart::reasoning("Weighing it.")],
+            opaque: None,
+            provider_fields: None,
+        },
+        MekaBlock::RedactedThinking {
+            data: "SEALED".to_string(),
+            provider_fields: None,
+        },
+        MekaBlock::Text {
+            text: "  ".to_string(),
+            provider_fields: None,
+        },
+        MekaBlock::Refusal {
+            text: "I can't help with that.".to_string(),
+            provider_fields: None,
+        },
+    ]);
+    let said = lines(&translator().replay(&[reply], &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    assert_eq!(said, [
+        "thinks Weighing it.\n\n[redacted thinking]",
+        "says I can't help with that.",
+    ]);
+}
+
+/// A replay shows an image a prompt or a tool result holds with the bytes the store holds for
+/// it, as the live run showed it.
+#[test]
+fn a_replay_shows_the_images_of_prompts_and_results_from_their_bytes() {
+    let source = meka_base::image::ImageSource::Blob {
+        hash: "h1".to_string(),
+        media_type: "image/png".to_string(),
+        size: 3,
+    };
+    let images = HashMap::from([("h1".to_string(), Blob {
+        media_type: "image/png".to_string(),
+        bytes: vec![1, 2, 3],
+    })]);
+    let entries = [
+        row(1, Role::User, vec![MekaBlock::Image {
+            source: source.clone(),
+        }]),
+        row(2, Role::Assistant, vec![tool_use("r1", "file_read")]),
+        row(3, Role::User, vec![MekaBlock::ToolResult {
+            tool_use_id: "r1".to_string(),
+            content: vec![ToolResultContent::Image { source }],
+            is_error: false,
+            display: None,
+        }]),
+    ];
+    let said = lines(&translator().replay(&entries, &Stored {
+        images: &images,
+        tasks: &[],
+    }));
+    assert_eq!(said, [
+        "user image image/png",
+        "card r1 in_progress file_read: ",
+        "update r1 completed: image image/png",
+    ]);
+}
+
+fn advisory(text: &str) -> Event {
+    Event::Notice(Notice {
+        level: NoticeLevel::Info,
+        text: text.to_string(),
+        kind: NoticeKind::Advisory,
+    })
+}
+
+fn owned_prompt(id: u128, asked_by: Uuid) -> Prompt {
+    Prompt {
+        id: PromptId(Uuid::from_u128(id)),
+        asked_by,
+        turn_id: Some(turn()),
+        opened_at: chrono::Utc::now(),
+        expires_at: None,
+        kind: PromptKind::Approval {
+            tool_name: "file_write".to_string(),
+            input: serde_json::json!({}),
+            primary_param: Some("a.txt".to_string()),
+            call: None,
+        },
+    }
+}
+
+/// A stop the host made of a turn that has ended marks nothing: the next turn's failure is its
+/// own, and a card the host opened in it closes when its prompt does.
+#[test]
+fn a_named_stop_of_a_turn_that_ended_marks_nothing() {
+    let ended = Uuid::from_u128(2);
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    updates.host_stopped(Some(ended));
+    updates.take(&Event::Prompt(PromptEvent::Opened(owned_prompt(
+        1,
+        session_id(),
+    ))));
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
+        id: PromptId(Uuid::from_u128(1)),
+        outcome: PromptOutcome::Canceled,
+        asked: crate::runtime::event::Asked::Approval,
+    })));
+    assert_eq!(
+        said[0],
+        format!("update permission-{} failed: ", Uuid::from_u128(1))
+    );
+    let said = updates.take(&closing(
+        TurnStatus::Failed,
+        None,
+        Some(MekaError::Internal("broke".to_string())),
+    ));
+    assert!(
+        lines(&said)[0].starts_with("ended error"),
+        "{:?}",
+        lines(&said)
+    );
+}
+
+/// An item that arrives beside one put off, one appended and one delivered are not put off: the
+/// notice counts the one item put off.
+#[test]
+fn only_an_item_put_off_is_counted_in_the_notice() {
+    let mut updates = translator();
+    updates.take(&put_off(item(1, None)));
+    updates.take(&Event::Inbox(InboxChange::arrived(item(2, None), None)));
+    let mut appended = item(4, None);
+    appended.appended_at = Some(appended.created_at);
+    updates.take(&Event::Inbox(InboxChange {
+        item: appended,
+        was: Some(InboxState::Pending),
+        replaces: None,
+        withdrawal: None,
+        failure: None,
+    }));
+    let mut delivered = item(3, None);
+    delivered.appended_at = Some(delivered.created_at);
+    delivered.delivered_at = Some(delivered.created_at);
+    updates.take(&Event::Inbox(InboxChange {
+        item: delivered,
+        was: Some(InboxState::Appended),
+        replaces: None,
+        withdrawal: None,
+        failure: None,
+    }));
+    let said = lines(&updates.drained());
+    assert!(said[1].contains("Trying the message again at"), "{said:?}");
+}
+
+/// A give-up that carries no failure, with no turn running, is said alone: no turn failed.
+#[test]
+fn a_give_up_with_no_failure_is_said_alone() {
+    let mut updates = translator();
+    updates.take(&given_up(item(1, None)));
+    let said = lines(&updates.drained());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("Gave up on a message"), "{said:?}");
+}
+
+/// What waits with no turn running is said ahead of the next event that is not an inbox change.
+#[test]
+fn what_waits_is_said_ahead_of_the_next_event() {
+    let mut updates = translator();
+    updates.take(&put_off(item(1, None)));
+    let said = lines(&updates.take(&Event::Checklist(Vec::new())));
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[1].contains("Trying the message again"), "{said:?}");
+    assert_eq!(said[2], "plan 0");
+}
+
+/// A value asked for twice before its one event is marked once: both answers push as their
+/// requests do, and another hand's moves away and back are both announced.
+#[test]
+fn a_value_asked_for_twice_is_marked_once() {
+    let mut updates = translator();
+    let change = SettingChange::Level(Permission::Workspace);
+    updates.asking(&change);
+    updates.asking(&change);
+    assert!(lines(&level(&mut updates, Permission::Workspace)).is_empty());
+    let record = record(Permission::Workspace, "");
+    for by in [AskedBy::SetMode, AskedBy::SetConfigOption] {
+        assert!(!updates.answered(by, &change, Ok(&record)).is_empty());
+    }
+    assert_eq!(lines(&level(&mut updates, Permission::Read)), [
+        "mode read",
+        "options read"
+    ]);
+    assert_eq!(lines(&level(&mut updates, Permission::Workspace)), [
+        "mode workspace",
+        "options workspace"
+    ]);
+}
+
+/// An interrupt that cuts an answer is advised of ahead of the item it brought in.
+#[test]
+fn an_interrupt_s_advisory_is_said_ahead_of_its_item() {
+    let mut updates = translator();
+    let mut cut = row(5, Role::Assistant, vec![MekaBlock::Text {
+        text: "Half".to_string(),
+        provider_fields: None,
+    }]);
+    cut.row = Row::Message {
+        body: Arc::new(Message::assistant_text("Half")),
+        reply: Some(cut_record(meka_base::conversation::ReplyCut::Interrupted)),
+    };
+    updates.take(&Event::Recorded(cut));
+    let arrived = row(6, Role::User, vec![inbox_block(1, "stop that")]);
+    assert!(updates.take(&Event::Recorded(arrived)).is_empty(), "held");
+    assert_eq!(
+        lines(&updates.take(&advisory("Interrupted the answer."))),
+        ["notice [Meka] Interrupted the answer.", "user stop that"]
+    );
+}
+
+/// An echo held for a notice that does not come is said ahead of the next event, and nothing is
+/// held past it.
+#[test]
+fn a_held_echo_no_notice_follows_is_said_ahead_of_the_next_part() {
+    let mut updates = translator();
+    let nudge = row(5, Role::User, vec![
+        MekaBlock::Nudge {
+            kind: meka_base::conversation::NudgeKind::Checklist,
+            text: "[Checklist: items are still open.]".to_string(),
+        },
+        inbox_block(1, "steer it"),
+    ]);
+    assert!(updates.take(&Event::Recorded(nudge)).is_empty(), "held");
+    let said = lines(&updates.take(&Event::Part(PartEvent::Delta {
+        part: part(6, 0),
+        delta: PartDelta::Text("Next.".to_string()),
+    })));
+    assert_eq!(said, ["user steer it", "says Next."]);
+}
+
+/// A turn nobody prompted that is stopped says so, as it has no `session/prompt` to answer.
+#[test]
+fn an_inbox_turn_that_is_stopped_says_it_was_interrupted() {
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Inbox, OpenedOn::Inbox {
+        items: vec![Uuid::from_u128(1)],
+    }));
+    let said = lines(&updates.take(&closing(TurnStatus::Canceled, None, None)));
+    assert_eq!(said, [
+        "notice [Meka] The inbox turn was interrupted.",
+        "ended cancelled"
+    ]);
+}
+
+/// A checkpoint call a prompt opened a card for is completed by the compaction's call as an
+/// update of that card, not opened again.
+#[test]
+fn a_prompted_checkpoint_call_is_completed_on_the_card_its_prompt_opened() {
+    let mut updates = translator();
+    let mut prompt = owned_prompt(1, session_id());
+    if let PromptKind::Approval { call, .. } = &mut prompt.kind {
+        *call = Some(PromptedCall::Unannounced("c1-1".to_string()));
+    }
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Opened(prompt))));
+    assert!(said[0].starts_with("card c1-1 "), "{said:?}");
+    let said = lines(&updates.take(&Event::Compaction(CompactionEvent::Call {
+        id: "c1".to_string(),
+        call: Box::new(CheckpointCall {
+            id: "c1-1".to_string(),
+            name: "memory_write".to_string(),
+            input: serde_json::json!({}),
+            content: Vec::new(),
+            is_error: false,
+            display: None,
+        }),
+    })));
+    assert!(said[0].starts_with("update c1-1 completed"), "{said:?}");
+}
+
+/// An approval a sub-agent asks names the asker in its card's title; the session's own names none.
+#[test]
+fn an_approval_a_sub_agent_asks_names_it() {
+    let child = Uuid::parse_str("abcdef12-0000-0000-0000-000000000000").expect("an id");
+    let mut updates = translator();
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Opened(owned_prompt(1, child)))));
+    assert!(
+        said[0].contains(" - Sub-agent abcdef12: file_write a.txt"),
+        "{said:?}"
+    );
+    let said = lines(
+        &updates.take(&Event::Prompt(PromptEvent::Opened(owned_prompt(
+            2,
+            session_id(),
+        )))),
+    );
+    assert!(said[0].contains(" - file_write a.txt"), "{said:?}");
+}
+
+/// A replay says a skill by its command and the words typed with it, an MCP prompt by its stage
+/// direction and its words, and a mention as a link to what was mentioned.
+#[test]
+fn a_replay_says_invocations_by_their_commands_and_mentions_as_links() {
+    let invoked = |kind, name: &str| MekaBlock::Invocation {
+        kind,
+        name: name.to_string(),
+        directive: "the tests".to_string(),
+        text: "expanded".to_string(),
+    };
+    let entries = [row(1, Role::User, vec![
+        invoked(InvocationKind::Skill, "review"),
+        invoked(InvocationKind::McpPrompt, "docs:explain"),
+        MekaBlock::Resource {
+            uri: "file:///work/a.rs".to_string(),
+            name: "a.rs".to_string(),
+            text: "<resource>".to_string(),
+        },
+    ])];
+    let said = lines(&translator().replay(&entries, &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    assert_eq!(said, [
+        "user /review the tests",
+        "says \n\n(Running prompt 'docs:explain'.)\n\n",
+        "user the tests",
+        "user link file:///work/a.rs",
+    ]);
+}
+
+/// A reply cut before it ended replays its words alone: its reasoning and its calls may never
+/// have reached the editor.
+#[test]
+fn a_cut_reply_replays_its_words_alone() {
+    let mut reply = row(1, Role::Assistant, Vec::new());
+    reply.row = Row::Message {
+        body: Arc::new(Message {
+            role: Role::Assistant,
+            content: vec![
+                MekaBlock::Thinking {
+                    parts: vec![ReasoningPart::reasoning("Weighing it.")],
+                    opaque: None,
+                    provider_fields: None,
+                },
+                MekaBlock::Text {
+                    text: "Half".to_string(),
+                    provider_fields: None,
+                },
+                tool_use("t1", "build"),
+            ],
+            provider_fields: None,
+        }),
+        reply: Some(cut_record(meka_base::conversation::ReplyCut::Stopped)),
+    };
+    let said = lines(&translator().replay(&[reply], &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    assert_eq!(said, ["says Half"]);
+}
+
+/// A call no result followed is closed as failed where the next reply begins, and at the replay's
+/// end.
+#[test]
+fn a_replay_closes_a_call_no_result_followed() {
+    let entries = [
+        row(1, Role::Assistant, vec![tool_use("t1", "build")]),
+        row(2, Role::Assistant, vec![tool_use("t2", "build")]),
+    ];
+    let said = lines(&translator().replay(&entries, &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    assert_eq!(said, [
+        "card t1 in_progress build: ",
+        "update t1 failed: ",
+        "card t2 in_progress build: ",
+        "update t2 failed: ",
+    ]);
+}
+
+/// A window of zero is no gauge, measured or seeded.
+#[test]
+fn a_window_of_zero_is_no_gauge() {
+    let mut updates = translator();
+    assert!(
+        updates
+            .take(&Event::Context {
+                used: 5,
+                window: Some(0)
+            })
+            .is_empty()
+    );
+    assert!(Updates::seed(Some(5), Some(0)).is_none());
+    assert_eq!(
+        lines(&[Updates::seed(Some(5), Some(10)).expect("a gauge")]),
+        ["usage 5/10"]
+    );
+}
+
+/// A card that claimed a terminal and never ran closes with its terminal ended, for a client that
+/// renders terminals.
+#[test]
+fn a_card_that_never_ran_closes_its_terminal() {
+    let client = SharedClientState::default();
+    client.record_initialize(
+        serde_json::from_value(serde_json::json!({"_meta": {"terminal_output": true}}))
+            .expect("capabilities"),
+        None,
+    );
+    let mut updates = Updates::new(
+        &snapshot(record(Permission::Read, ""), None),
+        EditorThread::Empty,
+        client,
+        false,
+    );
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    updates.take(&completed(part(1, 0), tool_use("x1", "shell_execute")));
+    let said = updates.take(&closing(TurnStatus::Failed, None, None));
+    let Some(Said::Update(update)) = said.first() else {
+        panic!("{:?}", lines(&said));
+    };
+    let value = serde_json::to_value(update).expect("serializes");
+    assert_eq!(value["status"], "failed", "{value}");
+    assert_eq!(
+        value["_meta"]["terminal_exit"]["terminal_id"], "x1",
+        "{value}"
+    );
+}
+
+/// The record of a reply `cut` short.
+fn cut_record(cut: meka_base::conversation::ReplyCut) -> meka_base::conversation::ReplyRecord {
+    meka_base::conversation::ReplyRecord {
+        stop: None,
+        cut: Some(cut),
+        model: None,
+        profile: None,
+        usage: None,
+        provider_fields: None,
+    }
+}
+
+/// The answer of an earlier stop that found no turn, read once a later stop has marked the turn
+/// now running, leaves that mark: the running turn's failure answers `cancelled`.
+#[test]
+fn a_late_answer_that_nothing_was_stopped_leaves_the_running_turn_s_stop() {
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    updates.host_stopped(None);
+    updates.nothing_stopped();
+    let said = updates.take(&closing(
+        TurnStatus::Failed,
+        None,
+        Some(MekaError::Internal("broke".to_string())),
+    ));
+    assert_eq!(lines(&said), ["ended cancelled"]);
+}
