@@ -36,7 +36,7 @@ use super::{
     history::{HistoryEdge, HistoryPage, history, recorded, written_at},
     process::{Claim, Route, Runtime, refuse_a_disabled_level, session_row, settings_of},
     session::{Checked, Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
-    stream::ProcessEvent,
+    stream::{ProcessEvent, Sharing},
     watcher::Waiting,
 };
 
@@ -535,6 +535,7 @@ impl Catalog {
             move |handle| handle.rewind(to, unless_changed),
             move |catalog, mut claim| async move {
                 catalog.require(id).await?;
+                let whose = whose(catalog.store(), id).await?;
                 claim.hold(catalog.store().lock_session(id)?);
                 let (rewound, offered) =
                     edits::rewind_rows(catalog.store(), id, to, unless_changed).await?;
@@ -544,6 +545,7 @@ impl Catalog {
                 {
                     catalog.runtime.announce(ProcessEvent::Inbox {
                         session: id,
+                        whose,
                         change,
                     });
                 }
@@ -649,9 +651,11 @@ impl Catalog {
                 let enqueued = leave_item(store, id, item).await?;
                 // An opening the watcher makes would wait behind the claim.
                 drop(claim);
+                // A root's: a spawned session is refused above.
                 if !enqueued.replayed {
                     catalog.runtime.announce(ProcessEvent::Inbox {
                         session: id,
+                        whose: Sharing::Root,
                         change: InboxChange::arrived(enqueued.item.clone(), None),
                     });
                     catalog.runtime.tell(id, Waiting::Item);
@@ -675,11 +679,13 @@ impl Catalog {
                 catalog.require(id).await?;
                 let store = catalog.store();
                 owned_item(store, id, item).await?;
+                let whose = whose(store, id).await?;
                 #[cfg(test)]
                 catalog.held_dormant(id).await;
                 let after = take_back_item(store, item).await?;
                 catalog.runtime.announce(ProcessEvent::Inbox {
                     session: id,
+                    whose,
                     change: InboxChange::withdrawn(after.clone(), Withdrawal::Asked),
                 });
                 Ok(after)
@@ -992,6 +998,15 @@ fn answered<T: Send + 'static>(
     let (answer, pending) = answer_later();
     tokio::spawn(async move { reply(answer, work.await) });
     pending
+}
+
+/// Whose session `id` is, as its row records it: a sub-agent's when it was spawned, an imported
+/// one whose parent did not come with it included. Asked ahead of a write the process stream tells.
+pub(super) async fn whose(store: &Store, id: Uuid) -> Result<Sharing> {
+    Ok(match store.spawn_terms(id).await? {
+        Some(_) => Sharing::Child,
+        None => Sharing::Root,
+    })
 }
 
 #[cfg(test)]

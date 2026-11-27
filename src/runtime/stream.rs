@@ -42,6 +42,8 @@ pub(crate) enum ProcessEvent {
     },
     Turn {
         session: Uuid,
+        /// Whether the session is a root's or a sub-agent's.
+        whose: Sharing,
         event: TurnEvent,
     },
     /// A root session's prompt: a sub-agent's questions are its root's.
@@ -51,6 +53,8 @@ pub(crate) enum ProcessEvent {
     },
     Inbox {
         session: Uuid,
+        /// Whether the session is a root's or a sub-agent's.
+        whose: Sharing,
         change: InboxChange,
     },
     Task(BackgroundTask),
@@ -140,9 +144,14 @@ impl ProcessStream {
     /// Number `event` and hand it to every subscriber, a subscriber that fell behind told its gap
     /// by its own queue; nothing once the stream is closed.
     pub(crate) fn publish(&self, event: ProcessEvent) {
+        self.publish_in(event, None);
+    }
+
+    /// [`Self::publish`] `event`, which a session shared as it was said in `turn`.
+    fn publish_in(&self, event: ProcessEvent, turn: Option<Uuid>) {
         if let Streaming::Open(publisher) = &mut *meka_base::sync::lock(&self.streaming) {
             publisher.forget_detached();
-            publisher.publish(event);
+            publisher.publish_in(event, turn);
         }
     }
 
@@ -152,12 +161,24 @@ impl ProcessStream {
     /// issued, then everything the ring holds; or everything held. Once the stream is closed, a
     /// subscription that ends at once.
     pub(crate) fn subscribe(&self, from: ReadFrom) -> ProcessSubscription {
+        self.subscribe_as(from, false)
+    }
+
+    /// [`Self::subscribe`], for a subscriber that is never behind when `misses_nothing`: what it
+    /// has not read is held for it with no bound, and no gap is said to it for falling behind. Made
+    /// so under the stream's lock, before anything is pushed to it.
+    fn subscribe_as(&self, from: ReadFrom, misses_nothing: bool) -> ProcessSubscription {
         match &mut *meka_base::sync::lock(&self.streaming) {
             Streaming::Open(publisher) => {
                 publisher.forget_detached();
+                let reader = publisher.attach(from);
                 ProcessSubscription {
                     joined_after: publisher.last_issued(),
-                    reader: Some(publisher.attach(from)),
+                    reader: Some(if misses_nothing {
+                        reader.missing_nothing()
+                    } else {
+                        reader
+                    }),
                 }
             }
             Streaming::Closed(last) => ProcessSubscription {
@@ -285,11 +306,11 @@ impl Tee {
         self.session = Some(id);
     }
 
-    /// Share `event`, which the session publishes on its own stream in the same call: its turns,
-    /// a root's prompts, its inbox changes, tasks and children, and its record once the record has
-    /// a row. Nothing before the session has a row: its first record with one tells it created,
-    /// then resident.
-    pub(crate) fn share(&mut self, event: &Event) {
+    /// Share `event`, which the session publishes on its own stream in the same call, said in
+    /// `turn`: its turns, a root's prompts, its inbox changes, tasks and children, and its record
+    /// once the record has a row. Nothing before the session has a row: its first record with one
+    /// tells it created, then resident.
+    pub(crate) fn share(&mut self, event: &Event, turn: Option<Uuid>) {
         let Some(session) = self.session else {
             if let Event::Session(record) = event
                 && record.row.is_some()
@@ -301,6 +322,7 @@ impl Tee {
         let shared = match event {
             Event::Turn(event) => ProcessEvent::Turn {
                 session,
+                whose: self.sharing,
                 event: event.clone(),
             },
             Event::Prompt(event) if self.sharing == Sharing::Root => ProcessEvent::Prompt {
@@ -309,6 +331,7 @@ impl Tee {
             },
             Event::Inbox(change) => ProcessEvent::Inbox {
                 session,
+                whose: self.sharing,
                 change: change.clone(),
             },
             Event::Task(task) => ProcessEvent::Task(task.clone()),
@@ -319,7 +342,7 @@ impl Tee {
             Event::Session(record) if record.row.is_some() => ProcessEvent::Session(record.clone()),
             _ => return,
         };
-        self.stream.publish(shared);
+        self.stream.publish_in(shared, turn);
     }
 
     /// Tell each of `ids` deleted: the rows the session's close deleted, its own among them, ahead
@@ -348,6 +371,13 @@ impl Runtime {
     /// host that wants where things stand subscribes first and reads the doors after.
     pub(crate) fn subscribe(&self, from: ReadFrom) -> ProcessSubscription {
         self.stream().subscribe(from)
+    }
+
+    /// [`Self::subscribe`] for a reader that must miss nothing, one that hands each event on and
+    /// cannot ask for it again: never told a gap for falling behind, what it has not read held for
+    /// it with no bound.
+    pub(crate) fn subscribe_missing_nothing(&self, from: ReadFrom) -> ProcessSubscription {
+        self.stream().subscribe_as(from, true)
     }
 
     /// Announce `event`, which no resident session's task publishes: a change to a dormant

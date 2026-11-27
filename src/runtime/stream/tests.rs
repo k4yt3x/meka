@@ -22,7 +22,7 @@ use meka_store::Store;
 use super::*;
 use crate::runtime::{
     event::{
-        Answer, ApprovalAnswer, HistoryChange, MessageRef, OpenedOn, PartEvent, PartRef,
+        Answer, ApprovalAnswer, Asked, HistoryChange, MessageRef, OpenedOn, PartEvent, PartRef,
         ProfileFit, PromptId, PromptOutcome, Recorded, Row, RowPosition, SessionSettings,
         TurnOpening,
     },
@@ -112,6 +112,7 @@ fn shared(event: &Event) -> Option<String> {
     let as_shared = match event {
         Event::Turn(event) => ProcessEvent::Turn {
             session,
+            whose: Sharing::Root,
             event: event.clone(),
         },
         Event::Prompt(event) => ProcessEvent::Prompt {
@@ -120,6 +121,7 @@ fn shared(event: &Event) -> Option<String> {
         },
         Event::Inbox(change) => ProcessEvent::Inbox {
             session,
+            whose: Sharing::Root,
             change: change.clone(),
         },
         Event::Task(task) => ProcessEvent::Task(task.clone()),
@@ -179,17 +181,109 @@ async fn a_sub_agent_s_tee_shares_no_prompt() {
     let mut subscription = stream.subscribe(ReadFrom::Now);
     let id = Uuid::new_v4();
     let mut tee = Tee::new(&stream, Sharing::Child, Entering::Stored(id));
-    tee.share(&Event::Prompt(PromptEvent::Closed {
-        id: PromptId(Uuid::nil()),
-        outcome: PromptOutcome::Expired,
-    }));
-    tee.share(&Event::Child(ChildEvent::Ended { child: id }));
+    tee.share(
+        &Event::Prompt(PromptEvent::Closed {
+            id: PromptId(Uuid::nil()),
+            outcome: PromptOutcome::Expired,
+            asked: Asked::Approval,
+        }),
+        None,
+    );
+    tee.share(&Event::Child(ChildEvent::Ended { child: id }), None);
     drop(tee);
     assert_eq!(told(&mut subscription), [
         format!("resident {id}"),
         format!("child Ended {{ child: {id} }}"),
         format!("released {id}"),
     ]);
+}
+
+/// A tee shares each event with the turn it was said in and whose session it is: a root's turn and
+/// item as a root's, a sub-agent's as a sub-agent's; what the stream says of the session itself is
+/// said in no turn.
+#[tokio::test(start_paused = true)]
+async fn a_tee_shares_the_turn_and_whose_session_it_is() {
+    let stream = Arc::new(ProcessStream::new(&clock(), 64));
+    let mut subscription = stream.subscribe(ReadFrom::Now);
+    let turn = Uuid::new_v4();
+    let started = Event::Turn(TurnEvent::Started(TurnOpening {
+        turn_id: turn,
+        source: meka_base::turn::TurnSource::Client,
+        started_at: start_of_the_tests(),
+        permission: Permission::Read,
+        opened_on: OpenedOn::Nothing,
+    }));
+    let item = |session| meka_base::inbox::InboxItem {
+        id: Uuid::new_v4(),
+        session_id: session,
+        class: InboxClass::Followup,
+        origin: meka_base::inbox::InboxOrigin::Sent { source: None },
+        body: "a word".to_string(),
+        created_at: start_of_the_tests(),
+        attempts: 0,
+        not_before: None,
+        last_error: None,
+        appended_at: None,
+        delivered_at: None,
+        withdrawn_at: None,
+        failure: None,
+    };
+    for sharing in [Sharing::Root, Sharing::Child] {
+        let id = Uuid::new_v4();
+        let mut tee = Tee::new(&stream, sharing, Entering::Stored(id));
+        tee.share(&started, Some(turn));
+        tee.share(
+            &Event::Inbox(InboxChange::arrived(item(id), None)),
+            Some(turn),
+        );
+        tee.share(&Event::Inbox(InboxChange::arrived(item(id), None)), None);
+        drop(tee);
+        let mut told = Vec::new();
+        while let Some(Some(published)) = subscription.next().now_or_never() {
+            told.push(match &*published.event {
+                ProcessEvent::Turn { whose, .. } => (Some(*whose), published.turn),
+                ProcessEvent::Inbox { whose, .. } => (Some(*whose), published.turn),
+                _ => (None, published.turn),
+            });
+        }
+        assert_eq!(told, [
+            (None, None),
+            (Some(sharing), Some(turn)),
+            (Some(sharing), Some(turn)),
+            (Some(sharing), None),
+            (None, None),
+        ]);
+    }
+}
+
+/// A subscriber that misses nothing is never told a gap: what it has not read is held for it with
+/// no bound, where one that may fall behind is told the gap and goes on from the newest.
+#[tokio::test(start_paused = true)]
+async fn a_subscriber_that_misses_nothing_is_handed_all_it_has_not_read() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let mut behind = runtime.subscribe(ReadFrom::Now);
+    let mut whole = runtime.subscribe_missing_nothing(ReadFrom::Now);
+    let published = 300;
+    for number in 0..published {
+        runtime.announce(removed(number));
+    }
+    let all: Vec<String> = (0..published)
+        .map(|number| format!("removed {number}"))
+        .collect();
+    let removals: Vec<String> = told(&mut whole)
+        .into_iter()
+        .filter(|said| said.starts_with("removed") || said.starts_with("gap"))
+        .collect();
+    assert_eq!(removals, all);
+    let lagging = told(&mut behind);
+    assert!(
+        lagging
+            .first()
+            .is_some_and(|first| first.starts_with("gap")),
+        "{lagging:?}"
+    );
 }
 
 /// The stream tells what the MCP client tells its observer as it was given: a status as the
@@ -319,6 +413,7 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
             Event::Prompt(PromptEvent::Closed {
                 id: prompt,
                 outcome: PromptOutcome::Expired,
+                asked: Asked::Elicitation,
             }),
             Some(format!("prompt closed {prompt:?}")),
         ),
@@ -377,7 +472,7 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
     let mut tee = Tee::new(&stream, Sharing::Root, Entering::Stored(id));
     let mut expected = vec![format!("resident {id}")];
     for (event, shared) in table {
-        tee.share(&event);
+        tee.share(&event, None);
         expected.extend(shared);
     }
     drop(tee);
@@ -504,6 +599,107 @@ async fn a_session_s_shared_events_reach_the_process_stream_in_its_own_order_and
         seen.iter().any(|event| matches!(&**event, Event::Part(_))),
         "parts were published and are not shared"
     );
+}
+
+/// What a session shares carries the turn it was published in on its own stream: a turn opened on
+/// an item, which asks an approval, is started and ended, its item delivered and its prompt
+/// opened and closed in that turn on the process stream; the item's arrival ahead of it and a
+/// change of a setting after it are shared in none.
+#[tokio::test(start_paused = true)]
+async fn a_session_shares_each_event_in_the_turn_it_was_published_in() {
+    let session = Setup::new(vec![
+        tool_round(vec![call("call-1", "deploy", serde_json::json!({}))]),
+        text_round("done"),
+    ])
+    .tools(vec![Arc::new(Deploy)])
+    .approving_at(Permission::Read)
+    .asking(ClientAnswers {
+        approvals: true,
+        elicitations: false,
+        on_return: false,
+        shows_reasoning: false,
+    })
+    .open()
+    .await;
+    let mut process = session.stream.subscribe(ReadFrom::Now);
+    let (mut events, _) = attach(&session.handle, Observer {
+        attends: Some(None),
+        ..Observer::default()
+    })
+    .await;
+    let item = within(
+        session
+            .handle
+            .enqueue(crate::runtime::handle::NewInboxItem {
+                class: InboxClass::Followup,
+                source: Some("peer".to_string()),
+                body: "a word from a peer".to_string(),
+                key: None,
+            }),
+    )
+    .await
+    .expect("left")
+    .item
+    .id;
+    session.handle.wake();
+    let prompt = loop {
+        if let Event::Prompt(PromptEvent::Opened(prompt)) = &*next(&mut events).await.event {
+            break prompt.id;
+        }
+    };
+    within(
+        session
+            .handle
+            .answer(events.id(), prompt, Answer::Approval(ApprovalAnswer::Allow)),
+    )
+    .await
+    .expect("answered");
+    let (_, ended) = until_ended(&mut events).await;
+    within(session.handle.set(SettingChange::Pinned(true)))
+        .await
+        .expect("pinned");
+    let turn = Some(ended.turn_id);
+
+    let mut told = Vec::new();
+    while let Some(Some(published)) = process.next().now_or_never() {
+        let said = match &*published.event {
+            ProcessEvent::Turn {
+                event: TurnEvent::Started(_),
+                ..
+            } => "started".to_string(),
+            ProcessEvent::Turn {
+                event: TurnEvent::Ended(_),
+                ..
+            } => "ended".to_string(),
+            ProcessEvent::Prompt {
+                event: PromptEvent::Opened(_),
+                ..
+            } => "prompt opened".to_string(),
+            ProcessEvent::Prompt {
+                event: PromptEvent::Closed { .. },
+                ..
+            } => "prompt closed".to_string(),
+            ProcessEvent::Inbox { change, .. } if change.item.id == item => {
+                format!("item {:?}", change.item.state())
+            }
+            ProcessEvent::Session(_) => "session".to_string(),
+            _ => continue,
+        };
+        told.push((said, published.turn));
+    }
+    let at = |said: &str| (said.to_string(), turn);
+    let between = |said: &str| (said.to_string(), None);
+    assert_eq!(told, [
+        between("item Pending"),
+        at("started"),
+        at("item Appended"),
+        at("session"),
+        at("item Delivered"),
+        at("prompt opened"),
+        at("prompt closed"),
+        at("ended"),
+        between("session"),
+    ]);
 }
 
 /// The items a turn that failed puts off, and those it gives up on, are each told with its failure:

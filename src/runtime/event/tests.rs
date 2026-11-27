@@ -296,6 +296,7 @@ async fn the_ring_lets_its_oldest_events_go_past_its_byte_bound() {
         let id = ids.issue();
         ring.keep(Published {
             id: Some(id),
+            turn: None,
             event: Arc::new(event),
         });
         id

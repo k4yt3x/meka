@@ -106,6 +106,7 @@ fn ended(usage: TurnUsage) -> TurnClosing {
         tree_usage: usage,
         refusal_text: None,
         prompt_withdrawn: false,
+        source: meka_base::turn::TurnSource::Client,
         position: RowPosition(1),
         failure: None,
     }

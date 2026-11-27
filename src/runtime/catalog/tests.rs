@@ -2205,15 +2205,57 @@ async fn a_dormant_rewind_tells_the_process_each_item_it_offers_again() {
         .expect("rewound");
     let mut told = Vec::new();
     while let Some(Some(published)) = process.next().now_or_never() {
-        if let ProcessEvent::Inbox { session, change } = &*published.event {
-            told.push((*session, change.item.id, change.was, change.item.state()));
+        if let ProcessEvent::Inbox {
+            session,
+            whose,
+            change,
+        } = &*published.event
+        {
+            told.push((
+                *session,
+                *whose,
+                change.item.id,
+                change.was,
+                change.item.state(),
+            ));
         }
     }
     assert_eq!(told, [(
         id,
+        Sharing::Root,
         left,
         Some(meka_base::inbox::InboxState::Appended),
         meka_base::inbox::InboxState::Pending
+    )]);
+}
+
+/// A dormant sub-agent's rewind tells each item it offers again as a sub-agent's, as its row
+/// records it: one imported without its parent, here.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_sub_agent_s_rewind_tells_its_items_as_a_sub_agent_s() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Nothing).await.runtime;
+    let (id, left, _) = with_an_item_taken(&install, &runtime, &scripts, false).await;
+    within(runtime.session(id).release(Undelivered::Stay))
+        .await
+        .expect("released");
+    runtime
+        .store_for_test()
+        .run_sql_for_test(&format!(
+            "UPDATE sessions SET subagent_spec_json = '{{}}' WHERE id = '{id}'"
+        ))
+        .await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    within(runtime.catalog().rewind(id, turns(1), None))
+        .await
+        .expect("rewound");
+    assert_eq!(inbox_changes(&told(&mut process)), [(
+        id,
+        Sharing::Child,
+        left,
+        Some(InboxState::Appended),
+        InboxState::Pending
     )]);
 }
 
@@ -2755,13 +2797,24 @@ fn deletions(told: &[Arc<ProcessEvent>]) -> Vec<String> {
         .collect()
 }
 
-/// The inbox changes among `told`, in order: the session, the item, what it was and what it is.
-fn inbox_changes(told: &[Arc<ProcessEvent>]) -> Vec<(Uuid, Uuid, Option<InboxState>, InboxState)> {
+/// The inbox changes among `told`, in order: the session and whose it is, the item, what it was
+/// and what it is.
+fn inbox_changes(
+    told: &[Arc<ProcessEvent>],
+) -> Vec<(Uuid, Sharing, Uuid, Option<InboxState>, InboxState)> {
     told.iter()
         .filter_map(|event| match &**event {
-            ProcessEvent::Inbox { session, change } => {
-                Some((*session, change.item.id, change.was, change.item.state()))
-            }
+            ProcessEvent::Inbox {
+                session,
+                whose,
+                change,
+            } => Some((
+                *session,
+                *whose,
+                change.item.id,
+                change.was,
+                change.item.state(),
+            )),
             _ => None,
         })
         .collect()
@@ -2994,13 +3047,16 @@ async fn an_item_left_for_a_dormant_session_opens_its_turn_at_once() {
     loop {
         let event = within(process.next()).await.expect("the stream").event;
         match &*event {
-            ProcessEvent::Inbox { session, change } if *session == id && change.was.is_none() => {
+            ProcessEvent::Inbox {
+                session, change, ..
+            } if *session == id && change.was.is_none() => {
                 order.push("told");
             }
             ProcessEvent::Resident { id: resident } if *resident == id => order.push("resident"),
             ProcessEvent::Turn {
                 session,
                 event: TurnEvent::Started(_),
+                ..
             } if *session == id => {
                 order.push("started");
                 break;
@@ -3037,6 +3093,7 @@ async fn a_replayed_key_on_a_dormant_session_tells_nothing_more() {
     assert_eq!(again.item.id, first.item.id);
     assert_eq!(inbox_changes(&told(&mut process)), [(
         id,
+        Sharing::Root,
         first.item.id,
         None,
         InboxState::Pending
@@ -3104,6 +3161,31 @@ async fn an_item_of_a_session_another_process_holds_is_taken_back_and_told() {
     assert_eq!(taken.state(), InboxState::Withdrawn);
     assert_eq!(inbox_changes(&told(&mut process)), [(
         id,
+        Sharing::Root,
+        left,
+        Some(InboxState::Pending),
+        InboxState::Withdrawn
+    )]);
+}
+
+/// A dormant sub-agent's item taken back is told as a sub-agent's, as its row records it.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_sub_agent_s_item_taken_back_is_told_as_a_sub_agent_s() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let parent = stored(&install, &runtime).await;
+    let child = child_of(&install, &store, parent).await;
+    let left = left_through_the_store(&store, child).await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    within(runtime.catalog().withdraw(child, left))
+        .await
+        .expect("taken back");
+    assert_eq!(inbox_changes(&told(&mut process)), [(
+        child,
+        Sharing::Child,
         left,
         Some(InboxState::Pending),
         InboxState::Withdrawn

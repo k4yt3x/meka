@@ -480,6 +480,7 @@ async fn closed(events: &mut Subscription, id: PromptId) -> PromptOutcome {
         if let Event::Prompt(PromptEvent::Closed {
             id: closing,
             outcome,
+            ..
         }) = &*next(events).await.event
             && *closing == id
         {
@@ -591,7 +592,7 @@ async fn an_approval_answered_allow_runs_the_call() {
     let (seen, ended) = until_ended(&mut events).await;
     assert!(matches!(
         prompt_events(&seen).first(),
-        Some(PromptEvent::Closed { id, outcome: PromptOutcome::Answered(PromptAnswer::Approval(ApprovalAnswer::Allow)) })
+        Some(PromptEvent::Closed { id, outcome: PromptOutcome::Answered(PromptAnswer::Approval(ApprovalAnswer::Allow)), asked: Asked::Approval })
             if *id == prompt.id
     ));
     assert_eq!(result_of(&seen, "call-1").as_deref(), Some(RAN));
@@ -783,7 +784,7 @@ async fn an_approval_is_canceled_when_its_turn_is_stopped() {
     let (seen, ended) = until_ended(&mut events).await;
     assert!(matches!(
         prompt_events(&seen).first(),
-        Some(PromptEvent::Closed { id, outcome: PromptOutcome::Canceled }) if *id == prompt.id
+        Some(PromptEvent::Closed { id, outcome: PromptOutcome::Canceled, asked: Asked::Approval }) if *id == prompt.id
     ));
     assert_eq!(ended.ending.status, TurnStatus::Canceled);
 }
@@ -1025,7 +1026,7 @@ async fn a_prompt_open_when_its_turn_ends_is_closed_before_the_turns_end() {
     assert!(
         matches!(
             prompt_events(&seen).last(),
-            Some(PromptEvent::Closed { id, outcome: PromptOutcome::Canceled }) if *id == prompt.id
+            Some(PromptEvent::Closed { id, outcome: PromptOutcome::Canceled, .. }) if *id == prompt.id
         ),
         "{:?}",
         prompt_events(&seen)
@@ -1055,7 +1056,7 @@ async fn a_prompt_open_at_a_release_is_closed_before_closed() {
     }
     assert!(matches!(
         prompt_events(&rest).as_slice(),
-        [PromptEvent::Closed { id, outcome: PromptOutcome::Canceled }] if *id == prompt.id
+        [PromptEvent::Closed { id, outcome: PromptOutcome::Canceled, .. }] if *id == prompt.id
     ));
     assert!(matches!(
         rest.last().map(|event| &**event),
@@ -1101,7 +1102,7 @@ async fn a_held_turn_nobody_watches_is_stopped_and_its_prompt_closes_ahead_of_it
     let (rest, ended) = until_ended(&mut again).await;
     assert!(matches!(
         prompt_events(&rest).as_slice(),
-        [PromptEvent::Closed { id, outcome: PromptOutcome::Canceled }] if *id == prompt.id
+        [PromptEvent::Closed { id, outcome: PromptOutcome::Canceled, .. }] if *id == prompt.id
     ));
     assert_eq!(ended.ending.reason, Some(CancelReason::Abandoned));
 }
@@ -1356,7 +1357,7 @@ async fn an_elicitation_expires_after_its_minute() {
     assert!(
         matches!(
             prompt_events(&seen).as_slice(),
-            [PromptEvent::Closed { id, outcome: PromptOutcome::Expired }] if *id == prompt.id
+            [PromptEvent::Closed { id, outcome: PromptOutcome::Expired, asked: Asked::Elicitation }] if *id == prompt.id
         ),
         "{:?}",
         prompt_events(&seen)
@@ -1974,7 +1975,7 @@ async fn an_answer_after_the_work_that_asked_was_stopped_finds_the_prompt_gone_a
     assert!(
         matches!(
             closing,
-            Some(Event::Prompt(PromptEvent::Closed { id, outcome: PromptOutcome::Canceled }))
+            Some(Event::Prompt(PromptEvent::Closed { id, outcome: PromptOutcome::Canceled, .. }))
                 if id == prompt.id
         ),
         "{closing:?}"

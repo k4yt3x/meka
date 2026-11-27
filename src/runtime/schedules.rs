@@ -21,6 +21,7 @@ use meka_store::{
 use uuid::Uuid;
 
 use super::{
+    catalog::whose,
     event::InboxChange,
     handle::{Pending, answer_later, reply},
     process::Runtime,
@@ -232,6 +233,7 @@ impl Schedules {
                     move |handle| handle.cancel_schedule(sent.clone()),
                     move |catalog, claim| async move {
                         let _claim = claim;
+                        let whose = whose(catalog.store(), session).await?;
                         #[cfg(test)]
                         catalog.held_dormant(session).await;
                         let canceled = catalog
@@ -242,7 +244,11 @@ impl Schedules {
                             .ok_or_else(|| gone(&id))?;
                         for changed in canceled.withdrawn.iter().cloned() {
                             if let Some(change) = InboxChange::when_its_state_changed(changed) {
-                                announcing.announce(ProcessEvent::Inbox { session, change });
+                                announcing.announce(ProcessEvent::Inbox {
+                                    session,
+                                    whose,
+                                    change,
+                                });
                             }
                         }
                         Ok(canceled)

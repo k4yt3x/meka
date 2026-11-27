@@ -2965,7 +2965,7 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
             .await
             .expect("the stream goes on")
             .event;
-        let last = matches!(&*event, ProcessEvent::Turn { session, event: TurnEvent::Ended(_) } if *session == root_id);
+        let last = matches!(&*event, ProcessEvent::Turn { session, event: TurnEvent::Ended(_), .. } if *session == root_id);
         told.push(event);
         if last {
             break;
@@ -2978,8 +2978,8 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
     };
     let turn_of = |id: Uuid, ended: bool| {
         move |event: &ProcessEvent| {
-            matches!(event, ProcessEvent::Turn { session, event: TurnEvent::Ended(_) } if *session == id && ended)
-                || matches!(event, ProcessEvent::Turn { session, event: TurnEvent::Started(_) } if *session == id && !ended)
+            matches!(event, ProcessEvent::Turn { session, event: TurnEvent::Ended(_), .. } if *session == id && ended)
+                || matches!(event, ProcessEvent::Turn { session, event: TurnEvent::Started(_), .. } if *session == id && !ended)
         }
     };
     let created = at(
@@ -3701,6 +3701,7 @@ async fn a_sub_agent_is_told_of_the_prompt_its_root_holds_for_it() {
     handle.mirror(PromptEvent::Closed {
         id: crate::runtime::event::PromptId(Uuid::new_v4()),
         outcome: PromptOutcome::Canceled,
+        asked: crate::runtime::event::Asked::Approval,
     });
 
     let prompt = opened(&until_opened(&mut events).await)
@@ -3953,9 +3954,9 @@ async fn a_delete_under_a_sub_agent_at_work_ends_it_before_the_tree_s_rows_go() 
     assert!(store.session_info(child).await.expect("reads").is_none());
 }
 
-/// A sub-agent whose call goes without its answer, a prompt its root holds for its work open,
-/// tells that prompt closed as canceled before its stream's `Closed`: its root's own close finds
-/// nobody there by then.
+/// A sub-agent whose call goes without its answer, prompts its root holds for its work open, tells
+/// each prompt closed as canceled before its stream's `Closed`, by what it asked, an approval and
+/// an elicitation alike: its root's own close finds nobody there by then.
 #[tokio::test(start_paused = true)]
 async fn a_sub_agent_whose_call_goes_closes_the_prompt_held_for_it_before_its_stream_ends() {
     let install = Install::new();
@@ -3989,6 +3990,30 @@ async fn a_sub_agent_whose_call_goes_closes_the_prompt_held_for_it_before_its_st
             break prompt.id;
         }
     };
+    // An elicitation its root holds for its work too, mirrored as the root mirrors one.
+    let elicitation = crate::runtime::event::Prompt {
+        id: crate::runtime::event::PromptId(Uuid::new_v4()),
+        asked_by: child,
+        turn_id: None,
+        opened_at: chrono::Utc::now(),
+        expires_at: None,
+        kind: crate::runtime::event::PromptKind::Elicitation {
+            server: "bridge".to_string(),
+            message: "Sign in".to_string(),
+            kind: meka_base::frontend::ElicitationKind::Url {
+                url: "https://example.com".to_string(),
+            },
+        },
+    };
+    let (handle, _) = runtime.lookup(child).expect("at work here");
+    handle.mirror(PromptEvent::Opened(elicitation.clone()));
+    loop {
+        if let Event::Prompt(PromptEvent::Opened(opened)) = &*next(&mut early).await.event
+            && opened.id == elicitation.id
+        {
+            break;
+        }
+    }
 
     root.abort_turn_for_test();
     // Stalled behind the abort, the root settles its dead turn, and closes the prompt, only after
@@ -3997,9 +4022,15 @@ async fn a_sub_agent_whose_call_goes_closes_the_prompt_held_for_it_before_its_st
     let mut told = Vec::new();
     loop {
         match &*next(&mut early).await.event {
-            Event::Prompt(PromptEvent::Closed { id, outcome }) => told.push(format!(
-                "closed {} {}",
-                *id == prompt,
+            Event::Prompt(PromptEvent::Closed { id, outcome, asked }) => told.push(format!(
+                "closed {} {} {asked:?}",
+                if *id == prompt {
+                    "the approval"
+                } else if *id == elicitation.id {
+                    "the elicitation"
+                } else {
+                    "another"
+                },
                 matches!(outcome, PromptOutcome::Canceled)
             )),
             Event::Prompt(other) => told.push(format!("{other:?}")),
@@ -4007,7 +4038,10 @@ async fn a_sub_agent_whose_call_goes_closes_the_prompt_held_for_it_before_its_st
             _ => {}
         }
     }
-    assert_eq!(told, vec!["closed true true".to_string()]);
+    assert_eq!(told, [
+        "closed the approval true Approval",
+        "closed the elicitation true Elicitation"
+    ]);
     drop(go_on);
 }
 
@@ -4053,12 +4087,18 @@ async fn a_root_with_a_child(
     (runtime.session(root), root, child)
 }
 
-/// Each inbox item `process` holds told now: its session, its id and the state it was in.
-fn inbox_told(process: &mut ProcessSubscription) -> Vec<(Uuid, Uuid, Option<InboxState>)> {
+/// Each inbox item `process` holds told now: its session and whose it is, its id and the state it
+/// was in.
+fn inbox_told(process: &mut ProcessSubscription) -> Vec<(Uuid, Sharing, Uuid, Option<InboxState>)> {
     let mut told = Vec::new();
     while let Some(Some(published)) = process.next().now_or_never() {
-        if let ProcessEvent::Inbox { session, change } = &*published.event {
-            told.push((*session, change.item.id, change.was));
+        if let ProcessEvent::Inbox {
+            session,
+            whose,
+            change,
+        } = &*published.event
+        {
+            told.push((*session, *whose, change.item.id, change.was));
         }
     }
     told
@@ -4127,11 +4167,11 @@ async fn agent_steer_to_a_sub_agent_at_work_is_told_on_its_stream_and_cuts_at_on
     });
     let left: Vec<_> = inbox_told(&mut process)
         .into_iter()
-        .filter(|(session, _, was)| (*session, *was) == (child, None))
+        .filter(|(session, _, _, was)| (*session, *was) == (child, None))
         .collect();
     assert_eq!(
         left,
-        [(child, told[0].id, None)],
+        [(child, Sharing::Child, told[0].id, None)],
         "and once on the process stream"
     );
     // Every row of the sub-agent's inbox open again, whatever it reached, to count them.
@@ -4251,7 +4291,12 @@ async fn a_steer_to_a_sub_agent_that_closes_is_left_pending_and_told_once() {
     until_ended(&mut events).await;
 
     assert_eq!(item.state(), InboxState::Pending);
-    assert_eq!(inbox_told(&mut process), [(child, item.id, None)]);
+    assert_eq!(inbox_told(&mut process), [(
+        child,
+        Sharing::Child,
+        item.id,
+        None
+    )]);
 }
 
 /// A steer sent to an opening of a dormant sub-agent that another door made, which is refused as
@@ -4279,7 +4324,12 @@ async fn a_steer_to_an_opening_refused_as_not_drivable_is_left_for_its_next_foll
         "{refused:?}"
     );
     assert_eq!(item.state(), InboxState::Pending);
-    assert_eq!(inbox_told(&mut process), [(child, item.id, None)]);
+    assert_eq!(inbox_told(&mut process), [(
+        child,
+        Sharing::Child,
+        item.id,
+        None
+    )]);
 }
 
 /// A steer to a sub-agent that is not at work is left for its next follow-up, told on the process
@@ -4320,7 +4370,12 @@ async fn agent_steer_to_a_sub_agent_not_at_work_is_left_and_told_once() {
         .expect("its inbox");
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].state(), InboxState::Pending);
-    assert_eq!(inbox_told(&mut process), [(child, left[0].id, None)]);
+    assert_eq!(inbox_told(&mut process), [(
+        child,
+        Sharing::Child,
+        left[0].id,
+        None
+    )]);
     let gone = WeakRuntime::gone_for_test();
     let without = steer_a_child(
         &gone,

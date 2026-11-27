@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use super::{
     assembly::Assembly,
+    catalog::whose,
     event::InboxChange,
     handle::{SessionHandle, SessionStatus},
     process::{ItemErrorText, Runtime, Serves, Tree, WeakRuntime},
@@ -422,6 +423,13 @@ impl Watching {
             tracing::debug!("session {session} could not be opened: {refused}");
             return;
         }
+        let whose = match whose(&self.store, session).await {
+            Ok(whose) => whose,
+            Err(error) => {
+                tracing::warn!("failed to read the row of session {session}: {error}");
+                return;
+            }
+        };
         tracing::warn!(
             "the inbox items of session {session} are put off: it could not be opened: {refused}"
         );
@@ -437,6 +445,7 @@ impl Watching {
         for change in changes {
             self.stream.publish(ProcessEvent::Inbox {
                 session,
+                whose,
                 change: change.failed(&refused),
             });
         }
@@ -445,10 +454,18 @@ impl Watching {
     /// Tell `fire` of `session` as arrived, while it still waits, as its session tells it: for a
     /// fire handed to no session, so it is told once all the same.
     async fn tell_arrived(&self, session: Uuid, fire: QueuedFire) {
+        let whose = match whose(&self.store, session).await {
+            Ok(whose) => whose,
+            Err(error) => {
+                tracing::warn!("failed to read the row of session {session}: {error}");
+                return;
+            }
+        };
         match self.store.inbox_store().get(fire.item_id).await {
             Ok(Some(item)) if item.state() == InboxState::Pending => {
                 self.stream.publish(ProcessEvent::Inbox {
                     session,
+                    whose,
                     change: InboxChange::arrived(item, fire.replaces),
                 });
             }

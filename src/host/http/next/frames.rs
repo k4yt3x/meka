@@ -22,12 +22,12 @@ use uuid::Uuid;
 
 use crate::{
     host::http::{
-        errors::{ProblemDetail, api_wording, status_of},
+        errors::{ErrorKind, ProblemDetail, api_wording, status_of},
         feed::Gap,
         handlers::{
             messages::{message_body, recorded_history_item, tool_result_views},
             sessions::{SessionResponse, capabilities_from_row},
-            turn::{TurnResponse, UsageView, canceled_parts, lag_terminal_parts},
+            turn::{STREAM_DETACHED, TurnResponse, UsageView, canceled_parts, lag_terminal_parts},
         },
         http_frontend::{
             APPROVALS_DECLARED_OFF, ApprovalRequestedEvent, ELICITATIONS_UNDECLARED,
@@ -40,14 +40,14 @@ use crate::{
     runtime::{
         catalog::Listed,
         event::{
-            Answer, ApprovalAnswer, ChildEvent, CompactionEvent, Event, EventId, InboxChange,
-            LiveExtras, Notice, NoticeKind, OpenedOn, PartDelta, PartEvent, PartKind, PartRef,
-            Preview, Prompt, PromptEvent, PromptId, PromptKind, PromptOutcome, Published, ReadFrom,
-            Recorded, Row, SessionState, Snapshot, TurnClosing, TurnEvent, TurnOpening,
+            Answer, ApprovalAnswer, Asked, ChildEvent, CompactionEvent, Event, EventId,
+            InboxChange, LiveExtras, Notice, NoticeKind, OpenedOn, PartDelta, PartEvent, PartKind,
+            PartRef, Preview, Prompt, PromptEvent, PromptId, PromptKind, PromptOutcome, Published,
+            ReadFrom, Recorded, Row, SessionState, Snapshot, TurnClosing, TurnEvent, TurnOpening,
             Unanswerable, Unasked, Withdrawal, Work,
         },
         process::ItemErrorText,
-        stream::ProcessEvent,
+        stream::{ProcessEvent, Sharing},
     },
     view::{CompactionView, SessionView, TurnView},
 };
@@ -199,13 +199,16 @@ enum Phase {
 #[derive(Debug)]
 pub(crate) struct Reader {
     terms: ReaderTerms,
-    /// The turn in flight, from its start, or the snapshot, to its end.
+    /// The turn in flight, from its start, or the snapshot, to its end: whether a reader attached
+    /// again follows the turn it was told started, and the turn a stream that closes before its
+    /// end is told failed detached.
     turn: Option<TurnOpening>,
+    /// The turn the event being translated was said in, which names a frame that names none of
+    /// its own.
+    said_in: Option<Uuid>,
     /// A call's id by its parts, its use and its result, for the deltas and the result that name
     /// it by the part.
     calls: HashMap<PartRef, String>,
-    /// Whether each prompt opened is an approval, for the frame that closes it.
-    prompts: HashMap<PromptId, bool>,
     /// The prompts open as the reader attached: a prompt's opening replayed to it is sent only
     /// while the prompt is open.
     open_at_attach: HashSet<PromptId>,
@@ -233,8 +236,8 @@ impl Reader {
         Self {
             terms,
             turn: None,
+            said_in: None,
             calls: HashMap::new(),
-            prompts: HashMap::new(),
             open_at_attach: HashSet::new(),
             replayed_through: None,
             phase: Phase::Live,
@@ -260,6 +263,7 @@ impl Reader {
     /// The frames `published` becomes for this reader, in order, the last of an event's own
     /// carrying the event's id.
     pub(crate) fn translate(&mut self, published: &Published) -> Vec<Out> {
+        self.said_in = published.turn;
         let event = &*published.event;
         if published.id.is_some() {
             self.last_event = published.id;
@@ -298,9 +302,6 @@ impl Reader {
         self.turn = snapshot.turn.as_ref().map(|turn| turn.opening.clone());
         self.replayed_through = Some(snapshot.event);
         self.open_at_attach = snapshot.prompts.iter().map(|prompt| prompt.id).collect();
-        for prompt in &snapshot.prompts {
-            self.prompts.insert(prompt.id, is_approval(&prompt.kind));
-        }
         if let Some(turn) = &snapshot.turn {
             for part in &turn.reply {
                 if let PartEvent::Started { part, kind } = part
@@ -365,6 +366,11 @@ impl Reader {
     fn gap_first(&mut self, missed: Option<u64>) -> Vec<SseEvent> {
         let gap = Gap { dropped: missed }.event(Some(self.terms.session));
         let (Some(missed), ReadFrom::After(after)) = (missed, self.terms.reads_from) else {
+            // Nothing is replayed behind the gap, and on an idle session nothing may follow it.
+            if self.terms.ring_holds_nothing {
+                self.phase = Phase::Live;
+                return around_the_gap(self.owed.take(), Some(gap));
+            }
             self.phase = Phase::GapUncounted;
             if self.owed.as_ref().is_some_and(|owed| owed.opening) {
                 self.held_gap = Some(gap);
@@ -405,6 +411,8 @@ impl Reader {
             Event::Turn(TurnEvent::Started(opening)) => {
                 self.turn = Some(opening.clone());
                 self.joining = false;
+                // A lag before it was another span's: the turn it stopped has ended.
+                self.lagged = None;
                 frames(vec![self.said(
                     SseEventType::TurnStarted,
                     turn_started(opening, false),
@@ -421,7 +429,6 @@ impl Reader {
                     self.turn = None;
                 }
                 self.joining = false;
-                self.lagged = None;
                 frames(vec![terminal])
             }
             Event::Part(part) => frames(self.part(part)),
@@ -443,7 +450,7 @@ impl Reader {
                     event_type: SseEventType::SessionUpdated,
                     id: None,
                     turn_in_flight: None,
-                    stamp: Some((self.terms.session, self.turn_id())),
+                    stamp: Some((self.terms.session, self.said_in)),
                 })],
                 None => Vec::new(),
             },
@@ -475,11 +482,16 @@ impl Reader {
                     Gap { dropped: *missed }.event(Some(self.terms.session)),
                 ])
             }
+            Event::Closed(_) => self
+                .turn
+                .take()
+                .map(|turn| Out::Frame(detached(turn.turn_id, self.terms.session)))
+                .into_iter()
+                .collect(),
             Event::Compaction(CompactionEvent::Call { .. })
             | Event::Task(_)
             | Event::Child(_)
-            | Event::HistoryChanged { .. }
-            | Event::Closed(_) => Vec::new(),
+            | Event::HistoryChanged { .. } => Vec::new(),
         }
     }
 
@@ -655,22 +667,18 @@ impl Reader {
         let session = self.terms.session;
         match prompt {
             PromptEvent::Opened(opened) => {
-                self.prompts.insert(opened.id, is_approval(&opened.kind));
                 let replayed =
                     id.is_some_and(|id| self.replayed_through.is_some_and(|through| id <= through));
                 if replayed && !self.open_at_attach.contains(&opened.id) {
                     return Vec::new();
                 }
                 let own = opened.turn_id.filter(|_| opened.asked_by == session);
-                let (event_type, data) = prompt_opened(opened, session);
+                let (event_type, data) = prompt_opened(opened, session, self.terms.sub_agent);
                 vec![self.said(event_type, data, own)]
             }
-            PromptEvent::Closed { id, outcome } => {
-                let approval = self.prompts.remove(id);
-                prompt_closed(*id, outcome, approval)
-                    .map(|(event_type, data)| self.said(event_type, data, None))
-                    .into_iter()
-                    .collect()
+            PromptEvent::Closed { id, outcome, asked } => {
+                let (event_type, data) = prompt_closed(*id, outcome, *asked);
+                vec![self.said(event_type, data, None)]
             }
         }
     }
@@ -701,13 +709,9 @@ impl Reader {
     }
 
     /// A frame, without its id, naming this reader's session and the turn it is of: `own`, the
-    /// turn the event names, else the turn in flight, as today's feed names every frame.
+    /// turn the event names, else the turn it was said in, as today's feed names every frame.
     fn said(&self, event_type: SseEventType, mut data: Value, own: Option<Uuid>) -> SseEvent {
-        stamp(
-            &mut data,
-            self.terms.session,
-            own.or_else(|| self.turn_id()),
-        );
+        stamp(&mut data, self.terms.session, own.or(self.said_in));
         SseEvent {
             id: None,
             event_type,
@@ -870,22 +874,22 @@ pub(crate) fn terminal_parts(
         }
         TurnStatus::Canceled => canceled_parts(
             ending.reason.unwrap_or(CancelReason::Client).name(),
-            Some(closing.prompt_withdrawn),
+            message_withdrawn(closing),
             turn_id,
             session,
         ),
         TurnStatus::Failed => {
             let problem = failure_problem(closing, relay_provider_errors, false)
                 .instance(format!("/v1/sessions/{session}/turns"));
-            (
-                SseEventType::TurnFailed,
-                json!({
-                    "turn_id": turn_id.to_string(),
-                    "session_id": session.to_string(),
-                    "error": json_of(problem, "a turn's failure"),
-                    "message_withdrawn": closing.prompt_withdrawn,
-                }),
-            )
+            let mut data = Map::from_iter([
+                ("turn_id".into(), json!(turn_id.to_string())),
+                ("session_id".into(), json!(session.to_string())),
+                ("error".into(), json_of(problem, "a turn's failure")),
+            ]);
+            if let Some(withdrawn) = message_withdrawn(closing) {
+                data.insert("message_withdrawn".into(), Value::Bool(withdrawn));
+            }
+            (SseEventType::TurnFailed, Value::Object(data))
         }
     };
     if let Some(fields) = data.as_object_mut() {
@@ -895,6 +899,33 @@ pub(crate) fn terminal_parts(
         }
     }
     (event_type, data)
+}
+
+/// Whether a turn that ended took its message back: none for a compaction's, which had no message
+/// to take.
+fn message_withdrawn(closing: &TurnClosing) -> Option<bool> {
+    (closing.source != TurnSource::Compaction).then_some(closing.prompt_withdrawn)
+}
+
+/// The `turn.failed` a reader is sent for the turn it holds when its stream closes with no end of
+/// it: the session was let go without one, aborted at shutdown or dead, so nothing recorded how
+/// the turn ended.
+fn detached(turn: Uuid, session: Uuid) -> SseEvent {
+    let kind = ErrorKind::StreamDetached;
+    SseEvent {
+        id: None,
+        event_type: SseEventType::TurnFailed,
+        data: json!({
+            "turn_id": turn.to_string(),
+            "session_id": session.to_string(),
+            "error": {
+                "type": kind.type_uri(),
+                "title": kind.title(),
+                "status": 500,
+                "detail": STREAM_DETACHED,
+            },
+        }),
+    }
 }
 
 /// What a failed turn failed on, as the problem a response carries: the error itself, live, else
@@ -934,18 +965,14 @@ fn usage_view(usage: TurnUsage) -> UsageView {
     }
 }
 
-/// Whether a prompt is an approval, else an elicitation.
-fn is_approval(kind: &PromptKind) -> bool {
-    matches!(kind, PromptKind::Approval { .. })
-}
-
 /// A prompt's opening, `(event type, payload)`: what a client shows and answers it by, with how
 /// long it stays answerable, counted in whole seconds up from when it opened, and the sub-agent
-/// whose work asks when it is not the session's own. A prompt that never expires is told without
-/// either, which no observer of this host asks for.
-fn prompt_opened(prompt: &Prompt, session: Uuid) -> (SseEventType, Value) {
+/// whose work asks when it is not the session's own, or on a sub-agent's own feed (`sub_agent`),
+/// which is mirrored its root's prompts. A prompt that never expires is told without either,
+/// which no observer of this host asks for.
+fn prompt_opened(prompt: &Prompt, session: Uuid, sub_agent: bool) -> (SseEventType, Value) {
     let request_id = request_id(prompt.id);
-    let subagent_id = (prompt.asked_by != session).then_some(prompt.asked_by);
+    let subagent_id = (prompt.asked_by != session || sub_agent).then_some(prompt.asked_by);
     let expires_in_seconds = prompt.expires_at.map(|at| {
         u64::try_from((at - prompt.opened_at).num_milliseconds())
             .unwrap_or(0)
@@ -1009,33 +1036,27 @@ fn prompt_opened(prompt: &Prompt, session: Uuid) -> (SseEventType, Value) {
     (event_type, data)
 }
 
-/// A prompt's close, `(event type, payload)`, by how it closed: an answer names its kind, and an
-/// expiry or a cancel is of the kind the prompt was opened as, when that is known.
-fn prompt_closed(
-    id: PromptId,
-    outcome: &PromptOutcome,
-    approval: Option<bool>,
-) -> Option<(SseEventType, Value)> {
-    let (approval, word) = match outcome {
-        PromptOutcome::Answered(Answer::Approval(answer)) => (true, match answer {
+/// A prompt's close, `(event type, payload)`: of the kind it `asked`, by how it closed.
+fn prompt_closed(id: PromptId, outcome: &PromptOutcome, asked: Asked) -> (SseEventType, Value) {
+    let word = match outcome {
+        PromptOutcome::Answered(Answer::Approval(answer)) => match answer {
             ApprovalAnswer::Allow => "allow",
             ApprovalAnswer::AllowForTheSession => "allow_always",
             ApprovalAnswer::Deny => "deny",
             ApprovalAnswer::DenyForTheSession => "deny_always",
-        }),
-        PromptOutcome::Answered(Answer::Elicitation(response)) => (false, response.name()),
-        PromptOutcome::Expired => (approval?, "expired"),
-        PromptOutcome::Canceled => (approval?, "canceled"),
+        },
+        PromptOutcome::Answered(Answer::Elicitation(response)) => response.name(),
+        PromptOutcome::Expired => "expired",
+        PromptOutcome::Canceled => "canceled",
     };
-    let event_type = if approval {
-        SseEventType::ApprovalResolved
-    } else {
-        SseEventType::ElicitationResolved
+    let event_type = match asked {
+        Asked::Approval => SseEventType::ApprovalResolved,
+        Asked::Elicitation => SseEventType::ElicitationResolved,
     };
-    Some((
+    (
         event_type,
         json!({ "request_id": request_id(id), "outcome": word }),
-    ))
+    )
 }
 
 /// A notice as every JSON surface says it; one that says a prompt nobody could answer was not
@@ -1249,7 +1270,10 @@ impl HeldAnswer {
 
     fn answer(&mut self, closing: &TurnClosing) -> Result<TurnResponse, ProblemDetail> {
         let withdrawn = |problem: ProblemDetail| {
-            Err(problem.with("message_withdrawn", closing.prompt_withdrawn))
+            Err(match message_withdrawn(closing) {
+                Some(withdrawn) => problem.with("message_withdrawn", withdrawn),
+                None => problem,
+            })
         };
         match closing.ending.status {
             TurnStatus::Failed => {
@@ -1295,93 +1319,12 @@ impl HeldAnswer {
 
 // The process stream: the server feed and the webhooks.
 
-/// What the process stream has said of the sessions it tells of, which their frames need: the turn
-/// in flight on each, which sessions are sub-agents', and whether each prompt is an approval.
-#[derive(Debug, Default)]
-struct Sessions {
-    turns: HashMap<Uuid, TurnOpening>,
-    sub_agents: HashSet<Uuid>,
-    /// Sub-agents created and not at work yet: the run their creation starts is told by the
-    /// creation.
-    spawned: HashSet<Uuid>,
-    prompts: HashMap<PromptId, bool>,
-}
-
-impl Sessions {
-    /// Take what `event` says of the sessions, before it is translated: a turn's start, a
-    /// sub-agent's, a session's row.
-    fn note(&mut self, event: &ProcessEvent) {
-        match event {
-            ProcessEvent::SessionCreated(record) | ProcessEvent::Session(record) => {
-                if let Some(row) = &record.row
-                    && row.parent_id.is_some()
-                {
-                    self.sub_agents.insert(row.id);
-                }
-            }
-            ProcessEvent::Turn {
-                session,
-                event: TurnEvent::Started(opening),
-            } => {
-                if matches!(opening.opened_on, OpenedOn::Parent { .. }) {
-                    self.sub_agents.insert(*session);
-                }
-                self.turns.insert(*session, opening.clone());
-            }
-            ProcessEvent::Child {
-                event: ChildEvent::Started { child, .. },
-                ..
-            } => {
-                self.sub_agents.insert(*child);
-            }
-            ProcessEvent::Prompt {
-                event: PromptEvent::Opened(prompt),
-                ..
-            } => {
-                self.prompts.insert(prompt.id, is_approval(&prompt.kind));
-            }
-            _ => {}
-        }
-    }
-
-    /// Forget what `event` ended, once it is translated.
-    fn forget(&mut self, event: &ProcessEvent) {
-        match event {
-            ProcessEvent::Turn {
-                session,
-                event: TurnEvent::Ended(closing),
-            } if self
-                .turns
-                .get(session)
-                .is_some_and(|turn| turn.turn_id == closing.turn_id) =>
-            {
-                self.turns.remove(session);
-            }
-            ProcessEvent::SessionDeleted { id } => {
-                self.turns.remove(id);
-                self.sub_agents.remove(id);
-                self.spawned.remove(id);
-            }
-            _ => {}
-        }
-    }
-
-    fn turn_of(&self, session: Uuid) -> Option<Uuid> {
-        self.turns.get(&session).map(|turn| turn.turn_id)
-    }
-
-    fn is_sub_agent(&self, session: Uuid) -> bool {
-        self.sub_agents.contains(&session)
-    }
-}
-
 /// The server feed's translator, one a reader of `GET /v1/feed`: every session's record as it is
 /// created, changed and deleted, and the turns and prompts of root sessions, each naming its
 /// session.
 #[derive(Debug)]
 pub(crate) struct ServerFeed {
     relay_provider_errors: bool,
-    sessions: Sessions,
 }
 
 impl ServerFeed {
@@ -1390,14 +1333,12 @@ impl ServerFeed {
     pub(crate) fn new(relay_provider_errors: bool) -> Self {
         Self {
             relay_provider_errors,
-            sessions: Sessions::default(),
         }
     }
 
     /// The frame `published` becomes, under its id; none for what the server feed does not carry.
     pub(crate) fn translate(&mut self, published: &Published<ProcessEvent>) -> Vec<Out> {
         let event = &*published.event;
-        self.sessions.note(event);
         let id = published.id.map(|id| id.0);
         let due = |session: Uuid, event_type, turn_in_flight| {
             vec![Out::RecordDue(RecordDue {
@@ -1415,14 +1356,9 @@ impl ServerFeed {
                 data,
             })]
         };
-        let out = match event {
+        match event {
             ProcessEvent::SessionCreated(record) => match &record.row {
-                Some(row) => {
-                    if row.parent_id.is_some() {
-                        self.sessions.spawned.insert(row.id);
-                    }
-                    due(row.id, SseEventType::SessionCreated, None)
-                }
+                Some(row) => due(row.id, SseEventType::SessionCreated, None),
                 None => Vec::new(),
             },
             ProcessEvent::Session(record) => match &record.row {
@@ -1436,45 +1372,36 @@ impl ServerFeed {
             ProcessEvent::Child {
                 event: ChildEvent::Started { child, .. },
                 ..
-            } => {
-                if self.sessions.spawned.remove(child) {
-                    Vec::new()
-                } else {
-                    due(*child, SseEventType::SessionUpdated, Some(true))
-                }
-            }
+            } => due(*child, SseEventType::SessionUpdated, Some(true)),
             ProcessEvent::Child {
                 event: ChildEvent::Ended { child },
                 ..
             } => due(*child, SseEventType::SessionUpdated, Some(false)),
-            ProcessEvent::Turn { session, event } if !self.sessions.is_sub_agent(*session) => {
-                match event {
-                    TurnEvent::Started(opening) => {
-                        let mut data = turn_started(opening, false);
-                        stamp(&mut data, *session, Some(opening.turn_id));
-                        frame(SseEventType::TurnStarted, data)
-                    }
-                    TurnEvent::Ended(closing) => {
-                        let (event_type, data) =
-                            terminal_parts(closing, *session, self.relay_provider_errors);
-                        frame(event_type, data)
-                    }
+            ProcessEvent::Turn {
+                session,
+                whose,
+                event,
+            } if *whose == Sharing::Root => match event {
+                TurnEvent::Started(opening) => {
+                    let mut data = turn_started(opening, false);
+                    stamp(&mut data, *session, Some(opening.turn_id));
+                    frame(SseEventType::TurnStarted, data)
                 }
-            }
+                TurnEvent::Ended(closing) => {
+                    let (event_type, data) =
+                        terminal_parts(closing, *session, self.relay_provider_errors);
+                    frame(event_type, data)
+                }
+            },
             ProcessEvent::Prompt { session, event } => {
-                let said = match event {
-                    PromptEvent::Opened(prompt) => Some(prompt_opened(prompt, *session)),
-                    PromptEvent::Closed { id, outcome } => {
-                        prompt_closed(*id, outcome, self.sessions.prompts.remove(id))
+                let (event_type, mut data) = match event {
+                    PromptEvent::Opened(prompt) => prompt_opened(prompt, *session, false),
+                    PromptEvent::Closed { id, outcome, asked } => {
+                        prompt_closed(*id, outcome, *asked)
                     }
                 };
-                match said {
-                    Some((event_type, mut data)) => {
-                        stamp(&mut data, *session, self.sessions.turn_of(*session));
-                        frame(event_type, data)
-                    }
-                    None => Vec::new(),
-                }
+                stamp(&mut data, *session, published.turn);
+                frame(event_type, data)
             }
             ProcessEvent::Gap { missed } => {
                 vec![Out::Frame(Gap { dropped: *missed }.event(None))]
@@ -1487,9 +1414,7 @@ impl ServerFeed {
             | ProcessEvent::Applied(_)
             | ProcessEvent::McpServer { .. }
             | ProcessEvent::McpServerRemoved { .. } => Vec::new(),
-        };
-        self.sessions.forget(event);
-        out
+        }
     }
 }
 
@@ -1508,9 +1433,10 @@ pub(crate) struct Delivery {
 #[derive(Debug)]
 pub(crate) struct Webhooks {
     relay_provider_errors: bool,
-    sessions: Sessions,
-    /// The tasks whose end was offered for delivery: each is offered once.
-    offered: HashSet<String>,
+    /// The tasks whose end was offered for delivery, by their session, each offered once while it
+    /// may be told finished again: until a turn delivers it, or its session is let go or deleted.
+    /// Past that, the claim a delivery makes keeps its announcement to one.
+    offered: HashMap<Uuid, HashSet<String>>,
 }
 
 impl Webhooks {
@@ -1518,39 +1444,39 @@ impl Webhooks {
     pub(crate) fn new(relay_provider_errors: bool) -> Self {
         Self {
             relay_provider_errors,
-            sessions: Sessions::default(),
-            offered: HashSet::new(),
+            offered: HashMap::new(),
         }
+    }
+
+    /// How many tasks it holds.
+    #[cfg(test)]
+    pub(crate) fn held_for_test(&self) -> usize {
+        self.offered.values().map(HashSet::len).sum()
     }
 
     /// The deliveries `published` makes. What a gap held is not delivered.
     pub(crate) fn deliveries(&mut self, published: &Published<ProcessEvent>) -> Vec<Delivery> {
-        let event = &*published.event;
-        self.sessions.note(event);
         let delivery = |event, data| Delivery {
             event,
             data,
             claims: None,
         };
-        let out = match event {
+        match &*published.event {
             ProcessEvent::Turn {
                 session,
+                whose: Sharing::Root,
                 event: TurnEvent::Ended(closing),
-            } if !self.sessions.is_sub_agent(*session) => {
-                let opened_by_one_owed = self.sessions.turns.get(session).is_some_and(|turn| {
-                    turn.turn_id == closing.turn_id
-                        && matches!(
-                            turn.source,
-                            TurnSource::Client | TurnSource::Inbox | TurnSource::Schedule
-                        )
-                });
+            } if matches!(
+                closing.source,
+                TurnSource::Client | TurnSource::Inbox | TurnSource::Schedule
+            ) =>
+            {
                 let event = match closing.ending.status {
                     TurnStatus::Succeeded => Some(WebhookEvent::TurnFinished),
                     TurnStatus::Failed => Some(WebhookEvent::TurnFailed),
                     TurnStatus::Canceled => None,
                 };
                 event
-                    .filter(|_| opened_by_one_owed)
                     .map(|event| {
                         delivery(
                             event,
@@ -1560,12 +1486,12 @@ impl Webhooks {
                     .into_iter()
                     .collect()
             }
-            ProcessEvent::Task(task)
-                if task.status.is_terminal()
+            ProcessEvent::Task(task) => {
+                let offered = self.offered.entry(task.session_id).or_default();
+                let out = (task.status.is_terminal()
                     && task.announced_at.is_none()
-                    && self.offered.insert(task.id.clone()) =>
-            {
-                vec![Delivery {
+                    && offered.insert(task.id.clone()))
+                .then(|| Delivery {
                     event: WebhookEvent::TaskFinished,
                     data: json!({
                         "task_id": task.id,
@@ -1574,27 +1500,40 @@ impl Webhooks {
                         "status": task.status.name(),
                     }),
                     claims: Some(task.id.clone()),
-                }]
+                });
+                if task.delivered_at.is_some() {
+                    offered.remove(&task.id);
+                }
+                if offered.is_empty() {
+                    self.offered.remove(&task.session_id);
+                }
+                out.into_iter().collect()
             }
-            ProcessEvent::Inbox { session, change } => {
+            ProcessEvent::Inbox {
+                session,
+                whose,
+                change,
+            } => {
                 let fire =
                     matches!(change.item.origin, InboxOrigin::Fire(_)) && change.was.is_none();
                 inbox_said(change, self.relay_provider_errors)
                     .and_then(|said| said.delivery.map(|delivery| (said.event_type, delivery)))
-                    .filter(|_| fire || !self.sessions.is_sub_agent(*session))
+                    .filter(|_| fire || *whose == Sharing::Root)
                     .map(|(event_type, (event, mut data))| {
                         if event_type == SseEventType::InboxDelivered {
-                            stamp(&mut data, *session, self.sessions.turn_of(*session));
+                            stamp(&mut data, *session, published.turn);
                         }
                         delivery(event, data)
                     })
                     .into_iter()
                     .collect()
             }
+            ProcessEvent::Released { id } | ProcessEvent::SessionDeleted { id } => {
+                self.offered.remove(id);
+                Vec::new()
+            }
             _ => Vec::new(),
-        };
-        self.sessions.forget(event);
-        out
+        }
     }
 }
 

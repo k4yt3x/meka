@@ -15,7 +15,7 @@ use crate::runtime::{
         tests::{Install, Scripts, registered, says, stored, within},
     },
     session::tests::{fire_next, until_ended, watch},
-    stream::ProcessSubscription,
+    stream::{ProcessSubscription, Sharing},
 };
 
 // Fixtures.
@@ -78,15 +78,26 @@ fn told_of(seen: &[Arc<Event>], item: Uuid) -> Vec<(Option<InboxState>, InboxSta
         .collect()
 }
 
-/// Each change of an inbox item `process` holds now: its session, the item, the state it was in,
-/// and the one it left.
+/// Each change of an inbox item `process` holds now: its session and whose it is, the item, the
+/// state it was in, and the one it left.
 fn announced(
     process: &mut ProcessSubscription,
-) -> Vec<(Uuid, Uuid, Option<InboxState>, InboxState)> {
+) -> Vec<(Uuid, Sharing, Uuid, Option<InboxState>, InboxState)> {
     let mut told = Vec::new();
     while let Some(Some(published)) = process.next().now_or_never() {
-        if let ProcessEvent::Inbox { session, change } = &*published.event {
-            told.push((*session, change.item.id, change.was, change.item.state()));
+        if let ProcessEvent::Inbox {
+            session,
+            whose,
+            change,
+        } = &*published.event
+        {
+            told.push((
+                *session,
+                *whose,
+                change.item.id,
+                change.was,
+                change.item.state(),
+            ));
         }
     }
     told
@@ -157,6 +168,7 @@ async fn a_tool_cancel_tells_its_waiting_fire_withdrawn_once() {
     )]);
     assert_eq!(announced(&mut process), [(
         id,
+        Sharing::Root,
         fire,
         Some(InboxState::Pending),
         InboxState::Withdrawn
@@ -197,6 +209,7 @@ async fn a_host_cancel_of_a_resident_session_s_schedule_is_told_by_the_session_o
     )]);
     assert_eq!(announced(&mut process), [(
         id,
+        Sharing::Root,
         fire,
         Some(InboxState::Pending),
         InboxState::Withdrawn
@@ -221,11 +234,49 @@ async fn a_dormant_cancel_announces_each_fire_withdrawn_once() {
 
     assert_eq!(announced(&mut process), [(
         id,
+        Sharing::Root,
         fire,
         Some(InboxState::Pending),
         InboxState::Withdrawn
     )]);
     assert!(!registered(&runtime, id), "nothing holds the session after");
+}
+
+/// A cancel of a schedule a dormant sub-agent's row holds, which no door makes but an older store
+/// may hold, announces its fire as a sub-agent's, as the row records it.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_sub_agent_s_cancel_announces_its_fire_as_a_sub_agent_s() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = runtime(&install, &scripts).await;
+    let parent = stored(&install, &runtime).await;
+    let store = runtime.store_for_test();
+    let (child, lock) = store
+        .create_child_session_for_test(
+            parent,
+            Some(install.work()),
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    drop(lock);
+    let (schedule, fire) = with_a_waiting_fire(&store, child).await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    within(runtime.schedules().cancel(&schedule.id, None))
+        .await
+        .expect("canceled");
+
+    assert_eq!(announced(&mut process), [(
+        child,
+        Sharing::Child,
+        fire,
+        Some(InboxState::Pending),
+        InboxState::Withdrawn
+    )]);
 }
 
 /// A fire a cancel withdrew is told withdrawn because somebody asked, as the store's write
@@ -296,6 +347,7 @@ async fn a_dormant_cancel_of_a_session_another_process_holds_is_made_and_told() 
 
     assert_eq!(announced(&mut process), [(
         id,
+        Sharing::Root,
         fire,
         Some(InboxState::Pending),
         InboxState::Withdrawn

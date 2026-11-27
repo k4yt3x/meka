@@ -53,7 +53,7 @@ use super::{
     assembly::refuse_a_spawned_session,
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
     event::{
-        Answer as PromptAnswer, ChildEvent, ClosedBecause, CompactionEvent, Event, EventId,
+        Answer as PromptAnswer, Asked, ChildEvent, ClosedBecause, CompactionEvent, Event, EventId,
         HighWaterMark, InboxChange, Numbered, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef,
         Preview, ProfileFit, Prompt, PromptEvent, PromptId, PromptOutcome, Publisher, Recorded,
         Row, RowPosition, SessionRecord, SessionSettings, SessionState, Snapshot, TurnClosing,
@@ -3080,6 +3080,7 @@ impl Session {
             self.publish(Event::Prompt(PromptEvent::Closed {
                 id: prompt.id,
                 outcome: PromptOutcome::Canceled,
+                asked: Asked::of(&prompt.kind),
             }));
         }
         // Claimed here, once the runs have ended, and whatever ended the turn, unlike the claim a
@@ -3521,10 +3522,16 @@ impl Session {
             Outcome::Died { .. } => (owed, Err(task_died())),
         });
         let spent = tree_spend(&self.agent);
+        // Announced by now, so its start was published with the source it ends with.
+        let opened_by = self
+            .in_flight
+            .as_ref()
+            .map(|in_flight| in_flight.opening.source);
         let Some(flight) = self.turn_flight() else {
             return;
         };
-        let closing = closing_of(&flight.turn, outcome, position, ended_at, spent);
+        let source = opened_by.unwrap_or(flight.turn.source);
+        let closing = closing_of(&flight.turn, outcome, position, ended_at, spent, source);
         // The ending is on record by now: the engine closed the turn's row, or the settle of the
         // dead turn did.
         drop(self.take_flight(conversation));
@@ -3562,12 +3569,22 @@ impl Session {
     // What the session keeps as it publishes.
 
     fn publish(&mut self, event: Event) {
+        // A turn's end is its own, though the turn is no longer in flight once it is noted.
+        let ended = match &event {
+            Event::Turn(TurnEvent::Ended(closing)) => Some(closing.turn_id),
+            _ => None,
+        };
         let kept = self.note(&event);
-        self.tee.share(&event);
+        let turn = ended.or_else(|| {
+            self.in_flight
+                .as_ref()
+                .map(|in_flight| in_flight.opening.turn_id)
+        });
+        self.tee.share(&event, turn);
         if let Event::Prompt(prompt) = &event {
             self.mirror(prompt);
         }
-        let publication = self.publisher.publish(event);
+        let publication = self.publisher.publish_in(event, turn);
         if let (Some(kept), Some(id)) = (kept, publication.id) {
             self.keep_numbered(kept, id);
         }
@@ -4426,14 +4443,16 @@ fn tree_spend(agent: &Agent) -> TurnUsage {
 }
 
 /// A turn's end, built from its ending (the engine's, or the dead turn's settlement), whether its
-/// prompt was taken back, the log's end, what the tree spent across it (`spent`, the counters
-/// now) and, live only, the error a failed turn ended on.
+/// prompt was taken back, who opened it (`source`, as its start said), the log's end, what the
+/// tree spent across it (`spent`, the counters now) and, live only, the error a failed turn ended
+/// on.
 fn closing_of(
     turn: &Turn,
     outcome: Outcome,
     position: RowPosition,
     ended_at: DateTime<Utc>,
     spent: TurnUsage,
+    source: TurnSource,
 ) -> TurnClosing {
     let recorded = || turn.ended.clone().or_else(|| turn.ledger.ending());
     let (ending, refusal_text, error) = match outcome {
@@ -4473,6 +4492,7 @@ fn closing_of(
         tree_usage,
         refusal_text,
         prompt_withdrawn: turn.ledger.took_its_prompt_back(),
+        source,
         position,
         failure,
     }

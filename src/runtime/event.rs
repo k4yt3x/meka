@@ -180,6 +180,11 @@ impl Vocabulary for Event {
 pub(crate) struct Published<E = Event> {
     /// `None` for an event that is not part of the session's stream ([`Event::is_numbered`]).
     pub(crate) id: Option<EventId>,
+    /// The turn in flight on the session the event is of, as it was published: a turn's own
+    /// `Started` and `Ended` carry it, so everything from its start through its end names it. None
+    /// between turns, and none on what a publisher says of itself: what is said to one reader, and
+    /// what the process stream carries that no session shared.
+    pub(crate) turn: Option<Uuid>,
     pub(crate) event: Arc<E>,
 }
 
@@ -188,6 +193,7 @@ impl<E> Published<E> {
     pub(crate) fn to_one(event: E) -> Self {
         Self {
             id: None,
+            turn: None,
             event: Arc::new(event),
         }
     }
@@ -260,6 +266,8 @@ pub(crate) struct TurnClosing {
     pub(crate) tree_usage: TurnUsage,
     pub(crate) refusal_text: Option<String>,
     pub(crate) prompt_withdrawn: bool,
+    /// Who opened it, as its `Started` said.
+    pub(crate) source: TurnSource,
     /// The conversation's position once the turn was settled.
     pub(crate) position: RowPosition,
     /// Live only: the error itself, with the provider's own text, which the record keeps none of
@@ -584,7 +592,25 @@ pub(crate) enum PromptEvent {
     Closed {
         id: PromptId,
         outcome: PromptOutcome,
+        /// What it asked, so that a reader that was never handed its opening words its close.
+        asked: Asked,
     },
+}
+
+/// What a prompt asks, as its close says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Approval,
+    Elicitation,
+}
+
+impl Asked {
+    pub(crate) fn of(kind: &PromptKind) -> Self {
+        match kind {
+            PromptKind::Approval { .. } => Self::Approval,
+            PromptKind::Elicitation { .. } => Self::Elicitation,
+        }
+    }
 }
 
 /// Names one prompt of a session.
@@ -1099,9 +1125,16 @@ impl<E: Vocabulary> Publisher<E> {
     /// queue when it attached after events it is no longer handed or fell behind, and `Closed` by
     /// its queue once this publisher is closed or dropped.
     pub(crate) fn publish(&mut self, event: E) -> Publication {
+        self.publish_in(event, None)
+    }
+
+    /// [`Self::publish`] `event`, said in `turn`, which its readers and the ring are handed with
+    /// it ([`Published::turn`]).
+    pub(crate) fn publish_in(&mut self, event: E, turn: Option<Uuid>) -> Publication {
         let id = event.is_numbered().then(|| self.ids.issue());
         let published = Published {
             id,
+            turn,
             event: Arc::new(event),
         };
         if id.is_some() {

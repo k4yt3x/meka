@@ -34,6 +34,7 @@ use crate::runtime::{
     observer::{Observer, Subscription},
     process::{NewSession, RuntimeSettings, RuntimeSetup, WriteRow},
     prompt::ClientAnswers,
+    stream::Sharing,
 };
 
 /// `[schedule].poll_interval` as the installation leaves it: every poller's.
@@ -905,20 +906,21 @@ async fn fired(store: &Store, schedule: &Schedule) -> QueuedFire {
 async fn arrivals_of(
     process: &mut crate::runtime::stream::ProcessSubscription,
     item: Uuid,
-) -> Vec<Option<Uuid>> {
-    let arrived = |published: &crate::runtime::event::Published<ProcessEvent>| match &*published
-        .event
-    {
-        ProcessEvent::Inbox { change, .. } if change.item.id == item && change.was.is_none() => {
-            Some(change.replaces)
-        }
-        _ => None,
-    };
+) -> Vec<(Sharing, Option<Uuid>)> {
+    let arrived =
+        |published: &crate::runtime::event::Published<ProcessEvent>| match &*published.event {
+            ProcessEvent::Inbox { change, whose, .. }
+                if change.item.id == item && change.was.is_none() =>
+            {
+                Some((*whose, change.replaces))
+            }
+            _ => None,
+        };
     let mut told = Vec::new();
     loop {
         let published = within(process.next()).await.expect("the stream goes on");
-        if let Some(replaces) = arrived(&published) {
-            told.push(replaces);
+        if let Some(arrival) = arrived(&published) {
+            told.push(arrival);
             break;
         }
     }
@@ -945,8 +947,9 @@ async fn a_fire_that_joins_one_put_off_is_told_arrived_once_and_opens_nothing() 
     let mut process = runtime.subscribe(ReadFrom::Now);
 
     runtime.tell(id, Waiting::Fire(second));
-    assert_eq!(arrivals_of(&mut process, second.item_id).await, [Some(
-        first.item_id
+    assert_eq!(arrivals_of(&mut process, second.item_id).await, [(
+        Sharing::Root,
+        Some(first.item_id)
     )]);
     assert!(!runtime.is_registered(id), "opened for a fire not due");
 }
@@ -977,10 +980,12 @@ async fn a_fire_for_a_session_this_process_cannot_hold_is_told_arrived_once_and_
     drop(lock);
     let mut process = runtime.subscribe(ReadFrom::Now);
 
-    for session in [held, child] {
+    for (session, whose) in [(held, Sharing::Root), (child, Sharing::Child)] {
         let fire = queued_fire(&store, session).await;
         runtime.tell(session, Waiting::Fire(fire));
-        assert_eq!(arrivals_of(&mut process, fire.item_id).await, [None]);
+        assert_eq!(arrivals_of(&mut process, fire.item_id).await, [(
+            whose, None
+        )]);
         assert!(untouched(&item_now(&store, fire.item_id).await));
     }
 }
@@ -1550,39 +1555,62 @@ async fn a_lease_held_at_shutdown_is_handed_back_and_another_runtime_fires_the_s
     assert!(fired.last_fired_at.is_some(), "{fired:?}");
 }
 
-/// The items an opening's refusal puts off are told on the process stream, each with the refusal:
-/// the session they wait for is resident nowhere to tell them.
+/// The items an opening's refusal puts off are told on the process stream, each with the refusal
+/// and whose session it is: the session they wait for is resident nowhere to tell them. A
+/// sub-agent's is refused as not drivable, which puts nothing off, but for a refusal the opening
+/// met before it could ask.
 #[tokio::test(start_paused = true)]
 async fn the_items_an_opening_s_refusal_puts_off_are_told_with_the_refusal() {
     let store =
         Store::with_clock_for_test(Clock::following_tokio_for_test(start_of_the_tests())).await;
     let id = meka_store::testing::plain_session(&store, "hello").await;
-    let item = left(&store, id, "a message").await;
+    let (child, lock) = store
+        .create_child_session_for_test(
+            id,
+            None,
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    drop(lock);
     let stream = Arc::new(ProcessStream::new(store.clock(), 256));
     let mut process = stream.subscribe(ReadFrom::Now);
 
-    Watching {
-        stream: Arc::clone(&stream),
-        ..watching(&store, Serves::Unheld)
-    }
-    .opened(
-        id,
-        None,
-        Err(MekaError::Usage("no working directory".to_string())),
-    )
-    .await;
-    let told = futures::FutureExt::now_or_never(process.next())
-        .flatten()
-        .expect("the put-off is told");
-    match &*told.event {
-        ProcessEvent::Inbox { session, change } => {
-            assert_eq!((*session, change.item.id), (id, item.id));
-            assert!(
-                matches!(change.failure.as_deref(), Some(MekaError::Usage(_))),
-                "{change:?}"
-            );
+    for (session, whose_it_is) in [(id, Sharing::Root), (child, Sharing::Child)] {
+        let item = left(&store, session, "a message").await;
+        Watching {
+            stream: Arc::clone(&stream),
+            ..watching(&store, Serves::Unheld)
         }
-        other => panic!("an inbox change is told: {other:?}"),
+        .opened(
+            session,
+            None,
+            Err(MekaError::Usage("no working directory".to_string())),
+        )
+        .await;
+        let told = futures::FutureExt::now_or_never(process.next())
+            .flatten()
+            .expect("the put-off is told");
+        match &*told.event {
+            ProcessEvent::Inbox {
+                session: told_of,
+                whose,
+                change,
+            } => {
+                assert_eq!(
+                    (*told_of, *whose, change.item.id),
+                    (session, whose_it_is, item.id)
+                );
+                assert!(
+                    matches!(change.failure.as_deref(), Some(MekaError::Usage(_))),
+                    "{change:?}"
+                );
+            }
+            other => panic!("an inbox change is told: {other:?}"),
+        }
     }
 }
 

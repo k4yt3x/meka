@@ -1467,6 +1467,11 @@ fn panic_terminal(panic: tokio::task::JoinError, turn_id: Uuid, session_id: Uuid
         .unwrap_or_else(|_| Event::default().comment("panic terminal serialize-failed"))
 }
 
+/// What a stream that closed under the turn its reader followed, with no outcome recorded, says
+/// of it in its `turn.failed`.
+pub(crate) const STREAM_DETACHED: &str = "the turn's stream closed without recording an outcome; \
+                                          read `GET /v1/sessions/{id}/history` for what completed";
+
 /// The `turn.canceled` terminal of a turn `reason` stopped, as `(event type, payload)`, with
 /// `message_withdrawn` when the turn began.
 pub(crate) fn canceled_parts(
@@ -2104,8 +2109,7 @@ fn build_reattach_stream(
                                 "type": crate::host::http::errors::ErrorKind::StreamDetached.type_uri(),
                                 "title": crate::host::http::errors::ErrorKind::StreamDetached.title(),
                                 "status": 500,
-                                "detail": "the turn's stream closed without recording an outcome; \
-                                           read `GET /v1/sessions/{id}/history` for what completed",
+                                "detail": STREAM_DETACHED,
                             },
                         }))
                         .unwrap_or_else(|_| Event::default().comment("detached serialize-failed")));

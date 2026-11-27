@@ -45,8 +45,8 @@ use uuid::Uuid;
 
 use super::{
     event::{
-        Answer as PromptAnswer, ApprovalAnswer, Event, Notice, NoticeKind, ObserverId, Prompt,
-        PromptEvent, PromptId, PromptKind, PromptOutcome, Unanswerable, Unasked,
+        Answer as PromptAnswer, ApprovalAnswer, Asked, Event, Notice, NoticeKind, ObserverId,
+        Prompt, PromptEvent, PromptId, PromptKind, PromptOutcome, Unanswerable, Unasked,
     },
     observer::Observer,
     sink::Report,
@@ -934,7 +934,7 @@ impl Prompts {
             // The work that asked went before the answer reached it: nothing waits for the answer.
             return (
                 Err(MekaError::PromptGone { prompt }),
-                Some(closed(id, gone(deadline, Instant::now()))),
+                Some(closed(&opened, gone(deadline, Instant::now()))),
             );
         }
         // An "always" answer is kept only when the asker received the answer it came with.
@@ -947,7 +947,10 @@ impl Prompts {
                 ApprovalAnswer::Allow | ApprovalAnswer::Deny => {}
             }
         }
-        (Ok(()), Some(closed(id, PromptOutcome::Answered(answer))))
+        (
+            Ok(()),
+            Some(closed(&opened, PromptOutcome::Answered(answer))),
+        )
     }
 
     /// What comes due first among the open prompts: the stop of the work that asked, an asker
@@ -1058,7 +1061,7 @@ impl Prompts {
             }
             Closing::Gone => gone(deadline, now),
         };
-        Some(closed(id, outcome))
+        Some(closed(&prompt, outcome))
     }
 
     /// The prompts open now, in the order they were opened.
@@ -1082,8 +1085,12 @@ fn gone(deadline: Option<Instant>, now: Instant) -> PromptOutcome {
     }
 }
 
-fn closed(id: PromptId, outcome: PromptOutcome) -> Event {
-    Event::Prompt(PromptEvent::Closed { id, outcome })
+fn closed(prompt: &Prompt, outcome: PromptOutcome) -> Event {
+    Event::Prompt(PromptEvent::Closed {
+        id: prompt.id,
+        outcome,
+        asked: Asked::of(&prompt.kind),
+    })
 }
 
 fn outcome_of(answer: ApprovalAnswer) -> PermissionOutcome {

@@ -7032,6 +7032,60 @@ async fn a_compaction_between_turns_is_a_turn_with_both_events() {
     assert_eq!(row.source, TurnSource::Compaction);
 }
 
+/// Each event a session publishes says the turn in flight as it was published: a turn's own start
+/// and end that turn, everything between them that turn, and what is said between turns none. An
+/// observer attaching after is replayed each with the turn it was published in, and each turn's
+/// end says who opened it.
+#[tokio::test(start_paused = true)]
+async fn each_event_says_the_turn_it_was_published_in_and_the_ring_replays_it() {
+    let (session, mut events) = compactable(Setup::new(replies(&["one", "a summary"]))).await;
+    within(session.handle.set(SettingChange::Pinned(true)))
+        .await
+        .expect("pinned");
+    within(session.handle.compact(Compact::default()))
+        .await
+        .expect("compacted");
+    until_ended(&mut events).await;
+    let mut replay = within(session.handle.attach(Observer {
+        reads_from: ReadFrom::Held,
+        ..Observer::default()
+    }))
+    .await
+    .expect("attached");
+    let mut said = Vec::new();
+    while let Some(Some(published)) = replay.next().now_or_never() {
+        said.push(published);
+    }
+    let mut in_flight = None;
+    let mut between = 0;
+    let mut sources = Vec::new();
+    for published in said.iter().filter(|published| published.id.is_some()) {
+        let expected = match &*published.event {
+            Event::Turn(TurnEvent::Started(opening)) => {
+                in_flight = Some(opening.turn_id);
+                in_flight
+            }
+            Event::Turn(TurnEvent::Ended(closing)) => {
+                sources.push(closing.source);
+                in_flight.take()
+            }
+            _ => in_flight,
+        };
+        if expected.is_none() {
+            between += 1;
+        }
+        assert_eq!(published.turn, expected, "{:?}", published.event);
+    }
+    assert!(between > 0, "something was said between turns: {said:?}");
+    assert_eq!(sources, [TurnSource::Client, TurnSource::Compaction]);
+    assert!(
+        said.iter()
+            .filter(|published| published.id.is_none())
+            .all(|published| published.turn.is_none()),
+        "what is said to one observer is said in no turn"
+    );
+}
+
 /// A compaction whose task dies after its close ends on the ending its close recorded, which its
 /// row keeps, and its caller is told it did not end.
 #[tokio::test(start_paused = true)]

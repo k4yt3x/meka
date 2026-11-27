@@ -67,7 +67,7 @@ use super::{
     prompt::{self, Asking, Work},
     session::{ParentCall, Residency, Stays, edit_died},
     sink::{Intake, Report, Sink},
-    stream::ProcessEvent,
+    stream::{ProcessEvent, Sharing},
 };
 
 // The port.
@@ -1308,6 +1308,7 @@ pub(super) async fn steer_a_child(
         let change = InboxChange::arrived(item.clone(), None);
         runtime.announce(ProcessEvent::Inbox {
             session: child,
+            whose: Sharing::Child,
             change,
         });
     }

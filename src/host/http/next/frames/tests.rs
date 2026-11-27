@@ -39,12 +39,41 @@ const TURN: Uuid = Uuid::from_u128(0x20);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1_000);
 
-/// `event` as published, under an id of its own.
+/// `event` as published between turns, under an id of its own.
 fn numbered(event: Event) -> Published {
+    said_in(event, None)
+}
+
+/// `event` as published in `turn`, under an id of its own.
+fn said_in(event: Event, turn: Option<Uuid>) -> Published {
     Published {
         id: Some(EventId(NEXT_ID.fetch_add(1, Ordering::SeqCst))),
+        turn,
         event: Arc::new(event),
     }
+}
+
+/// `events` as a session publishes them, each in the turn in flight as it is: a turn's own start
+/// and end in that turn.
+fn in_their_turns(events: Vec<Event>) -> Vec<Published> {
+    let mut turn = None;
+    events
+        .into_iter()
+        .map(|event| {
+            let said = match &event {
+                Event::Turn(TurnEvent::Started(opening)) => {
+                    turn = Some(opening.turn_id);
+                    turn
+                }
+                Event::Turn(TurnEvent::Ended(closing)) => {
+                    turn = None;
+                    Some(closing.turn_id)
+                }
+                _ => turn,
+            };
+            said_in(event, said)
+        })
+        .collect()
 }
 
 fn terms() -> ReaderTerms {
@@ -58,12 +87,13 @@ fn terms() -> ReaderTerms {
     }
 }
 
-/// The frames `events` become for a reader under `terms`, a record due standing for nothing.
+/// The frames `events` become for a reader under `terms`, published as a session publishes them,
+/// a record due standing for nothing.
 fn told(terms: ReaderTerms, events: Vec<Event>) -> Vec<SseEvent> {
     let mut reader = Reader::new(terms);
-    events
+    in_their_turns(events)
         .into_iter()
-        .flat_map(|event| reader.translate(&numbered(event)))
+        .flat_map(|published| reader.translate(&published))
         .filter_map(|out| match out {
             Out::Frame(frame) => Some(frame),
             Out::RecordDue(_) => None,
@@ -106,6 +136,7 @@ fn closing(ending: TurnEnding) -> TurnClosing {
         tree_usage: TurnUsage::default(),
         refusal_text: None,
         prompt_withdrawn: false,
+        source: TurnSource::Client,
         position: RowPosition(9),
         failure: None,
     }
@@ -623,9 +654,10 @@ fn translate_mcp_progress_as_a_tool_call_progress_event() {
     );
 }
 
-/// A session's record is no frame of the event's own: it is due, and read.
+/// A session's record is no frame of the event's own: it is due, and read; a record with no row
+/// yet is nothing.
 #[test]
-fn translate_session_started_drops() {
+fn a_session_s_record_is_due_and_an_unwritten_one_is_nothing() {
     let mut reader = Reader::new(terms());
     let out = reader.translate(&numbered(Event::Session(Box::new(record(None)))));
     let [Out::RecordDue(due)] = out.as_slice() else {
@@ -735,15 +767,12 @@ fn a_reader_joining_while_a_call_runs_names_its_output_by_the_call() {
     assert_eq!(frame.data["id"], "tu_1");
 }
 
-/// A session's record due on its own feed names the turn in flight, as every frame of it does.
+/// A session's record due on its own feed names the turn it was said in, as every frame of it
+/// does, though the reader joined after that turn's start.
 #[test]
 fn a_session_s_record_on_its_feed_names_the_turn_in_flight() {
     let mut reader = Reader::new(terms());
-    reader.translate(&numbered(Event::Turn(TurnEvent::Started(opening(
-        TurnSource::Client,
-        OpenedOn::Nothing,
-    )))));
-    let out = reader.translate(&numbered(Event::Session(Box::new(record(None)))));
+    let out = reader.translate(&said_in(Event::Session(Box::new(record(None))), Some(TURN)));
     let [Out::RecordDue(due)] = out.as_slice() else {
         panic!("a record due: {out:#?}");
     };
@@ -942,14 +971,17 @@ fn an_elicitation_counts_its_seconds_up_and_closes_by_its_outcome() {
         Event::Prompt(PromptEvent::Closed {
             id,
             outcome: PromptOutcome::Expired,
+            asked: Asked::Elicitation,
         }),
         Event::Prompt(PromptEvent::Closed {
             id: PromptId(Uuid::from_u128(0x42)),
             outcome: PromptOutcome::Answered(Answer::Elicitation(ElicitationResponse::Decline)),
+            asked: Asked::Elicitation,
         }),
         Event::Prompt(PromptEvent::Closed {
             id: PromptId(Uuid::from_u128(0x43)),
             outcome: PromptOutcome::Answered(Answer::Approval(ApprovalAnswer::AllowForTheSession)),
+            asked: Asked::Approval,
         }),
     ]);
     assert_eq!(frames[0].event_type, SseEventType::ElicitationRequested);
@@ -1325,6 +1357,7 @@ fn replay_drops_prompts_that_are_no_longer_open() {
     publisher.publish(Event::Prompt(PromptEvent::Closed {
         id: answered.id,
         outcome: PromptOutcome::Answered(Answer::Approval(ApprovalAnswer::Allow)),
+        asked: Asked::Approval,
     }));
     publisher.publish(Event::Prompt(PromptEvent::Opened(open.clone())));
     let mut snapshot = snapshot(None, None);
@@ -1347,6 +1380,7 @@ fn replay_drops_prompts_that_are_no_longer_open() {
     publisher.publish(Event::Prompt(PromptEvent::Closed {
         id: PromptId(Uuid::from_u128(0x51)),
         outcome: PromptOutcome::Expired,
+        asked: Asked::Elicitation,
     }));
     while let Some(Some(published)) = queue.next().now_or_never() {
         frames.extend(frames_of(reader.translate(&published)));
@@ -1379,6 +1413,7 @@ fn a_prompt_open_at_the_snapshot_closes_by_its_kind() {
         PromptEvent::Closed {
             id: PromptId(Uuid::from_u128(0x53)),
             outcome: PromptOutcome::Canceled,
+            asked: Asked::Elicitation,
         },
     ))));
     let [frame] = frames.as_slice() else {
@@ -1835,9 +1870,16 @@ fn an_item_s_error_is_stated_as_the_webhook_s_problem() {
 
 // The process stream.
 
+/// `event` as the process stream publishes it of its own, under an id of its own.
 fn process(event: ProcessEvent) -> Published<ProcessEvent> {
+    shared_in(event, None)
+}
+
+/// `event` as a session shares it, said in `turn`, under an id of its own.
+fn shared_in(event: ProcessEvent, turn: Option<Uuid>) -> Published<ProcessEvent> {
     Published {
         id: Some(EventId(NEXT_ID.fetch_add(1, Ordering::SeqCst))),
+        turn,
         event: Arc::new(event),
     }
 }
@@ -1851,8 +1893,9 @@ fn kinds_of(out: &[Out]) -> Vec<(&'static str, Option<bool>)> {
         .collect()
 }
 
-/// The server feed tells every session's record and a root's turns and prompts; a sub-agent's
-/// run is told by its record, its creation standing for the run it starts.
+/// The server feed tells every session's record and a root's turns and prompts, each prompt named
+/// by the turn it was said in; a sub-agent's run is told by its record, at each start and end of
+/// its work, a spawn's first among them, behind the record that announces it.
 #[test]
 fn the_server_feed_tells_records_and_a_root_s_turns_and_prompts() {
     let worker = Uuid::from_u128(0x9);
@@ -1862,77 +1905,200 @@ fn the_server_feed_tells_records_and_a_root_s_turns_and_prompts() {
     }
     let mut feed = ServerFeed::new(false);
     let mut out = Vec::new();
-    for event in [
-        ProcessEvent::SessionCreated(Box::new(record(None))),
-        ProcessEvent::Turn {
-            session: SESSION,
-            event: TurnEvent::Started(opening(TurnSource::Client, OpenedOn::Nothing)),
-        },
-        ProcessEvent::Prompt {
-            session: SESSION,
-            event: PromptEvent::Opened(approval(0x60, json!({}))),
-        },
-        ProcessEvent::SessionCreated(Box::new(worker_record)),
-        ProcessEvent::Child {
-            session: SESSION,
-            event: ChildEvent::Started {
-                child: worker,
-                call: "tu_1".to_string(),
-                background: false,
+    for (event, turn) in [
+        (ProcessEvent::SessionCreated(Box::new(record(None))), None),
+        (
+            ProcessEvent::Turn {
+                session: SESSION,
+                whose: Sharing::Root,
+                event: TurnEvent::Started(opening(TurnSource::Client, OpenedOn::Nothing)),
             },
-        },
-        ProcessEvent::Turn {
-            session: worker,
-            event: TurnEvent::Started(opening(TurnSource::Parent, OpenedOn::Parent {
-                parent: SESSION,
-                call: Some("tu_1".to_string()),
-            })),
-        },
-        ProcessEvent::Inbox {
-            session: SESSION,
-            change: change(sent_item(), None),
-        },
-        ProcessEvent::Child {
-            session: SESSION,
-            event: ChildEvent::Ended { child: worker },
-        },
-        ProcessEvent::Child {
-            session: SESSION,
-            event: ChildEvent::Started {
-                child: worker,
-                call: "tu_2".to_string(),
-                background: false,
+            Some(TURN),
+        ),
+        (
+            ProcessEvent::Prompt {
+                session: SESSION,
+                event: PromptEvent::Opened(approval(0x60, json!({}))),
             },
-        },
-        ProcessEvent::Turn {
-            session: SESSION,
-            event: TurnEvent::Ended(succeeded()),
-        },
-        ProcessEvent::SessionDeleted { id: worker },
-        ProcessEvent::Gap { missed: None },
+            Some(TURN),
+        ),
+        (ProcessEvent::SessionCreated(Box::new(worker_record)), None),
+        (
+            ProcessEvent::Child {
+                session: SESSION,
+                event: ChildEvent::Started {
+                    child: worker,
+                    call: "tu_1".to_string(),
+                    background: false,
+                },
+            },
+            Some(TURN),
+        ),
+        (
+            ProcessEvent::Turn {
+                session: worker,
+                whose: Sharing::Child,
+                event: TurnEvent::Started(opening(TurnSource::Parent, OpenedOn::Parent {
+                    parent: SESSION,
+                    call: Some("tu_1".to_string()),
+                })),
+            },
+            Some(TURN),
+        ),
+        (
+            ProcessEvent::Inbox {
+                session: SESSION,
+                whose: Sharing::Root,
+                change: change(sent_item(), None),
+            },
+            Some(TURN),
+        ),
+        (
+            ProcessEvent::Child {
+                session: SESSION,
+                event: ChildEvent::Ended { child: worker },
+            },
+            Some(TURN),
+        ),
+        (
+            ProcessEvent::Child {
+                session: SESSION,
+                event: ChildEvent::Started {
+                    child: worker,
+                    call: "tu_2".to_string(),
+                    background: false,
+                },
+            },
+            Some(TURN),
+        ),
+        (
+            ProcessEvent::Prompt {
+                session: SESSION,
+                event: PromptEvent::Closed {
+                    id: PromptId(Uuid::from_u128(0x60)),
+                    outcome: PromptOutcome::Canceled,
+                    asked: Asked::Approval,
+                },
+            },
+            Some(TURN),
+        ),
+        (
+            ProcessEvent::Turn {
+                session: SESSION,
+                whose: Sharing::Root,
+                event: TurnEvent::Ended(succeeded()),
+            },
+            Some(TURN),
+        ),
+        (ProcessEvent::SessionDeleted { id: worker }, None),
+        (ProcessEvent::Gap { missed: None }, None),
     ] {
-        out.extend(feed.translate(&process(event)));
+        out.extend(feed.translate(&shared_in(event, turn)));
     }
     assert_eq!(kinds_of(&out), [
         ("session.created", None),
         ("turn.started", None),
         ("approval.requested", None),
         ("session.created", None),
+        ("session.updated", Some(true)),
         ("session.updated", Some(false)),
         ("session.updated", Some(true)),
+        ("approval.resolved", None),
         ("turn.finished", None),
         ("session.deleted", None),
         ("feed.gap", None),
     ]);
-    let Out::Frame(prompt) = &out[2] else {
-        panic!("a frame");
-    };
-    assert_eq!(prompt.data["session_id"], SESSION.to_string());
-    assert_eq!(prompt.data["turn_id"], TURN.to_string());
-    let Out::Frame(gap) = &out[8] else {
+    for at in [2, 7] {
+        let Out::Frame(prompt) = &out[at] else {
+            panic!("a frame");
+        };
+        assert_eq!(prompt.data["session_id"], SESSION.to_string());
+        assert_eq!(prompt.data["turn_id"], TURN.to_string());
+    }
+    let Out::Frame(gap) = &out[10] else {
         panic!("a frame");
     };
     assert!(gap.data.get("session_id").is_none());
+}
+
+/// A server feed's translator that begins while a sub-agent works is sent nothing of the
+/// sub-agent's turns, though it never saw the sub-agent created or started.
+#[test]
+fn a_server_feed_that_begins_while_a_sub_agent_works_tells_none_of_its_turns() {
+    let worker = Uuid::from_u128(0x9);
+    let mut feed = ServerFeed::new(false);
+    for event in [
+        TurnEvent::Ended(closing(TurnEnding::succeeded(
+            StopReason::EndTurn,
+            TurnUsage::default(),
+        ))),
+        TurnEvent::Started(opening(TurnSource::Parent, OpenedOn::Nothing)),
+    ] {
+        let out = feed.translate(&shared_in(
+            ProcessEvent::Turn {
+                session: worker,
+                whose: Sharing::Child,
+                event,
+            },
+            Some(TURN),
+        ));
+        assert!(out.is_empty(), "{out:#?}");
+    }
+}
+
+/// A server feed's or the webhooks' translator, new, handed a sub-agent's item delivered or a
+/// sub-agent's turn ending first, delivers nothing.
+#[test]
+fn the_webhooks_deliver_nothing_of_a_sub_agent_they_never_saw_start() {
+    let worker = Uuid::from_u128(0x9);
+    let mut delivered = sent_item();
+    delivered.session_id = worker;
+    delivered.delivered_at = Some(Utc::now());
+    let ended = TurnClosing {
+        source: TurnSource::Inbox,
+        ..succeeded()
+    };
+    for event in [
+        ProcessEvent::Inbox {
+            session: worker,
+            whose: Sharing::Child,
+            change: change(delivered, Some(InboxState::Appended)),
+        },
+        ProcessEvent::Turn {
+            session: worker,
+            whose: Sharing::Child,
+            event: TurnEvent::Ended(ended),
+        },
+    ] {
+        let published = shared_in(event, Some(TURN));
+        assert!(Webhooks::new(false).deliveries(&published).is_empty());
+        assert!(ServerFeed::new(false).translate(&published).is_empty());
+    }
+}
+
+/// A prompt's close is told by what it asked, to a translator that never saw it open: a reader
+/// back after the opening, before its expiry or cancel, is sent the frame that closes its card.
+#[test]
+fn a_prompt_s_close_is_told_by_what_it_asked_though_its_opening_was_not_seen() {
+    for (asked, kind) in [
+        (Asked::Approval, "approval.resolved"),
+        (Asked::Elicitation, "elicitation.resolved"),
+    ] {
+        for outcome in [PromptOutcome::Expired, PromptOutcome::Canceled] {
+            let closed = PromptEvent::Closed {
+                id: PromptId(Uuid::from_u128(0x62)),
+                outcome,
+                asked,
+            };
+            let frames = told(terms(), vec![Event::Prompt(closed.clone())]);
+            assert_eq!(kinds_and_ids(&frames), [(kind, true)]);
+            let out = ServerFeed::new(false).translate(&process(ProcessEvent::Prompt {
+                session: SESSION,
+                event: closed,
+            }));
+            assert_eq!(kinds_of(&out), [(kind, None)]);
+        }
+    }
 }
 
 fn task(status: TaskStatus) -> BackgroundTask {
@@ -1952,111 +2118,112 @@ fn task(status: TaskStatus) -> BackgroundTask {
     }
 }
 
-/// The webhooks are told of a turn a client, the inbox or a schedule opened ending well or
-/// failing, of a task's end once, of a fire queued, and of what became of a root session's items.
+/// The webhooks are told of a root session's turn a client, the inbox or a schedule opened ending
+/// well or failing, by the source its end says, of a task's end once, of a fire queued, and of
+/// what became of a root session's items, an item's delivery once and in the turn it was said in.
 #[test]
 fn the_webhooks_are_told_what_happened_to_which_session() {
     let mut webhooks = Webhooks::new(false);
     let mut deliveries = Vec::new();
+    let ended = |source, closing: TurnClosing| TurnClosing { source, ..closing };
+    let failed = || {
+        closing(TurnEnding::failed(
+            &MekaError::Provider("broke".to_string()),
+            TurnUsage::default(),
+        ))
+    };
+    let stopped = || {
+        closing(TurnEnding::canceled(
+            TurnUsage::default(),
+            CancelReason::Client,
+        ))
+    };
+    for (whose, closing) in [
+        (Sharing::Root, ended(TurnSource::Client, succeeded())),
+        (Sharing::Root, ended(TurnSource::Inbox, failed())),
+        (Sharing::Root, ended(TurnSource::Schedule, succeeded())),
+        (Sharing::Root, ended(TurnSource::Schedule, stopped())),
+        (Sharing::Root, ended(TurnSource::Background, succeeded())),
+        (Sharing::Root, ended(TurnSource::Compaction, succeeded())),
+        (Sharing::Child, ended(TurnSource::Inbox, succeeded())),
+    ] {
+        deliveries.extend(webhooks.deliveries(&shared_in(
+            ProcessEvent::Turn {
+                session: SESSION,
+                whose,
+                event: TurnEvent::Ended(closing),
+            },
+            Some(TURN),
+        )));
+    }
     let mut delivered = sent_item();
     delivered.delivered_at = Some(Utc::now());
-    for (source, ending) in [
-        (TurnSource::Client, succeeded()),
+    let mut workers = delivered.clone();
+    workers.session_id = Uuid::from_u128(0x9);
+    for (whose, change) in [
         (
-            TurnSource::Inbox,
-            closing(TurnEnding::failed(
-                &MekaError::Provider("broke".to_string()),
-                TurnUsage::default(),
-            )),
+            Sharing::Root,
+            change(delivered.clone(), Some(InboxState::Appended)),
         ),
         (
-            TurnSource::Schedule,
-            closing(TurnEnding::canceled(
-                TurnUsage::default(),
-                CancelReason::Client,
-            )),
+            Sharing::Root,
+            change(delivered, Some(InboxState::Delivered)),
         ),
-        (TurnSource::Background, succeeded()),
-        (TurnSource::Compaction, succeeded()),
+        (Sharing::Child, change(workers, Some(InboxState::Appended))),
+        (
+            Sharing::Root,
+            InboxChange::withdrawn(sent_item(), Withdrawal::Asked),
+        ),
+        (Sharing::Root, InboxChange::arrived(fire(), None)),
     ] {
-        deliveries.extend(webhooks.deliveries(&process(ProcessEvent::Turn {
-            session: SESSION,
-            event: TurnEvent::Started(opening(source, OpenedOn::Nothing)),
-        })));
-        if source == TurnSource::Client {
-            deliveries.extend(webhooks.deliveries(&process(ProcessEvent::Inbox {
+        deliveries.extend(webhooks.deliveries(&shared_in(
+            ProcessEvent::Inbox {
                 session: SESSION,
-                change: change(delivered.clone(), Some(InboxState::Appended)),
-            })));
-        }
-        deliveries.extend(webhooks.deliveries(&process(ProcessEvent::Turn {
-            session: SESSION,
-            event: TurnEvent::Ended(ending),
-        })));
+                whose,
+                change,
+            },
+            Some(TURN),
+        )));
     }
-    for status in [
-        TaskStatus::Running,
-        TaskStatus::Completed,
-        TaskStatus::Completed,
+    let mut announced = task(TaskStatus::Completed);
+    announced.id = "task_2".to_string();
+    announced.announced_at = Some(Utc::now());
+    for task in [
+        task(TaskStatus::Running),
+        task(TaskStatus::Completed),
+        task(TaskStatus::Completed),
+        announced,
     ] {
-        deliveries.extend(webhooks.deliveries(&process(ProcessEvent::Task(task(status)))));
+        deliveries.extend(webhooks.deliveries(&process(ProcessEvent::Task(task))));
     }
-    deliveries.extend(webhooks.deliveries(&process(ProcessEvent::Inbox {
-        session: SESSION,
-        change: InboxChange::withdrawn(sent_item(), Withdrawal::Asked),
-    })));
-    deliveries.extend(webhooks.deliveries(&process(ProcessEvent::Inbox {
-        session: SESSION,
-        change: InboxChange::arrived(fire(), None),
-    })));
     let events: Vec<_> = deliveries
         .iter()
         .map(|delivery| delivery.event.as_str())
         .collect();
     assert_eq!(events, [
-        "inbox.delivered",
         "turn.finished",
         "turn.failed",
+        "turn.finished",
+        "inbox.delivered",
+        "schedule.fired",
         "task.finished",
-        "schedule.fired"
     ]);
-    assert_eq!(deliveries[0].data["turn_id"], TURN.to_string());
-    assert_eq!(deliveries[0].data["session_id"], SESSION.to_string());
     assert_eq!(
-        deliveries[1].data,
+        deliveries[0].data,
         json!({ "turn_id": TURN, "session_id": SESSION })
     );
-    assert_eq!(deliveries[3].claims.as_deref(), Some("task_1"));
+    assert_eq!(deliveries[3].data["turn_id"], TURN.to_string());
+    assert_eq!(deliveries[3].data["session_id"], SESSION.to_string());
+    assert!(deliveries[4].data.get("turn_id").is_none());
+    assert_eq!(deliveries[5].claims.as_deref(), Some("task_1"));
     assert_eq!(
-        deliveries[3].data,
+        deliveries[5].data,
         json!({
             "task_id": "task_1",
             "session_id": SESSION,
             "tool": "shell_execute",
             "status": "completed",
         })
-    );
-    assert!(deliveries[4].data.get("turn_id").is_none());
-
-    // A sub-agent's items are its parent's business, and no delivery of their own.
-    let worker = Uuid::from_u128(0x9);
-    webhooks.deliveries(&process(ProcessEvent::Child {
-        session: SESSION,
-        event: ChildEvent::Started {
-            child: worker,
-            call: "tu_1".to_string(),
-            background: false,
-        },
-    }));
-    let mut workers = delivered;
-    workers.session_id = worker;
-    assert!(
-        webhooks
-            .deliveries(&process(ProcessEvent::Inbox {
-                session: worker,
-                change: change(workers, Some(InboxState::Appended)),
-            }))
-            .is_empty()
     );
 }
 
@@ -2069,6 +2236,7 @@ fn an_inbox_delivery_carries_the_slim_problem() {
     let mut webhooks = Webhooks::new(true);
     let out = webhooks.deliveries(&process(ProcessEvent::Inbox {
         session: SESSION,
+        whose: Sharing::Root,
         change: InboxChange::withdrawn(given_up, Withdrawal::GivenUp).failed(&failure),
     }));
     let [delivery] = out.as_slice() else {
@@ -2076,4 +2244,499 @@ fn an_inbox_delivery_carries_the_slim_problem() {
     };
     assert_eq!(delivery.event, WebhookEvent::InboxFailed);
     assert_eq!(delivery.data["error"], event_errors(&failure, true).1);
+}
+
+// What a reader that joins late, or a translator that lives long, is owed.
+
+/// The kinds of the frames a reader is sent, and whether each carries an id.
+fn kinds_and_ids(frames: &[SseEvent]) -> Vec<(&'static str, bool)> {
+    frames
+        .iter()
+        .map(|frame| (frame.event_type.as_str(), frame.id.is_some()))
+        .collect()
+}
+
+/// With the session keeping no ring, a reader whose position is none of this session's is told
+/// the gap and handed what its snapshot owes at once, in the order a reader with a ring is: on an
+/// idle session no event may follow to settle it.
+#[test]
+fn with_no_ring_an_uncounted_gap_settles_what_the_snapshot_owes_at_once() {
+    let foreign = ReadFrom::After(EventId(7));
+    for (ended, expected) in [
+        (true, vec![GAP, ("turn.finished", true)]),
+        (false, vec![RESUMED, OPENING_AGAIN, GAP]),
+    ] {
+        let mut events = session_events(0, ended);
+        let snapshot = events.snapshot();
+        let mut queue = events.publisher.attach(foreign);
+        let mut reader = Reader::new(ReaderTerms {
+            reads_from: foreign,
+            ring_holds_nothing: true,
+            ..terms()
+        });
+        let mut frames =
+            frames_of(reader.translate(&Published::to_one(Event::Attached(Box::new(snapshot)))));
+        while let Some(Some(published)) = queue.next().now_or_never() {
+            frames.extend(frames_of(reader.translate(&published)));
+        }
+        assert_eq!(kinds_and_ids(&frames), expected, "ended: {ended}");
+    }
+}
+
+/// On a sub-agent's own feed, a prompt its work asks names the sub-agent, as the parent's payload
+/// mirrored there names it.
+#[test]
+fn a_sub_agent_s_own_feed_names_the_sub_agent_on_its_prompts() {
+    let frames = told(
+        ReaderTerms {
+            sub_agent: true,
+            ..terms()
+        },
+        vec![
+            Event::Prompt(PromptEvent::Opened(approval(0x44, json!({})))),
+            Event::Prompt(PromptEvent::Opened(elicitation(0x45))),
+        ],
+    );
+    assert_eq!(frames.len(), 2, "{frames:#?}");
+    for frame in &frames {
+        assert_eq!(frame.data["subagent_id"], SESSION.to_string(), "{frame:?}");
+    }
+}
+
+/// A reader whose stream closes while it holds a turn it was sent no end of (a session aborted at
+/// shutdown, or whose task died) is told that turn failed detached, once: whether it came to hold
+/// the turn by its snapshot, by its start, or by the snapshot it attached with again after falling
+/// behind. One sent the turn's end, as it ended or as the lag that stopped it, is told nothing
+/// more.
+#[test]
+fn a_stream_that_closes_under_a_turn_it_holds_tells_it_detached() {
+    let closed = || {
+        Published::to_one(Event::Closed(
+            crate::runtime::event::ClosedBecause::ShutDown,
+        ))
+    };
+    let detached = |turn: Uuid| {
+        let kind = crate::host::http::errors::ErrorKind::StreamDetached;
+        json!({
+            "turn_id": turn.to_string(),
+            "session_id": SESSION.to_string(),
+            "error": {
+                "type": kind.type_uri(),
+                "title": kind.title(),
+                "status": 500,
+                "detail": "the turn's stream closed without recording an outcome; read \
+                           `GET /v1/sessions/{id}/history` for what completed",
+            },
+        })
+    };
+    let told_at_close = |reader: &mut Reader| {
+        let frames = frames_of(reader.translate(&closed()));
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.event_type == SseEventType::TurnFailed && frame.id.is_none()),
+            "{frames:#?}"
+        );
+        frames
+            .into_iter()
+            .map(|frame| frame.data)
+            .collect::<Vec<_>>()
+    };
+    let attached = |reader: &mut Reader, snapshot: Snapshot| {
+        reader.translate(&Published::to_one(Event::Attached(Box::new(snapshot))));
+    };
+    let events = session_events(16, false);
+
+    let mut joined = Reader::new(terms());
+    attached(&mut joined, events.snapshot());
+    assert_eq!(told_at_close(&mut joined), [detached(TURN)]);
+
+    let mut ended = Reader::new(terms());
+    attached(&mut ended, events.snapshot());
+    ended.translate(&numbered(Event::Turn(TurnEvent::Ended(succeeded()))));
+    assert!(told_at_close(&mut ended).is_empty());
+
+    let mut stopped = Reader::new(terms());
+    attached(&mut stopped, events.snapshot());
+    stopped.translate(&Published::to_one(Event::Gap { missed: Some(4) }));
+    stopped.translate(&numbered(Event::Turn(TurnEvent::Ended(closing(
+        TurnEnding::canceled(TurnUsage::default(), CancelReason::SseLag),
+    )))));
+    assert!(told_at_close(&mut stopped).is_empty());
+
+    let mut started = Reader::new(terms());
+    attached(&mut started, snapshot(None, None));
+    started.translate(&numbered(Event::Turn(TurnEvent::Started(opening(
+        TurnSource::Client,
+        OpenedOn::Nothing,
+    )))));
+    assert_eq!(told_at_close(&mut started), [detached(TURN)]);
+
+    let later = Uuid::from_u128(0x21);
+    let mut again = Reader::new(terms());
+    attached(&mut again, events.snapshot());
+    again.translate(&Published::to_one(Event::Gap { missed: Some(300) }));
+    again.reads_again(ReadFrom::After(events.publisher.last_issued()));
+    attached(
+        &mut again,
+        snapshot(
+            Some(TurnInFlight {
+                opening: TurnOpening {
+                    turn_id: later,
+                    ..opening(TurnSource::Client, OpenedOn::Nothing)
+                },
+                message: None,
+                reply: Vec::new(),
+            }),
+            None,
+        ),
+    );
+    assert_eq!(told_at_close(&mut again), [detached(later)]);
+}
+
+/// A lag between two turns is not carried into the next: a turn stopped for another reader's lag
+/// is told to this one as stopped.
+#[test]
+fn a_lag_between_turns_is_not_carried_into_the_next() {
+    let mut reader = Reader::new(terms());
+    reader.translate(&Published::to_one(Event::Gap { missed: Some(3) }));
+    reader.translate(&numbered(Event::Turn(TurnEvent::Started(opening(
+        TurnSource::Client,
+        OpenedOn::Nothing,
+    )))));
+    let frames = frames_of(
+        reader.translate(&numbered(Event::Turn(TurnEvent::Ended(closing(
+            TurnEnding::canceled(TurnUsage::default(), CancelReason::SseLag),
+        ))))),
+    );
+    let [frame] = frames.as_slice() else {
+        panic!("one frame: {frames:#?}");
+    };
+    assert_eq!(frame.event_type, SseEventType::TurnCanceled);
+    assert_eq!(frame.data["reason"], "sse_lag");
+}
+
+/// The webhooks' translator, which lives as long as the process, keeps nothing of a prompt, and of
+/// a finished task only while it may be told finished again: until a turn delivers it, or its
+/// session is let go or deleted.
+#[test]
+fn the_webhooks_keep_nothing_without_bound() {
+    let mut webhooks = Webhooks::new(false);
+    webhooks.deliveries(&process(ProcessEvent::Prompt {
+        session: SESSION,
+        event: PromptEvent::Opened(approval(0x61, json!({}))),
+    }));
+    assert_eq!(webhooks.held_for_test(), 0, "a prompt is nothing to them");
+    let finished = |id: &str| {
+        let mut finished = task(TaskStatus::Completed);
+        finished.id = id.to_string();
+        finished
+    };
+    assert_eq!(
+        webhooks
+            .deliveries(&process(ProcessEvent::Task(finished("task_1"))))
+            .len(),
+        1
+    );
+    assert_eq!(webhooks.held_for_test(), 1);
+    let mut delivered = finished("task_1");
+    delivered.delivered_at = Some(Utc::now());
+    webhooks.deliveries(&process(ProcessEvent::Task(delivered)));
+    assert_eq!(webhooks.held_for_test(), 0, "a delivered task is let go");
+    for gone in [
+        ProcessEvent::Released { id: SESSION },
+        ProcessEvent::SessionDeleted { id: SESSION },
+    ] {
+        webhooks.deliveries(&process(ProcessEvent::Task(finished("task_2"))));
+        assert_eq!(webhooks.held_for_test(), 1);
+        webhooks.deliveries(&process(gone));
+        assert_eq!(
+            webhooks.held_for_test(),
+            0,
+            "its session's tasks are let go"
+        );
+    }
+}
+
+/// A reader replayed the tail of a turn that ended is sent each frame named by the turn it was
+/// said in, whether another turn is in flight or none; what was said between the two names none.
+#[test]
+fn a_replayed_frame_names_the_turn_it_was_said_in() {
+    let later = Uuid::from_u128(0x21);
+    let measured = |used| Event::Context { used, window: None };
+    for another in [false, true] {
+        let mut publisher = Publisher::new(
+            &meka_base::clock::Clock::system(),
+            &HighWaterMark::default(),
+            if another { 5 } else { 3 },
+        );
+        let started = Event::Turn(TurnEvent::Started(opening(
+            TurnSource::Client,
+            OpenedOn::Nothing,
+        )));
+        publisher.publish_in(started, Some(TURN));
+        publisher.publish_in(measured(1), Some(TURN));
+        publisher.publish_in(measured(2), Some(TURN));
+        let end = publisher
+            .publish_in(Event::Turn(TurnEvent::Ended(succeeded())), Some(TURN))
+            .id
+            .expect("numbered");
+        publisher.publish_in(Event::Checklist(Vec::new()), None);
+        let mut snapshot = if another {
+            let opening = TurnOpening {
+                turn_id: later,
+                ..opening(TurnSource::Client, OpenedOn::Nothing)
+            };
+            publisher.publish_in(
+                Event::Turn(TurnEvent::Started(opening.clone())),
+                Some(later),
+            );
+            publisher.publish_in(measured(3), Some(later));
+            snapshot(
+                Some(TurnInFlight {
+                    opening,
+                    message: None,
+                    reply: Vec::new(),
+                }),
+                None,
+            )
+        } else {
+            snapshot(
+                None,
+                Some(Numbered {
+                    id: end,
+                    event: succeeded(),
+                }),
+            )
+        };
+        snapshot.event = publisher.last_issued();
+        let mut queue = publisher.attach(ReadFrom::Held);
+        let mut reader = Reader::new(ReaderTerms {
+            reads_from: ReadFrom::Held,
+            ..terms()
+        });
+        let mut frames =
+            frames_of(reader.translate(&Published::to_one(Event::Attached(Box::new(snapshot)))));
+        while let Some(Some(published)) = queue.next().now_or_never() {
+            frames.extend(frames_of(reader.translate(&published)));
+        }
+        let named: Vec<(&str, Option<&str>)> = frames
+            .iter()
+            .filter(|frame| {
+                matches!(
+                    frame.event_type,
+                    SseEventType::ContextMeasured | SseEventType::ChecklistUpdated
+                )
+            })
+            .map(|frame| (frame.event_type.as_str(), frame.data["turn_id"].as_str()))
+            .collect();
+        let (first, second) = (TURN.to_string(), later.to_string());
+        let mut expected = vec![
+            ("context.measured", Some(first.as_str())),
+            ("checklist.updated", None),
+        ];
+        if another {
+            expected.push(("context.measured", Some(second.as_str())));
+        }
+        assert_eq!(named, expected, "another in flight: {another}");
+    }
+}
+
+/// A compaction's turn, failed or stopped, says nothing of a message withdrawn, on a feed, on the
+/// server feed and as the last end a late reader is owed: it had none to take back. A client's
+/// turn says whether it took its message back, failed as stopped.
+#[test]
+fn a_compaction_s_end_says_nothing_of_a_message_withdrawn() {
+    let endings = || {
+        [
+            TurnEnding::failed(
+                &MekaError::Provider("the summarizer broke".to_string()),
+                TurnUsage::default(),
+            ),
+            TurnEnding::canceled(TurnUsage::default(), CancelReason::Client),
+        ]
+    };
+    for ending in endings() {
+        let compacted = TurnClosing {
+            source: TurnSource::Compaction,
+            ..closing(ending)
+        };
+        let fed = one(Event::Turn(TurnEvent::Ended(compacted.clone())));
+        assert!(fed.data.get("message_withdrawn").is_none(), "{fed:?}");
+        let served = ServerFeed::new(false).translate(&process(ProcessEvent::Turn {
+            session: SESSION,
+            whose: Sharing::Root,
+            event: TurnEvent::Ended(compacted.clone()),
+        }));
+        let [Out::Frame(served)] = served.as_slice() else {
+            panic!("one frame: {served:#?}");
+        };
+        assert!(served.data.get("message_withdrawn").is_none(), "{served:?}");
+        let mut late = Reader::new(ReaderTerms {
+            reads_from: ReadFrom::Held,
+            ring_holds_nothing: true,
+            ..terms()
+        });
+        let owed = frames_of(late.translate(&Published::to_one(Event::Attached(Box::new(
+            snapshot(
+                None,
+                Some(Numbered {
+                    id: EventId(5),
+                    event: compacted,
+                }),
+            ),
+        )))));
+        let [owed] = owed.as_slice() else {
+            panic!("the last end: {owed:#?}");
+        };
+        assert!(owed.event_type.is_terminal(), "{owed:?}");
+        assert!(owed.data.get("message_withdrawn").is_none(), "{owed:?}");
+    }
+    for ending in endings() {
+        let mut withdrawn = closing(ending);
+        withdrawn.prompt_withdrawn = true;
+        let frame = one(Event::Turn(TurnEvent::Ended(withdrawn)));
+        assert_eq!(frame.data["message_withdrawn"], true, "{frame:?}");
+    }
+}
+
+// What no test of the translation held before.
+
+/// The last numbered event handed over is where a reader that fell behind attaches again: what is
+/// said to it alone moves it not.
+#[test]
+fn a_reader_keeps_the_last_numbered_event_it_was_handed() {
+    let mut reader = Reader::new(terms());
+    assert_eq!(reader.last_event(), None);
+    let checklist = numbered(Event::Checklist(Vec::new()));
+    reader.translate(&checklist);
+    reader.translate(&Published::to_one(Event::Gap { missed: Some(1) }));
+    assert_eq!(reader.last_event(), checklist.id);
+}
+
+/// A message told whole tells the reports in it with it, and not again as reports.
+#[test]
+fn a_message_told_whole_does_not_tell_its_reports_again() {
+    let frames = told(terms(), vec![Event::Recorded(row(
+        2,
+        user(vec![words("and now?"), report("t1")]),
+        None,
+    ))]);
+    let kinds: Vec<_> = frames
+        .iter()
+        .map(|frame| frame.event_type.as_str())
+        .collect();
+    assert_eq!(kinds, ["message.appended"]);
+}
+
+/// On a parent's feed, a prompt its sub-agent asks is named by the turn it was said in there, not
+/// by the sub-agent's own turn.
+#[test]
+fn a_sub_agent_s_prompt_on_its_parent_s_feed_is_named_by_the_parent_s_turn() {
+    let mut asked = approval(0x46, json!({}));
+    asked.asked_by = Uuid::from_u128(0x9);
+    asked.turn_id = Some(Uuid::from_u128(0x77));
+    let frames = told(terms(), vec![
+        Event::Turn(TurnEvent::Started(opening(
+            TurnSource::Client,
+            OpenedOn::Nothing,
+        ))),
+        Event::Prompt(PromptEvent::Opened(asked)),
+    ]);
+    assert_eq!(frames[1].data["turn_id"], TURN.to_string());
+    assert_eq!(
+        frames[1].data["subagent_id"],
+        Uuid::from_u128(0x9).to_string()
+    );
+}
+
+/// Only a turn stopped for the lag is told to a reader that lagged as the failure that says so;
+/// one stopped for any other reason is told stopped.
+#[test]
+fn a_lagged_reader_is_told_a_stop_for_another_reason_as_a_stop() {
+    let mut reader = Reader::new(terms());
+    reader.translate(&said_in(
+        Event::Turn(TurnEvent::Started(opening(
+            TurnSource::Client,
+            OpenedOn::Nothing,
+        ))),
+        Some(TURN),
+    ));
+    reader.translate(&Published::to_one(Event::Gap { missed: Some(2) }));
+    let frames = frames_of(reader.translate(&said_in(
+        Event::Turn(TurnEvent::Ended(closing(TurnEnding::canceled(
+            TurnUsage::default(),
+            CancelReason::Client,
+        )))),
+        Some(TURN),
+    )));
+    let [frame] = frames.as_slice() else {
+        panic!("one frame: {frames:#?}");
+    };
+    assert_eq!(frame.event_type, SseEventType::TurnCanceled);
+    assert_eq!(frame.data["reason"], "client");
+}
+
+/// A frame is named by the turn its event names before the turn it was said in: a row another
+/// turn wrote, told in this one, is that turn's.
+#[test]
+fn a_frame_is_named_by_its_event_s_own_turn_first() {
+    let other = Uuid::from_u128(0x22);
+    let frames = told(terms(), vec![
+        Event::Turn(TurnEvent::Started(opening(
+            TurnSource::Client,
+            OpenedOn::Nothing,
+        ))),
+        Event::Recorded(Recorded {
+            turn_id: Some(other),
+            written_in: Some(other),
+            ..row(3, user(vec![words("from the other")]), None)
+        }),
+    ]);
+    assert_eq!(frames[1].event_type, SseEventType::MessageAppended);
+    assert_eq!(frames[1].data["turn_id"], other.to_string());
+}
+
+/// A prompt that never expires is told without a limit: no seconds and no instant.
+#[test]
+fn a_prompt_that_never_expires_is_told_without_a_limit() {
+    let mut endless = approval(0x47, json!({}));
+    endless.expires_at = None;
+    let frame = one(Event::Prompt(PromptEvent::Opened(endless)));
+    assert!(frame.data.get("expires_in_seconds").is_none(), "{frame:?}");
+    assert!(frame.data.get("expires_at").is_none(), "{frame:?}");
+}
+
+/// A frame keeps the turn and the session its payload names itself.
+#[test]
+fn a_frame_keeps_the_turn_its_payload_names() {
+    let mut data = json!({ "turn_id": "its own", "session_id": "its own" });
+    stamp(&mut data, SESSION, Some(TURN));
+    assert_eq!(
+        data,
+        json!({ "turn_id": "its own", "session_id": "its own" })
+    );
+}
+
+/// A held turn's answer gathers the notices told once its turn has opened, and none told before.
+#[test]
+fn a_held_answer_gathers_no_notice_told_before_its_turn() {
+    let notice = || {
+        Event::Notice(Notice {
+            level: NoticeLevel::Info,
+            text: "before".to_string(),
+            kind: NoticeKind::Advisory,
+        })
+    };
+    let answer = held(vec![
+        notice(),
+        Event::Turn(TurnEvent::Started(opening(
+            TurnSource::Client,
+            OpenedOn::Nothing,
+        ))),
+        Event::Turn(TurnEvent::Ended(succeeded())),
+    ])
+    .expect("answered")
+    .expect("a turn that ran");
+    assert!(answer.notices.is_empty(), "{:?}", answer.notices);
 }
