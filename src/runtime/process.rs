@@ -1852,7 +1852,7 @@ impl Opening {
         let (engine, intake, row) = match built {
             Ok(built) => built,
             Err(refused) => {
-                // The lock first: the store removes a lock file only when it can take it.
+                // The lock first: the door that removes the row takes it itself.
                 if let Some((id, lock)) = written {
                     drop(lock);
                     discard(store, id).await;
@@ -2263,9 +2263,11 @@ async fn write_row(
     }
 }
 
-/// Delete the row of a session that could not be opened.
+/// Delete the row of a session that could not be opened, unless another process holds it: its
+/// lock has gone by now, and a process that resumes the newest session may have taken the row in
+/// between, which the plain door would delete under it.
 async fn discard(store: &Store, id: Uuid) {
-    if let Err(error) = store.delete_session(id).await {
+    if let Err(error) = store.delete_session_unless_attached(id).await {
         tracing::warn!("failed to remove session {id}, which could not be opened: {error}");
     }
 }

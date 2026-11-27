@@ -4158,3 +4158,32 @@ async fn an_idle_release_leaves_the_outcomes_undelivered() {
         .expect("the task");
     assert!(task.delivered_at.is_none(), "{task:?}");
 }
+
+/// A session that could not be opened is removed through the guarded door. Its lock has gone by
+/// then, and a process that resumes the newest session may have taken the row in between: held by
+/// another, the row stays; held by nobody, it goes.
+#[tokio::test]
+async fn a_session_that_could_not_be_opened_is_left_to_whoever_took_it() {
+    let store = Store::for_test().await;
+    let taken = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create");
+    let held = store.lock_session(taken).expect("another holder takes it");
+    discard(&store, taken).await;
+    assert!(
+        store.session_exists(taken).await.expect("reads"),
+        "the row stays with whoever holds it"
+    );
+    drop(held);
+
+    let free = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create");
+    discard(&store, free).await;
+    assert!(
+        !store.session_exists(free).await.expect("reads"),
+        "a row nobody holds goes"
+    );
+}
