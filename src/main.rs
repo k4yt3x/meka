@@ -533,6 +533,14 @@ async fn async_main(
         let opened = runtime::process::Runtime::open(setup).await?;
         return host::http::next::run(opened, serving).await;
     }
+    // `meka acp` on the runtime, which opens the store and the MCP client itself, while the switch
+    // chooses it: the host's way out is its own to its end, the runtime's shutdown included.
+    #[cfg(any(debug_assertions, feature = "mock-provider"))]
+    if acp_mode && config.acp_on_runtime {
+        let (setup, serving) = host::acp::next::setup(config);
+        let opened = runtime::process::Runtime::open(setup).await?;
+        return host::acp::next::run(opened, serving).await;
+    }
 
     // The file's default rather than this run's level: a row the migration stamps is read by every
     // later process, and a `--permission` given once must not become what old sessions run at.

@@ -87,6 +87,18 @@ pub(crate) struct Ask {
     pub(crate) card: Option<(String, String)>,
 }
 
+/// One stop the host made, as the translator marks it: a stop that found nothing takes back its own
+/// mark and no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HostStop(Uuid);
+
+impl HostStop {
+    /// A stop the host is about to make.
+    pub(crate) fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
 /// Which request of the editor's asked for a change of a setting, which decides what it pushes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AskedBy {
@@ -187,8 +199,9 @@ pub(crate) struct Updates {
     /// A first title published while a turn runs, said as it ends.
     held_title: Option<String>,
     turn: Option<TurnOpening>,
-    /// The host stopped the turn running or the next to start.
-    host_stopped: bool,
+    /// The stops the host made of the turn running or the next to start, each until it is told to
+    /// have found nothing.
+    host_stops: Vec<HostStop>,
     waiting: Waiting,
     /// The changes the editor asked for that no event has told yet.
     marks: Vec<Mark>,
@@ -235,7 +248,7 @@ impl Updates {
             title_told: false,
             held_title: None,
             turn: snapshot.turn.as_ref().map(|turn| turn.opening.clone()),
-            host_stopped: false,
+            host_stops: Vec::new(),
             waiting: Waiting::default(),
             marks: Vec::new(),
             last_user_row: None,
@@ -416,19 +429,24 @@ impl Updates {
     /// The host stopped the turn `turn` names, or with none the turn running or the next to start:
     /// a turn that then fails answers `cancelled`, and a card the host opened for a prompt is the
     /// editor's to mark. A named turn that is not the one running has ended, since a prompt's turn
-    /// has started by the time it is asked, and nothing is marked for it.
-    pub(crate) fn host_stopped(&mut self, turn: Option<Uuid>) {
+    /// has started by the time it is asked, and nothing is marked for it. The mark is `stop`'s,
+    /// which only [`Self::nothing_stopped`] for it and the turn's end take back.
+    pub(crate) fn host_stopped(&mut self, turn: Option<Uuid>, stop: HostStop) {
         let running = self.turn.as_ref().map(|opening| opening.turn_id);
         if turn.is_none() || turn == running {
-            self.host_stopped = true;
+            self.host_stops.push(stop);
         }
     }
 
-    /// The host's stop found no turn to stop: the next turn is not the one it stopped.
-    pub(crate) fn nothing_stopped(&mut self) {
-        if self.turn.is_none() {
-            self.host_stopped = false;
-        }
+    /// The host's stop `stop` found no turn to stop: its mark is taken back, and no other,
+    /// whatever turn runs now.
+    pub(crate) fn nothing_stopped(&mut self, stop: HostStop) {
+        self.host_stops.retain(|marked| *marked != stop);
+    }
+
+    /// Whether a stop the host made of the turn running, or of the next to start, still stands.
+    fn is_host_stopped(&self) -> bool {
+        !self.host_stops.is_empty()
     }
 
     /// The title, once, for a load, a resume or a fork, whose row already has it.
@@ -497,7 +515,7 @@ impl Updates {
         self.close_unrun(closing.ending.reason == Some(CancelReason::Client), said);
         self.calls.clear();
         let opening = self.turn.take();
-        let stopped = std::mem::take(&mut self.host_stopped);
+        let stopped = !std::mem::take(&mut self.host_stops).is_empty();
         let failure = closing
             .failure
             .as_deref()
@@ -628,7 +646,12 @@ impl Updates {
                 }
             }
             PartEvent::Dropped { part } => {
-                // A call nothing will run: its card, when it was shown, closes as failed.
+                // A call nothing will run: its card, when it was shown, closes as failed. Under the
+                // host's stop it is the turn's end that settles it: a stop the editor asked for
+                // leaves to the editor every call unfinished at it.
+                if self.is_host_stopped() {
+                    return;
+                }
                 if let Some(call) = self.calls.remove(part)
                     && let Some(card) = self.call_ids.close_running(&call)
                 {
@@ -1249,6 +1272,14 @@ impl Updates {
         // The call the editor shows turns to awaiting confirmation. One it was never shown is
         // opened first, so the request names a call the client knows: a checkpoint's, under the
         // id the compaction completes it by, or a card of the prompt's own.
+        let asker = self
+            .record
+            .id()
+            .filter(|session| *session != prompt.asked_by)
+            .map(|_| prompt.asked_by);
+        // A sub-agent's calls are on its own stream, never on this editor's: its prompt has a card
+        // of its own.
+        let call = call.as_ref().filter(|_| asker.is_none());
         let (card, announced, owned) = match call {
             Some(PromptedCall::Announced(id)) => (
                 self.call_ids.current(id).unwrap_or_else(|| id.clone()),
@@ -1258,11 +1289,6 @@ impl Updates {
             Some(PromptedCall::Unannounced(id)) => (id.clone(), false, false),
             None => (format!("permission-{}", prompt.id.0), false, true),
         };
-        let asker = self
-            .record
-            .id()
-            .filter(|session| *session != prompt.asked_by)
-            .map(|_| prompt.asked_by);
         let title = format!(
             "{}{}",
             meka_base::frontend::approval_asker(asker),
@@ -1324,7 +1350,7 @@ impl Updates {
                             )]),
                     )
                 }
-                PromptOutcome::Canceled if self.host_stopped => None,
+                PromptOutcome::Canceled if self.is_host_stopped() => None,
                 PromptOutcome::Answered(Answer::Elicitation(_))
                 | PromptOutcome::Expired
                 | PromptOutcome::Canceled => {

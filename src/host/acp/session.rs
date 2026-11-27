@@ -357,6 +357,10 @@ pub(super) fn context_seed(cells: &meka_tools::session::SessionCells) -> Fronten
         window: cells.profile.context_window(),
     }
 }
+/// The refusal of a load or a resume of a session the editor has open.
+pub(super) fn already_loaded() -> agent_client_protocol::Error {
+    invalid_params_error("session is already loaded; call session/close first")
+}
 /// `session/load`: reopen a previously persisted session and add it to the active sessions map.
 /// Replays the persisted history as `session/update` notifications so the client's UI rebuilds the
 /// conversation before the response goes out.
@@ -377,9 +381,7 @@ pub(super) async fn handle_load_session(
     // session would discard in-flight state.
     meka_base::sync::lock(&state.released).remove(&session_id_str);
     if state.sessions.read().await.contains_key(&session_id_str) {
-        return responder.respond_with_error(invalid_params_error(
-            "session is already loaded; call session/close first",
-        ));
+        return responder.respond_with_error(already_loaded());
     }
 
     let cwd = match meka_base::workspace::accept_cwd(&request.cwd) {
@@ -561,6 +563,37 @@ pub(super) async fn handle_load_session(
             .config_options(config_options),
     )
 }
+/// How many sessions one `session/list` page holds.
+pub(super) const SESSION_LIST_PAGE: u32 = 50;
+
+/// Where `session/list` says a session is when its row records no directory.
+pub(super) fn listing_fallback_cwd() -> PathBuf {
+    // Fallback for a row carrying no `cwd`, which an import produces when the archive omits it or
+    // names one that is not a directory here. The process cwd matches what the agent would use for
+    // relative-path resolution if the client picked one of these to load. That is better than
+    // refusing to surface them. One whose path is not valid Unicode cannot be sent, and falls back
+    // as one that cannot be read does.
+    std::env::current_dir()
+        .ok()
+        .filter(|directory| meka_base::workspace::is_unicode(directory))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// One row of `session/list`, in `fallback_cwd` when the row records no directory.
+pub(super) fn session_info(
+    summary: meka_store::SessionSummary,
+    fallback_cwd: &std::path::Path,
+) -> SessionInfo {
+    let cwd = summary.cwd.unwrap_or_else(|| fallback_cwd.to_path_buf());
+    let mut info = SessionInfo::new(summary.id.to_string(), cwd).updated_at(summary.updated_at);
+    if !summary.additional_roots.is_empty() {
+        info = info.additional_directories(summary.additional_roots);
+    }
+    if !summary.title.is_empty() {
+        info = info.title(summary.title);
+    }
+    info
+}
 /// `session/list`: paginated index of persisted sessions, filtered by cwd when the client asks.
 /// Sub-agent sessions are excluded; they're internal audit rows, not user-facing conversations.
 pub(super) async fn handle_list_sessions(
@@ -568,13 +601,12 @@ pub(super) async fn handle_list_sessions(
     request: ListSessionsRequest,
     responder: agent_client_protocol::v1::Responder<ListSessionsResponse>,
 ) -> Result<(), agent_client_protocol::Error> {
-    const PAGE_SIZE: u32 = 50;
     let cwd_filter = request.cwd.as_deref().map(meka_base::workspace::cwd_filter);
     let cursor = request.cursor.as_deref();
     let (rows, next_cursor) = match state
         .shared
         .store
-        .list_sessions(PAGE_SIZE, cursor, &meka_store::SessionFilter {
+        .list_sessions(SESSION_LIST_PAGE, cursor, &meka_store::SessionFilter {
             cwd: cwd_filter.clone(),
             ..Default::default()
         })
@@ -588,30 +620,10 @@ pub(super) async fn handle_list_sessions(
                 .respond_with_error(acp_error_for(&error, state.shared.relay_provider_errors()));
         }
     };
-    // Fallback for a row carrying no `cwd`, which an import produces when the archive omits it or
-    // names one that is not a directory here. The process cwd matches what the agent would use for
-    // relative-path resolution if the client picked one of these to load. That is better than
-    // refusing to surface them. One whose path is not valid Unicode cannot be sent, and falls back
-    // as one that cannot be read does.
-    let fallback_cwd = std::env::current_dir()
-        .ok()
-        .filter(|directory| meka_base::workspace::is_unicode(directory))
-        .unwrap_or_else(|| PathBuf::from("."));
-
+    let fallback_cwd = listing_fallback_cwd();
     let sessions = rows
         .into_iter()
-        .map(|summary| {
-            let cwd = summary.cwd.unwrap_or_else(|| fallback_cwd.clone());
-            let mut info =
-                SessionInfo::new(summary.id.to_string(), cwd).updated_at(summary.updated_at);
-            if !summary.additional_roots.is_empty() {
-                info = info.additional_directories(summary.additional_roots);
-            }
-            if !summary.title.is_empty() {
-                info = info.title(summary.title);
-            }
-            info
-        })
+        .map(|summary| session_info(summary, &fallback_cwd))
         .collect::<Vec<_>>();
 
     let mut response = ListSessionsResponse::new(sessions);
@@ -636,9 +648,7 @@ pub(super) async fn handle_resume_session(
 
     meka_base::sync::lock(&state.released).remove(&session_id_str);
     if state.sessions.read().await.contains_key(&session_id_str) {
-        return responder.respond_with_error(invalid_params_error(
-            "session is already loaded; call session/close first",
-        ));
+        return responder.respond_with_error(already_loaded());
     }
 
     let cwd = match meka_base::workspace::accept_cwd(&request.cwd) {
@@ -786,6 +796,32 @@ pub(super) async fn discard_unusable_session(
         }
     }
 }
+/// The refusal of a fork of `source`, a sub-agent's session as `terms` say, whose copy would be
+/// a sub-agent's too.
+pub(super) fn fork_of_a_sub_agent(
+    terms: &meka_store::SpawnTerms,
+    source: uuid::Uuid,
+) -> agent_client_protocol::Error {
+    let remedy = match terms.parent {
+        Some(_) => ", so a copy of it cannot be driven; continue it with `agent_followup` there",
+        None => ", so a copy of it cannot be driven",
+    };
+    invalid_params_error(format!("{}{remedy}", terms.describe(source)))
+}
+/// Say in the log that the `mcpServers` a `door` was sent are not used: MCP servers come from
+/// `config.toml`.
+pub(super) fn ignore_client_mcp_servers(
+    door: &str,
+    servers: &[agent_client_protocol::v1::schema::McpServer],
+) {
+    if !servers.is_empty() {
+        let provided = servers.len();
+        tracing::warn!(
+            "{door}: ignoring {provided} client-provided mcpServers; MCP servers come from \
+             config.toml"
+        );
+    }
+}
 /// `session/fork`: copy an existing session's conversation into a new session and adopt the copy as
 /// active. The source is left open and untouched.
 ///
@@ -825,16 +861,7 @@ pub(super) async fn handle_fork_session(
     // here, an imported sub-agent among them.
     match state.shared.store.spawn_terms(source_uuid).await {
         Ok(Some(terms)) => {
-            let remedy = match terms.parent {
-                Some(_) => {
-                    ", so a copy of it cannot be driven; continue it with `agent_followup` there"
-                }
-                None => ", so a copy of it cannot be driven",
-            };
-            return responder.respond_with_error(invalid_params_error(format!(
-                "{}{remedy}",
-                terms.describe(source_uuid)
-            )));
+            return responder.respond_with_error(fork_of_a_sub_agent(&terms, source_uuid));
         }
         // Not this door's refusal to make: `fork_session_locked` answers an unknown id below.
         Ok(None) => {}
@@ -972,13 +999,7 @@ pub(super) async fn handle_fork_session(
         }
     };
 
-    if !request.mcp_servers.is_empty() {
-        let provided = request.mcp_servers.len();
-        tracing::warn!(
-            "session/fork: ignoring {provided} client-provided mcpServers; MCP servers come from \
-             config.toml"
-        );
-    }
+    ignore_client_mcp_servers("session/fork", &request.mcp_servers);
 
     let permission = runtime.resident.cells().permission.clone();
     let frontend = Arc::clone(&runtime.frontend);
@@ -1115,7 +1136,10 @@ pub(super) async fn handle_close_session(
     responder.respond(CloseSessionResponse::new())
 }
 /// The refusal for a mode id naming no enabled level, listing the levels the picker offers.
-fn unknown_level(given: &str, permission: &meka_base::permission::SharedPermission) -> String {
+pub(super) fn unknown_level(
+    given: &str,
+    permission: &meka_base::permission::SharedPermission,
+) -> String {
     meka_base::text::unknown_name(
         "permission level",
         given,
@@ -1195,6 +1219,38 @@ pub(super) async fn handle_set_session_mode(
     emit_config_options(&state, &entry, Some(session_uuid)).await;
     responder.respond(SetSessionModeResponse::new())
 }
+/// The approvals switch `value` sets, refused when it is not a boolean.
+pub(super) fn approvals_value(
+    value: &agent_client_protocol::v1::schema::SessionConfigOptionValue,
+) -> Result<bool, agent_client_protocol::Error> {
+    value
+        .as_bool()
+        .ok_or_else(|| invalid_params_error("the approvals option takes a boolean value"))
+}
+/// The value id a picker's `value` names, refused when it is not one.
+pub(super) fn option_value(
+    value: &agent_client_protocol::v1::schema::SessionConfigOptionValue,
+) -> Result<String, agent_client_protocol::Error> {
+    value
+        .as_value_id()
+        .map(|value| value.0.as_ref().to_string())
+        .ok_or_else(|| {
+            invalid_params_error("the permission, profile and project options take a string value")
+        })
+}
+/// The refusal of a configuration option named `unknown`, which is none of the session's.
+pub(super) fn unknown_option(unknown: &str) -> agent_client_protocol::Error {
+    invalid_params_error(meka_base::text::unknown_name(
+        "configuration option",
+        unknown,
+        [
+            PERMISSION_CONFIG_ID,
+            PROFILE_CONFIG_ID,
+            PROJECT_CONFIG_ID,
+            APPROVALS_CONFIG_ID,
+        ],
+    ))
+}
 /// `session/set_config_option`: the `configOptions` counterpart to `session/set_mode`, which is how
 /// a client changes the session's profile or its approvals switch.
 ///
@@ -1229,10 +1285,9 @@ pub(super) async fn handle_set_session_config_option(
     // The switch is a boolean where the two pickers take a value id, so it is read first and on
     // its own.
     if request.config_id.0.as_ref() == APPROVALS_CONFIG_ID {
-        let Some(approvals) = request.value.as_bool() else {
-            return responder.respond_with_error(invalid_params_error(
-                "the approvals option takes a boolean value",
-            ));
+        let approvals = match approvals_value(&request.value) {
+            Ok(approvals) => approvals,
+            Err(error) => return responder.respond_with_error(error),
         };
         entry.cells().permission.set_approvals(approvals);
         // The row, for the same readers as the level: a resume from any surface.
@@ -1253,12 +1308,10 @@ pub(super) async fn handle_set_session_config_option(
                 .await;
         return responder.respond(SetSessionConfigOptionResponse::new(options));
     }
-    let Some(value) = request.value.as_value_id() else {
-        return responder.respond_with_error(invalid_params_error(
-            "the permission, profile and project options take a string value",
-        ));
+    let value = match option_value(&request.value) {
+        Ok(value) => value,
+        Err(error) => return responder.respond_with_error(error),
     };
-    let value = value.0.as_ref().to_string();
 
     match request.config_id.0.as_ref() {
         PERMISSION_CONFIG_ID => {
@@ -1378,16 +1431,7 @@ pub(super) async fn handle_set_session_config_option(
             }
             entry.agent.set_project(project);
         }
-        unknown => {
-            return responder.respond_with_error(invalid_params_error(
-                meka_base::text::unknown_name("configuration option", unknown, [
-                    PERMISSION_CONFIG_ID,
-                    PROFILE_CONFIG_ID,
-                    PROJECT_CONFIG_ID,
-                    APPROVALS_CONFIG_ID,
-                ]),
-            ));
-        }
+        unknown => return responder.respond_with_error(unknown_option(unknown)),
     }
 
     let options =

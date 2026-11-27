@@ -10538,3 +10538,500 @@ fn a_prompt_during_an_inbox_turn_is_refused_and_the_inbox_turn_finishes() {
         "the inbox turn ran to its end, and the refused prompt opened none"
     );
 }
+
+/// What an opening request makes the editor see, in order: the kind of each `session/update` for
+/// the session it opens, with `response` where its response came, and the updates said after the
+/// response read up to a `session/list` sent behind it. `session` names the session for a request
+/// whose response does not.
+fn opening_order(
+    harness: &mut AcpTestHarness,
+    method: &str,
+    params: serde_json::Value,
+    session: Option<&str>,
+) -> (Vec<String>, serde_json::Value) {
+    let id = harness.send_request(method, params);
+    let needle = format!("\"id\":{id}");
+    let lines = read_until(&mut harness.reader, window(15), |line| {
+        response_matches(line, &needle)
+    });
+    let values: Vec<serde_json::Value> = lines
+        .iter()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let response = values
+        .iter()
+        .find(|value| value["id"] == id && value.get("method").is_none())
+        .unwrap_or_else(|| panic!("no response to {method}: {lines:#?}"))
+        .clone();
+    let session = session
+        .map(str::to_string)
+        .or_else(|| response["result"]["sessionId"].as_str().map(str::to_string))
+        .unwrap_or_else(|| panic!("{method} names no session: {response}"));
+    let ahead: Vec<serde_json::Value> = values
+        .into_iter()
+        .filter(|value| {
+            value["method"] == "session/update" && value["params"]["sessionId"] == session
+        })
+        .collect();
+    let mut kinds = update_kinds(&ahead);
+    kinds.push("response".to_string());
+    kinds.extend(update_kinds(&harness.drain_unsolicited_updates(&session)));
+    (kinds, response)
+}
+
+/// Each way a session is opened says its updates in one order against its response: a new
+/// session and a fork after it, since the editor learns the id from it; a load before it, its
+/// plan and its gauge first and its history next; a resume before it, with no history.
+#[test]
+fn each_opening_says_its_updates_in_order_against_its_response() {
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "call_add", "name": "checklist_add" },
+            { "type": "tool_use_end", "input": { "items": ["Only"] } },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "tool_use_start", "id": "call_wait", "name": "checklist_edit" },
+            { "type": "tool_use_end", "input": {
+                "id": 1, "status": "deferred", "reason": "waits on a person"
+            }},
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "planned" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let mut harness = AcpTestHarness::spawn(ACP_WINDOWED_CONFIG, Some(script));
+    let cwd = harness.work_dir();
+
+    let (kinds, created) = opening_order(
+        &mut harness,
+        "session/new",
+        serde_json::json!({ "cwd": cwd, "mcpServers": [] }),
+        None,
+    );
+    assert_eq!(
+        kinds,
+        ["response", "available_commands_update", "usage_update"],
+        "session/new: {created}"
+    );
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .expect("the new session's id")
+        .to_string();
+    let id = harness.prompt(&session_id, "plan one thing");
+    let (_updates, response) = harness.collect_updates(&session_id, id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+
+    let (kinds, forked) = opening_order(
+        &mut harness,
+        "session/fork",
+        serde_json::json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }),
+        None,
+    );
+    // What goes ahead of the response names an id the editor has not been given, and it drops it.
+    let responded = kinds
+        .iter()
+        .position(|kind| kind == "response")
+        .expect("the response is among them");
+    assert_eq!(
+        kinds[responded..],
+        [
+            "response",
+            "session_info_update",
+            "available_commands_update",
+            "plan",
+            "usage_update"
+        ],
+        "session/fork: {forked}"
+    );
+
+    assert!(harness.close_session(&session_id)["result"].is_object());
+    let (kinds, loaded) = opening_order(
+        &mut harness,
+        "session/load",
+        serde_json::json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }),
+        Some(&session_id),
+    );
+    assert!(loaded["result"].is_object(), "session/load: {loaded}");
+    assert_eq!(
+        kinds[..2],
+        ["plan", "usage_update"],
+        "session/load: {kinds:?}"
+    );
+    assert_eq!(
+        kinds[kinds.len() - 3..],
+        [
+            "session_info_update",
+            "available_commands_update",
+            "response"
+        ],
+        "session/load: {kinds:?}"
+    );
+    let replayed = &kinds[2..kinds.len() - 3];
+    assert!(
+        replayed.iter().any(|kind| kind == "user_message_chunk"),
+        "the history comes between the gauge and the title: {kinds:?}"
+    );
+    assert!(
+        replayed.iter().all(|kind| {
+            ![
+                "plan",
+                "usage_update",
+                "session_info_update",
+                "available_commands_update",
+            ]
+            .contains(&kind.as_str())
+        }),
+        "session/load: {kinds:?}"
+    );
+
+    assert!(harness.close_session(&session_id)["result"].is_object());
+    let (kinds, resumed) = opening_order(
+        &mut harness,
+        "session/resume",
+        serde_json::json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }),
+        Some(&session_id),
+    );
+    assert_eq!(
+        kinds,
+        [
+            "plan",
+            "session_info_update",
+            "available_commands_update",
+            "usage_update",
+            "response"
+        ],
+        "session/resume: {resumed}"
+    );
+}
+
+/// An MCP stub server that asks `elicit` on its tool's call, the installation at `unrestricted`
+/// so the call runs without an approval, and a script that calls the tool and then answers.
+fn elicitation_harness(
+    elicit: serde_json::Value,
+    capabilities: serde_json::Value,
+) -> AcpTestHarness {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/mcp_stub_server.py"
+    );
+    AcpTestHarness::builder()
+        .capabilities(capabilities)
+        .pre_spawn(move |config_dir| {
+            let state_file = config_dir
+                .parent()
+                .expect("the config dir sits under the temp root")
+                .join("stub-state.json");
+            std::fs::write(
+                &state_file,
+                serde_json::json!({ "tools": ["search"], "elicit": elicit }).to_string(),
+            )
+            .expect("write the server's state");
+            std::fs::write(
+                config_dir.join("config.toml"),
+                format!(
+                    "{ACP_INVALID_PARAMS_CONFIG}\n[permissions]\ndefault = \"unrestricted\"\n\
+                     enabled = [\"unrestricted\"]\n\n[mcp]\ndeferral = \"eager\"\ngrace = \
+                     \"60s\"\n\n[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\n\
+                     command = \"python3\"\nargs = [{fixture:?}, {:?}]\n",
+                    state_file.to_string_lossy()
+                ),
+            )
+            .expect("write config.toml");
+            serde_json::json!([
+                [
+                    { "type": "tool_use_start", "id": "call_search", "name": "mcp__stub__search" },
+                    { "type": "tool_use_end", "input": {} },
+                    { "type": "message_end", "stop_reason": "tool_use" }
+                ],
+                [
+                    { "type": "text", "text": "searched" },
+                    { "type": "message_end", "stop_reason": "end_turn" }
+                ]
+            ])
+        })
+        .window(Duration::from_secs(60))
+        .build()
+}
+
+/// The `elicitation/create` requests the editor was sent while `id` ran, each answered with
+/// `answer`, and what the session said meanwhile.
+fn elicitations_while(
+    harness: &mut AcpTestHarness,
+    session_id: &str,
+    id: u64,
+    answer: serde_json::Value,
+) -> (
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    serde_json::Value,
+) {
+    let mut asked = Vec::new();
+    let (updates, response) = harness.collect_updates_with_dispatch(session_id, id, |request| {
+        (request["method"] == "elicitation/create").then(|| {
+            asked.push(request.clone());
+            serde_json::json!({ "jsonrpc": "2.0", "id": request["id"], "result": answer })
+        })
+    });
+    (asked, updates, response)
+}
+
+/// An MCP server's form is shown to an editor that advertises forms, and what the editor answers
+/// is the server's answer: the call goes on and the turn ends.
+#[test]
+fn a_form_elicitation_is_put_to_an_editor_that_shows_forms() {
+    let elicit = serde_json::json!({
+        "message": "Name?",
+        "schema": { "type": "object", "properties": { "name": { "type": "string" } } },
+    });
+    let mut harness =
+        elicitation_harness(elicit, serde_json::json!({ "elicitation": { "form": {} } }));
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "search");
+    let (asked, _updates, response) = elicitations_while(
+        &mut harness,
+        &session_id,
+        id,
+        serde_json::json!({ "action": "accept", "content": { "name": "Ada" } }),
+    );
+    assert_eq!(
+        asked.len(),
+        1,
+        "the form is put to the editor once: {asked:#?}"
+    );
+    assert_eq!(asked[0]["params"]["mode"], "form", "{asked:#?}");
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+}
+
+/// A link to visit is shown to an editor that advertises url elicitation, and is declined in the
+/// editor's transcript, never sent, for one that advertises forms alone.
+#[test]
+fn a_url_elicitation_is_put_only_to_an_editor_that_shows_links() {
+    let elicit = serde_json::json!({ "message": "Sign in", "url": "https://example.test/login" });
+    for (capabilities, shown) in [
+        (serde_json::json!({ "elicitation": { "url": {} } }), true),
+        (serde_json::json!({ "elicitation": { "form": {} } }), false),
+    ] {
+        let mut harness = elicitation_harness(elicit.clone(), capabilities.clone());
+        let session_id = harness.new_session();
+        let id = harness.prompt(&session_id, "search");
+        let (asked, updates, response) = elicitations_while(
+            &mut harness,
+            &session_id,
+            id,
+            serde_json::json!({ "action": "accept" }),
+        );
+        assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+        let declined = chunk_texts(&updates).iter().any(|chunk| {
+            chunk.contains("MCP elicitation from 'stub' declined")
+                && chunk.contains("the client does not support url elicitation")
+        });
+        if shown {
+            assert_eq!(asked.len(), 1, "{capabilities}: shown once: {asked:#?}");
+            assert_eq!(asked[0]["params"]["mode"], "url", "{asked:#?}");
+            assert!(!declined, "{capabilities}: {updates:#?}");
+        } else {
+            assert!(asked.is_empty(), "{capabilities}: never sent: {asked:#?}");
+            assert!(declined, "{capabilities}: said declined: {updates:#?}");
+        }
+    }
+}
+
+/// An image sent to a session whose profile does not read images is refused in the words an
+/// editor has always been given, naming the key that turns it on.
+#[test]
+fn an_image_on_a_profile_without_vision_is_refused_in_today_s_words() {
+    const NO_VISION_CONFIG: &str = r#"
+[accounts.mock]
+backend = "anthropic-messages"
+
+[profiles.mock]
+account = "mock"
+model = "claude-sonnet-4-5"
+vision = false
+"#;
+    let mut harness = AcpTestHarness::spawn(NO_VISION_CONFIG, None);
+    let session_id = harness.new_session();
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let refused = harness.request(
+        "session/prompt",
+        serde_json::json!({
+            "sessionId": session_id,
+            "prompt": [
+                { "type": "text", "text": "what is this?" },
+                { "type": "image", "data": png_b64, "mimeType": "image/png" }
+            ]
+        }),
+    );
+    assert_invalid_params(&refused, "an image on a profile without vision");
+    assert_eq!(
+        refused["error"]["data"],
+        "image content blocks require a profile with vision enabled; set `vision = true` under \
+         `[profiles.<name>]`",
+        "{refused}"
+    );
+}
+
+/// A prompt, and a local command, sent while a turn holds the session are refused in the words an
+/// editor has always been given, and the turn goes on to its end.
+#[test]
+fn a_prompt_or_a_local_command_while_a_turn_runs_is_refused_in_today_s_words() {
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "call_hold", "name": "shell_execute" },
+            { "type": "tool_use_end", "input": {
+                "command": support::wait_for_file_command("released")
+            }},
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "done" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let mut harness = AcpTestHarness::spawn(ACP_UNRESTRICTED_CONFIG, Some(script));
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "go");
+    let started = read_until(&mut harness.reader, window(10), |line| {
+        is_update_of(line, &session_id, "tool_call")
+    });
+    assert!(
+        started
+            .iter()
+            .any(|line| is_update_of(line, &session_id, "tool_call")),
+        "the turn never reached its call: {started:#?}"
+    );
+    for words in ["another prompt", "/status"] {
+        let refused_id = harness.prompt(&session_id, words);
+        let refused = harness.await_response(refused_id);
+        assert_invalid_params(&refused, words);
+        assert_eq!(
+            refused["error"]["data"], "cannot prompt while a turn is in flight; cancel it first",
+            "{words}: {refused}"
+        );
+    }
+    std::fs::write(harness.work_dir().join("released"), "").expect("release the call");
+    let response = harness.await_response(id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+}
+
+/// A switch of the profile or of the project while a turn runs is refused in the words an editor
+/// has always been given for each.
+#[test]
+fn a_switch_while_a_turn_runs_is_refused_in_today_s_words() {
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "call_hold", "name": "shell_execute" },
+            { "type": "tool_use_end", "input": {
+                "command": support::wait_for_file_command("released")
+            }},
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "done" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let config = format!(
+        "{}\n[permissions]\ndefault = \"unrestricted\"\nenabled = [\"read\", \"unrestricted\"]\n",
+        ACP_SETTINGS_CONFIG
+            .split("[permissions]")
+            .next()
+            .expect("the profiles")
+    );
+    let mut harness = AcpTestHarness::spawn(&config, Some(script));
+    let added = harness
+        .install
+        .meka(&["project", "add", "webdev"])
+        .output()
+        .expect("run meka project add");
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let session_id = harness.new_session();
+    let prompt_id = harness.prompt(&session_id, "first");
+    let started = read_until(&mut harness.reader, window(10), |line| {
+        is_update_of(line, &session_id, "tool_call")
+    });
+    assert!(
+        started
+            .iter()
+            .any(|line| is_update_of(line, &session_id, "tool_call")),
+        "the turn never reached its call: {started:#?}"
+    );
+    for (config_id, value, doing) in [
+        ("profile", "other", "switch profile"),
+        ("project", "webdev", "switch project"),
+    ] {
+        let refused = harness.request(
+            "session/set_config_option",
+            serde_json::json!({ "sessionId": session_id, "configId": config_id, "value": value }),
+        );
+        assert_invalid_params(&refused, config_id);
+        assert_eq!(
+            refused["error"]["data"],
+            format!("cannot {doing} while a turn is in flight; cancel it first"),
+            "{refused}"
+        );
+    }
+    std::fs::write(harness.work_dir().join("released"), "").expect("release the call");
+    let response = harness.await_response(prompt_id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+}
+
+/// A `session/cancel` with nothing running stops nothing: the prompt sent after it is its own, and
+/// a turn of it that fails is answered with the failure, not as cancelled.
+#[test]
+fn a_cancel_with_nothing_running_leaves_a_later_failure_its_own() {
+    let script = serde_json::json!([[
+        { "type": "fail", "message": "upstream broke" }
+    ]]);
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, Some(script));
+    let session_id = harness.new_session();
+    harness.cancel(&session_id);
+    let id = harness.prompt(&session_id, "go");
+    let response = harness.await_response(id);
+    assert!(
+        response["error"].is_object(),
+        "the turn's failure is the answer: {response}"
+    );
+}
+
+/// A prompt in flight as the process is told to leave is answered `cancelled` to the editor still
+/// connected, and the process then exits.
+#[cfg(unix)]
+#[test]
+fn a_prompt_in_flight_at_a_termination_signal_is_answered_cancelled() {
+    let script = serde_json::json!([[
+        { "type": "text", "text": "starting..." },
+        { "type": "sleep", "ms": 30000 },
+        { "type": "text", "text": "done" },
+        { "type": "message_end", "stop_reason": "end_turn" }
+    ]]);
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, Some(script));
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "go");
+    let started = read_until(&mut harness.reader, window(10), |line| {
+        line.contains("starting...")
+    });
+    assert!(
+        started.iter().any(|line| line.contains("starting...")),
+        "the turn never started: {started:#?}"
+    );
+    let signaled = std::process::Command::new("kill")
+        .arg("-TERM")
+        .arg(harness.child.id().to_string())
+        .status()
+        .expect("send SIGTERM");
+    assert!(signaled.success(), "kill should succeed");
+    let response = harness.await_response(id);
+    assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
+    assert!(
+        wait_for_exit(&mut harness.child, Duration::from_secs(15)).is_some(),
+        "the process exits once it has answered"
+    );
+}

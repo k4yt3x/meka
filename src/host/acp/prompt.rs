@@ -149,7 +149,14 @@ pub(super) async fn build_usage_text(
     agent: &meka_agent::Agent,
     relay_provider_errors: bool,
 ) -> String {
-    match agent.fetch_usage().await {
+    usage_text(agent.fetch_usage().await, relay_provider_errors)
+}
+/// The `/usage` output for an account's usage as it was `fetched`.
+pub(super) fn usage_text(
+    fetched: meka_base::error::Result<Option<meka_provider::AccountUsage>>,
+    relay_provider_errors: bool,
+) -> String {
+    match fetched {
         Ok(Some(usage)) => crate::render::format_account_usage(&usage),
         Ok(None) => "Account usage is not available for this backend.".to_string(),
         Err(error) => format!(
@@ -166,10 +173,16 @@ pub(super) async fn build_status_text(
     permission: &meka_base::permission::SharedPermission,
     shared: &crate::host::SharedDeps,
 ) -> String {
+    status_text(
+        permission.get(),
+        &crate::host::format_status(agent, &shared.providers, conversation_len).await,
+    )
+}
+/// The `/status` output of a session at `level` whose status block is `body`.
+pub(super) fn status_text(level: meka_base::permission::Permission, body: &str) -> String {
     format!(
-        "Session status\n  Permission:      {}\n{}",
-        level_display_name(permission.get()),
-        crate::host::format_status(agent, &shared.providers, conversation_len).await
+        "Session status\n  Permission:      {}\n{body}",
+        level_display_name(level),
     )
     .trim_end()
     .to_string()
@@ -177,23 +190,32 @@ pub(super) async fn build_status_text(
 /// Plain-text `/mcp` output: each configured MCP server and its live connection state.
 pub(super) async fn build_mcp_list_text(shared: &crate::host::SharedDeps) -> String {
     let Some(manager) = shared.mcp_manager.as_ref() else {
-        return "No MCP servers.".to_string();
+        return mcp_list_text(Vec::new());
     };
-    let names = manager.server_names();
-    if names.is_empty() {
+    let mut servers = Vec::new();
+    for name in manager.server_names() {
+        let state = match manager.server_entry(&name) {
+            Some(entry) => Some(entry.state().await),
+            None => None,
+        };
+        servers.push((name, state));
+    }
+    mcp_list_text(servers)
+}
+/// The `/mcp` output for `servers`, each by its name and its state, none for one that went.
+pub(super) fn mcp_list_text(servers: Vec<(String, Option<meka_mcp::ServerState>)>) -> String {
+    if servers.is_empty() {
         return "No MCP servers.".to_string();
     }
     let mut out = String::from("MCP servers\n");
-    for name in names {
-        let status = match manager.server_entry(&name) {
-            Some(entry) => match entry.state().await {
-                // The name travels and the reason does not: a connector's reason has carried a
-                // spawn command line, which is for the terminal `meka acp` runs in.
-                meka_mcp::ServerState::Failed { .. } => {
-                    "failed; the reason is in the Meka log".to_string()
-                }
-                other => other.label().to_string(),
-            },
+    for (name, state) in servers {
+        let status = match state {
+            // The name travels and the reason does not: a connector's reason has carried a
+            // spawn command line, which is for the terminal `meka acp` runs in.
+            Some(meka_mcp::ServerState::Failed { .. }) => {
+                "failed; the reason is in the Meka log".to_string()
+            }
+            Some(other) => other.label().to_string(),
             None => "unknown".to_string(),
         };
         out.push_str(&format!("  {name}: {status}\n"));
@@ -215,6 +237,10 @@ pub(super) async fn emit_available_commands(
     skills: &Arc<SkillCache>,
 ) {
     let snapshot = skills.current().await;
+    send_session_update(connection, session_id, available_commands(&snapshot));
+}
+/// The `available_commands_update` of the local commands and the skills `snapshot` holds.
+pub(super) fn available_commands(snapshot: &meka_base::skills::SkillIndex) -> SessionUpdate {
     let mut commands: Vec<AvailableCommand> = crate::host::COMMANDS
         .iter()
         .filter_map(|command| {
@@ -246,11 +272,7 @@ pub(super) async fn emit_available_commands(
                 ))
             }),
     );
-    send_session_update(
-        connection,
-        session_id,
-        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands)),
-    );
+    SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands))
 }
 /// Outcome of running a slash-command parse against an ACP `session/prompt`'s text. Carries enough
 /// detail for the prompt handler to either continue with the resolved text or surface a JSON-RPC
@@ -307,6 +329,22 @@ pub(super) async fn slash_to_invocation(
     parts: &[meka_base::conversation::ContentBlock],
     skills: &Arc<SkillCache>,
 ) -> Result<Option<meka_base::conversation::ContentBlock>, SlashInvocationError> {
+    invocation_in(
+        parts,
+        async || skills.current().await,
+        async |skill: &meka_base::skills::Skill| {
+            meka_base::skills::load_skill_body(skill, skills.root()).await
+        },
+    )
+    .await
+}
+/// [`slash_to_invocation`] over the skills `index` answers, each skill's body read by `body`:
+/// the index is read only for a prompt that names a skill.
+pub(super) async fn invocation_in(
+    parts: &[meka_base::conversation::ContentBlock],
+    index: impl AsyncFnOnce() -> Arc<meka_base::skills::SkillIndex>,
+    body: impl AsyncFnOnce(&meka_base::skills::Skill) -> Result<String, String>,
+) -> Result<Option<meka_base::conversation::ContentBlock>, SlashInvocationError> {
     let Some((meka_base::conversation::ContentBlock::Text { text: opening, .. }, rest)) =
         parts.split_first()
     else {
@@ -332,13 +370,13 @@ pub(super) async fn slash_to_invocation(
     {
         return Ok(None);
     }
-    let snapshot = skills.current().await;
+    let snapshot = index().await;
     let Some(skill) = snapshot.find(&name) else {
         return Err(SlashInvocationError::SkillNotFound(
             snapshot.unavailable(&name),
         ));
     };
-    let body = meka_base::skills::load_skill_body(skill, skills.root())
+    let body = body(skill)
         .await
         .map_err(|source| SlashInvocationError::SkillLoadFailed {
             name: name.clone(),
@@ -382,30 +420,25 @@ pub(super) async fn slash_to_invocation(
         body,
     )))
 }
-/// Body of the `session/prompt` spawn. Extracted so the closure stays thin. Owns `responder` and
-/// replies exactly once.
-///
-/// Lock ordering: take the outer `sessions` read lock briefly to clone the per-session
-/// `Arc<Mutex<SessionRuntime>>`, drop it, then hold *only* the per-session mutex for the duration
-/// of the turn. Cancel and other sessions remain unblocked.
-#[allow(
-    clippy::significant_drop_tightening,
-    reason = "the runtime guard is the turn's exclusivity and lives to the end on purpose"
-)]
-pub(super) async fn run_prompt_turn(
-    state: Arc<ServerState>,
-    request: PromptRequest,
-    responder: agent_client_protocol::v1::Responder<PromptResponse>,
-    admitted: Option<crate::host::TurnGuard>,
-    cx: ConnectionTo<Client>,
-) -> Result<(), agent_client_protocol::Error> {
+/// What an editor's `prompt` sends, its blocks in the editor's order with any blank text ahead of
+/// them dropped, and the images among them: refused as invalid params for a block Meka does not
+/// take, an image it cannot decode, and an image beside a local command.
+pub(super) async fn sent_prompt(
+    prompt: &[ContentBlock],
+) -> Result<
+    (
+        Vec<meka_base::conversation::ContentBlock>,
+        Vec<meka_base::image::ImageSource>,
+    ),
+    agent_client_protocol::Error,
+> {
     // Accept `text` + `resource_link` (the ACP baseline) + embedded `resource` and `image`. Whether
     // this session may carry an image is asked below, once its profile has been applied; other
     // content variants are refused here. The words and the resources keep the editor's order,
     // since words around a mention read by where it is.
     let mut parts: Vec<meka_base::conversation::ContentBlock> = Vec::new();
     let mut images: Vec<meka_base::image::ImageSource> = Vec::new();
-    for block in &request.prompt {
+    for block in prompt {
         match block {
             ContentBlock::Text(text) => parts.push(meka_base::conversation::ContentBlock::Text {
                 text: text.text.clone(),
@@ -425,13 +458,13 @@ pub(super) async fn run_prompt_turn(
             ContentBlock::Image(image) => match decode_acp_image(image).await {
                 Ok(source) => images.push(source),
                 Err(message) => {
-                    return responder.respond_with_error(invalid_params_error(format!(
+                    return Err(invalid_params_error(format!(
                         "invalid image content block: {message}"
                     )));
                 }
             },
             _ => {
-                return responder.respond_with_error(invalid_params_error(
+                return Err(invalid_params_error(
                     "`meka acp` accepts `text`, `resource_link`, `resource`, and (when the \
                      profile has vision enabled) `image` content blocks in `prompt`; `audio` is \
                      not supported",
@@ -450,19 +483,97 @@ pub(super) async fn run_prompt_turn(
         .unwrap_or(parts.len());
     parts.drain(..typed_from);
 
+    let prompt_text = sent_text(&parts);
+    // A local command answers with text and sends nothing on, so an image beside it would go
+    // nowhere.
+    if has_images && let Some(command) = local_command(&prompt_text) {
+        return Err(invalid_params_error(format!(
+            "`/{command}` takes no image; send it without one"
+        )));
+    }
+    Ok((parts, images))
+}
+/// The image refusal of a session whose profile does not read images.
+pub(super) fn images_refused() -> agent_client_protocol::Error {
+    invalid_params_error(
+        "image content blocks require a profile with vision enabled; set `vision = true` under \
+         `[profiles.<name>]`",
+    )
+}
+/// A local command's `output` as the editor is shown it.
+pub(super) fn local_command_update(output: &str) -> SessionUpdate {
+    // `agent_message_chunk` is rendered as Markdown, where a bare newline is a soft break (it
+    // collapses to a space) and small indents are stripped. Wrap the preformatted table in a
+    // fenced code block so the column alignment and line breaks survive, matching how
+    // `shell_execute` output is rendered.
+    let body = format!("```\n{output}\n```");
+    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+        agent_client_protocol::v1::schema::TextContent::new(body),
+    )))
+}
+/// The blocks a turn opens on once a slash command was `found` among `parts`: the invocation in
+/// their place, or `parts` as they are when none was meant; refused when a skill's body could not
+/// be read.
+pub(super) fn invoked(
+    found: Result<Option<meka_base::conversation::ContentBlock>, SlashInvocationError>,
+    parts: Vec<meka_base::conversation::ContentBlock>,
+) -> Result<Vec<meka_base::conversation::ContentBlock>, agent_client_protocol::Error> {
+    match found {
+        Ok(Some(invocation)) => Ok(vec![invocation]),
+        Ok(None) => Ok(parts),
+        Err(SlashInvocationError::SkillNotFound(name)) => {
+            // `slash_to_invocation` only returns `SkillNotFound` for strings whose first token is
+            // a syntactically-valid skill name. That's deliberately a narrow filter, but it still
+            // false-positives on pasted text like `/usr local lib` (parses as name=`usr`,
+            // extra=`local lib`). Treat "no such skill" as "this wasn't a skill invocation after
+            // all" and feed the original text to the model. It can respond with "I don't know that
+            // command" if the user really meant `/<name>`. The alternative (hard-error) breaks
+            // paste UX for any string starting with `/word`.
+            tracing::debug!(
+                "session/prompt: '/{name}' didn't match a registered skill; passing through"
+            );
+            Ok(parts)
+        }
+        Err(SlashInvocationError::SkillLoadFailed { name, source }) => {
+            // The skill name was valid and matched an installed skill; the failure is a server-side
+            // problem reading the body (disk I/O, permission, etc.). JSON-RPC `InternalError` is
+            // the correct classification; `InvalidParams` would mislead the client into thinking
+            // the user's request was malformed. The reason names a path, so it stays in the log.
+            tracing::warn!("failed to load skill '{name}': {source}");
+            Err(super::internal_error(format!(
+                "failed to load skill '{name}'"
+            )))
+        }
+    }
+}
+/// Body of the `session/prompt` spawn. Extracted so the closure stays thin. Owns `responder` and
+/// replies exactly once.
+///
+/// Lock ordering: take the outer `sessions` read lock briefly to clone the per-session
+/// `Arc<Mutex<SessionRuntime>>`, drop it, then hold *only* the per-session mutex for the duration
+/// of the turn. Cancel and other sessions remain unblocked.
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "the runtime guard is the turn's exclusivity and lives to the end on purpose"
+)]
+pub(super) async fn run_prompt_turn(
+    state: Arc<ServerState>,
+    request: PromptRequest,
+    responder: agent_client_protocol::v1::Responder<PromptResponse>,
+    admitted: Option<crate::host::TurnGuard>,
+    cx: ConnectionTo<Client>,
+) -> Result<(), agent_client_protocol::Error> {
+    let (mut parts, images) = match sent_prompt(&request.prompt).await {
+        Ok(sent) => sent,
+        Err(error) => return responder.respond_with_error(error),
+    };
+    let has_images = !images.is_empty();
     // Ahead of the session being taken, so a prompt with nothing in it never holds the runtime
     // mutex or publishes a cancel token: a client that pipelines a real prompt behind it must find
     // the session free, not busy. A prompt of nothing but whitespace costs a provider round-trip to
     // produce nothing, and a client that dropped its content on the floor should hear about it.
     // The words are expanded below once a slash command has been resolved.
     let prompt_text = sent_text(&parts);
-    // A local command answers with text and sends nothing on, so an image beside it would go
-    // nowhere.
-    if has_images && let Some(command) = local_command(&prompt_text) {
-        return responder.respond_with_error(invalid_params_error(format!(
-            "`/{command}` takes no image; send it without one"
-        )));
-    }
     let input = match meka_agent::TurnInput::sent(parts.clone(), images) {
         Ok(input) => input,
         Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
@@ -529,10 +640,7 @@ pub(super) async fn run_prompt_turn(
     // and a session moved onto a text-only profile must refuse the attachment even on a connection
     // whose `initialize` advertised `image`.
     if has_images && !entry.accepts_images() {
-        return responder.respond_with_error(invalid_params_error(
-            "image content blocks require a profile with vision enabled; set `vision = true` under \
-             `[profiles.<name>]`",
-        ));
+        return responder.respond_with_error(images_refused());
     }
 
     // Install a fresh cancellation token inside the locked scope so the cancel handler (which reads
@@ -571,17 +679,10 @@ pub(super) async fn run_prompt_turn(
     )
     .await
     {
-        // `agent_message_chunk` is rendered as Markdown, where a bare newline is a soft break (it
-        // collapses to a space) and small indents are stripped. Wrap the preformatted table in a
-        // fenced code block so the column alignment and line breaks survive, matching how
-        // `shell_execute` output is rendered.
-        let body = format!("```\n{output}\n```");
         send_session_update(
             &frontend.connection,
             &frontend.session_id,
-            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-                agent_client_protocol::v1::schema::TextContent::new(body),
-            ))),
+            local_command_update(&output),
         );
         // A local command spends nothing, and says so: `usage` is the turn's own.
         let none = entry.agent.session_stats_snapshot();
@@ -590,31 +691,12 @@ pub(super) async fn run_prompt_turn(
     }
 
     // An invocation opens the prompt or is not one, and takes the place of everything sent with it.
-    match slash_to_invocation(&parts, &state.shared.skills).await {
-        Ok(Some(invocation)) => parts = vec![invocation],
-        Ok(None) => {}
-        Err(SlashInvocationError::SkillNotFound(name)) => {
-            // `slash_to_invocation` only returns `SkillNotFound` for strings whose first token is
-            // a syntactically-valid skill name. That's deliberately a narrow filter, but it still
-            // false-positives on pasted text like `/usr local lib` (parses as name=`usr`,
-            // extra=`local lib`). Treat "no such skill" as "this wasn't a skill invocation after
-            // all" and feed the original text to the model. It can respond with "I don't know that
-            // command" if the user really meant `/<name>`. The alternative (hard-error) breaks
-            // paste UX for any string starting with `/word`.
-            tracing::debug!(
-                "session/prompt: '/{name}' didn't match a registered skill; passing through"
-            );
-        }
-        Err(SlashInvocationError::SkillLoadFailed { name, source }) => {
-            // The skill name was valid and matched an installed skill; the failure is a server-side
-            // problem reading the body (disk I/O, permission, etc.). JSON-RPC `InternalError` is
-            // the correct classification; `InvalidParams` would mislead the client into thinking
-            // the user's request was malformed. The reason names a path, so it stays in the log.
-            tracing::warn!("failed to load skill '{name}': {source}");
-            return responder.respond_with_error(super::internal_error(format!(
-                "failed to load skill '{name}'"
-            )));
-        }
+    parts = match invoked(
+        slash_to_invocation(&parts, &state.shared.skills).await,
+        parts,
+    ) {
+        Ok(parts) => parts,
+        Err(error) => return responder.respond_with_error(error),
     };
 
     let agent = &entry.agent;

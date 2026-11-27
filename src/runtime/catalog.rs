@@ -273,6 +273,13 @@ impl Catalog {
         })
     }
 
+    /// Whether session `id` was spawned, as its row records it, and by whom: none for a root's row
+    /// and for no row. Asked where a sub-agent's session is refused what a root's is given.
+    pub(crate) fn spawn_terms(&self, id: Uuid) -> Pending<Option<meka_store::SpawnTerms>> {
+        let catalog = self.clone();
+        answered(async move { catalog.store().spawn_terms(id).await })
+    }
+
     /// A page of session `id`'s history, from its rows: what the session's task holds of it is
     /// what it published from them.
     pub(crate) fn history(

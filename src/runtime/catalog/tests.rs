@@ -981,6 +981,37 @@ async fn a_sub_agent_s_session_takes_a_label_and_refuses_its_other_settings() {
     );
 }
 
+/// A spawned row answers who spawned it; a root's row, and an id with no row, answer none.
+#[tokio::test(start_paused = true)]
+async fn a_spawned_row_answers_its_parent_and_a_root_s_answers_none() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let parent = stored(&install, &runtime).await;
+    let (child, _lock) = store
+        .create_child_session_for_test(
+            parent,
+            Some(install.work()),
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    let catalog = runtime.catalog();
+
+    let spawned = within(catalog.spawn_terms(child)).await.expect("asked");
+    assert_eq!(spawned.and_then(|terms| terms.parent), Some(parent));
+    let root = within(catalog.spawn_terms(parent)).await.expect("asked");
+    assert!(root.is_none(), "{root:?}");
+    let nobody = within(catalog.spawn_terms(Uuid::new_v4()))
+        .await
+        .expect("asked");
+    assert!(nobody.is_none(), "{nobody:?}");
+}
+
 /// A dormant session's change is checked before anything is written: a level the installation
 /// does not enable, a profile, a project and a directory it does not have leave the row as it was
 /// and its lock free.

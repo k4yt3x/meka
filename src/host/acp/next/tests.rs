@@ -102,6 +102,14 @@ pub(super) struct Fixture {
 impl Fixture {
     /// A runtime whose sessions are given `tools` beside their own.
     pub(super) async fn new(tools: Vec<Arc<dyn meka_tools::Tool>>) -> Self {
+        Self::releasing(tools, None).await
+    }
+
+    /// [`Self::new`], letting a session go `idle_release` after its last activity.
+    pub(super) async fn releasing(
+        tools: Vec<Arc<dyn meka_tools::Tool>>,
+        idle_release: Option<Duration>,
+    ) -> Self {
         let root = tempfile::tempdir().expect("a temporary directory");
         let config = root.path().join("config");
         std::fs::create_dir_all(&config).expect("the config directory");
@@ -121,7 +129,7 @@ impl Fixture {
             ),
             serves: Serves::Held,
             settings: RuntimeSettings {
-                idle_release: None,
+                idle_release,
                 delete_when_idle: false,
                 max_concurrent_turns: None,
                 inbox_retry_ceiling: Duration::from_secs(3600),
@@ -618,7 +626,7 @@ async fn a_failure_answers_the_error_and_a_stop_cancelled() {
             break;
         }
     }
-    let stopping = host_stop(&mut reader.updates, &session, None, CancelReason::Client);
+    let (_, stopping) = host_stop(&mut reader.updates, &session, None, CancelReason::Client);
     let stopped = reader.until_ended().await;
     assert_eq!(
         lines(&[Said::Ended(Box::new(TurnAnswer {
@@ -1300,12 +1308,15 @@ async fn the_host_s_stop_of_a_turn_not_running_marks_nothing() {
         }]])
         .await;
     let mut reader = Reader::attach(&session, editor(), SharedClientState::default()).await;
-    let stopped = within(host_stop(
-        &mut reader.updates,
-        &session,
-        Some(Uuid::from_u128(7)),
-        CancelReason::Client,
-    ))
+    let stopped = within(
+        host_stop(
+            &mut reader.updates,
+            &session,
+            Some(Uuid::from_u128(7)),
+            CancelReason::Client,
+        )
+        .1,
+    )
     .await
     .expect("answered");
     assert_eq!(stopped.turn, None);

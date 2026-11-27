@@ -1,0 +1,469 @@
+//! The request layer over the SDK's connection between an editor and an agent in this process,
+//! against scripted turns of a real runtime: a session let go for idleness is opened again by the
+//! request that finds it so, whatever its reader is doing, and the requests sent behind an opening
+//! are served in the order they were sent. Every wait a deadlock would make endless is bounded by
+//! [`within`], whose timer a paused clock reaches only once nothing at all can run.
+
+use std::{sync::Arc, time::Duration};
+
+use agent_client_protocol::{
+    Agent, Client,
+    v1::{
+        ConnectionTo,
+        schema::{
+            CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
+            InitializeRequest, LoadSessionRequest, NewSessionRequest, PromptRequest, SessionId,
+            SessionNotification, SessionUpdate, StopReason, TextContent,
+        },
+    },
+};
+use meka_base::permission::Permission;
+use meka_provider::mock::{MockEvent, MockStopReason, text_round};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use uuid::Uuid;
+
+use super::{
+    super::tests::{Fixture, within},
+    *,
+};
+
+/// What a host serves with in a test: nothing of the run's own.
+fn serving() -> Serving {
+    Serving {
+        vision: true,
+        relay_provider_errors: false,
+        client_filesystem: false,
+        run_roots: Vec::new(),
+        readable_roots: Vec::new(),
+    }
+}
+
+/// The editor's end of the connection, and what it was sent.
+struct Editor {
+    connection: ConnectionTo<Agent>,
+    updates: UnboundedReceiver<SessionNotification>,
+}
+
+/// Run `body` as an editor connected to `host`, initialized as one that advertised nothing.
+async fn with_editor(host: Arc<Host>, body: impl AsyncFnOnce(Editor)) {
+    let (agent_side, client_side) = agent_client_protocol::Channel::duplex();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let (update, updates) = unbounded_channel();
+    let served = super::super::requests::serve(host, agent_side, async move |_| {
+        if finished.await.is_err() {
+            tracing::debug!("the test ended before it said so");
+        }
+        Ok(())
+    });
+    let editor = Client
+        .v1()
+        .on_receive_notification(
+            async move |notification: SessionNotification, _: ConnectionTo<Agent>| {
+                update
+                    .send(notification)
+                    .map_err(|_| agent_client_protocol::Error::internal_error())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_with(client_side, async move |connection: ConnectionTo<Agent>| {
+            connection
+                .send_request(
+                    InitializeRequest::new(agent_client_protocol::schema::ProtocolVersion::V1)
+                        .client_capabilities(ClientCapabilities::default()),
+                )
+                .block_task()
+                .await?;
+            body(Editor {
+                connection,
+                updates,
+            })
+            .await;
+            finish.send(()).expect("the host still serves");
+            Ok(())
+        });
+    let (served, edited) = tokio::join!(served, editor);
+    served.expect("the host serves to the test's end");
+    edited.expect("the editor's connection runs to the test's end");
+}
+
+/// A prompt of `words` for `session`.
+fn prompt(session: &SessionId, words: &str) -> PromptRequest {
+    PromptRequest::new(session.clone(), vec![ContentBlock::Text(TextContent::new(
+        words,
+    ))])
+}
+
+/// The text of every reply chunk the editor has been sent so far.
+fn replies(updates: &mut UnboundedReceiver<SessionNotification>) -> Vec<String> {
+    let mut said = Vec::new();
+    while let Ok(notification) = updates.try_recv() {
+        if let SessionUpdate::AgentMessageChunk(chunk) = notification.update
+            && let ContentBlock::Text(text) = chunk.content
+        {
+            said.push(text.text);
+        }
+    }
+    said
+}
+
+/// A session the editor created and then closed, whose next opening runs `rounds`.
+async fn closed_session(
+    fixture: &Fixture,
+    editor: &Editor,
+    rounds: Vec<Vec<MockEvent>>,
+) -> SessionId {
+    // A session created takes the script given first, and one opened by its id the next.
+    fixture.scripts.give(Vec::new());
+    fixture.scripts.give(rounds);
+    let created = within(
+        editor
+            .connection
+            .send_request(NewSessionRequest::new(fixture.work()))
+            .block_task(),
+    )
+    .await
+    .expect("created");
+    within(
+        editor
+            .connection
+            .send_request(CloseSessionRequest::new(created.session_id.clone()))
+            .block_task(),
+    )
+    .await
+    .expect("closed");
+    created.session_id
+}
+
+/// A session let go for idleness is opened again by the next request that names it: once its
+/// reader has read that it closed, and when the request comes as the reader is about to, the
+/// reader of the session opened again being the one that answers and staying in the table.
+#[tokio::test(start_paused = true)]
+async fn a_session_let_go_for_idleness_is_opened_again_by_the_request_that_finds_it() {
+    let idle = Duration::from_secs(60);
+    let fixture = Fixture::releasing(Vec::new(), Some(idle)).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(Vec::new());
+    fixture.scripts.give(vec![
+        text_round("first answer"),
+        text_round("second answer"),
+        text_round("third answer"),
+    ]);
+    with_editor(Arc::clone(&host), async |mut editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let session = created.session_id;
+        let id = Uuid::parse_str(session.0.as_ref()).expect("an id");
+        let let_go = async || {
+            tokio::time::advance(idle + Duration::from_secs(1)).await;
+            within(async {
+                while fixture.runtime.lookup(id).is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        };
+
+        // Once the reader has read that its session closed.
+        let_go().await;
+        let first = host.resident(id).expect("still open");
+        within(first.ended()).await;
+        let answered = within(
+            editor
+                .connection
+                .send_request(prompt(&session, "again"))
+                .block_task(),
+        )
+        .await
+        .expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::EndTurn);
+        assert!(
+            replies(&mut editor.updates).contains(&"first answer".to_string()),
+            "the session opened again ran the turn"
+        );
+
+        // As the reader is about to read it.
+        let held = host.hold_at_closed_for_test();
+        let_go().await;
+        within(held.reached.notified()).await;
+        let answered = within(
+            editor
+                .connection
+                .send_request(prompt(&session, "and again"))
+                .block_task(),
+        )
+        .await
+        .expect("answered while the old reader waits");
+        assert_eq!(answered.stop_reason, StopReason::EndTurn);
+        host.stop_holding_for_test();
+        held.go.notify_one();
+        let (resident, _) = fixture.runtime.lookup(id).expect("opened again");
+        let open = host.resident(id).expect("in the table");
+        assert!(open.handle.is_same_session_as(&resident));
+        // The old reader ended, and the one that answered is the session's still.
+        let answered = within(
+            editor
+                .connection
+                .send_request(prompt(&session, "once more"))
+                .block_task(),
+        )
+        .await
+        .expect("answered by the reader of the session opened again");
+        assert_eq!(answered.stop_reason, StopReason::EndTurn);
+        assert_eq!(
+            replies(&mut editor.updates)
+                .into_iter()
+                .filter(|said| said.ends_with("answer"))
+                .collect::<Vec<_>>(),
+            ["second answer", "third answer"]
+        );
+    })
+    .await;
+}
+
+/// A prompt sent behind a load, and a cancel behind the prompt, stop the turn the prompt started,
+/// which answers `cancelled`, whether or not the load has opened the session by then.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_behind_a_prompt_behind_a_load_stops_its_turn() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    let gate = tokio_util::sync::CancellationToken::new();
+    with_editor(Arc::clone(&host), async |editor| {
+        let session = closed_session(&fixture, &editor, vec![vec![
+            MockEvent::Text {
+                text: "partial".to_string(),
+            },
+            MockEvent::Hold { gate: gate.clone() },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ]])
+        .await;
+        let loading = editor
+            .connection
+            .send_request(LoadSessionRequest::new(session.clone(), fixture.work()));
+        let prompting = editor.connection.send_request(prompt(&session, "go"));
+        editor
+            .connection
+            .send_notification(CancelNotification::new(session.clone()))
+            .expect("sent");
+        within(loading.block_task()).await.expect("loaded");
+        let answered = within(prompting.block_task()).await.expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::Cancelled);
+    })
+    .await;
+}
+
+/// A cancel sent behind a load, with nothing running, stops nothing, and the prompt behind it
+/// runs its turn to its end.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_behind_a_cancel_behind_a_load_runs() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    with_editor(Arc::clone(&host), async |editor| {
+        let session = closed_session(&fixture, &editor, vec![text_round("ran")]).await;
+        let loading = editor
+            .connection
+            .send_request(LoadSessionRequest::new(session.clone(), fixture.work()));
+        editor
+            .connection
+            .send_notification(CancelNotification::new(session.clone()))
+            .expect("sent");
+        let prompting = editor.connection.send_request(prompt(&session, "go"));
+        within(loading.block_task()).await.expect("loaded");
+        let answered = within(prompting.block_task()).await.expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::EndTurn);
+    })
+    .await;
+}
+
+/// An editor is asked the kinds of elicitation it advertised, and none when it advertised
+/// neither.
+#[test]
+fn an_editor_shows_the_kinds_of_elicitation_it_advertised() {
+    for (advertised, shown) in [
+        (serde_json::json!({}), None),
+        (serde_json::json!({ "elicitation": {} }), None),
+        (
+            serde_json::json!({ "elicitation": { "form": {} } }),
+            Some((true, false)),
+        ),
+        (
+            serde_json::json!({ "elicitation": { "url": {} } }),
+            Some((false, true)),
+        ),
+        (
+            serde_json::json!({ "elicitation": { "form": {}, "url": {} } }),
+            Some((true, true)),
+        ),
+    ] {
+        let capabilities: ClientCapabilities =
+            serde_json::from_value(advertised.clone()).expect("capabilities");
+        assert_eq!(
+            elicits(&capabilities).map(|kinds| (kinds.form, kinds.url)),
+            shown,
+            "{advertised}"
+        );
+    }
+}
+
+/// The marks the request layer made before the reader had the snapshot are the translator's once
+/// it is built, in their order: the editor's own change draws nothing, and a turn that fails after
+/// the host's stop answers `cancelled`.
+#[tokio::test(start_paused = true)]
+async fn the_marks_made_before_the_snapshot_are_the_translator_s_once_it_is_built() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let session = fixture
+        .session(Permission::Read, vec![vec![MockEvent::Fail {
+            message: "upstream broke".to_string(),
+        }]])
+        .await;
+    let mut subscription = within(session.attach(super::super::tests::editor()))
+        .await
+        .expect("attached");
+    let attached = within(subscription.next()).await.expect("its snapshot");
+    let Event::Attached(snapshot) = &*attached.event else {
+        panic!("the first event is the snapshot: {attached:?}");
+    };
+    let mut translator = Translator {
+        updates: None,
+        early: vec![
+            Early::Asking(SettingChange::Level(Permission::Workspace)),
+            Early::Stopped(None, HostStop::new()),
+        ],
+    };
+    translator.ready(Updates::new(
+        snapshot,
+        EditorThread::Empty,
+        SharedClientState::default(),
+        false,
+    ));
+    let mut updates = translator.updates.expect("ready");
+    within(session.set(SettingChange::Level(Permission::Workspace)))
+        .await
+        .expect("set");
+    within(session.start(super::super::tests::says("go")))
+        .await
+        .expect("admitted");
+    let mut said = Vec::new();
+    loop {
+        let published = within(subscription.next())
+            .await
+            .expect("the session goes on");
+        said.extend(updates.take(&published.event));
+        if matches!(
+            &*published.event,
+            Event::Turn(crate::runtime::event::TurnEvent::Ended(_))
+        ) {
+            break;
+        }
+    }
+    let lines = super::super::tests::lines(&said);
+    assert!(
+        !lines.iter().any(|line| line.starts_with("mode ")),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"ended cancelled".to_string()), "{lines:?}");
+}
+
+/// An item that arrives for a session whose turn on it is refused before it starts is said, its
+/// failure and what became of the item, once the reader has read what was published, though no
+/// turn's end follows to say it.
+#[tokio::test(start_paused = true)]
+async fn an_inbox_turn_refused_before_it_starts_is_said_once_read() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(Vec::new());
+    with_editor(Arc::clone(&host), async |mut editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let id = Uuid::parse_str(created.session_id.0.as_ref()).expect("an id");
+        // Another hand moves the row to a profile the installation does not have.
+        fixture
+            .runtime
+            .store_for_test()
+            .update_session(id, meka_store::SessionPatch {
+                profile: Some("retired".to_string()),
+                ..meka_store::SessionPatch::default()
+            })
+            .await
+            .expect("moved");
+        let session = host.resident(id).expect("open");
+        within(
+            session
+                .handle
+                .enqueue(crate::runtime::handle::NewInboxItem {
+                    class: meka_base::conversation::InboxClass::Followup,
+                    source: Some("test".to_string()),
+                    body: "read me".to_string(),
+                    key: None,
+                }),
+        )
+        .await
+        .expect("enqueued");
+        let said = within(async {
+            let mut said = Vec::new();
+            while !said
+                .iter()
+                .any(|text: &String| text.starts_with("[Meka warn] The inbox turn failed: "))
+            {
+                let notification = editor.updates.recv().await.expect("the editor is told");
+                if let SessionUpdate::AgentMessageChunk(chunk) = notification.update
+                    && let ContentBlock::Text(text) = chunk.content
+                {
+                    said.push(text.text);
+                }
+            }
+            said
+        })
+        .await;
+        assert!(
+            said.iter()
+                .any(|text| text.starts_with("[Meka warn] The inbox turn failed: ")),
+            "{said:?}"
+        );
+    })
+    .await;
+}
+
+/// A turn's end read ahead of the admission of the prompt that started it is kept for that
+/// prompt, which is answered with it once the admission arrives.
+#[tokio::test(start_paused = true)]
+async fn a_turn_s_end_read_ahead_of_its_admission_answers_the_prompt() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    host.read_ends_ahead_of_admissions_for_test();
+    fixture.scripts.give(vec![text_round("answered")]);
+    with_editor(Arc::clone(&host), async |mut editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let answered = within(
+            editor
+                .connection
+                .send_request(prompt(&created.session_id, "go"))
+                .block_task(),
+        )
+        .await
+        .expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::EndTurn);
+        assert!(replies(&mut editor.updates).contains(&"answered".to_string()));
+    })
+    .await;
+}

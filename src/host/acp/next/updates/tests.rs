@@ -353,7 +353,7 @@ fn a_change_to_the_value_held_pushes_its_request_s_updates_and_swallows_nothing(
 fn a_turn_that_failed_after_the_host_s_stop_answers_cancelled() {
     let mut updates = translator();
     updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
-    updates.host_stopped(None);
+    updates.host_stopped(None, HostStop::new());
     let failed = MekaError::Internal("broke while stopping".to_string());
     let said = updates.take(&closing(TurnStatus::Failed, None, Some(failed.clone())));
     assert_eq!(lines(&said), ["ended cancelled"]);
@@ -375,14 +375,15 @@ fn a_turn_that_failed_after_the_host_s_stop_answers_cancelled() {
 fn a_stop_before_the_start_is_the_turn_s_and_one_that_stopped_nothing_is_none_s() {
     let failed = || MekaError::Internal("broke".to_string());
     let mut updates = translator();
-    updates.host_stopped(None);
+    updates.host_stopped(None, HostStop::new());
     updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
     let said = updates.take(&closing(TurnStatus::Failed, None, Some(failed())));
     assert_eq!(lines(&said), ["ended cancelled"]);
 
     let mut updates = translator();
-    updates.host_stopped(None);
-    updates.nothing_stopped();
+    let stop = HostStop::new();
+    updates.host_stopped(None, stop);
+    updates.nothing_stopped(stop);
     updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
     let said = updates.take(&closing(TurnStatus::Failed, None, Some(failed())));
     assert!(
@@ -507,6 +508,29 @@ fn a_dropped_call_s_shown_card_closes_as_failed() {
     assert_eq!(said, ["update t1 failed: "]);
 }
 
+/// A call dropped under the host's stop is left for the turn's end, which leaves the editor's own
+/// stop to it to mark and closes it under any other.
+#[test]
+fn a_call_dropped_under_the_host_s_stop_is_settled_by_the_turn_s_end() {
+    for (reason, said) in [
+        (Some(CancelReason::Client), vec!["ended cancelled"]),
+        (Some(CancelReason::Abandoned), vec![
+            "update t1 failed: ",
+            "ended cancelled",
+        ]),
+    ] {
+        let mut updates = translator();
+        updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+        updates.take(&completed(part(1, 0), tool_use("t1", "build")));
+        updates.take(&result_started(part(2, 0), "t1"));
+        updates.host_stopped(None, HostStop::new());
+        let dropped = lines(&updates.take(&Event::Part(PartEvent::Dropped { part: part(2, 0) })));
+        assert!(dropped.is_empty(), "{reason:?}: {dropped:?}");
+        let ended = lines(&updates.take(&closing(TurnStatus::Canceled, reason, None)));
+        assert_eq!(ended, said, "{reason:?}");
+    }
+}
+
 /// The row of a message whose parts were drawn says nothing more; one whose parts were not is
 /// drawn whole, and a copy a compaction kept draws nothing.
 #[test]
@@ -609,7 +633,7 @@ fn an_approval_s_own_card_opens_with_the_ask_and_closes_with_its_answer() {
     ]);
 
     updates.take(&Event::Prompt(PromptEvent::Opened(prompt(3))));
-    updates.host_stopped(None);
+    updates.host_stopped(None, HostStop::new());
     let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
         id: PromptId(Uuid::from_u128(3)),
         outcome: PromptOutcome::Canceled,
@@ -786,7 +810,7 @@ fn a_named_stop_of_a_turn_that_ended_marks_nothing() {
     let ended = Uuid::from_u128(2);
     let mut updates = translator();
     updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
-    updates.host_stopped(Some(ended));
+    updates.host_stopped(Some(ended), HostStop::new());
     updates.take(&Event::Prompt(PromptEvent::Opened(owned_prompt(
         1,
         session_id(),
@@ -985,6 +1009,37 @@ fn an_approval_a_sub_agent_asks_names_it() {
     assert!(said[0].contains(" - file_write a.txt"), "{said:?}");
 }
 
+/// A sub-agent's approval has a card of its own, the call it names being on the sub-agent's stream
+/// and never on this editor's, closed with its answer.
+#[test]
+fn a_sub_agent_s_approval_of_a_call_it_announced_has_a_card_of_its_own() {
+    let child = Uuid::parse_str("abcdef12-0000-0000-0000-000000000000").expect("an id");
+    let mut prompt = owned_prompt(1, child);
+    if let PromptKind::Approval { call, .. } = &mut prompt.kind {
+        *call = Some(PromptedCall::Announced("call_write".to_string()));
+    }
+    let card = format!("permission-{}", Uuid::from_u128(1));
+    let mut updates = translator();
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Opened(prompt))));
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with(&format!(
+            "card {card} - Sub-agent abcdef12: file_write a.txt"
+        )),
+        "{said:?}"
+    );
+    assert_eq!(said[1], format!("ask {card}"));
+    let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
+        id: PromptId(Uuid::from_u128(1)),
+        outcome: PromptOutcome::Answered(Answer::Approval(ApprovalAnswer::Allow)),
+        asked: crate::runtime::event::Asked::Approval,
+    })));
+    assert_eq!(
+        said[0],
+        format!("update {card} completed: file_write allowed")
+    );
+}
+
 /// A replay says a skill by its command and the words typed with it, an MCP prompt by its stage
 /// direction and its words, and a mention as a link to what was mentioned.
 #[test]
@@ -1128,18 +1183,56 @@ fn cut_record(cut: meka_base::conversation::ReplyCut) -> meka_base::conversation
     }
 }
 
-/// The answer of an earlier stop that found no turn, read once a later stop has marked the turn
-/// now running, leaves that mark: the running turn's failure answers `cancelled`.
+/// A stop that found nothing takes back its own mark whatever turn runs by the time it is told:
+/// one made with nothing running, told to have found nothing once the next turn has started,
+/// leaves that turn's failure its own.
 #[test]
-fn a_late_answer_that_nothing_was_stopped_leaves_the_running_turn_s_stop() {
+fn a_stop_that_found_nothing_takes_back_its_mark_after_the_next_turn_starts() {
     let mut updates = translator();
+    let stop = HostStop::new();
+    updates.host_stopped(None, stop);
     updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
-    updates.host_stopped(None);
-    updates.nothing_stopped();
-    let said = updates.take(&closing(
+    updates.nothing_stopped(stop);
+    let said = lines(&updates.take(&closing(
         TurnStatus::Failed,
         None,
         Some(MekaError::Internal("broke".to_string())),
-    ));
-    assert_eq!(lines(&said), ["ended cancelled"]);
+    )));
+    assert!(said[0].starts_with("ended error"), "{said:?}");
+}
+
+/// Of two stops of a running turn, the one told to have found nothing takes back its own mark
+/// alone: the turn's failure answers `cancelled`.
+#[test]
+fn a_second_stop_that_found_nothing_leaves_the_first_s_mark() {
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    let (first, second) = (HostStop::new(), HostStop::new());
+    updates.host_stopped(None, first);
+    updates.host_stopped(None, second);
+    updates.nothing_stopped(second);
+    let said = lines(&updates.take(&closing(
+        TurnStatus::Failed,
+        None,
+        Some(MekaError::Internal("broke".to_string())),
+    )));
+    assert_eq!(said, ["ended cancelled"]);
+}
+
+/// A stop made with nothing running, told to have found nothing once a second stop has marked the
+/// turn started since, leaves the second's mark: the turn's failure answers `cancelled`.
+#[test]
+fn a_late_answer_that_nothing_was_stopped_leaves_the_running_turn_s_stop() {
+    let mut updates = translator();
+    let (first, second) = (HostStop::new(), HostStop::new());
+    updates.host_stopped(None, first);
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    updates.host_stopped(None, second);
+    updates.nothing_stopped(first);
+    let said = lines(&updates.take(&closing(
+        TurnStatus::Failed,
+        None,
+        Some(MekaError::Internal("broke".to_string())),
+    )));
+    assert_eq!(said, ["ended cancelled"]);
 }

@@ -18,11 +18,15 @@
 
 mod elicitation;
 pub(crate) mod frontend;
-#[allow(
-    dead_code,
-    reason = "nothing serves an editor on the runtime until step 4.5d builds the request layer on it"
+#[cfg_attr(
+    not(any(debug_assertions, feature = "mock-provider")),
+    allow(
+        dead_code,
+        reason = "served under `MEKA_ACP_ON_RUNTIME` alone, which a build without the mock \
+                  provider does not read, until step 4.5e makes it the host"
+    )
 )]
-mod next;
+pub(crate) mod next;
 mod prompt;
 mod schedule;
 mod session;
@@ -215,6 +219,58 @@ fn build_failure_error(
     }
 }
 
+/// Answer the editor's `initialize`: what it advertised is kept in `client_state`, and what Meka
+/// offers is answered, an image accepted as `vision` says, the process default profile's.
+pub(super) fn initialized(
+    request: &InitializeRequest,
+    client_state: &SharedClientState,
+    vision: bool,
+) -> InitializeResponse {
+    // Stash the client's advertised capabilities (so `AcpFrontend`'s delegate_*
+    // methods can gate on them) and the client's self-identifying `Implementation`
+    // (logged here, available for diagnostics elsewhere). Both are small clones.
+    let client = describe_client(request.client_info.as_ref());
+    tracing::info!("ACP client connected: {client}");
+    client_state.record_initialize(
+        request.client_capabilities.clone(),
+        request.client_info.clone(),
+    );
+
+    // Advertise the optional session methods. Each marker is an empty struct;
+    // presence signals support.
+    let session_caps = SessionCapabilities::new()
+        .additional_directories(Some(SessionAdditionalDirectoriesCapabilities::new()))
+        .list(Some(SessionListCapabilities::new()))
+        .resume(Some(SessionResumeCapabilities::new()))
+        .fork(Some(SessionForkCapabilities::new()))
+        .close(Some(SessionCloseCapabilities::new()));
+    // Meka accepts `text`, `resource_link`, and embedded `resource` (@-mention)
+    // blocks in `session/prompt`, so `embedded_context` is advertised true. `image`
+    // follows the process default profile's `vision` flag; a session on another
+    // profile answers for itself at `session/prompt`. `audio` stays false. Each
+    // field is set explicitly so the contract is visible in the initialize response
+    // and a future SDK default change cannot quietly flip it.
+    //
+    // `mcp_capabilities` is omitted: Meka sources MCP servers from its own config
+    // file and ignores `session/new`'s `mcpServers`, so advertising `{ http: true,
+    // sse: true }` would be false.
+    let capabilities = AgentCapabilities::new()
+        .load_session(true)
+        .session_capabilities(session_caps)
+        .prompt_capabilities(
+            PromptCapabilities::new()
+                .image(vision)
+                .audio(false)
+                .embedded_context(true),
+        );
+    // The SDK negotiates the version on the wire: a request for one this build
+    // does not speak arrives rewritten to the one it does, and the response is
+    // stamped with the same, so the handler echoes what it was handed.
+    InitializeResponse::new(request.protocol_version)
+        .agent_capabilities(capabilities)
+        .agent_info(Implementation::new("meka", env!("CARGO_PKG_VERSION")).title("Meka"))
+}
+
 /// Run Meka as an ACP agent over stdio. Returns (and the process then exits) when the client
 /// disconnects (stdin EOF) or a termination signal arrives.
 pub(crate) async fn run_acp(
@@ -287,54 +343,7 @@ pub(crate) async fn run_acp(
             {
                 let client_state = client_state.clone();
                 async move |request: InitializeRequest, responder, _cx| {
-                    // Stash the client's advertised capabilities (so `AcpFrontend`'s delegate_*
-                    // methods can gate on them) and the client's self-identifying `Implementation`
-                    // (logged here, available for diagnostics elsewhere). Both are small clones.
-                    let client = describe_client(request.client_info.as_ref());
-                    tracing::info!("ACP client connected: {client}");
-                    client_state.record_initialize(
-                        request.client_capabilities.clone(),
-                        request.client_info.clone(),
-                    );
-
-                    // Advertise the optional session methods. Each marker is an empty struct;
-                    // presence signals support.
-                    let session_caps = SessionCapabilities::new()
-                        .additional_directories(Some(
-                            SessionAdditionalDirectoriesCapabilities::new(),
-                        ))
-                        .list(Some(SessionListCapabilities::new()))
-                        .resume(Some(SessionResumeCapabilities::new()))
-                        .fork(Some(SessionForkCapabilities::new()))
-                        .close(Some(SessionCloseCapabilities::new()));
-                    // Meka accepts `text`, `resource_link`, and embedded `resource` (@-mention)
-                    // blocks in `session/prompt`, so `embedded_context` is advertised true. `image`
-                    // follows the process default profile's `vision` flag; a session on another
-                    // profile answers for itself at `session/prompt`. `audio` stays false. Each
-                    // field is set explicitly so the contract is visible in the initialize response
-                    // and a future SDK default change cannot quietly flip it.
-                    //
-                    // `mcp_capabilities` is omitted: Meka sources MCP servers from its own config
-                    // file and ignores `session/new`'s `mcpServers`, so advertising `{ http: true,
-                    // sse: true }` would be false.
-                    let capabilities = AgentCapabilities::new()
-                        .load_session(true)
-                        .session_capabilities(session_caps)
-                        .prompt_capabilities(
-                            PromptCapabilities::new()
-                                .image(vision)
-                                .audio(false)
-                                .embedded_context(true),
-                        );
-                    // The SDK negotiates the version on the wire: a request for one this build
-                    // does not speak arrives rewritten to the one it does, and the response is
-                    // stamped with the same, so the handler echoes what it was handed.
-                    let response = InitializeResponse::new(request.protocol_version)
-                        .agent_capabilities(capabilities)
-                        .agent_info(
-                            Implementation::new("meka", env!("CARGO_PKG_VERSION")).title("Meka"),
-                        );
-                    responder.respond(response)
+                    responder.respond(initialized(&request, &client_state, vision))
                 }
             },
             agent_client_protocol::on_receive_request!(),
@@ -463,13 +472,7 @@ pub(crate) async fn run_acp(
                     };
                     state.sessions.write().await.insert(session_id_str, entry);
 
-                    if !request.mcp_servers.is_empty() {
-                        let provided = request.mcp_servers.len();
-                        tracing::warn!(
-                            "session/new: ignoring {provided} client-provided mcpServers; MCP \
-                             servers come from config.toml"
-                        );
-                    }
+                    ignore_client_mcp_servers("session/new", &request.mcp_servers);
 
                     // The mode picker rides the response; the skill palette and the context seed
                     // follow it, since a client registers the session only once the response

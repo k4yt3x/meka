@@ -998,6 +998,9 @@ impl Session {
     async fn run(mut self) {
         self.follow_the_client().await;
         self.read_the_title_told().await;
+        // Taken before anything is served: the first observer's snapshot holds what the opening
+        // said, the checklist a stored conversation left among it, and not an event behind it.
+        self.drain().await;
         while !matches!(self.state, State::Closing { flight: None, .. })
             || self.runs.is_running()
             || self.children.count() > 0

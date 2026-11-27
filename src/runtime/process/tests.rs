@@ -1900,6 +1900,60 @@ async fn a_stored_session_opens_with_what_its_rows_hold_and_holds_its_lock() {
     );
 }
 
+/// A session takes what its opening said before it serves anything: one attached to as it opens,
+/// the attach in its mailbox before its task first runs, has the checklist its stored conversation
+/// left in its first observer's snapshot, and no `Checklist` event behind it. The loop's `select`
+/// is unbiased, so one opening proves nothing: enough of them that a loop serving the attach first
+/// does so at least once.
+#[tokio::test(start_paused = true)]
+async fn a_session_s_first_snapshot_holds_the_checklist_its_opening_said() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![
+        meka_agent::testing::checklist_call_round(
+            "add-1",
+            "checklist_add",
+            serde_json::json!({"items": ["finish the report"]}),
+        ),
+        text_round("first"),
+    ]);
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "hello").await;
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+
+    for opening in 0..32 {
+        let handle = runtime.session(id);
+        let mut subscription = within(handle.attach(Observer::default()))
+            .await
+            .expect("attached");
+        let first = within(subscription.next()).await.expect("the snapshot");
+        let Event::Attached(snapshot) = &*first.event else {
+            panic!("the snapshot comes first: {:?}", first.event);
+        };
+        assert!(
+            snapshot
+                .checklist
+                .iter()
+                .any(|item| item.text == "finish the report"),
+            "opening {opening}: {:?}",
+            snapshot.checklist
+        );
+        within(handle.release(Undelivered::Stay))
+            .await
+            .expect("released");
+        while let Some(published) = within(subscription.next()).await {
+            assert!(
+                !matches!(&*published.event, Event::Checklist(_)),
+                "opening {opening}: the checklist is told behind the snapshot"
+            );
+        }
+    }
+}
+
 /// `create` refuses what the installation lacks before it writes anything, and a session created
 /// with no profile named runs on the catalog's default as the process serves it now.
 #[tokio::test(start_paused = true)]
