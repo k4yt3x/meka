@@ -15,10 +15,13 @@ pub(crate) mod gc;
 pub(crate) mod handlers;
 pub(crate) mod http_frontend;
 pub(crate) mod idempotency;
-#[allow(
-    dead_code,
-    reason = "nothing serves the new host yet; step 4.2d pipes the runtime's subscriptions through \
-              its frames"
+#[cfg_attr(
+    not(any(debug_assertions, feature = "mock-provider")),
+    allow(
+        dead_code,
+        reason = "served under `MEKA_SERVE_ON_RUNTIME` alone, which a build without the mock \
+                  provider does not read; step 4.2f makes it the host"
+    )
 )]
 pub(crate) mod next;
 pub(crate) mod openapi;
@@ -64,8 +67,8 @@ pub(crate) fn resolve_serve(
 
 /// `meka serve`'s own part of serving `config.toml`: its `[serve]` section, held to what its
 /// startup holds it to, and the tokens it names.
-struct ServeSection {
-    auth: AuthRegistry,
+pub(crate) struct ServeSection {
+    pub(crate) auth: AuthRegistry,
 }
 
 impl crate::host::HostServing for ServeSection {
@@ -96,7 +99,7 @@ impl crate::host::HostServing for ServeSection {
 /// long as the server should run. What arrives before that is discarded: the pipe carries a
 /// lifetime, not a protocol. A read that fails resolves too, since a server that can no longer see
 /// its parent go would outlive it.
-async fn wait_for_stdin_to_close() {
+pub(crate) async fn wait_for_stdin_to_close() {
     use tokio::io::AsyncReadExt;
     let mut stdin = tokio::io::stdin();
     let mut discarded = [0_u8; 256];
@@ -113,19 +116,13 @@ async fn wait_for_stdin_to_close() {
     }
 }
 
-/// Run Meka as an HTTP server until the listener stops accepting (e.g. on SIGTERM after the
-/// graceful-shutdown drain completes). The signature mirrors [`crate::host::acp::run_acp`] for
-/// consistency with the existing dispatch in `main::async_main`.
-pub(crate) async fn run_serve(
-    mut config: ResolvedConfig,
-    store: Store,
-    mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
-) -> anyhow::Result<()> {
+/// `[serve]` as this run serves it, `--bind` over the file's address, with what the operator is
+/// warned of in it at startup; or why it cannot be started on.
+pub(crate) fn served_section(config: &mut ResolvedConfig) -> anyhow::Result<ResolvedServeConfig> {
     let mut serve = resolve_serve(config.serve.take()).map_err(|error| anyhow::anyhow!(error))?;
     if let Some(bind_override) = config.request.serve_bind_override.take() {
         serve.bind = bind_override;
     }
-    let exit_on_stdin_close = config.request.serve_exit_on_stdin_close;
     for advisory in serve.advisories() {
         tracing::warn!("{advisory}");
     }
@@ -137,16 +134,11 @@ pub(crate) async fn run_serve(
             );
         }
     }
+    Ok(serve)
+}
 
-    let max_body_bytes = serve.max_body_bytes;
-    let bind_addr = serve.bind.clone();
-
-    // No default profile is demanded here, unlike `meka acp`: a session names its profile on
-    // `POST /v1/sessions` or takes the default at that point, which is where its absence is
-    // refused, and an installation managed over the API has no profile until a client adds one.
-    let shared =
-        Arc::new(crate::host::build_shared_deps(Arc::new(config), store, mcp_manager).await?);
-
+/// Name the webhook endpoints `serve` configures, at startup.
+pub(crate) fn announce_webhooks(serve: &ResolvedServeConfig) {
     if !serve.webhooks.is_empty() {
         // Named at startup because an outbound request is the one thing Meka does that leaves the
         // machine unprompted, and an operator inheriting a config should not have to read it to
@@ -160,6 +152,29 @@ pub(crate) async fn run_serve(
             .join("; ");
         tracing::info!("{configured} webhook endpoint(s) configured: {endpoints}");
     }
+}
+
+/// Run Meka as an HTTP server until the listener stops accepting (e.g. on SIGTERM after the
+/// graceful-shutdown drain completes). The signature mirrors [`crate::host::acp::run_acp`] for
+/// consistency with the existing dispatch in `main::async_main`.
+pub(crate) async fn run_serve(
+    mut config: ResolvedConfig,
+    store: Store,
+    mcp_manager: Option<Arc<meka_mcp::McpClientManager>>,
+) -> anyhow::Result<()> {
+    let serve = served_section(&mut config)?;
+    let exit_on_stdin_close = config.request.serve_exit_on_stdin_close;
+
+    let max_body_bytes = serve.max_body_bytes;
+    let bind_addr = serve.bind.clone();
+
+    // No default profile is demanded here, unlike `meka acp`: a session names its profile on
+    // `POST /v1/sessions` or takes the default at that point, which is where its absence is
+    // refused, and an installation managed over the API has no profile until a client adds one.
+    let shared =
+        Arc::new(crate::host::build_shared_deps(Arc::new(config), store, mcp_manager).await?);
+
+    announce_webhooks(&serve);
 
     let serve_arc = Arc::new(serve);
     let idempotency_cache = idempotency::IdempotencyCache::standard();
@@ -550,7 +565,7 @@ fn outlives_its_client(method: &axum::http::Method, path: &str) -> bool {
 /// Run a write on a task of its own and answer when it ends, so a client that hangs up drops the
 /// wait and never the write: hyper drops the handler of a connection whose client went away at
 /// whatever await it had reached, which would leave a write of several steps half done.
-async fn run_writes_to_completion(
+pub(crate) async fn run_writes_to_completion(
     axum::extract::State(writes): axum::extract::State<state::Writes>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -577,7 +592,7 @@ async fn run_writes_to_completion(
 /// never with a cookie. That is why `Authorization` is listed by name, since no wildcard grant
 /// covers it, and why `*` is a safe origin here. `Content-Disposition` is not exposed because no
 /// response carries one.
-fn cors_layer(origins: Option<&CorsOrigins>) -> Option<CorsLayer> {
+pub(crate) fn cors_layer(origins: Option<&CorsOrigins>) -> Option<CorsLayer> {
     use axum::http::{HeaderName, HeaderValue, Method, header};
     use tower_http::cors::AllowOrigin;
 
@@ -620,7 +635,7 @@ fn cors_layer(origins: Option<&CorsOrigins>) -> Option<CorsLayer> {
 /// Convert tower-http's plain-text 413 response to a Problem Detail. Runs as a middleware so the
 /// rewrite happens once for every layered route, handlers themselves never produce 413, so any
 /// 413 the middleware observes came from the body-limit layer.
-async fn rewrite_payload_too_large(
+pub(crate) async fn rewrite_payload_too_large(
     axum::extract::State(max_body_bytes): axum::extract::State<usize>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -657,7 +672,7 @@ async fn rewrite_payload_too_large(
 /// read, for the most ordinary mistake there is. Handled as middleware for the same reason as the
 /// 413 rewrite: the alternative is a custom rejection type threaded through every handler
 /// signature.
-async fn rewrite_plain_bad_request(
+pub(crate) async fn rewrite_plain_bad_request(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -699,7 +714,7 @@ async fn rewrite_plain_bad_request(
 /// Inject RFC 9457's `instance` member into every Problem Detail response body that doesn't
 /// already have one. Handled as middleware rather than per-handler to avoid threading a
 /// `RequestPath` extractor through every error site.
-async fn inject_problem_instance(
+pub(crate) async fn inject_problem_instance(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {

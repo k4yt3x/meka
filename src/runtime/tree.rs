@@ -1520,4 +1520,4 @@ pub(crate) struct ChildHolds {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

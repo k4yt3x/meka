@@ -221,6 +221,11 @@ pub(crate) struct Reader {
     /// How many events it lost by falling behind since its snapshot, when it did: a turn stopped
     /// for its lag ends on its stream as the failure that says so.
     lagged: Option<u64>,
+    /// The lag a held turn's stream attaching again to be caught up keeps past its next snapshot.
+    lag_carried: Option<u64>,
+    /// The turn a lag counts against: the one in flight as it was told, or the one a held stream
+    /// caught up holds. Another turn's start lets it go.
+    lag_turn: Option<Uuid>,
     /// A `Join` was told: the message that follows it is the opening joined to what arrived, whose
     /// blocks the opening was announced with.
     joining: bool,
@@ -244,6 +249,8 @@ impl Reader {
             owed: None,
             held_gap: None,
             lagged: None,
+            lag_carried: None,
+            lag_turn: None,
             joining: false,
             attached: false,
             last_event: None,
@@ -258,6 +265,15 @@ impl Reader {
     /// Read from `from` at the next snapshot: a reader attaching again after its last event.
     pub(crate) fn reads_again(&mut self, from: ReadFrom) {
         self.terms.reads_from = from;
+    }
+
+    /// [`Self::reads_again`], for the stream of the held turn `turn` caught up after losing
+    /// `missed` events: the lag is kept past the snapshot and the turn's start replayed after it,
+    /// so a turn the runtime stopped for it still ends on this stream as the failure that says so.
+    pub(crate) fn catches_up(&mut self, from: ReadFrom, missed: Option<u64>, turn: Uuid) {
+        self.reads_again(from);
+        self.lag_carried = Some(missed.unwrap_or(0));
+        self.lag_turn = Some(turn);
     }
 
     /// The frames `published` becomes for this reader, in order, the last of an event's own
@@ -313,7 +329,10 @@ impl Reader {
         }
         self.owed = None;
         self.held_gap = None;
-        self.lagged = None;
+        self.lagged = self.lag_carried.take();
+        if self.lagged.is_none() {
+            self.lag_turn = None;
+        }
         if self.terms.reads_from == ReadFrom::Now {
             self.phase = Phase::Live;
             return Vec::new();
@@ -412,7 +431,10 @@ impl Reader {
                 self.turn = Some(opening.clone());
                 self.joining = false;
                 // A lag before it was another span's: the turn it stopped has ended.
-                self.lagged = None;
+                if self.lag_turn != Some(opening.turn_id) {
+                    self.lagged = None;
+                    self.lag_turn = None;
+                }
                 frames(vec![self.said(
                     SseEventType::TurnStarted,
                     turn_started(opening, false),
@@ -478,6 +500,7 @@ impl Reader {
             )]),
             Event::Gap { missed } => {
                 self.lagged = Some(missed.unwrap_or(0));
+                self.lag_turn = self.turn.as_ref().map(|turn| turn.turn_id);
                 frames(vec![
                     Gap { dropped: *missed }.event(Some(self.terms.session)),
                 ])
@@ -702,10 +725,6 @@ impl Reader {
             event_type,
             data,
         }
-    }
-
-    fn turn_id(&self) -> Option<Uuid> {
-        self.turn.as_ref().map(|turn| turn.turn_id)
     }
 
     /// A frame, without its id, naming this reader's session and the turn it is of: `own`, the

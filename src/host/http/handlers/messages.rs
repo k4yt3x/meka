@@ -301,9 +301,13 @@ pub(crate) fn history_item(entry: meka_store::HistoryEntry) -> HistoryItem {
 
 /// `recorded`, a row as the runtime tells it, as the API says it: the item [`history_item`] makes
 /// of the same row read back from the store.
-#[allow(
-    dead_code,
-    reason = "called by the new host's frames alone, which nothing serves before step 4.2d"
+#[cfg_attr(
+    not(any(debug_assertions, feature = "mock-provider")),
+    allow(
+        dead_code,
+        reason = "called by the new host alone, served under `MEKA_SERVE_ON_RUNTIME`, which a \
+                  build without the mock provider does not read; step 4.2f makes it the host"
+    )
 )]
 pub(crate) fn recorded_history_item(recorded: &crate::runtime::event::Recorded) -> HistoryItem {
     use crate::runtime::event::{Row, RowPosition};
@@ -359,10 +363,10 @@ pub(crate) struct HistoryResponse {
 }
 
 /// The most entries a page of history holds.
-const HISTORY_PAGE_MOST_ENTRIES: usize = 1000;
+pub(crate) const HISTORY_PAGE_MOST_ENTRIES: usize = 1000;
 
 /// How many entries a page of history holds when `limit` is not given.
-const HISTORY_PAGE_ENTRIES: usize = 200;
+pub(crate) const HISTORY_PAGE_ENTRIES: usize = 200;
 
 #[utoipa::path(
     get,
@@ -389,13 +393,7 @@ pub(crate) async fn list_history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Response, ProblemDetail> {
     let edge = match (query.before, query.after) {
-        (Some(_), Some(_)) => {
-            return Err(ProblemDetail::new(
-                ErrorKind::InvalidBody,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "`before` and `after` each name a page; send one of them",
-            ));
-        }
+        (Some(_), Some(_)) => return Err(both_edges()),
         (before, None) => meka_store::HistoryEdge::Before(before),
         (None, Some(after)) => meka_store::HistoryEdge::After(after),
     };
@@ -431,6 +429,15 @@ pub(crate) async fn list_history(
         }),
     )
         .into_response())
+}
+
+/// The 422 for a page of history asked for both below and above a position.
+pub(crate) fn both_edges() -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::InvalidBody,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "`before` and `after` each name a page; send one of them",
+    )
 }
 
 /// A message of the context.

@@ -202,49 +202,17 @@ pub(crate) async fn submit_turn(
     };
     let idempotency_ticket: Option<crate::host::http::idempotency::IdempotencyTicket> =
         if let Some(key) = cacheable_key.as_deref() {
-            match state
-                .idempotency
-                .lookup_and_mark(&principal.token_id, &idempotency_scope, key, &body_hash)
-                .await
+            match look_up_key(
+                &state.idempotency,
+                &principal.token_id,
+                &idempotency_scope,
+                key,
+                &body_hash,
+            )
+            .await?
             {
-                LookupOutcome::Hit(entry) => {
-                    tracing::debug!(
-                        "idempotency hit: token={token} key={key} bytes={bytes}",
-                        token = principal.token_id,
-                        bytes = entry.body.len()
-                    );
-                    return Ok(cached_response_into_axum(entry));
-                }
-                LookupOutcome::Conflict => {
-                    return Err(ProblemDetail::new(
-                        ErrorKind::Idempotency,
-                        StatusCode::CONFLICT,
-                        "Idempotency-Key was used with a different request body; a replay must be \
-                         byte-identical",
-                    ));
-                }
-                LookupOutcome::InFlight => {
-                    return Err(ProblemDetail::new(
-                        ErrorKind::Idempotency,
-                        StatusCode::CONFLICT,
-                        "Idempotency-Key is in flight on a concurrent request; retry after it \
-                         completes",
-                    ));
-                }
-                LookupOutcome::CapExceeded => {
-                    let mut problem = ProblemDetail::new(
-                        ErrorKind::Idempotency,
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "per-token idempotency-key cache is full; retry once in-flight requests \
-                         complete",
-                    )
-                    .with_retry_after(60);
-                    // Override the generic "conflict" title: this is cache pressure, not a
-                    // body-mismatch conflict.
-                    problem.title = "Idempotency-Key cache capacity exceeded".to_string();
-                    return Err(problem);
-                }
-                LookupOutcome::Miss(ticket) => Some(ticket),
+                KeyLookup::Replay(response) => return Ok(response),
+                KeyLookup::Ticket(ticket) => Some(ticket),
             }
         } else {
             None
@@ -409,6 +377,61 @@ pub(crate) async fn submit_turn(
     }
 }
 
+/// What a request's `Idempotency-Key` decides before anything runs: a replay of the answer it was
+/// given, or the ticket its answer is committed with; refused while the key is in flight, used with
+/// another body, or past what the cache holds for the token.
+pub(crate) enum KeyLookup {
+    Replay(Response),
+    Ticket(crate::host::http::idempotency::IdempotencyTicket),
+}
+
+/// Look `key` up for `token_id` under `scope`, the body hashing to `body_hash`, and mark it in
+/// flight on a miss: concurrent same-keyed requests see it in flight and are refused.
+pub(crate) async fn look_up_key(
+    cache: &crate::host::http::idempotency::IdempotencyCache,
+    token_id: &str,
+    scope: &str,
+    key: &str,
+    body_hash: &[u8; 32],
+) -> Result<KeyLookup, ProblemDetail> {
+    match cache.lookup_and_mark(token_id, scope, key, body_hash).await {
+        LookupOutcome::Hit(entry) => {
+            tracing::debug!(
+                "idempotency hit: token={token} key={key} bytes={bytes}",
+                token = token_id,
+                bytes = entry.body.len()
+            );
+            Ok(KeyLookup::Replay(cached_response_into_axum(entry)))
+        }
+        LookupOutcome::Conflict => Err(ProblemDetail::new(
+            ErrorKind::Idempotency,
+            StatusCode::CONFLICT,
+            "Idempotency-Key was used with a different request body; a replay must be \
+                 byte-identical",
+        )),
+        LookupOutcome::InFlight => Err(ProblemDetail::new(
+            ErrorKind::Idempotency,
+            StatusCode::CONFLICT,
+            "Idempotency-Key is in flight on a concurrent request; retry after it \
+                 completes",
+        )),
+        LookupOutcome::CapExceeded => {
+            let mut problem = ProblemDetail::new(
+                ErrorKind::Idempotency,
+                StatusCode::TOO_MANY_REQUESTS,
+                "per-token idempotency-key cache is full; retry once in-flight requests \
+                 complete",
+            )
+            .with_retry_after(60);
+            // Override the generic "conflict" title: this is cache pressure, not a
+            // body-mismatch conflict.
+            problem.title = "Idempotency-Key cache capacity exceeded".to_string();
+            Err(problem)
+        }
+        LookupOutcome::Miss(ticket) => Ok(KeyLookup::Ticket(ticket)),
+    }
+}
+
 /// `input` with the outcomes that did not warrant a turn of their own riding on it, ahead of the
 /// caller's message rather than as a message of its own: see `background::render_outcomes_riding`.
 /// Called first thing by the task that runs the turn, in both encodings: the claim is a one-way
@@ -442,7 +465,10 @@ async fn with_outcomes_riding(
 /// refused without decoding anything, and of the entry admitted after it, which may run on
 /// another profile by then (the session evicted and moved with `PATCH` in between), so what the
 /// decode was told is never the last word on what the model is sent.
-fn refuse_images_without_vision(images: usize, vision: bool) -> Result<(), ProblemDetail> {
+pub(crate) fn refuse_images_without_vision(
+    images: usize,
+    vision: bool,
+) -> Result<(), ProblemDetail> {
     if images > 0 && !vision {
         return Err(ProblemDetail::new(
             ErrorKind::InvalidBody,
@@ -462,7 +488,7 @@ fn refuse_images_without_vision(images: usize, vision: bool) -> Result<(), Probl
 /// a build where decoding is fast. Bounded, so a test that never releases the hold fails on its
 /// own clock rather than hanging the server.
 #[cfg(any(debug_assertions, feature = "mock-provider"))]
-async fn hold_before_admission(hold: Option<&std::path::Path>) {
+pub(crate) async fn hold_before_admission(hold: Option<&std::path::Path>) {
     let Some(path) = hold else {
         return;
     };
@@ -547,7 +573,7 @@ pub(crate) fn lag_terminal_parts(
 /// `failure` names, is a fact about the account that the login its 422 asks for changes, so the
 /// retry after that login has to run. In all four cases the ticket's `Drop` clears the `Pending`
 /// entry so a retry re-executes.
-async fn commit_idempotency(
+pub(crate) async fn commit_idempotency(
     ticket: Option<crate::host::http::idempotency::IdempotencyTicket>,
     session_id: Uuid,
     response: &Result<Json<TurnResponse>, ProblemDetail>,
@@ -617,7 +643,7 @@ fn classify_image(index: usize, input: &ImageInput) -> Result<ImageEntry, Proble
 
 /// The 422 every bad entry of `images` answers with, naming the offender so a client sending
 /// several attachments knows which one to fix.
-fn invalid_image(index: usize, what: &str) -> ProblemDetail {
+pub(crate) fn invalid_image(index: usize, what: &str) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::InvalidBody,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -626,7 +652,7 @@ fn invalid_image(index: usize, what: &str) -> ProblemDetail {
 }
 
 /// One entry after the blocking work, waiting only on the store.
-enum PendingImage {
+pub(crate) enum PendingImage {
     Decoded(meka_base::image::ImageSource),
     Stored { hash: String },
 }
@@ -655,6 +681,23 @@ async fn resolve_turn_images(
     store: &meka_store::Store,
     session_id: Uuid,
 ) -> Result<Vec<meka_base::image::ImageSource>, ProblemDetail> {
+    let pending = decode_turn_images(images, vision).await?;
+    let mut resolved = Vec::with_capacity(pending.len());
+    for (index, image) in pending.into_iter().enumerate() {
+        resolved.push(match image {
+            PendingImage::Decoded(source) => source,
+            PendingImage::Stored { hash } => stored_image(store, session_id, index, &hash).await?,
+        });
+    }
+    Ok(resolved)
+}
+
+/// The request's `images` in their order, refused as [`resolve_turn_images`] refuses them: the
+/// uploads decoded off the runtime, and each hash left for its session's store to answer.
+pub(crate) async fn decode_turn_images(
+    images: &[ImageInput],
+    vision: bool,
+) -> Result<Vec<PendingImage>, ProblemDetail> {
     if images.is_empty() {
         return Ok(Vec::new());
     }
@@ -686,14 +729,7 @@ async fn resolve_turn_images(
             format!("failed to decode the images: {error}"),
         )
     })??;
-    let mut resolved = Vec::with_capacity(pending.len());
-    for (index, image) in pending.into_iter().enumerate() {
-        resolved.push(match image {
-            PendingImage::Decoded(source) => source,
-            PendingImage::Stored { hash } => stored_image(store, session_id, index, &hash).await?,
-        });
-    }
-    Ok(resolved)
+    Ok(pending)
 }
 
 /// The stored bytes behind a hash, as the inline form a turn carries, through the session-scoped
@@ -706,16 +742,21 @@ async fn stored_image(
     index: usize,
     hash: &str,
 ) -> Result<meka_base::image::ImageSource, ProblemDetail> {
-    use base64::Engine as _;
     let blob = store
         .load_session_blob(session_id, hash)
         .await
         .map_err(|error| ProblemDetail::internal_sanitized("failed to load an image", error))?
         .ok_or_else(|| invalid_image(index, "names a hash this session holds no image for"))?;
-    Ok(meka_base::image::ImageSource::Base64 {
-        media_type: blob.media_type,
-        data: base64::engine::general_purpose::STANDARD.encode(&blob.bytes),
-    })
+    Ok(stored_source(blob.media_type, &blob.bytes))
+}
+
+/// A stored image's bytes as the inline form a turn carries.
+pub(crate) fn stored_source(media_type: String, bytes: &[u8]) -> meka_base::image::ImageSource {
+    use base64::Engine as _;
+    meka_base::image::ImageSource::Base64 {
+        media_type,
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    }
 }
 
 /// Extract the `Idempotency-Key` header, validating that it isn't empty and stays within
@@ -723,7 +764,7 @@ async fn stored_image(
 ///
 /// All validation failures map to 422 `invalid-body` so the status code is consistent with the
 /// body-parse error path and matches the spec's error-catalog table for `invalid-body`.
-fn idempotency_header(headers: &HeaderMap) -> Result<Option<String>, ProblemDetail> {
+pub(crate) fn idempotency_header(headers: &HeaderMap) -> Result<Option<String>, ProblemDetail> {
     let Some(value) = headers.get("idempotency-key") else {
         return Ok(None);
     };
@@ -756,7 +797,9 @@ fn idempotency_header(headers: &HeaderMap) -> Result<Option<String>, ProblemDeta
 /// same status code the original handler returned, and picks the content-type to match: a 2xx
 /// body is a serialized `TurnResponse` (`application/json`); a 4xx/5xx body is a serialized
 /// `ProblemDetail` (`application/problem+json` per RFC 9457).
-fn cached_response_into_axum(entry: crate::host::http::idempotency::CachedResponse) -> Response {
+pub(crate) fn cached_response_into_axum(
+    entry: crate::host::http::idempotency::CachedResponse,
+) -> Response {
     let status = StatusCode::from_u16(entry.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let content_type = if status.is_success() {
         "application/json"
@@ -795,7 +838,10 @@ impl Drop for StreamGuard {
 
 /// The `202 Accepted` a detached request is answered with: the turn as its record, and where to
 /// read it from now on.
-fn accepted_response(session_id: Uuid, record: &meka_base::turn::TurnRecord) -> Response {
+pub(crate) fn accepted_response(
+    session_id: Uuid,
+    record: &meka_base::turn::TurnRecord,
+) -> Response {
     let location = format!("/v1/sessions/{session_id}/turns/{}", record.id);
     (
         StatusCode::ACCEPTED,
@@ -812,7 +858,7 @@ fn accepted_response(session_id: Uuid, record: &meka_base::turn::TurnRecord) -> 
 /// admission is the whole of what the request was answered, so a replay answers the same 202
 /// whatever became of the turn: the client chose not to wait, and the outcome is the turn
 /// resource's to report.
-async fn commit_accepted(
+pub(crate) async fn commit_accepted(
     ticket: Option<crate::host::http::idempotency::IdempotencyTicket>,
     record: &meka_base::turn::TurnRecord,
 ) {
@@ -1669,22 +1715,36 @@ pub(crate) async fn cancel_turn(
             Some(turn_id) => match entry.cancel.cancel_turn(turn_id, CancelReason::Client) {
                 crate::host::CancelOutcome::Canceled | crate::host::CancelOutcome::NoTurn => {}
                 crate::host::CancelOutcome::Mismatch => {
-                    let mut problem = ProblemDetail::new(
-                        ErrorKind::TurnMismatch,
-                        StatusCode::CONFLICT,
-                        format!("turn {turn_id} is not in flight on session {session_id}"),
-                    )
-                    .with("session_id", session_id.to_string());
-                    if let Some(live) = entry.cancel.live_turn_id() {
-                        problem = problem.with("turn_id", live.to_string());
-                    }
-                    return Err(problem);
+                    return Err(turn_mismatch(
+                        session_id,
+                        turn_id,
+                        entry.cancel.live_turn_id(),
+                    ));
                 }
             },
         }
     }
     // 204 whether or not there was anything to cancel: POST /cancel is idempotent.
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The 409 for a cancel of turn `turn_id` on session `session_id` while another, `running` when
+/// it is known, is in flight.
+pub(crate) fn turn_mismatch(
+    session_id: Uuid,
+    turn_id: Uuid,
+    running: Option<Uuid>,
+) -> ProblemDetail {
+    let problem = ProblemDetail::new(
+        ErrorKind::TurnMismatch,
+        StatusCode::CONFLICT,
+        format!("turn {turn_id} is not in flight on session {session_id}"),
+    )
+    .with("session_id", session_id.to_string());
+    match running {
+        Some(live) => problem.with("turn_id", live.to_string()),
+        None => problem,
+    }
 }
 
 /// The optional body of `POST /v1/sessions/{id}/cancel`.
@@ -1761,15 +1821,7 @@ pub(crate) async fn session_feed(
     let child = meka_base::sync::lock(&state.child_feeds).get(&id).cloned();
     if let Some(feed) = child {
         if query.attend {
-            return Err(ProblemDetail::new(
-                ErrorKind::SessionNotDrivable,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    "session '{id}' is a sub-agent, whose prompts are answered on its parent's \
-                     feed; read this one without `attend`"
-                ),
-            )
-            .with("session_id", id.to_string()));
+            return Err(subagent_feed_attended(id));
         }
         let Some(attachment) = feed.attach_stream(last_event_id, false, false) else {
             return Err(no_stream_to_join(id));
@@ -1785,16 +1837,7 @@ pub(crate) async fn session_feed(
         .await
         .map_err(|error| ProblemDetail::internal_sanitized("failed to read session", error))?
     {
-        return Err(ProblemDetail::new(
-            ErrorKind::SubagentNotRunning,
-            StatusCode::CONFLICT,
-            format!(
-                "{}, which is not running in this process; its feed exists while its parent runs \
-                 it",
-                terms.describe(id)
-            ),
-        )
-        .with("session_id", id.to_string()));
+        return Err(subagent_not_running(id, terms.parent));
     }
     // Loaded for a token that may drive the session, looked up for one that may only read it.
     // Reviving takes the session's cross-process file lock and pins it in memory for as long as
@@ -1811,13 +1854,7 @@ pub(crate) async fn session_feed(
             Some(entry) => entry,
             None => {
                 crate::host::http::reattach::require_session_exists(&state, id).await?;
-                return Err(ProblemDetail::new(
-                    ErrorKind::SessionNotLoaded,
-                    StatusCode::CONFLICT,
-                    "session is not loaded; a token with `sessions:w` loads it by attaching or by \
-                     submitting a turn",
-                )
-                .with("session_id", id.to_string()));
+                return Err(session_not_loaded(id));
             }
         }
     };
@@ -1849,9 +1886,48 @@ pub(crate) async fn session_feed(
     Ok(sse_response(stream, revoked))
 }
 
+/// The 422 for `attend` on the feed of a sub-agent, `id`, which is read-only.
+pub(crate) fn subagent_feed_attended(id: Uuid) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::SessionNotDrivable,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!(
+            "session '{id}' is a sub-agent, whose prompts are answered on its parent's feed; read \
+             this one without `attend`"
+        ),
+    )
+    .with("session_id", id.to_string())
+}
+
+/// The 409 for the feed of a sub-agent, `id`, spawned by `parent`, that this process is not
+/// running.
+pub(crate) fn subagent_not_running(id: Uuid, parent: Option<Uuid>) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::SubagentNotRunning,
+        StatusCode::CONFLICT,
+        format!(
+            "{}, which is not running in this process; its feed exists while its parent runs it",
+            meka_store::SpawnTerms { parent }.describe(id)
+        ),
+    )
+    .with("session_id", id.to_string())
+}
+
+/// The 409 for the feed of session `id`, not loaded here, asked for by a token that may only read
+/// it.
+pub(crate) fn session_not_loaded(id: Uuid) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::SessionNotLoaded,
+        StatusCode::CONFLICT,
+        "session is not loaded; a token with `sessions:w` loads it by attaching or by submitting a \
+         turn",
+    )
+    .with("session_id", id.to_string())
+}
+
 /// The id a client resumes from: the `Last-Event-ID` header, or the query parameter for a
 /// transport that cannot send one.
-fn last_event_id_of(headers: &HeaderMap, query: Option<u64>) -> Option<u64> {
+pub(crate) fn last_event_id_of(headers: &HeaderMap, query: Option<u64>) -> Option<u64> {
     headers
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
@@ -1863,7 +1939,7 @@ fn last_event_id_of(headers: &HeaderMap, query: Option<u64>) -> Option<u64> {
 /// and the headers that keep a proxy from buffering it, ended once `revoked` resolves, when the
 /// token it was opened under no longer grants every scope it reads under, which a serving of
 /// `config.toml` can do while it is open.
-fn sse_response(
+pub(crate) fn sse_response(
     stream: impl Stream<Item = Result<Event, Infallible>> + Send + 'static,
     revoked: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Response {

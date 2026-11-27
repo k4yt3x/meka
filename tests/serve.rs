@@ -27843,3 +27843,560 @@ fn a_reload_refuses_a_file_the_next_start_would_refuse() {
         "the operator's path stays in the log: {body}"
     );
 }
+
+/// The SSE blocks of `body` that name `event`, each with its id and its data.
+fn sse_blocks(body: &str, event: &str) -> Vec<(Option<u64>, serde_json::Value)> {
+    body.split("\n\n")
+        .filter(|block| {
+            block
+                .lines()
+                .any(|line| line.trim() == format!("event: {event}"))
+        })
+        .map(|block| {
+            let id = block
+                .lines()
+                .find_map(|line| line.strip_prefix("id: "))
+                .and_then(|id| id.trim().parse().ok());
+            let data = block
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .and_then(|data| serde_json::from_str(data).ok())
+                .unwrap_or(serde_json::Value::Null);
+            (id, data)
+        })
+        .collect()
+}
+
+/// A held blocking turn whose client hangs up is stopped as abandoned once nobody has held it for
+/// the grace, and the server feed says why.
+#[test]
+fn a_held_blocking_turn_its_client_left_is_stopped_as_abandoned() {
+    let harness = ServeTestHarness::spawn(
+        "stream_reattach_grace = \"0s\"\n",
+        serde_json::json!([[
+            { "type": "sleep", "ms": 60000 },
+            { "type": "text", "text": "never" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]]),
+    );
+    let id = create_session_id(&harness);
+    let feed = open_server_feed(&harness, None);
+    // On a socket of its own, so the client hangs up by closing it.
+    let address = harness.base_url.trim_start_matches("http://").to_string();
+    let mut socket = std::net::TcpStream::connect(&address).expect("connect");
+    let body = r#"{"message":"hold me"}"#;
+    std::io::Write::write_all(
+        &mut socket,
+        format!(
+            "POST /v1/sessions/{id}/turns HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer \
+             {token}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}",
+            token = harness.token,
+            length = body.len(),
+        )
+        .as_bytes(),
+    )
+    .expect("write the request");
+    harness.wait_until_in_flight(&id);
+    drop(socket);
+    let body = read_feed_until(feed, |text| text.contains("event: turn.canceled"));
+    let canceled = sse_event_data(&body, "turn.canceled").expect("turn.canceled");
+    assert_eq!(canceled["reason"], "abandoned", "{body}");
+    assert_eq!(canceled["session_id"], id, "{body}");
+}
+
+/// A session whose profile reads no images is refused an attachment in the route's own words,
+/// which name the key that turns vision on.
+#[test]
+fn an_image_for_a_profile_without_vision_is_refused_in_the_route_s_words() {
+    let harness = ServeTestHarness::spawn_with_prelude(
+        "default_profile = \"mock\"\n",
+        "\n[accounts.blind]\nbackend = \"anthropic-messages\"\n\n[profiles.blind]\naccount = \"blind\"\n\
+         model = \"model-without-eyes\"\nvision = false\n",
+        mock_simple_turn(),
+    );
+    let create = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({
+            "working_directory": std::env::temp_dir().to_string_lossy(),
+            "profile": "blind",
+        }))
+        .send()
+        .expect("send");
+    assert_eq!(create.status(), 201);
+    let id = create.json::<serde_json::Value>().expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let refused = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({
+            "message": "what is this?",
+            "images": [{"media_type": "image/png", "data": TINY_PNG_BASE64}],
+        }))
+        .send()
+        .expect("send");
+    assert_eq!(refused.status(), 422);
+    let problem: serde_json::Value = refused.json().expect("problem");
+    assert_eq!(
+        problem["detail"],
+        "image attachments require a profile with vision enabled; set `vision = true` under \
+         `[profiles.<name>]`",
+        "{problem}"
+    );
+}
+
+/// A detached request is answered at its admission with the turn's record and where to read it,
+/// and its key answers the same again rather than starting a second turn.
+#[test]
+fn a_detached_request_is_answered_at_its_admission_and_its_key_answers_the_same() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let id = create_session_id(&harness);
+    let post = || {
+        harness
+            .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+            .header("Idempotency-Key", "detached-once")
+            .json(&serde_json::json!({"message": "go", "detach": true}))
+            .send()
+            .expect("send")
+    };
+    let first = post();
+    assert_eq!(first.status(), 202);
+    let location = first
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .expect("a location")
+        .to_string();
+    let record: serde_json::Value = first.json().expect("parse");
+    let turn = record["id"].as_str().expect("the turn's id");
+    assert_eq!(location, format!("/v1/sessions/{id}/turns/{turn}"));
+    let again = post();
+    assert_eq!(again.status(), 202);
+    let replayed: serde_json::Value = again.json().expect("parse");
+    assert_eq!(
+        replayed, record,
+        "the key answers what the admission answered"
+    );
+}
+
+/// A sub-agent's session is its parent's to drive: answering a prompt there is refused naming the
+/// parent, and once its run has ended its feed is refused as not running here, attending or not.
+#[test]
+fn a_sub_agent_s_session_takes_no_answer_and_has_no_feed_once_its_run_ends() {
+    let harness = ServeTestHarness::spawn("", spawning_script());
+    let feed = open_server_feed(&harness, None);
+    let parent = session_with_one_turn(&harness);
+    let body = read_feed_until(feed, |text| {
+        sse_blocks(text, "turn.finished")
+            .iter()
+            .any(|(_, data)| data["session_id"] == parent)
+    });
+    let worker = sse_blocks(&body, "session.created")
+        .into_iter()
+        .find(|(_, record)| record["parent_id"] == parent)
+        .and_then(|(_, record)| record["id"].as_str().map(str::to_string))
+        .unwrap_or_else(|| panic!("the worker is announced under its parent: {body}"));
+
+    let answered = harness
+        .request(
+            reqwest::Method::POST,
+            &format!("/v1/sessions/{worker}/responses/req_anything"),
+        )
+        .json(&serde_json::json!({"outcome": "allow"}))
+        .send()
+        .expect("send");
+    assert_eq!(answered.status(), 422);
+    let problem: serde_json::Value = answered.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/session-not-drivable",
+        "{problem}"
+    );
+    assert!(
+        problem["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains(&parent)),
+        "the refusal names where its prompts are answered: {problem}"
+    );
+
+    for query in ["", "?attend=true"] {
+        let read = harness
+            .request(
+                reqwest::Method::GET,
+                &format!("/v1/sessions/{worker}/feed{query}"),
+            )
+            .send()
+            .expect("send");
+        assert_eq!(read.status(), 409, "{query}");
+        let problem: serde_json::Value = read.json().expect("parse");
+        assert_eq!(
+            problem["type"], "https://meka.bot/errors/subagent-not-running",
+            "{problem}"
+        );
+        assert!(
+            problem["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains(&parent)),
+            "{problem}"
+        );
+    }
+}
+
+/// An item's key answers the item it named and refuses other words under it; an item waiting
+/// behind a running turn is listed, withdrawn once, and not found after.
+#[test]
+fn an_inbox_key_refuses_other_words_and_a_waiting_item_is_withdrawn_once() {
+    let harness = ServeTestHarness::spawn(
+        "",
+        serde_json::json!([[
+            { "type": "sleep", "ms": 60000 },
+            { "type": "text", "text": "never" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]]),
+    );
+    let id = create_session_id(&harness);
+    let feed = open_feed(&harness, &id, None, Duration::from_secs(30));
+    let busy = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "keep busy", "detach": true}))
+        .send()
+        .expect("send");
+    assert_eq!(busy.status(), 202);
+    // Behind the running turn's opening, which an item that came first would ride.
+    let (_, _feed) = read_feed_until_open(feed, |text| text.contains("event: message.appended"));
+    let post = |message: &str| {
+        harness
+            .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/inbox"))
+            .header("Idempotency-Key", "one-item")
+            .json(&serde_json::json!({"message": message, "class": "followup"}))
+            .send()
+            .expect("send")
+    };
+    let first = post("later");
+    assert_eq!(first.status(), 202);
+    let first: serde_json::Value = first.json().expect("parse");
+    let item = first["item_id"].as_str().expect("item id").to_string();
+    assert_eq!(first["replayed"], false, "{first}");
+    let again: serde_json::Value = post("later").json().expect("parse");
+    assert_eq!(again["item_id"], item, "{again}");
+    assert_eq!(again["replayed"], true, "{again}");
+    let other = post("other words");
+    assert_eq!(other.status(), 409);
+    let problem: serde_json::Value = other.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/idempotency",
+        "{problem}"
+    );
+
+    let listed: serde_json::Value = harness
+        .request(reqwest::Method::GET, &format!("/v1/sessions/{id}/inbox"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(listed["items"][0]["id"], item, "{listed}");
+    assert_eq!(listed["items"][0]["state"], "pending", "{listed}");
+    let withdraw = || {
+        harness
+            .request(
+                reqwest::Method::DELETE,
+                &format!("/v1/sessions/{id}/inbox/{item}"),
+            )
+            .send()
+            .expect("send")
+    };
+    assert_eq!(withdraw().status(), 204);
+    let gone = withdraw();
+    assert_eq!(gone.status(), 404);
+    let problem: serde_json::Value = gone.json().expect("parse");
+    assert_eq!(
+        problem["type"], "https://meka.bot/errors/not-found",
+        "{problem}"
+    );
+}
+
+/// The server feed carries a session's creation and its turn's start and end, each naming the
+/// session, and a reader resuming after an id is handed what followed it and nothing before.
+#[test]
+fn the_server_feed_carries_a_session_and_its_turn_and_resumes_after_an_id() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let feed = open_server_feed(&harness, None);
+    let id = session_with_one_turn(&harness);
+    let ended = |text: &str| {
+        sse_blocks(text, "turn.finished")
+            .iter()
+            .any(|(_, data)| data["session_id"] == id)
+    };
+    let body = read_feed_until(feed, ended);
+    let created = sse_blocks(&body, "session.created")
+        .into_iter()
+        .find(|(_, record)| record["id"] == id)
+        .unwrap_or_else(|| panic!("the session's creation is on the feed: {body}"));
+    let started = sse_blocks(&body, "turn.started");
+    assert!(
+        started.iter().any(|(_, data)| data["session_id"] == id),
+        "{body}"
+    );
+    let after = created.0.expect("the creation's id");
+    let resumed = read_feed_until(open_server_feed(&harness, Some(after)), ended);
+    assert!(
+        sse_blocks(&resumed, "session.created").is_empty(),
+        "what came at or before the id is not handed again: {resumed}"
+    );
+    assert!(
+        sse_blocks(&resumed, "turn.started")
+            .iter()
+            .any(|(_, data)| data["session_id"] == id),
+        "what followed it is: {resumed}"
+    );
+}
+
+/// A held blocking turn that says more than a reader is held for is answered whole: what reads it
+/// keeps up with it, so the turn is never stopped for falling behind, at its next round either.
+#[test]
+fn a_held_blocking_turn_that_says_much_is_answered_whole() {
+    let mut round: Vec<serde_json::Value> = (0..400)
+        .map(|_| serde_json::json!({ "type": "text", "text": "x" }))
+        .collect();
+    round.extend([
+        serde_json::json!({ "type": "tool_use_start", "id": "tu_1", "name": "list_directory" }),
+        serde_json::json!({ "type": "tool_use_end", "input": {"path": std::env::temp_dir().to_string_lossy()} }),
+        serde_json::json!({ "type": "message_end", "stop_reason": "tool_use" }),
+    ]);
+    let last = serde_json::json!([
+        { "type": "text", "text": "done" },
+        { "type": "message_end", "stop_reason": "end_turn" }
+    ]);
+    let harness = ServeTestHarness::spawn("", serde_json::json!([round, last]));
+    let id = create_session_id(&harness);
+    let turn = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "say it all"}))
+        .send()
+        .expect("send");
+    assert_eq!(turn.status(), 200, "{}", turn.text().unwrap_or_default());
+    let body: serde_json::Value = turn.json().expect("parse");
+    assert_eq!(
+        assistant_text(&body),
+        format!("{}done", "x".repeat(400)),
+        "{body}"
+    );
+}
+
+/// A turn on a busy session and one past the process's cap are refused in the words this API has
+/// for them: what was refused and its remedy, and the cap with the wait a client retries after.
+#[test]
+fn a_busy_session_and_the_turn_cap_are_refused_in_this_api_s_words() {
+    let script = || {
+        serde_json::json!([[
+            { "type": "sleep", "ms": 60000 },
+            { "type": "text", "text": "never" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]])
+    };
+    let turn = |harness: &ServeTestHarness, id: &str| {
+        harness
+            .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+            .json(&serde_json::json!({"message": "go", "detach": true}))
+            .send()
+            .expect("send")
+    };
+
+    let harness = ServeTestHarness::spawn("", script());
+    let busy = create_session_id(&harness);
+    assert_eq!(turn(&harness, &busy).status(), 202);
+    harness.wait_until_in_flight(&busy);
+    let refused = turn(&harness, &busy);
+    assert_eq!(refused.status(), 409);
+    let problem: serde_json::Value = refused.json().expect("parse");
+    assert_eq!(
+        problem["detail"], "cannot run a turn while a turn is in flight; cancel it first",
+        "{problem}"
+    );
+
+    let harness = ServeTestHarness::spawn("max_concurrent_turns = 1\n", script());
+    let running = create_session_id(&harness);
+    let other = create_session_id(&harness);
+    assert_eq!(turn(&harness, &running).status(), 202);
+    harness.wait_until_in_flight(&running);
+    let capped = turn(&harness, &other);
+    assert_eq!(capped.status(), 429);
+    assert_eq!(
+        capped
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()),
+        Some("1")
+    );
+    let problem: serde_json::Value = capped.json().expect("parse");
+    assert_eq!(
+        problem["detail"], "process-wide concurrent-turn limit of 1 reached; retry shortly",
+        "{problem}"
+    );
+}
+
+/// The session's streams and what each says of a call above its level, created at `read` with
+/// approvals on in `workspace`, its client showing prompts as `prompts` says.
+fn gated_write(harness: &ServeTestHarness, workspace: &std::path::Path, prompts: bool) -> String {
+    let create = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({
+            "working_directory": workspace.to_string_lossy(),
+            "permission": "read",
+            "approvals": true,
+            "capabilities": {"supports_permission_prompts": prompts},
+        }))
+        .send()
+        .expect("create");
+    assert_eq!(create.status(), 201);
+    create.json::<serde_json::Value>().expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string()
+}
+
+/// The script of a turn that writes `path`, a call above `read`, and then says it is done.
+fn writes_then_says_done(path: &std::path::Path) -> serde_json::Value {
+    serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "tu_1", "name": "file_write" },
+            { "type": "tool_use_end", "input": {"path": path.to_string_lossy(), "content": "hello"} },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "done" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ])
+}
+
+/// A stream of a session whose client shows no prompts is not asked: a call above its level is
+/// refused at once, with the notice that says why and how to be asked.
+#[test]
+fn a_stream_whose_client_shows_no_prompts_is_refused_without_asking() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let path = workspace.path().join("unasked.txt");
+    let harness = ServeTestHarness::spawn("", writes_then_says_done(&path));
+    let id = gated_write(&harness, workspace.path(), false);
+    let body = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "write it", "stream": true}))
+        .send()
+        .expect("send")
+        .text()
+        .expect("body");
+    assert!(!body.contains("event: approval.requested"), "{body}");
+    let notice = sse_event_data(&body, "notice").expect("the refusal's notice");
+    assert!(
+        notice["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("supports_permission_prompts=false")),
+        "{notice}"
+    );
+    assert!(!path.exists(), "the call did not run");
+}
+
+/// A call allowed from the responses route runs, and its prompt closes as allowed.
+#[test]
+fn an_allowed_call_runs_and_its_prompt_closes_as_allowed() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let path = workspace.path().join("allowed.txt");
+    let harness = ServeTestHarness::spawn("", writes_then_says_done(&path));
+    let id = gated_write(&harness, workspace.path(), true);
+    let stream = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "write it", "stream": true}))
+        .send()
+        .expect("send");
+    let (asked, stream) =
+        read_feed_until_open(stream, |text| text.contains("event: approval.requested"));
+    let request = sse_event_data(&asked, "approval.requested").expect("asked")["request_id"]
+        .as_str()
+        .expect("request id")
+        .to_string();
+    let answered = harness
+        .request(
+            reqwest::Method::POST,
+            &format!("/v1/sessions/{id}/responses/{request}"),
+        )
+        .json(&serde_json::json!({"outcome": "allow"}))
+        .send()
+        .expect("send");
+    assert_eq!(answered.status(), 204);
+    let rest = read_feed_until(stream, |text| text.contains("event: turn.finished"));
+    let resolved = sse_event_data(&rest, "approval.resolved").expect("resolved");
+    assert_eq!(resolved["outcome"], "allow", "{rest}");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the call ran"),
+        "hello"
+    );
+}
+
+/// An inbox item's turn in flight when the server is told to stop is stopped as a shutdown, and no
+/// turn is opened on the item again while the drain waits for a request still in flight: the item
+/// still waits once the server has exited, and the session has run the one turn.
+#[test]
+fn an_inbox_turn_stopped_by_the_drain_is_not_opened_again_before_the_server_exits() {
+    let mut harness = ServeTestHarness::spawn_launched(
+        MOCK_PROFILE,
+        "",
+        "shutdown_drain_timeout = \"3s\"\n\n[schedule]\npoll_interval = \"200ms\"\n",
+        serde_json::json!([
+            [
+                { "type": "sleep", "ms": 60000 },
+                { "type": "text", "text": "never" },
+                { "type": "message_end", "stop_reason": "end_turn" }
+            ],
+            [
+                { "type": "text", "text": "a second turn" },
+                { "type": "message_end", "stop_reason": "end_turn" }
+            ]
+        ]),
+        "sk_test_token",
+        &["sessions:r", "sessions:w"],
+        turn_hold,
+        ServeLaunch {
+            serve_flags: &["--exit-on-stdin-close"],
+            ..ServeLaunch::default()
+        },
+    );
+    let id = create_session_id(&harness);
+    let item = enqueue_inbox_item(&harness, &id, "do the thing");
+    harness.wait_until_in_flight(&id);
+    // A turn on another session held ahead of its start, never let go: a request in flight that
+    // the drain waits for to its timeout.
+    let other = create_session_id(&harness);
+    let _held = request_on_a_thread(
+        &harness,
+        reqwest::Method::POST,
+        &format!("/v1/sessions/{other}/turns"),
+        serde_json::json!({"message": "held"}),
+    );
+    let hold = turn_hold_path(&harness.install);
+    support::wait_until("the turn reaches the hold", Duration::from_secs(10), || {
+        hold.with_extension("waiting").exists()
+    });
+    drop(harness.child.stdin.take());
+    support::wait_until("the server's exit", Duration::from_secs(60), || {
+        harness.child.try_wait().expect("poll the server").is_some()
+    });
+
+    let store =
+        rusqlite::Connection::open(harness.install.database()).expect("open the server's store");
+    let turns: i64 = store
+        .query_row(
+            "SELECT COUNT(*) FROM turns WHERE session_id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .expect("count the turns");
+    assert_eq!(turns, 1, "no turn is opened on the item during the drain");
+    let (delivered, withdrawn): (bool, bool) = store
+        .query_row(
+            "SELECT delivered_at IS NOT NULL, withdrawn_at IS NOT NULL FROM inbox_items WHERE id = \
+             ?1",
+            [&item],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read the item");
+    assert!(!delivered && !withdrawn, "the item still waits");
+}

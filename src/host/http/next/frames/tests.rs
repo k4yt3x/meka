@@ -828,6 +828,54 @@ fn a_lag_that_cancels_the_turn_ends_the_stream_with_the_cataloged_failure() {
     assert_eq!(frame.data["reason"], "sse_lag");
 }
 
+/// A held stream caught up after falling behind keeps its lag for its turn past the snapshot it
+/// attaches again with and the turn's start replayed after it: the turn stopped for it ends as the
+/// cataloged failure. A feed's reader attached again is told the turn was stopped.
+#[test]
+fn a_held_stream_caught_up_keeps_its_lag_and_a_feed_s_reader_does_not() {
+    let ending = |held: bool| {
+        let mut reader = Reader::new(terms());
+        let attached = || Published::to_one(Event::Attached(Box::new(snapshot(None, None))));
+        reader.translate(&attached());
+        let after = ReadFrom::After(EventId(5));
+        if held {
+            reader.catches_up(after, Some(7), TURN);
+        } else {
+            reader.reads_again(after);
+        }
+        reader.translate(&attached());
+        // Caught up from before the turn began, so its start is replayed.
+        reader.translate(&said_in(
+            Event::Turn(TurnEvent::Started(opening(
+                TurnSource::Client,
+                OpenedOn::Nothing,
+            ))),
+            Some(TURN),
+        ));
+        let out = reader.translate(&said_in(
+            Event::Turn(TurnEvent::Ended(closing(TurnEnding::canceled(
+                TurnUsage::default(),
+                CancelReason::SseLag,
+            )))),
+            Some(TURN),
+        ));
+        let [Out::Frame(frame)] = out.as_slice() else {
+            panic!("one frame: {out:#?}");
+        };
+        frame.clone()
+    };
+    let held = ending(true);
+    assert_eq!(held.event_type, SseEventType::TurnFailed);
+    assert!(
+        held.data["error"]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("7 event(s)"),
+        "{held:?}"
+    );
+    assert_eq!(ending(false).event_type, SseEventType::TurnCanceled);
+}
+
 fn held(events: Vec<Event>) -> Option<std::result::Result<TurnResponse, ProblemDetail>> {
     let mut answer = HeldAnswer::new(SESSION, TURN, false);
     events.iter().find_map(|event| answer.read(event))

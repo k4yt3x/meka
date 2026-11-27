@@ -34,7 +34,7 @@ use super::{
         answer_later, reply,
     },
     history::{HistoryEdge, HistoryPage, history, recorded, written_at},
-    process::{Claim, Route, Runtime, refuse_a_disabled_level, session_row, settings_of},
+    process::{Claim, Route, Runtime, Tree, refuse_a_disabled_level, session_row, settings_of},
     session::{Checked, Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
     stream::{ProcessEvent, Sharing},
     watcher::Waiting,
@@ -497,7 +497,8 @@ impl Catalog {
     /// command when it is resident here, leaving or not; nothing to stop otherwise, whatever
     /// another process runs. A session still opening runs nothing yet, and one that closes under
     /// the stop ran nothing more, so both are answered as a dormant one: an opening's refusal is
-    /// never a stop's answer.
+    /// never a stop's answer. A sub-agent's session is answered as a dormant one too: only its
+    /// parent drives it.
     pub(crate) fn stop(
         &self,
         id: Uuid,
@@ -506,7 +507,7 @@ impl Catalog {
     ) -> Pending<Stopped> {
         let sent = self
             .runtime
-            .send_if_resident(id, |handle| {
+            .send_if_resident_in(id, Tree::Roots, |handle| {
                 (handle.live().state != SessionState::Opening).then(|| handle.stop(turn, reason))
             })
             .flatten();

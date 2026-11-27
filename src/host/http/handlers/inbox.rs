@@ -91,6 +91,12 @@ pub(crate) struct InboxItemView {
 impl InboxItemView {
     /// The item as the API shows it, with the deadline `ceiling` sets from its enqueue.
     pub(crate) fn new(item: InboxItem, ceiling: std::time::Duration) -> Self {
+        let retry_until = crate::host::scheduler::inbox_deadline(&item, ceiling);
+        Self::until(item, retry_until)
+    }
+
+    /// The item as the API shows it, retried until `retry_until`.
+    pub(crate) fn until(item: InboxItem, retry_until: chrono::DateTime<chrono::Utc>) -> Self {
         let (source, schedule_id, occurrences) = match &item.origin {
             InboxOrigin::Sent { source } => (source.clone(), None, None),
             InboxOrigin::Fire(fire) => {
@@ -109,7 +115,7 @@ impl InboxItemView {
             appended_at: item.appended_at.map(|at| at.to_rfc3339()),
             delivered_at: item.delivered_at.map(|at| at.to_rfc3339()),
             withdrawn_at: item.withdrawn_at.map(|at| at.to_rfc3339()),
-            retry_until: crate::host::scheduler::inbox_deadline(&item, ceiling).to_rfc3339(),
+            retry_until: retry_until.to_rfc3339(),
             failure: item.failure,
             not_before: item.not_before.map(|at| at.to_rfc3339()),
             // The row holds the object this host wrote; anything else is not one, and is shown
@@ -148,7 +154,7 @@ pub(crate) struct InboxResponse {
 }
 
 impl InboxResponse {
-    fn new(item: InboxItemView, replayed: bool) -> Self {
+    pub(crate) fn new(item: InboxItemView, replayed: bool) -> Self {
         Self {
             item_id: item.id,
             session_id: item.session_id,
@@ -264,7 +270,7 @@ pub(crate) async fn enqueue(
 }
 
 /// The `Idempotency-Key` header, validated the way `POST /turns` validates it.
-fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ProblemDetail> {
+pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ProblemDetail> {
     let Some(value) = headers.get("idempotency-key") else {
         return Ok(None);
     };
@@ -350,14 +356,7 @@ pub(crate) async fn withdraw(
     })?;
     // An item on another session is not found here, so an id cannot be used to reach across
     // sessions with a token that may not hold the other one.
-    let not_found = || {
-        ProblemDetail::new(
-            ErrorKind::NotFound,
-            StatusCode::NOT_FOUND,
-            format!("no inbox item {item_id} is open on session {session_id}"),
-        )
-        .with("session_id", session_id.to_string())
-    };
+    let not_found = || item_not_open(session_id, item_id);
     match item {
         Some(item) if item.session_id == session_id => {}
         _ => return Err(not_found()),
@@ -375,16 +374,31 @@ pub(crate) async fn withdraw(
             }
             Ok(StatusCode::NO_CONTENT)
         }
-        Withdrawal::AlreadyAppended => Err(ProblemDetail::new(
-            ErrorKind::InboxAppended,
-            StatusCode::CONFLICT,
-            format!(
-                "inbox item {item_id} is already in the conversation; only a turn can answer it now"
-            ),
-        )
-        .with("session_id", session_id.to_string())),
+        Withdrawal::AlreadyAppended => Err(item_appended(session_id, item_id)),
         Withdrawal::Closed | Withdrawal::Missing => Err(not_found()),
     }
+}
+
+/// The 404 for item `item_id`, which is not open on session `session_id`.
+pub(crate) fn item_not_open(session_id: Uuid, item_id: Uuid) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::NotFound,
+        StatusCode::NOT_FOUND,
+        format!("no inbox item {item_id} is open on session {session_id}"),
+    )
+    .with("session_id", session_id.to_string())
+}
+
+/// The 409 for item `item_id` of session `session_id`, which a turn has put in the conversation.
+pub(crate) fn item_appended(session_id: Uuid, item_id: Uuid) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::InboxAppended,
+        StatusCode::CONFLICT,
+        format!(
+            "inbox item {item_id} is already in the conversation; only a turn can answer it now"
+        ),
+    )
+    .with("session_id", session_id.to_string())
 }
 
 #[cfg(test)]

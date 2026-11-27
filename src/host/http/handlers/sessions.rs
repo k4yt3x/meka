@@ -307,8 +307,35 @@ pub(crate) fn default_working_directory() -> std::io::Result<std::path::PathBuf>
     Ok(directory)
 }
 
+/// The 500 for a session created with no directory on a server whose own cannot be named.
+pub(crate) fn no_default_directory(error: std::io::Error) -> ProblemDetail {
+    ProblemDetail::new(
+        ErrorKind::Internal,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("server cannot resolve a default working directory: {error}"),
+    )
+}
+
+/// The level a creation asks for, `default` when it names none, refused as a 422 when it names
+/// no level.
+pub(crate) fn requested_level(
+    value: Option<&str>,
+    default: Permission,
+) -> Result<Permission, ProblemDetail> {
+    match value {
+        Some(value) => value.parse().map_err(|error| {
+            ProblemDetail::new(
+                ErrorKind::InvalidBody,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("invalid `permission` value: {error}"),
+            )
+        }),
+        None => Ok(default),
+    }
+}
+
 /// A caller's `cwd` through the one acceptor, refused as a 422 like every other field of the body.
-fn accepted_cwd(path: &std::path::Path) -> Result<std::path::PathBuf, ProblemDetail> {
+pub(crate) fn accepted_cwd(path: &std::path::Path) -> Result<std::path::PathBuf, ProblemDetail> {
     // A cwd refusal carries no provider text, so the relay flag has nothing to decide.
     meka_base::workspace::accept_cwd(path).map_err(|error| ProblemDetail::for_error(&error, false))
 }
@@ -344,26 +371,11 @@ pub(crate) async fn create_session(
         Some(path) => accepted_cwd(&path)?,
         // Propagate `current_dir()` failure as 500 rather than falling back to a relative
         // path, which would surprise tools that resolve paths absolutely.
-        None => default_working_directory().map_err(|error| {
-            ProblemDetail::new(
-                ErrorKind::Internal,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("server cannot resolve a default working directory: {error}"),
-            )
-        })?,
+        None => default_working_directory().map_err(no_default_directory)?,
     };
     let cwd = SharedCwd::new(cwd_path.clone());
 
-    let permission: Permission = match body.permission.as_deref() {
-        Some(value) => value.parse().map_err(|error| {
-            ProblemDetail::new(
-                ErrorKind::InvalidBody,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("invalid `permission` value: {error}"),
-            )
-        })?,
-        None => state.shared.config.permission,
-    };
+    let permission = requested_level(body.permission.as_deref(), state.shared.config.permission)?;
     let enabled: EnabledPermissions = state.shared.config.enabled_permissions;
     if !enabled.is_enabled(permission) {
         return Err(ProblemDetail::for_error(

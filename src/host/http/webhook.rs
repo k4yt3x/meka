@@ -72,7 +72,7 @@ impl WebhookEvent {
 }
 
 /// When a claimed outcome's announcement is tried: at once, then twice more as a busy store clears.
-const ANNOUNCE_RETRY_DELAYS: [std::time::Duration; 3] = [
+pub(crate) const ANNOUNCE_RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::ZERO,
     std::time::Duration::from_millis(250),
     std::time::Duration::from_secs(1),

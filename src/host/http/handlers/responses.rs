@@ -170,6 +170,31 @@ pub(crate) async fn respond(
     let Some(kind) = entry.frontend.pending_kind(&request_id) else {
         return Err(request_not_found(session_id, &request_id));
     };
+    let resolved = match given(kind, body, session_id, &request_id)? {
+        Given::Approval(resolution) => entry.frontend.resolve_permission(&request_id, resolution),
+        Given::Elicitation(response) => entry.frontend.resolve_elicitation(&request_id, response),
+    };
+    if resolved {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(request_not_found(session_id, &request_id))
+    }
+}
+
+/// What a request answers a pending prompt with.
+pub(crate) enum Given {
+    Approval(PermissionResolution),
+    Elicitation(ElicitationResponse),
+}
+
+/// What `body` answers request `request_id` of session `session_id` with, a prompt of `kind`; or
+/// the 422 that says why it answers no prompt of that kind.
+pub(crate) fn given(
+    kind: PendingKind,
+    body: ResponseBody,
+    session_id: Uuid,
+    request_id: &str,
+) -> Result<Given, ProblemDetail> {
     let mismatch = |sentence: &str| {
         ProblemDetail::new(
             ErrorKind::InvalidBody,
@@ -177,26 +202,26 @@ pub(crate) async fn respond(
             format!("request '{request_id}' {sentence}"),
         )
         .with("session_id", session_id.to_string())
-        .with("request_id", request_id.clone())
+        .with("request_id", request_id.to_string())
     };
     if body.content.is_some() && body.outcome != ResponseOutcome::Accept {
         return Err(mismatch(
             "takes `content` only on `accept`; drop it, or accept",
         ));
     }
-    let resolved = match (kind, body.outcome) {
-        (PendingKind::Permission, ResponseOutcome::Allow) => entry
-            .frontend
-            .resolve_permission(&request_id, PermissionResolution::Allow),
-        (PendingKind::Permission, ResponseOutcome::AllowAlways) => entry
-            .frontend
-            .resolve_permission(&request_id, PermissionResolution::AllowAlways),
-        (PendingKind::Permission, ResponseOutcome::Deny) => entry
-            .frontend
-            .resolve_permission(&request_id, PermissionResolution::Deny),
-        (PendingKind::Permission, ResponseOutcome::DenyAlways) => entry
-            .frontend
-            .resolve_permission(&request_id, PermissionResolution::DenyAlways),
+    Ok(match (kind, body.outcome) {
+        (PendingKind::Permission, ResponseOutcome::Allow) => {
+            Given::Approval(PermissionResolution::Allow)
+        }
+        (PendingKind::Permission, ResponseOutcome::AllowAlways) => {
+            Given::Approval(PermissionResolution::AllowAlways)
+        }
+        (PendingKind::Permission, ResponseOutcome::Deny) => {
+            Given::Approval(PermissionResolution::Deny)
+        }
+        (PendingKind::Permission, ResponseOutcome::DenyAlways) => {
+            Given::Approval(PermissionResolution::DenyAlways)
+        }
         (PendingKind::Permission, _) => {
             return Err(mismatch(
                 "is an approval; answer with allow, deny, allow_always or deny_always",
@@ -218,28 +243,23 @@ pub(crate) async fn respond(
         {
             return Err(mismatch("is a URL to open; `accept` carries no `content`"));
         }
-        (PendingKind::Elicitation { .. }, ResponseOutcome::Accept) => entry
-            .frontend
-            .resolve_elicitation(&request_id, ElicitationResponse::Accept {
+        (PendingKind::Elicitation { .. }, ResponseOutcome::Accept) => {
+            Given::Elicitation(ElicitationResponse::Accept {
                 content: body.content,
-            }),
-        (PendingKind::Elicitation { .. }, ResponseOutcome::Decline) => entry
-            .frontend
-            .resolve_elicitation(&request_id, ElicitationResponse::Decline),
-        (PendingKind::Elicitation { .. }, ResponseOutcome::Cancel) => entry
-            .frontend
-            .resolve_elicitation(&request_id, ElicitationResponse::Cancel),
+            })
+        }
+        (PendingKind::Elicitation { .. }, ResponseOutcome::Decline) => {
+            Given::Elicitation(ElicitationResponse::Decline)
+        }
+        (PendingKind::Elicitation { .. }, ResponseOutcome::Cancel) => {
+            Given::Elicitation(ElicitationResponse::Cancel)
+        }
         (PendingKind::Elicitation { .. }, _) => {
             return Err(mismatch(
                 "is an elicitation; answer with accept, decline or cancel",
             ));
         }
-    };
-    if resolved {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(request_not_found(session_id, &request_id))
-    }
+    })
 }
 
 /// The `session-not-drivable` refusal for a sub-agent's id, when the id names one.
@@ -263,24 +283,30 @@ async fn refuse_subagent_session(
     else {
         return Ok(None);
     };
-    let remedy = match terms.parent {
+    Ok(Some(subagent_has_no_prompts(session_id, terms.parent)))
+}
+
+/// The `session-not-drivable` refusal for session `session_id`, a sub-agent spawned by `parent`.
+pub(crate) fn subagent_has_no_prompts(session_id: Uuid, parent: Option<Uuid>) -> ProblemDetail {
+    let remedy = match parent {
         Some(parent) => {
             format!("; answer its prompts at `POST /v1/sessions/{parent}/responses/{{request_id}}`")
         }
         None => ", so it has no prompt of its own to answer".to_string(),
     };
-    let detail = format!("{}{remedy}", terms.describe(session_id));
-    Ok(Some(
-        ProblemDetail::new(
-            ErrorKind::SessionNotDrivable,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            detail,
-        )
-        .with("session_id", session_id.to_string()),
-    ))
+    let detail = format!(
+        "{}{remedy}",
+        meka_store::SpawnTerms { parent }.describe(session_id)
+    );
+    ProblemDetail::new(
+        ErrorKind::SessionNotDrivable,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        detail,
+    )
+    .with("session_id", session_id.to_string())
 }
 
-fn request_not_found(session_id: Uuid, request_id: &str) -> ProblemDetail {
+pub(crate) fn request_not_found(session_id: Uuid, request_id: &str) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::RequestNotFound,
         StatusCode::NOT_FOUND,

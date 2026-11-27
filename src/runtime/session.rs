@@ -3879,11 +3879,7 @@ fn ceiling_reason(attempts: u32, ceiling: Duration) -> String {
 /// Whether an attempt on `item` at `at` would fall at or past its deadline: its enqueue and the
 /// ceiling.
 fn past_ceiling(at: DateTime<Utc>, item: &InboxItem, ceiling: Duration) -> bool {
-    let deadline = item
-        .created_at
-        .checked_add_signed(chrono_duration(ceiling))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC);
-    at >= deadline
+    at >= super::handle::retry_deadline(item, ceiling)
 }
 
 /// Put `items` off by the longest wait, counting the attempt, or give up on each whose next attempt

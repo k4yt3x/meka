@@ -525,6 +525,14 @@ async fn async_main(
         let interruptions = host::terminal::Interruptions::of_the_process();
         return host::oneshot::run(opened, asked, opening, interruptions).await;
     }
+    // `meka serve` on the runtime, which opens the store and the MCP client itself, while the
+    // switch chooses it: the host's way out is its own to its end, the runtime's shutdown included.
+    #[cfg(all(feature = "serve", any(debug_assertions, feature = "mock-provider")))]
+    if serve_mode && config.serve_on_runtime {
+        let (setup, serving) = host::http::next::setup(config)?;
+        let opened = runtime::process::Runtime::open(setup).await?;
+        return host::http::next::run(opened, serving).await;
+    }
 
     // The file's default rather than this run's level: a row the migration stamps is read by every
     // later process, and a `--permission` given once must not become what old sessions run at.

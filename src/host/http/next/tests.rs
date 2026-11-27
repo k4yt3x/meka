@@ -388,13 +388,16 @@ fn answered(answer: std::result::Result<Value, ProblemDetail>) -> Value {
 }
 
 /// A runtime over a temporary installation whose sessions all run `provider`, with `tools`.
-struct Installation {
+pub(super) struct Installation {
     root: tempfile::TempDir,
-    runtime: Runtime,
+    pub(super) runtime: Runtime,
 }
 
 impl Installation {
-    async fn open(provider: Arc<MockProvider>, tools: Vec<Arc<dyn meka_tools::Tool>>) -> Self {
+    pub(super) async fn open(
+        provider: Arc<MockProvider>,
+        tools: Vec<Arc<dyn meka_tools::Tool>>,
+    ) -> Self {
         Self::open_in(
             tempfile::tempdir().expect("a temporary directory"),
             provider,
@@ -469,7 +472,7 @@ impl Installation {
         self.root.path().join("work")
     }
 
-    async fn session(&self, approvals: bool, reasoning: bool) -> (SessionHandle, Uuid) {
+    pub(super) async fn session(&self, approvals: bool, reasoning: bool) -> (SessionHandle, Uuid) {
         let handle = self
             .runtime
             .create(NewSession {
@@ -496,7 +499,7 @@ impl Installation {
         (handle, id)
     }
 
-    async fn shut_down(self) {
+    pub(super) async fn shut_down(self) {
         self.runtime.shutdown().await;
     }
 }
@@ -513,7 +516,7 @@ fn streaming(reasoning: bool) -> Observer {
     }
 }
 
-fn turn_of(words: &str) -> NewTurn {
+pub(super) fn turn_of(words: &str) -> NewTurn {
     NewTurn {
         input: TurnInput::words(words.to_string(), Vec::new()).expect("words"),
         origin: TurnOrigin::Person,
@@ -671,8 +674,8 @@ fn normalized(value: &Value, minted: &[(String, &'static str)]) -> Value {
             }
             Value::Object(fields)
         }
-        Value::Object(fields) => Value::Object(
-            fields
+        Value::Object(fields) => {
+            let mut said: serde_json::Map<String, Value> = fields
                 .iter()
                 .map(|(key, value)| {
                     let value = if TIMES.contains(&key.as_str()) && value.is_string() {
@@ -682,8 +685,14 @@ fn normalized(value: &Value, minted: &[(String, &'static str)]) -> Value {
                     };
                     (key.clone(), value)
                 })
-                .collect(),
-        ),
+                .collect();
+            if fields.get("type").and_then(Value::as_str) == Some("inbox")
+                && let Some(Value::String(text)) = said.get_mut("text")
+            {
+                *text = without_arrival(text);
+            }
+            Value::Object(said)
+        }
         Value::Array(values) => Value::Array(
             values
                 .iter()
@@ -702,6 +711,22 @@ fn normalized(value: &Value, minted: &[(String, &'static str)]) -> Value {
         }
         other => other.clone(),
     }
+}
+
+/// An inbox block's text with the minute its item arrived, a date, a time and an offset, put as
+/// `<time>`, and nothing else of it.
+fn without_arrival(text: &str) -> String {
+    const ARRIVED: &str = "arrived ";
+    let Some(at) = text.find(ARRIVED) else {
+        return text.to_string();
+    };
+    let start = at + ARRIVED.len();
+    let rest = &text[start..];
+    let end = rest
+        .match_indices([' ', ']'])
+        .nth(2)
+        .map_or(rest.len(), |(end, _)| end);
+    format!("{}<time>{}", &text[..start], &rest[end..])
 }
 
 /// A turn's context block with what differs by run put as its name: the working directory, a
@@ -731,6 +756,19 @@ fn normalized_context(text: &str) -> String {
         lines.push(line);
     }
     lines.join("\n")
+}
+
+/// An inbox block's arrival is put aside, and the rest of its text is compared.
+#[test]
+fn an_inbox_block_sets_aside_its_arrival_alone() {
+    assert_eq!(
+        without_arrival("[Message arrived 2026-11-27 10:39 +00:00 while you were working]\nhi"),
+        "[Message arrived <time> while you were working]\nhi"
+    );
+    assert_eq!(
+        without_arrival("[Message from ops, arrived 2026-11-27 10:40 +00:00]\nhi"),
+        "[Message from ops, arrived <time>]\nhi"
+    );
 }
 
 /// Only the tool list's own entries are put aside: an entry of another section that differs is

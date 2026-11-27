@@ -1355,12 +1355,27 @@ impl Runtime {
         id: Uuid,
         send: impl FnOnce(&SessionHandle) -> Sent,
     ) -> Option<Sent> {
+        self.send_if_resident_in(id, Tree::WithChildren, send)
+    }
+
+    /// [`Self::send_if_resident`] to a session of `tree`: a sub-agent's is sent nothing when `tree`
+    /// holds the roots alone.
+    pub(super) fn send_if_resident_in<Sent>(
+        &self,
+        id: Uuid,
+        tree: Tree,
+        send: impl FnOnce(&SessionHandle) -> Sent,
+    ) -> Option<Sent> {
         let mut residents = self.process.registry.lock();
         residents.index_written();
         residents
             .by_id
             .get(&id)
-            .filter(|resident| resident.phase != Phase::Editing && !resident.handle.is_gone())
+            .filter(|resident| {
+                resident.phase != Phase::Editing
+                    && !resident.handle.is_gone()
+                    && (tree == Tree::WithChildren || resident.parent.is_none())
+            })
             .map(|resident| send(&resident.handle))
     }
 

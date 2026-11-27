@@ -1381,6 +1381,52 @@ async fn an_opening_behind_a_claim_as_a_shutdown_begins_does_not_open() {
     assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
 }
 
+/// A stop of a sub-agent's session at work finds nothing to stop, named or not, and its turn goes
+/// on to its end: only its parent drives it.
+#[tokio::test(start_paused = true)]
+async fn a_stop_finds_nothing_to_stop_on_a_sub_agent_s_session_at_work() {
+    use crate::runtime::{
+        session::tests::{requests_reach, until_ended, watch},
+        tree::tests::{a_root, held_until, spawning, started_child},
+    };
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        meka_agent::testing::tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+
+    let catalog = runtime.catalog();
+    for named in [None, Some(Uuid::new_v4())] {
+        let stopped = within(catalog.stop(child, named, CancelReason::Client))
+            .await
+            .expect("nothing to stop");
+        assert_eq!(stopped, Stopped { turn: None });
+    }
+    gate.cancel();
+    let ending = loop {
+        let published = within(watching.next()).await.expect("its events");
+        if let Event::Turn(TurnEvent::Ended(closing)) = &*published.event {
+            break closing.ending.status;
+        }
+    };
+    assert_eq!(ending, meka_base::turn::TurnStatus::Succeeded);
+    until_ended(&mut events).await;
+}
+
 /// A stop reaches the turn of a resident session, as the session's own command, and finds nothing
 /// to stop on a dormant one, which it does not open.
 #[tokio::test(start_paused = true)]

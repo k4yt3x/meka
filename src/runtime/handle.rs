@@ -811,6 +811,14 @@ impl Released {
     }
 }
 
+/// When retrying `item` ends: its enqueue plus `ceiling`, or the last time there is for a deadline
+/// past it. The one deadline a session gives an item up by and a host shows it by.
+pub(crate) fn retry_deadline(item: &InboxItem, ceiling: Duration) -> chrono::DateTime<chrono::Utc> {
+    item.created_at
+        .checked_add_signed(chrono::Duration::from_std(ceiling).unwrap_or(chrono::Duration::MAX))
+        .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+}
+
 /// An item to leave for a session, as a host sends it: the store refuses a blank one.
 #[derive(Debug, Clone)]
 pub(crate) struct NewInboxItem {

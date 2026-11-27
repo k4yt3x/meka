@@ -1759,7 +1759,7 @@ async fn a_shutdown_ends_a_session_whose_turn_and_run_ignore_their_stops_within_
 // Sub-agents.
 
 /// A call of `agent_spawn` saying `prompt`, in the background when `background`.
-fn spawning(id: &str, prompt: &str, background: bool) -> Vec<MockEvent> {
+pub(in crate::runtime) fn spawning(id: &str, prompt: &str, background: bool) -> Vec<MockEvent> {
     call(
         id,
         "agent_spawn",
@@ -1778,7 +1778,7 @@ fn following_up(id: &str, child: Uuid, prompt: &str, background: bool) -> Vec<Mo
 
 /// A root session of `runtime`, stored and opened again on `rounds`: its handle and its id. Opened
 /// ahead of any child's script, which a session given none would take.
-async fn a_root(
+pub(in crate::runtime) async fn a_root(
     install: &Install,
     scripts: &Arc<Scripts>,
     runtime: &Runtime,
@@ -1893,7 +1893,7 @@ async fn a_sub_agent_spawned_inside_a_call_runs_as_a_session_of_its_own() {
 }
 
 /// A reply that streams its start and holds the rest until `gate`, ending at once on a stop.
-fn held_until(gate: &tokio_util::sync::CancellationToken) -> Vec<MockEvent> {
+pub(in crate::runtime) fn held_until(gate: &tokio_util::sync::CancellationToken) -> Vec<MockEvent> {
     vec![
         MockEvent::Text {
             text: "working".to_string(),
@@ -1929,7 +1929,7 @@ fn stalled_for_a_minute() -> Vec<MockEvent> {
 }
 
 /// The sub-agent `events` is told next started.
-async fn started_child(events: &mut Subscription) -> Uuid {
+pub(in crate::runtime) async fn started_child(events: &mut Subscription) -> Uuid {
     loop {
         if let Event::Child(ChildEvent::Started { child, .. }) = &*next(events).await.event {
             return *child;
