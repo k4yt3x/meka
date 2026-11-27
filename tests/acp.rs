@@ -73,6 +73,10 @@ struct AcpTestHarness {
 /// (clippy::type_complexity).
 type PreSpawnHook = Box<dyn FnOnce(&Path) -> serde_json::Value>;
 
+/// Boxed hook that answers the root flags `meka` is started with, ahead of `acp`, from the
+/// install's root, where a directory a flag names can be made first.
+type FlagsHook = Box<dyn FnOnce(&Path) -> Vec<std::ffi::OsString>>;
+
 /// Fluent builder for [`AcpTestHarness`]. Tests that need to pre-populate files inside the spawned
 /// process's tempdir use [`Self::pre_spawn`] to run a closure with the resolved `config_dir`
 /// *before* the child starts. The mock script can reference paths set up there.
@@ -83,6 +87,7 @@ struct AcpTestHarnessBuilder {
     script: Option<serde_json::Value>,
     capabilities: serde_json::Value,
     pre_spawn: Option<PreSpawnHook>,
+    flags: Option<FlagsHook>,
     config_window: Option<Duration>,
 }
 
@@ -118,6 +123,15 @@ impl AcpTestHarnessBuilder {
         self
     }
 
+    /// Start `meka` with the root flags `f` answers from the install's root, ahead of `acp`.
+    fn flags<F>(mut self, f: F) -> Self
+    where
+        F: FnOnce(&Path) -> Vec<std::ffi::OsString> + 'static,
+    {
+        self.flags = Some(Box::new(f));
+        self
+    }
+
     /// Override the default 15s per-request window.
     fn window(mut self, duration: Duration) -> Self {
         self.config_window = Some(duration);
@@ -135,9 +149,12 @@ impl AcpTestHarnessBuilder {
                 .unwrap_or_else(|| serde_json::Value::Array(Vec::new()))
         };
         install.write_script(&script);
+        let flags = self.flags.map(|f| f(install.root())).unwrap_or_default();
 
         let mut child = install
-            .meka(&["acp"])
+            .meka(&[])
+            .args(flags)
+            .arg("acp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -9802,4 +9819,722 @@ enabled = ["read", "unrestricted"]
         serde_json::json!({ "sessionId": session_id, "configId": "project", "value": "" }),
     );
     assert_eq!(project_option(&cleared)["currentValue"], "", "{cleared}");
+}
+
+/// `name` made under `root`, in the spelling the directory acceptor records.
+fn made_directory(root: &Path, name: &str) -> std::path::PathBuf {
+    let directory = root.join(name);
+    std::fs::create_dir_all(&directory).expect("make the directory");
+    std::fs::canonicalize(&directory).expect("canonicalize the directory")
+}
+
+/// The `session/list` row for `session_id`.
+fn listed_session(harness: &mut AcpTestHarness, session_id: &str) -> serde_json::Value {
+    let listed = harness.request("session/list", serde_json::json!({}));
+    listed["result"]["sessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("session/list failed: {listed}"))
+        .iter()
+        .find(|row| row["sessionId"] == session_id)
+        .unwrap_or_else(|| panic!("session {session_id} is not listed: {listed}"))
+        .clone()
+}
+
+/// The kind of each of `updates`, in order.
+fn update_kinds(updates: &[serde_json::Value]) -> Vec<String> {
+    updates
+        .iter()
+        .map(|update| {
+            update["params"]["update"]["sessionUpdate"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The option `id` among a `configOptions` list.
+fn option_of(options: &serde_json::Value, id: &str) -> serde_json::Value {
+    options
+        .as_array()
+        .unwrap_or_else(|| panic!("no configOptions: {options}"))
+        .iter()
+        .find(|option| option["id"] == id)
+        .unwrap_or_else(|| panic!("no {id} option: {options}"))
+        .clone()
+}
+
+/// Whether `line` is a `session/update` of `kind` for `session_id`.
+fn is_update_of(line: &str, session_id: &str, kind: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|value| {
+        value["method"] == "session/update"
+            && value["params"]["sessionId"] == session_id
+            && value["params"]["update"]["sessionUpdate"] == kind
+    })
+}
+
+/// The text of each `agent_message_chunk` among `updates`.
+fn chunk_texts<'a>(updates: impl IntoIterator<Item = &'a serde_json::Value>) -> Vec<String> {
+    updates
+        .into_iter()
+        .map(|update| &update["params"]["update"])
+        .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|update| update["content"]["text"].as_str())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Plant one followup for `session_id` per body, in one transaction, so the inbox driver reads
+/// them together or not at all.
+fn plant_inbox_items_together(database: &Path, session_id: &str, bodies: &[&str]) {
+    let mut connection = rusqlite::Connection::open(database).expect("open the store");
+    let transaction = connection.transaction().expect("begin the transaction");
+    for body in bodies {
+        transaction
+            .execute(
+                "INSERT INTO inbox_items (id, session_id, class, source, body, created_at) \
+                 VALUES (?1, ?2, 'followup', 'test', ?3, ?4)",
+                rusqlite::params![
+                    uuid::Uuid::new_v4().to_string(),
+                    session_id,
+                    body,
+                    chrono::Utc::now().to_rfc3339()
+                ],
+            )
+            .expect("plant an inbox item");
+    }
+    transaction.commit().expect("commit the items");
+}
+
+/// Two profiles and two levels, for the tests of what a change of the session's settings sends.
+const ACP_SETTINGS_CONFIG: &str = r#"
+default_profile = "mock"
+
+[accounts.mock]
+backend = "anthropic-messages"
+
+[profiles.mock]
+account = "mock"
+model = "claude-sonnet-4-5"
+
+[accounts.other]
+backend = "openai-responses"
+
+[profiles.other]
+account = "other"
+model = "gpt-5.6-sol"
+
+[permissions]
+default = "read"
+enabled = ["read", "workspace"]
+"#;
+
+/// `session/load` and `session/resume` move the row to the editor's directory and roots, which
+/// `session/list` reports, and the roots a reopening names are the whole list, so an empty one
+/// clears them. A reopening that names what the row already says writes nothing, so a load does
+/// not reorder the editor's own listing.
+#[test]
+fn a_load_or_resume_records_the_editor_s_directory_and_roots_for_the_listing() {
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, None);
+    let session_id = harness.new_session();
+    let root = harness.install.root().to_path_buf();
+    let loaded_in = made_directory(&root, "loaded");
+    let first_root = made_directory(&root, "first-root");
+    let second_root = made_directory(&root, "second-root");
+    let resumed_in = made_directory(&root, "resumed");
+
+    assert!(harness.close_session(&session_id)["result"].is_object());
+    let loaded = harness.request(
+        "session/load",
+        serde_json::json!({
+            "sessionId": session_id,
+            "cwd": loaded_in,
+            "mcpServers": [],
+            "additionalDirectories": [first_root, second_root],
+        }),
+    );
+    assert!(loaded["result"].is_object(), "the load succeeds: {loaded}");
+    let row = listed_session(&mut harness, &session_id);
+    assert_eq!(
+        row["cwd"],
+        serde_json::json!(loaded_in),
+        "the load's directory: {row}"
+    );
+    assert_eq!(
+        row["additionalDirectories"],
+        serde_json::json!([first_root, second_root]),
+        "the load's roots: {row}"
+    );
+
+    assert!(harness.close_session(&session_id)["result"].is_object());
+    let resumed = harness.request(
+        "session/resume",
+        serde_json::json!({
+            "sessionId": session_id,
+            "cwd": resumed_in,
+            "mcpServers": [],
+            "additionalDirectories": [],
+        }),
+    );
+    assert!(
+        resumed["result"].is_object(),
+        "the resume succeeds: {resumed}"
+    );
+    let row = listed_session(&mut harness, &session_id);
+    assert_eq!(
+        row["cwd"],
+        serde_json::json!(resumed_in),
+        "the resume's directory: {row}"
+    );
+    assert!(
+        row["additionalDirectories"].is_null(),
+        "an empty list clears the roots: {row}"
+    );
+
+    assert!(harness.close_session(&session_id)["result"].is_object());
+    let updated_before = listed_session(&mut harness, &session_id)["updatedAt"].clone();
+    let reloaded = harness.request(
+        "session/load",
+        serde_json::json!({
+            "sessionId": session_id,
+            "cwd": resumed_in,
+            "mcpServers": [],
+            "additionalDirectories": [],
+        }),
+    );
+    assert!(
+        reloaded["result"].is_object(),
+        "the reload succeeds: {reloaded}"
+    );
+    assert_eq!(
+        listed_session(&mut harness, &session_id)["updatedAt"],
+        updated_before,
+        "a load naming what the row already says writes nothing"
+    );
+}
+
+/// `--additional-workspace-directory` widens every session the process serves and reaches no row:
+/// the listing hands the editor back the roots it named and only those, after `session/new` and
+/// after `session/load`, while a tool call still writes under the flag's directory.
+#[test]
+fn the_flag_s_directory_reaches_a_tool_but_not_the_listing() {
+    const CONFIG: &str = r#"
+[accounts.mock]
+backend = "anthropic-messages"
+
+[profiles.mock]
+account = "mock"
+model = "claude-sonnet-4-5"
+
+[permissions]
+default = "workspace"
+enabled = ["read", "workspace"]
+"#;
+    let mut harness = AcpTestHarness::builder()
+        .config(CONFIG)
+        .flags(|root| {
+            vec![
+                "--additional-workspace-directory".into(),
+                made_directory(root, "flagged").into_os_string(),
+            ]
+        })
+        .pre_spawn(|config_dir| {
+            let reached = config_dir
+                .parent()
+                .expect("the config dir sits under the temp root")
+                .join("flagged")
+                .join("reached.txt");
+            serde_json::json!([
+                [
+                    { "type": "tool_use_start", "id": "call_flagged", "name": "file_write" },
+                    {
+                        "type": "tool_use_end",
+                        "input": { "path": reached.to_str().unwrap(), "content": "reached" }
+                    },
+                    { "type": "message_end", "stop_reason": "tool_use" }
+                ],
+                [
+                    { "type": "text", "text": "done" },
+                    { "type": "message_end", "stop_reason": "end_turn" }
+                ]
+            ])
+        })
+        .build();
+    let root = harness.install.root().to_path_buf();
+    let flagged = made_directory(&root, "flagged");
+    let editor_root = made_directory(&root, "editor-root");
+    let cwd = harness.work_dir();
+
+    let created = harness.request(
+        "session/new",
+        serde_json::json!({ "cwd": cwd, "mcpServers": [], "additionalDirectories": [editor_root] }),
+    );
+    let session_id = created["result"]["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("session/new failed: {created}"))
+        .to_string();
+    let row = listed_session(&mut harness, &session_id);
+    assert_eq!(
+        row["additionalDirectories"],
+        serde_json::json!([editor_root]),
+        "a new session lists the editor's roots alone: {row}"
+    );
+
+    let id = harness.prompt(&session_id, "write under the flag's directory");
+    let response = harness.await_response(id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    assert_eq!(
+        std::fs::read_to_string(flagged.join("reached.txt"))
+            .ok()
+            .as_deref(),
+        Some("reached"),
+        "the flag's directory is in the session's workspace"
+    );
+
+    assert!(harness.close_session(&session_id)["result"].is_object());
+    let loaded = harness.request(
+        "session/load",
+        serde_json::json!({
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": [],
+            "additionalDirectories": [editor_root],
+        }),
+    );
+    assert!(loaded["result"].is_object(), "the load succeeds: {loaded}");
+    let row = listed_session(&mut harness, &session_id);
+    assert_eq!(
+        row["additionalDirectories"],
+        serde_json::json!([editor_root]),
+        "a loaded session lists the editor's roots alone: {row}"
+    );
+}
+
+/// The items one failed inbox turn carried are put off in one notice, said after the notice of the
+/// failure, rather than one notice an item.
+#[test]
+fn a_failed_inbox_turn_of_two_items_says_one_put_off_after_its_failure() {
+    let script = serde_json::json!([[
+        { "type": "fail_exhausted", "message": "insufficient_quota", "resets_after_secs": 3600 }
+    ]]);
+    let mut harness = AcpTestHarness::builder()
+        .config(&acp_inbox_config())
+        .script(script)
+        .window(Duration::from_secs(45))
+        .build();
+    let session_id = harness.new_session();
+    plant_inbox_items_together(&harness.database(), &session_id, &[
+        "ACP_FIRST_WORDS",
+        "ACP_SECOND_WORDS",
+    ]);
+
+    let lines = read_until(&mut harness.reader, window(40), |line| {
+        line.contains("[Meka] Trying ")
+    });
+    let updates: Vec<serde_json::Value> = lines
+        .iter()
+        .filter(|line| is_update_of(line, &session_id, "agent_message_chunk"))
+        .map(|line| serde_json::from_str(line).expect("checked above"))
+        .collect();
+    let mut chunks = chunk_texts(&updates);
+    chunks.extend(chunk_texts(&harness.drain_unsolicited_updates(&session_id)));
+    let failure = chunks
+        .iter()
+        .position(|chunk| chunk.starts_with("[Meka warn] The inbox turn failed: "))
+        .unwrap_or_else(|| panic!("the failure is said: {chunks:#?}"));
+    let put_offs: Vec<usize> = chunks
+        .iter()
+        .enumerate()
+        .filter(|(_, chunk)| chunk.starts_with("[Meka] Trying "))
+        .map(|(position, _)| position)
+        .collect();
+    assert_eq!(put_offs.len(), 1, "one put-off for both items: {chunks:#?}");
+    assert!(
+        chunks[put_offs[0]].starts_with("[Meka] Trying the 2 messages again at "),
+        "the put-off counts what it puts off: {chunks:#?}"
+    );
+    assert!(
+        failure < put_offs[0],
+        "the put-off follows the failure: {chunks:#?}"
+    );
+}
+
+/// `session/set_mode` sends the mode, then the options, both ahead of its response, and nothing
+/// after it.
+#[test]
+fn set_mode_sends_the_mode_then_the_options_before_its_response() {
+    let mut harness = AcpTestHarness::spawn(ACP_SETTINGS_CONFIG, None);
+    let session_id = harness.new_session();
+    // What `session/new` sends after its response, so the window below holds the switch's alone.
+    harness.drain_unsolicited_updates(&session_id);
+
+    let id = harness.send_request(
+        "session/set_mode",
+        serde_json::json!({ "sessionId": session_id, "modeId": "workspace" }),
+    );
+    let (updates, response) = harness.collect_updates(&session_id, id);
+    assert!(response["result"].is_object(), "set_mode: {response}");
+    assert_eq!(
+        update_kinds(&updates),
+        ["current_mode_update", "config_option_update"],
+        "{updates:#?}"
+    );
+    assert_eq!(updates[0]["params"]["update"]["currentModeId"], "workspace");
+    assert_eq!(
+        option_of(
+            &updates[1]["params"]["update"]["configOptions"],
+            "permission"
+        )["currentValue"],
+        "workspace",
+        "{updates:#?}"
+    );
+    let after = harness.drain_unsolicited_updates(&session_id);
+    assert!(after.is_empty(), "nothing follows the response: {after:#?}");
+}
+
+/// `session/set_config_option` answers with the options as they now stand, and pushes no
+/// `config_option_update` for the editor's own change: the permission option pushes the mode
+/// alone, for the mode picker, and the others push nothing, before their response or after it.
+#[test]
+fn set_config_option_answers_with_the_options_and_pushes_only_a_mode_change() {
+    let mut harness = AcpTestHarness::spawn(ACP_SETTINGS_CONFIG, None);
+    let added = harness
+        .install
+        .meka(&["project", "add", "webdev"])
+        .output()
+        .expect("run meka project add");
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let session_id = harness.new_session();
+    harness.drain_unsolicited_updates(&session_id);
+
+    let changes: [(&str, serde_json::Value, &[&str]); 4] = [
+        ("permission", serde_json::json!("workspace"), &[
+            "current_mode_update",
+        ]),
+        ("approvals", serde_json::json!(true), &[]),
+        ("profile", serde_json::json!("other"), &[]),
+        ("project", serde_json::json!("webdev"), &[]),
+    ];
+    for (config_id, value, pushed) in changes {
+        let mut params =
+            serde_json::json!({ "sessionId": session_id, "configId": config_id, "value": value });
+        if value.is_boolean() {
+            params["type"] = serde_json::json!("boolean");
+        }
+        let id = harness.send_request("session/set_config_option", params);
+        let (updates, response) = harness.collect_updates(&session_id, id);
+        assert_eq!(
+            option_of(&response["result"]["configOptions"], config_id)["currentValue"],
+            value,
+            "{config_id}: the response carries the change: {response}"
+        );
+        assert_eq!(
+            update_kinds(&updates),
+            pushed,
+            "{config_id}: what is pushed before the response: {updates:#?}"
+        );
+        if let Some(mode) = updates.first() {
+            assert_eq!(mode["params"]["update"]["currentModeId"], "workspace");
+        }
+        let after = harness.drain_unsolicited_updates(&session_id);
+        assert!(
+            after.is_empty(),
+            "{config_id}: nothing follows the response: {after:#?}"
+        );
+    }
+}
+
+/// The title is said once: one `session_info_update`, after the reply's last chunk and before the
+/// prompt's response, and none on the turns after.
+#[test]
+fn the_title_is_said_once_after_the_reply_and_before_the_response() {
+    let script = serde_json::json!([
+        [
+            { "type": "text", "text": "first reply" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ],
+        [
+            { "type": "text", "text": "second reply" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, Some(script));
+    let session_id = harness.new_session();
+
+    let id = harness.prompt(&session_id, "explain the build system");
+    let (updates, response) = harness.collect_updates(&session_id, id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    let kinds = update_kinds(&updates);
+    let titles: Vec<usize> = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, kind)| *kind == "session_info_update")
+        .map(|(position, _)| position)
+        .collect();
+    assert_eq!(titles.len(), 1, "one title, before the response: {kinds:?}");
+    let last_chunk = kinds
+        .iter()
+        .rposition(|kind| kind == "agent_message_chunk")
+        .unwrap_or_else(|| panic!("the reply is streamed: {kinds:?}"));
+    assert!(
+        titles[0] > last_chunk,
+        "the title follows the reply: {kinds:?}"
+    );
+    assert_eq!(
+        updates[titles[0]]["params"]["update"]["title"],
+        "explain the build system"
+    );
+
+    let id = harness.prompt(&session_id, "and once more");
+    let (updates, _response) = harness.collect_updates(&session_id, id);
+    let mut kinds = update_kinds(&updates);
+    kinds.extend(update_kinds(
+        &harness.drain_unsolicited_updates(&session_id),
+    ));
+    assert!(
+        !kinds.iter().any(|kind| kind == "session_info_update"),
+        "the title is not said again: {kinds:?}"
+    );
+}
+
+/// `session/close` while the turn waits on an `fs/read_text_file` the editor never answers: the
+/// read is abandoned, the turn ends and is answered as canceled, then the close is answered, and
+/// the session can be loaded again.
+#[test]
+fn a_close_abandons_an_unanswered_read_and_the_session_loads_again() {
+    const CONFIG: &str = r#"
+[accounts.mock]
+backend = "anthropic-messages"
+
+[profiles.mock]
+account = "mock"
+model = "claude-sonnet-4-5"
+
+[acp]
+client_filesystem = true
+"#;
+    let mut harness = AcpTestHarness::builder()
+        .config(CONFIG)
+        .capabilities(serde_json::json!({
+            "fs": { "readTextFile": true, "writeTextFile": true },
+            "terminal": false
+        }))
+        .pre_spawn(|config_dir| {
+            let target = fixture_beside(config_dir, "held.txt");
+            std::fs::write(&target, "ON DISK\n").expect("write the file");
+            serde_json::json!([
+                [
+                    { "type": "tool_use_start", "id": "call_read", "name": "file_read" },
+                    { "type": "tool_use_end", "input": { "path": target.to_str().unwrap() } },
+                    { "type": "message_end", "stop_reason": "tool_use" }
+                ],
+                [
+                    { "type": "text", "text": "never reached" },
+                    { "type": "message_end", "stop_reason": "end_turn" }
+                ]
+            ])
+        })
+        .build();
+    let session_id = harness.new_session();
+    let prompt_id = harness.prompt(&session_id, "read it");
+    let is_the_read = |line: &str| {
+        serde_json::from_str::<serde_json::Value>(line)
+            .is_ok_and(|value| value["method"] == "fs/read_text_file")
+    };
+    let asked = read_until(&mut harness.reader, window(15), is_the_read);
+    assert!(
+        asked.iter().any(|line| is_the_read(line)),
+        "the turn never asked the editor for the file: {asked:#?}"
+    );
+
+    let close_id = harness.send_request(
+        "session/close",
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    let close_needle = format!("\"id\":{close_id}");
+    let prompt_needle = format!("\"id\":{prompt_id}");
+    let lines = read_until(&mut harness.reader, window(15), |line| {
+        response_matches(line, &close_needle)
+    });
+    let responses: Vec<serde_json::Value> = lines
+        .iter()
+        .filter(|line| {
+            response_matches(line, &prompt_needle) || response_matches(line, &close_needle)
+        })
+        .map(|line| serde_json::from_str(line).expect("a response is JSON"))
+        .collect();
+    assert_eq!(
+        responses.len(),
+        2,
+        "the prompt and the close are both answered: {lines:#?}"
+    );
+    assert_eq!(
+        responses[0]["id"], prompt_id,
+        "the turn ends first: {responses:#?}"
+    );
+    assert_eq!(responses[0]["result"]["stopReason"], "cancelled");
+    assert_eq!(responses[1]["id"], close_id);
+    assert!(responses[1]["result"].is_object(), "{responses:#?}");
+
+    let store = rusqlite::Connection::open(harness.database()).expect("open the store");
+    let turn: (Option<String>, Option<String>) = store
+        .query_row(
+            "SELECT status, cancel_reason FROM turns WHERE session_id = ?1",
+            [&session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the one turn row");
+    assert_eq!(
+        turn,
+        (Some("canceled".to_string()), Some("client".to_string())),
+        "the turn is recorded as the editor's stop"
+    );
+    let result: String = store
+        .query_row(
+            "SELECT content FROM messages WHERE session_id = ?1 \
+             AND content LIKE '%\"tool_result\"%'",
+            [&session_id],
+            |row| row.get(0),
+        )
+        .expect("the read's recorded result");
+    let result: serde_json::Value = serde_json::from_str(&result).expect("the result is JSON");
+    assert_eq!(
+        result,
+        serde_json::json!([{
+            "type": "tool_result",
+            "tool_use_id": "call_read",
+            "content": [{ "type": "text", "text": "Tool execution interrupted." }],
+            "is_error": true
+        }]),
+        "the abandoned read is recorded as an interrupted call"
+    );
+    drop(store);
+
+    let loaded = harness.request(
+        "session/load",
+        serde_json::json!({ "sessionId": session_id, "cwd": harness.work_dir(), "mcpServers": [] }),
+    );
+    assert!(
+        loaded["result"].is_object(),
+        "the closed session loads again: {loaded}"
+    );
+}
+
+/// A `session/cancel` sent straight after a `session/prompt` that carries an image stops that
+/// prompt: the image is decoded on the prompt's way to its turn, which the cancel overtakes.
+#[test]
+fn a_cancel_straight_after_an_image_prompt_stops_it() {
+    let script = serde_json::json!([[
+        { "type": "text", "text": "starting..." },
+        { "type": "sleep", "ms": 5000 },
+        { "type": "text", "text": "done" },
+        { "type": "message_end", "stop_reason": "end_turn" }
+    ]]);
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, Some(script));
+    let session_id = harness.new_session();
+    // A real 1x1 PNG, since every attachment is decoded before the turn.
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    let id = harness.send_request(
+        "session/prompt",
+        serde_json::json!({
+            "sessionId": session_id,
+            "prompt": [
+                { "type": "text", "text": "what is this?" },
+                { "type": "image", "data": png_b64, "mimeType": "image/png" }
+            ]
+        }),
+    );
+    harness.cancel(&session_id);
+    let response = harness.await_response(id);
+    assert_eq!(
+        response["result"]["stopReason"], "cancelled",
+        "a cancel racing its own image prompt still stops it: {response}"
+    );
+}
+
+/// A `session/prompt` while an inbox turn holds the session is refused with `InvalidParams`, and
+/// the inbox turn runs to its end, the session's one turn.
+#[test]
+fn a_prompt_during_an_inbox_turn_is_refused_and_the_inbox_turn_finishes() {
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "call_wait", "name": "shell_execute" },
+            { "type": "tool_use_end", "input": {
+                "command": support::wait_for_file_command("released")
+            }},
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "ACP_INBOX_REPLY" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let mut harness = AcpTestHarness::builder()
+        .config(&acp_inbox_config())
+        .script(script)
+        .window(Duration::from_secs(45))
+        .build();
+    let session_id = harness.new_session();
+    let database = harness.database();
+    support::plant_inbox_item(&database, &session_id, "followup", "ACP_INBOX_WORDS");
+    let running = read_until(&mut harness.reader, window(40), |line| {
+        is_update_of(line, &session_id, "tool_call")
+    });
+    assert!(
+        running
+            .iter()
+            .any(|line| is_update_of(line, &session_id, "tool_call")),
+        "the inbox turn never reached its call: {running:#?}"
+    );
+
+    let refused_id = harness.prompt(&session_id, "ACP_REFUSED_WORDS");
+    let refused = harness.await_response(refused_id);
+    assert_invalid_params(&refused, "a prompt during an inbox turn");
+    assert!(
+        refused["error"].to_string().contains("turn is in flight"),
+        "the refusal says what holds the session: {refused}"
+    );
+
+    std::fs::write(harness.work_dir().join("released"), "").expect("release the call");
+    let replied = read_until(&mut harness.reader, window(40), |line| {
+        line.contains("ACP_INBOX_REPLY")
+    });
+    assert!(
+        replied.iter().any(|line| line.contains("ACP_INBOX_REPLY")),
+        "the inbox turn's reply reaches the editor: {replied:#?}"
+    );
+    let turns = || -> Vec<(String, Option<String>, Option<String>)> {
+        let store = rusqlite::Connection::open(&database).expect("open the store");
+        let mut statement = store
+            .prepare(
+                "SELECT source, status, ended_at FROM turns WHERE session_id = ?1 ORDER BY rowid",
+            )
+            .expect("prepare");
+        statement
+            .query_map([&session_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .expect("read the turns")
+            .collect::<Result<_, _>>()
+            .expect("each turn")
+    };
+    support::wait_until(
+        "the inbox turn's row to end",
+        Duration::from_secs(40),
+        || turns().iter().any(|(_, _, ended_at)| ended_at.is_some()),
+    );
+    let turns: Vec<(String, Option<String>)> = turns()
+        .into_iter()
+        .map(|(source, status, _)| (source, status))
+        .collect();
+    assert_eq!(
+        turns,
+        [("inbox".to_string(), Some("succeeded".to_string()))],
+        "the inbox turn ran to its end, and the refused prompt opened none"
+    );
 }
