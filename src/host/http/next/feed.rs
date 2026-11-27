@@ -266,7 +266,10 @@ pub(crate) async fn session_feed(
         attends: query.attend.then_some(Some(APPROVAL_TIMEOUT)),
         elicits: (query.attend && capabilities.supports_elicitation)
             .then_some(ElicitationKinds::BOTH),
-        shows_reasoning: capabilities.supports_reasoning_stream,
+        // An attendee renders what it is sent, reasoning as it streams among it. A reader that
+        // does not attend may hold the feed open and read whole blocks from the history: counted
+        // as shown, it would cost every turn its retry for a duplicate it never sees.
+        shows_reasoning: query.attend && capabilities.supports_reasoning_stream,
         keeps_loaded: driver,
         ..Observer::default()
     };

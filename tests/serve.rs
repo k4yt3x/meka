@@ -5319,6 +5319,67 @@ fn a_blocking_turn_after_a_streamed_one_keeps_its_retry() {
     );
 }
 
+/// A feed reader that does not attend keeps a reasoning turn's retry, and one that attends costs
+/// it.
+///
+/// An attendee declared that it renders what it is sent, reasoning as it streams among it, so a
+/// second attempt would hand it the reasoning twice. A reader that did not attend declared nothing:
+/// the feed is always there, and a bridge that holds it open may read whole blocks from the history
+/// afterwards.
+#[test]
+fn a_feed_reader_that_does_not_attend_keeps_a_reasoning_turn_s_retry() {
+    for (query, retried) in [("", true), ("?attend=true", false)] {
+        let script = serde_json::json!([
+            [
+                { "type": "thinking_delta", "text": "weighing the options" },
+                { "type": "fail_retryable", "message": "transient", "retry_after_secs": 0 }
+            ],
+            [
+                { "type": "thinking_delta", "text": "weighing the options" },
+                { "type": "thinking_complete", "signature": null },
+                { "type": "text", "text": "answer" },
+                { "type": "message_end", "stop_reason": "end_turn" }
+            ]
+        ]);
+        let harness = ServeTestHarness::spawn("", script);
+        let create = harness
+            .request(reqwest::Method::POST, "/v1/sessions")
+            .json(&serde_json::json!({
+                "working_directory": std::env::temp_dir().to_string_lossy(),
+                "capabilities": {"supports_reasoning_stream": true},
+            }))
+            .send()
+            .expect("create");
+        let id = create.json::<serde_json::Value>().expect("parse")["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        // Attached once the feed's response has begun, and held open past the turn.
+        let feed = open_feed_with(&harness, &id, query, None, Duration::from_secs(30));
+        assert_eq!(feed.status(), 200, "the feed `{query}` opens");
+        let response = harness
+            .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+            .json(&serde_json::json!({"message": "ponder", "stream": false}))
+            .send()
+            .expect("turn");
+        let status = response.status();
+        let body = response.text().unwrap_or_default();
+        if retried {
+            assert_eq!(
+                status, 200,
+                "a reader that does not attend cost the turn its retry: {body}"
+            );
+        } else {
+            assert_ne!(
+                status, 200,
+                "an attendee was shown the first attempt's reasoning, so nothing is retried: \
+                 {body}"
+            );
+        }
+        drop(feed);
+    }
+}
+
 /// Reasoning arrives in chunks, and each one is its own `thinking.delta`. The count is the
 /// assertion: a client concatenating the payloads gets the block back either way, so only the
 /// number of events distinguishes a stream from a single lump.
