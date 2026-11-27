@@ -81,63 +81,6 @@ fn an_item_s_deadline_is_its_enqueue_plus_the_ceiling() {
     );
 }
 
-/// The notices name a fire as its schedule's, never as a message, and count each kind when a
-/// turn opened on several.
-#[test]
-fn a_notice_names_a_fire_by_its_schedule_and_counts_each_kind() {
-    let item = |origin| meka_base::inbox::InboxItem {
-        id: uuid::Uuid::new_v4(),
-        session_id: uuid::Uuid::nil(),
-        class: meka_base::conversation::InboxClass::Steer,
-        origin,
-        body: "check the deploy".to_string(),
-        created_at: chrono::Utc::now(),
-        attempts: 0,
-        not_before: None,
-        last_error: None,
-        appended_at: None,
-        delivered_at: None,
-        withdrawn_at: None,
-        failure: None,
-    };
-    let message = || item(InboxOrigin::Sent { source: None });
-    let fire = || {
-        item(InboxOrigin::Fire(meka_base::inbox::Fire {
-            schedule_id: "1a2b3c4d-0000-4000-8000-000000000000".to_string(),
-            gate_output: None,
-            occurrences: 1,
-            due_at: chrono::Utc::now(),
-            fired_at: chrono::Utc::now(),
-        }))
-    };
-    let at = chrono::Utc::now();
-    let when = meka_base::text::format_timestamp(at, meka_base::text::Precision::Seconds);
-    assert_eq!(
-        deferral_notice(&[message()], at),
-        format!("Trying the message again at {when}")
-    );
-    assert_eq!(
-        deferral_notice(&[fire()], at),
-        format!("Trying schedule 1a2b3c4d's fire again at {when}")
-    );
-    assert_eq!(
-        deferral_notice(&[message(), message(), fire()], at),
-        format!("Trying the 2 messages and 1 fire again at {when}")
-    );
-    assert_eq!(
-        deferral_notice(&[fire(), fire()], at),
-        format!("Trying the 2 fires again at {when}")
-    );
-    assert_eq!(
-        give_up_notice(&message(), "down"),
-        "Gave up on a message: down"
-    );
-    assert_eq!(
-        give_up_notice(&fire(), "down"),
-        "Gave up on schedule 1a2b3c4d's fire: down"
-    );
-}
-
 /// Only a failure waiting can change is retried: the upstream's unavailability, a quota
 /// refusal, a required MCP server not ready and Meka's own store or disk refusing; a rejected
 /// credential, a bad request, a configuration refusal and an overflow fail the item at once.

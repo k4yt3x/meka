@@ -1,5 +1,5 @@
-//! Session and account status as every host shows them, and the hint printed when a session has
-//! no usable provider.
+//! Session and account status as every host shows them, the hint printed when a session has no
+//! usable provider, and what a person watching is told of inbox items put off or given up on.
 
 use meka_base::streams::write_stderr_line;
 
@@ -375,6 +375,54 @@ pub(crate) fn turn_end_summary(
         }
     }
     Some(sentence)
+}
+
+/// What the screen and an editor tell the person watching when the items a failed turn opened on
+/// wait for their next attempt at `not_before`. The failure itself was shown as the turn ended.
+pub(crate) fn deferral_notice(
+    items: &[meka_base::inbox::InboxItem],
+    not_before: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let at = meka_base::text::format_timestamp(not_before, meka_base::text::Precision::Seconds);
+    if let [item] = items {
+        return format!("Trying {} again at {at}", one_item(item));
+    }
+    let fires = items
+        .iter()
+        .filter(|item| matches!(item.origin, meka_base::inbox::InboxOrigin::Fire(_)))
+        .count();
+    let counted: Vec<String> = [
+        (items.len() - fires, "message", "messages"),
+        (fires, "fire", "fires"),
+    ]
+    .into_iter()
+    .filter(|(count, ..)| *count > 0)
+    .map(|(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
+    .collect();
+    format!("Trying the {} again at {at}", counted.join(" and "))
+}
+
+/// What the screen and an editor tell the person watching when `item` is given up on for
+/// `reason`.
+pub(crate) fn give_up_notice(item: &meka_base::inbox::InboxItem, reason: &str) -> String {
+    let given_up = match &item.origin {
+        meka_base::inbox::InboxOrigin::Sent { .. } => "a message".to_string(),
+        meka_base::inbox::InboxOrigin::Fire(_) => one_item(item),
+    };
+    format!("Gave up on {given_up}: {reason}")
+}
+
+/// One item as a notice names it: the message, or the fire of the schedule it is.
+fn one_item(item: &meka_base::inbox::InboxItem) -> String {
+    match &item.origin {
+        meka_base::inbox::InboxOrigin::Sent { .. } => "the message".to_string(),
+        meka_base::inbox::InboxOrigin::Fire(fire) => format!(
+            "schedule {}'s fire",
+            fire.schedule_id
+                .get(..meka_base::text::ID_PREFIX)
+                .unwrap_or(&fire.schedule_id)
+        ),
+    }
 }
 
 #[cfg(test)]

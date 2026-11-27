@@ -186,7 +186,7 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
         not_before: chrono::DateTime<chrono::Utc>,
         _error: &meka_base::error::MekaError,
     ) {
-        let notice = crate::host::scheduler::deferral_notice(items, not_before);
+        let notice = crate::render::deferral_notice(items, not_before);
         entry
             .frontend
             .emit(meka_base::frontend::FrontendEvent::Notice(
@@ -202,7 +202,7 @@ impl crate::host::scheduler::HostHooks for AcpHooks {
         reason: &str,
         _error: Option<&meka_base::error::MekaError>,
     ) {
-        let notice = crate::host::scheduler::give_up_notice(item, reason);
+        let notice = crate::render::give_up_notice(item, reason);
         entry
             .frontend
             .emit(meka_base::frontend::FrontendEvent::Notice(

@@ -912,7 +912,7 @@ impl crate::host::scheduler::HostHooks for TuiHooks {
         _error: &meka_base::error::MekaError,
     ) {
         self.ui
-            .note(crate::host::scheduler::deferral_notice(items, not_before));
+            .note(crate::render::deferral_notice(items, not_before));
     }
 
     async fn inbox_given_up(
@@ -927,7 +927,7 @@ impl crate::host::scheduler::HostHooks for TuiHooks {
         });
         self.ui.item(model::Item::Notice {
             level: meka_base::frontend::NoticeLevel::Warn,
-            text: crate::host::scheduler::give_up_notice(item, reason),
+            text: crate::render::give_up_notice(item, reason),
         });
     }
 

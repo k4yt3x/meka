@@ -461,7 +461,7 @@ frontends differ:
 
 The inbox-turn failure row comes from each host's `HostHooks` (`finished`, `inbox_deferred`,
 `inbox_given_up`) rather than its `Frontend`, in `host/tui.rs`, `host/acp/schedule.rs` and
-`host/http/schedule.rs`, worded by `host::scheduler::deferral_notice` and `give_up_notice`. A fire
+`host/http/schedule.rs`, worded by `render::deferral_notice` and `give_up_notice`. A fire
 takes no hook of its own: the agent emits `InboxAppended` or `MessageAppended` where it appends one,
 which is the one place every door passes, so a fire a client's turn reads is announced as one that
 opens a turn is.

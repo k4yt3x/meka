@@ -7,11 +7,7 @@
 use std::{ops::ControlFlow, sync::Arc};
 
 use async_trait::async_trait;
-use meka_base::{
-    error::MekaError,
-    inbox::{InboxItem, InboxOrigin},
-    task::BackgroundTask,
-};
+use meka_base::{error::MekaError, task::BackgroundTask};
 use meka_store::Store;
 use meka_tools::background::only_what_was_won;
 use tokio_util::sync::CancellationToken;
@@ -143,54 +139,6 @@ fn ceiling_reason(attempts: u32, ceiling: std::time::Duration) -> String {
         "no turn could deliver it in {attempts} attempt(s) within the retry ceiling of {}",
         meka_base::text::format_duration_words(ceiling)
     )
-}
-
-/// What the screen and an editor tell the person watching when the items a failed turn opened on
-/// wait for their next attempt at `not_before`. The failure itself was shown as the turn ended.
-pub(crate) fn deferral_notice(
-    items: &[InboxItem],
-    not_before: chrono::DateTime<chrono::Utc>,
-) -> String {
-    let at = meka_base::text::format_timestamp(not_before, meka_base::text::Precision::Seconds);
-    if let [item] = items {
-        return format!("Trying {} again at {at}", one_item(item));
-    }
-    let fires = items
-        .iter()
-        .filter(|item| matches!(item.origin, InboxOrigin::Fire(_)))
-        .count();
-    let counted: Vec<String> = [
-        (items.len() - fires, "message", "messages"),
-        (fires, "fire", "fires"),
-    ]
-    .into_iter()
-    .filter(|(count, ..)| *count > 0)
-    .map(|(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
-    .collect();
-    format!("Trying the {} again at {at}", counted.join(" and "))
-}
-
-/// What the screen and an editor tell the person watching when `item` is given up on for
-/// `reason`.
-pub(crate) fn give_up_notice(item: &InboxItem, reason: &str) -> String {
-    let given_up = match &item.origin {
-        InboxOrigin::Sent { .. } => "a message".to_string(),
-        InboxOrigin::Fire(_) => one_item(item),
-    };
-    format!("Gave up on {given_up}: {reason}")
-}
-
-/// One item as a notice names it: the message, or the fire of the schedule it is.
-fn one_item(item: &InboxItem) -> String {
-    match &item.origin {
-        InboxOrigin::Sent { .. } => "the message".to_string(),
-        InboxOrigin::Fire(fire) => format!(
-            "schedule {}'s fire",
-            fire.schedule_id
-                .get(..meka_base::text::ID_PREFIX)
-                .unwrap_or(&fire.schedule_id)
-        ),
-    }
 }
 
 /// A `std` duration as `chrono` measures one, saturating rather than failing on one too long.
