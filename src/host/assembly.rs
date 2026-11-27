@@ -178,6 +178,10 @@ pub(crate) async fn open_session(
 /// project. The mid-session moves ask this: `/project open`, a resident `PATCH
 /// /v1/sessions/{id}` and ACP's `session/set_config_option`; moving off a project needs no
 /// resolution.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn resolve_project_switch(
     shared: &SharedDeps,
     name: &str,
@@ -569,6 +573,10 @@ impl SharedDeps {
     /// [`crate::host::relay_provider_errors`] states the key and its default; this is the reading
     /// every session-facing door takes, since the two long-lived hosts both hold a `SharedDeps` and
     /// the answer must not differ between them.
+    #[allow(
+        dead_code,
+        reason = "no host on the old path asks it; step 5.1 removes it"
+    )]
     pub(crate) fn relay_provider_errors(&self) -> bool {
         crate::host::relay_provider_errors(self.config.serve.as_ref())
     }

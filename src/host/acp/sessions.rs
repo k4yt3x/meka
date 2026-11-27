@@ -39,26 +39,22 @@ use uuid::Uuid;
 use super::{
     Latch, Sent, Serving, Wire,
     asks::{EditorFiles, Relay, Relayed},
+    cards::EditorThread,
+    client::SharedClientState,
+    errors::{acp_error_for, internal_error},
     host_stop,
+    prompt::available_commands,
     updates::{AskedBy, HostStop, Said, Stored, TurnAnswer, Updates},
 };
-use crate::{
-    host::acp::{
-        acp_error_for,
-        frontend::{EditorThread, SharedClientState},
-        internal_error,
-        prompt::available_commands,
-    },
-    runtime::{
-        catalog::Blob,
-        event::{Event, Published, ReadFrom, Recorded, Row, RowPosition, SessionRecord, Snapshot},
-        handle::{Pending, SessionHandle, SettingChange, Stopped, TurnAdmitted},
-        history::HistoryEdge,
-        observer::{ElicitationKinds, Observer, Subscription},
-        process::{OpenOptions, Runtime, Workspace},
-        prompt::ClientAnswers,
-        tree::TaskFilter,
-    },
+use crate::runtime::{
+    catalog::Blob,
+    event::{Event, Published, ReadFrom, Recorded, Row, RowPosition, SessionRecord, Snapshot},
+    handle::{Pending, SessionHandle, SettingChange, Stopped, TurnAdmitted},
+    history::HistoryEdge,
+    observer::{ElicitationKinds, Observer, Subscription},
+    process::{OpenOptions, Runtime, Workspace},
+    prompt::ClientAnswers,
+    tree::TaskFilter,
 };
 
 /// How many entries of history `session/load` replays: an editor renders what it is handed whole,
@@ -457,8 +453,8 @@ impl Host {
         let levels = installation.levels();
         let projects = self.projects().await;
         (
-            super::modes(&record.settings, &levels),
-            super::options(
+            super::options::modes(&record.settings, &levels),
+            super::options::options(
                 &record.settings,
                 &levels,
                 &installation.profiles(),
@@ -1150,7 +1146,7 @@ impl Reader {
                 Said::Options(settings) => {
                     let installation = self.host.runtime.installation();
                     let projects = self.host.projects().await;
-                    let update = super::options_update(
+                    let update = super::options::options_update(
                         &settings,
                         &installation.levels(),
                         &installation.profiles(),
@@ -1224,7 +1220,7 @@ impl Reader {
 
 /// A turn's end with nothing to say, for the answer of a local command, which spends nothing.
 pub(super) fn nothing_spent() -> agent_client_protocol::v1::schema::Usage {
-    crate::host::acp::prompt::usage_of(&meka_base::turn::TurnUsage::default())
+    super::prompt::usage_of(&meka_base::turn::TurnUsage::default())
 }
 
 /// The internal error of a session's row that has no id where one is written.

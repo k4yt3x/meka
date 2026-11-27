@@ -14,21 +14,23 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Sent, Wire, updates::Ask};
-use crate::{
-    host::acp::{
-        elicitation,
-        frontend::{
-            OPTION_ALLOW_ALWAYS, OPTION_ALLOW_ONCE, OPTION_REJECT_ALWAYS, OPTION_REJECT_ONCE,
-            SharedClientState, approval_arguments_block, classify_fs_error, notice_update,
-            sticky_option_label, text_content_block, tool_kind_for, translate_permission_outcome,
-        },
+use super::{
+    Sent, Wire,
+    approval::{
+        OPTION_ALLOW_ALWAYS, OPTION_ALLOW_ONCE, OPTION_REJECT_ALWAYS, OPTION_REJECT_ONCE,
+        approval_arguments_block, sticky_option_label, translate_permission_outcome,
     },
-    runtime::{
-        event::{Answer, ApprovalAnswer, ObserverId, Prompt, PromptId, PromptKind},
-        handle::SessionHandle,
-        prompt::{FileService, Served},
-    },
+    cards::{text_content_block, tool_kind_for},
+    client::SharedClientState,
+    elicitation,
+    errors::classify_fs_error,
+    messages::notice_update,
+    updates::Ask,
+};
+use crate::runtime::{
+    event::{Answer, ApprovalAnswer, ObserverId, Prompt, PromptId, PromptKind},
+    handle::SessionHandle,
+    prompt::{FileService, Served},
 };
 
 /// What a request put to the editor asks the session's reader to do.

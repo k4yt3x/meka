@@ -2,8 +2,8 @@
 //! clients (bots, scripts, web UIs). See the HTTP API docs for the full wire
 //! specification; this module owns the implementation.
 //!
-//! The HTTP transport is a [`meka_base::frontend::Frontend`] impl alongside
-//! [`crate::host::acp::frontend::AcpFrontend`] and the runtime's own, which the screen draws from.
+//! The HTTP transport is a [`meka_base::frontend::Frontend`] impl alongside the runtime's own,
+//! which every other host draws from.
 //! The agent core, MCP plumbing, session DB, permission model, and tool dispatch are all reused
 //! unchanged.
 
@@ -155,8 +155,7 @@ pub(crate) fn announce_webhooks(serve: &ResolvedServeConfig) {
 }
 
 /// Run Meka as an HTTP server until the listener stops accepting (e.g. on SIGTERM after the
-/// graceful-shutdown drain completes). The signature mirrors [`crate::host::acp::run_acp`] for
-/// consistency with the existing dispatch in `main::async_main`.
+/// graceful-shutdown drain completes).
 pub(crate) async fn run_serve(
     mut config: ResolvedConfig,
     store: Store,

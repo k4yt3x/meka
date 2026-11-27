@@ -25,36 +25,29 @@ use meka_base::{
 use uuid::Uuid;
 
 use super::{
+    client::initialized,
+    errors::{acp_error_for, build_failure_error, invalid_params_error},
+    options::{
+        APPROVALS_CONFIG_ID, PERMISSION_CONFIG_ID, PROFILE_CONFIG_ID, PROJECT_CONFIG_ID,
+        approvals_value, option_value, parse_mode_id, unknown_level, unknown_option,
+    },
+    params::{
+        SESSION_LIST_PAGE, already_loaded, fork_of_a_sub_agent, ignore_client_mcp_servers,
+        listing_fallback_cwd, parse_session_id, session_info, validate_additional_roots,
+    },
+    prompt::{
+        available_commands, images_refused, invocation_in, invoked, local_command,
+        local_command_update, mcp_list_text, sent_prompt, sent_text, status_text, usage_text,
+    },
     sessions::{ANSWERS, ChangeResponder, Host, Job, Opening, Session, no_id, nothing_spent},
     updates::AskedBy,
 };
-use crate::{
-    host::acp::{
-        acp_error_for, build_failure_error,
-        frontend::{
-            APPROVALS_CONFIG_ID, PERMISSION_CONFIG_ID, PROFILE_CONFIG_ID, PROJECT_CONFIG_ID,
-            parse_mode_id,
-        },
-        initialized, invalid_params_error,
-        prompt::{
-            available_commands, images_refused, invocation_in, invoked, local_command,
-            local_command_update, mcp_list_text, sent_prompt, sent_text, status_text, usage_text,
-        },
-        session::{
-            SESSION_LIST_PAGE, already_loaded, approvals_value, fork_of_a_sub_agent,
-            ignore_client_mcp_servers, listing_fallback_cwd, option_value, parse_session_id,
-            session_info, unknown_level, unknown_option, validate_additional_roots,
-        },
-    },
-    runtime::{
-        catalog::{ContextView, Page, SessionCursor, SessionFilter},
-        edits::Fork,
-        event::SessionState,
-        handle::{
-            NewTurn, Pending, SessionStatus, SettingChange, TurnInput, TurnOrigin, Undelivered,
-        },
-        process::{NewSession, WriteRow},
-    },
+use crate::runtime::{
+    catalog::{ContextView, Page, SessionCursor, SessionFilter},
+    edits::Fork,
+    event::SessionState,
+    handle::{NewTurn, Pending, SessionStatus, SettingChange, TurnInput, TurnOrigin, Undelivered},
+    process::{NewSession, WriteRow},
 };
 
 /// Serve the editor on `transport` with `host`'s sessions until `main` ends.
@@ -472,7 +465,7 @@ fn set_config_option(
     Ok(())
 }
 
-/// The change `request` asks for, refused as today's host refuses it.
+/// The change `request` asks for, refused in the words an editor is told.
 fn config_change(
     host: &Arc<Host>,
     request: &SetSessionConfigOptionRequest,

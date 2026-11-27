@@ -6,11 +6,10 @@
 use super::*;
 
 /// How long a resident session may sit idle before the host releases it, when
-/// `[serve].idle_timeout` is unset; ACP's idle sweep releases a session after the same silence.
+/// `[serve].idle_timeout` is unset; `meka acp` lets a session go after the same silence.
 pub(crate) const DEFAULT_IDLE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(24 * 60 * 60);
-/// How often the idle sweep runs, when `[serve].gc_scan_interval` is unset; ACP sweeps at the same
-/// interval.
+/// How often the idle sweep runs, when `[serve].gc_scan_interval` is unset.
 pub(crate) const DEFAULT_GC_SCAN_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(5 * 60);
 
@@ -520,6 +519,10 @@ impl CancelCell {
 
     /// Publish a turn's token. A cancel that arrived since `admission` fires it at once, because
     /// the caller of that cancel was told the turn was canceled, so it is.
+    #[allow(
+        dead_code,
+        reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+    )]
     pub(crate) fn publish(
         &self,
         cancellation: meka_agent::TurnCancellation,

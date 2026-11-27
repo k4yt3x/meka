@@ -553,8 +553,8 @@ where
 
 #[test]
 fn acp_tool_call_lifecycle_round_trips_through_mock_provider() {
-    // Fake config + credential so `create_agent_from_config` builds a real provider stack. The
-    // mock swap inside `run_acp` then replaces the provider before any HTTP call is attempted.
+    // Fake config + credential so a real provider stack is built. The mock provider then stands in
+    // for it before any HTTP call is attempted.
     let config_toml = r#"
 [accounts.mock]
 backend = "anthropic-messages"
@@ -705,9 +705,6 @@ fn acp_first_turn_emits_session_info_update_title() {
 /// prefix is the only thing letting it filter or style one. The degrade-and-retry uses it to
 /// say that content was removed from the turn, which makes this the difference between an editor
 /// user being told and a tool result quietly changing under them.
-///
-/// Deleting the `FrontendEvent::Notice` arm that produces it left every suite green: it was the one
-/// mutant the sweep over this changeset missed.
 #[test]
 fn acp_forwards_a_provider_notice_as_a_prefixed_assistant_chunk() {
     let script = serde_json::json!([[
@@ -3143,9 +3140,8 @@ fn jsonrpc_error(id: serde_json::Value, message: &str) -> serde_json::Value {
 
 /// Spec: `session/cancel` MUST resolve the in-flight prompt with `stopReason: "cancelled"`. The
 /// mock provider stalls mid-turn via a `Sleep` event so the test can fire the cancel notification
-/// while the agent loop is parked inside `provider.stream`. Regression guard for the bug where
-/// `Mutex<ServerState>` was held across `agent.run_turn().await`, which serialized the cancel
-/// notification behind the prompt and made cancellation effectively useless.
+/// while the agent loop is parked inside `provider.stream`. A cancel that waited behind the prompt
+/// it stops would make cancellation useless.
 #[test]
 fn acp_session_cancel_interrupts_running_prompt() {
     let install = Install::new();
@@ -3642,12 +3638,11 @@ enabled = ["read", "unrestricted"]
     );
 }
 
-/// a sub-agent's approval prompt must forward through `PermissionForwardingFrontend` to the
-/// parent's ACP connection. The parent triggers `agent_spawn`; the sub-agent runs in `ask` mode
-/// (inherited) and attempts `file_write`, which fires a `session/request_permission` on the
-/// *parent's* connection. The editor is never shown the sub-agent's call, so the prompt opens a
-/// card of its own, titled with the sub-agent asking, and closes it with the answer, leaving the
-/// `agent_spawn` card as it was.
+/// a sub-agent's approval prompt must reach the parent's ACP connection. The parent triggers
+/// `agent_spawn`; the sub-agent runs in `ask` mode (inherited) and attempts `file_write`, which
+/// fires a `session/request_permission` on the *parent's* connection. The editor is never shown the
+/// sub-agent's call, so the prompt opens a card of its own, titled with the sub-agent asking, and
+/// closes it with the answer, leaving the `agent_spawn` card as it was.
 #[test]
 fn acp_subagent_permission_forwards_to_parent_client() {
     let config_toml = r#"
@@ -3799,8 +3794,8 @@ model = "claude-sonnet-4-5"
     ]);
     install.write_script(&script);
 
-    // `acp::handle_list_sessions` uses PAGE_SIZE = 50. Seed PAGE_SIZE + 3 sessions so the second
-    // page is non-empty but small enough to keep the test fast.
+    // A `session/list` page holds 50 sessions. Seed PAGE_SIZE + 3 sessions so the second page is
+    // non-empty but small enough to keep the test fast.
     const PAGE_SIZE: usize = 50;
     const TOTAL: usize = PAGE_SIZE + 3;
 
@@ -4113,9 +4108,8 @@ fn acp_multi_session_create_and_isolate_messages() {
 }
 
 /// Two sessions prompting in parallel: A stalls in a long sleep, B completes a fast prompt. With
-/// multi-session ACP, B's response must arrive *well before* A's, proving the per-session mutex
-/// design lets sessions parallelize (the single-session `Mutex<ServerState>` would have serialized
-/// them).
+/// multi-session ACP, B's response must arrive *well before* A's, proving one session's turn does
+/// not hold another's back.
 #[test]
 fn acp_multi_session_parallel_prompts_dont_serialize() {
     let install = Install::new();
@@ -4427,9 +4421,8 @@ fn acp_multi_session_cancel_fires_only_target_session() {
 ///   3. cause re-close on the same id to error (slot is gone),
 ///   4. cause subsequent `session/prompt` against the closed id to error.
 ///
-/// The architecture relies on the sibling cancellation cell so close can fire the token *without*
-/// contending on the runtime mutex the in-flight prompt holds. If that wiring regressed, this test
-/// would hang past the deadline.
+/// A close stops the turn without waiting behind it: a close that waited for the turn to end first
+/// would hang this test past the deadline.
 #[test]
 fn acp_session_close_while_prompt_in_flight_cancels_and_rejects_followups() {
     // Single round: a starting chunk, a 5s sleep that close should race against, then never-reached
@@ -4918,7 +4911,7 @@ fn acp_session_prompt_max_tokens_stop_reason() {
     );
 }
 
-/// Per-session frontend routing: a thinking block scripted for session A produces an
+/// Per-session routing: a thinking block scripted for session A produces an
 /// `agent_thought_chunk` on A's notifications and *not* on B's. Regression guard against
 /// cross-session leakage of `session/update` traffic. The mock drains rounds in FIFO order across
 /// sessions, so we send the only round to session A first then drive B's prompt through an empty
@@ -5056,22 +5049,22 @@ fn an_acp_turn_failure_relays_the_upstream_only_when_the_operator_asked() {
     }
 }
 
-/// A load refused by the builder must not have moved the session first.
+/// A load refused as the session opens must not have moved the session first.
 ///
-/// `session/load` wrote the client's `cwd` and `additionalDirectories` onto the row before
-/// `build_session_runtime` could refuse, so a load that failed -- a profile that has left
-/// `config.toml`, an account with no stored credential -- came back an error having already
-/// repointed the session. `cwd` is the writable boundary at `workspace` and the directory a
-/// scheduled gate is re-checked in, so the next process to open that session ran it somewhere the
-/// user never asked for, on the strength of a request Meka had declined.
+/// The client's `cwd` and `additionalDirectories` reach the row only once the session has opened,
+/// so a load that fails -- a profile that has left `config.toml`, an account with no stored
+/// credential -- comes back an error with the session where it was. `cwd` is the writable boundary
+/// at `workspace` and the directory a scheduled gate is re-checked in, so a write ahead of the
+/// refusal would have the next process to open that session run it somewhere the user never asked
+/// for, on the strength of a request Meka declined.
 ///
 /// The refusal used here is the profile leaving `config.toml`, moved by a second connection to the
 /// store, which is what `an_acp_scheduled_fire_refuses_a_profile_the_row_no_longer_names` uses for
-/// the same reason: it is the one builder refusal a test can produce without a credential.
+/// the same reason: it is the one refusal of an opening a test can produce without a credential.
 ///
 /// `session/resume` is the sibling door and is exercised in the same run.
 #[test]
-fn an_acp_load_or_resume_refused_by_the_builder_leaves_the_workspace_alone() {
+fn an_acp_load_or_resume_refused_as_it_opens_leaves_the_workspace_alone() {
     for method in ["session/load", "session/resume"] {
         let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, None);
         let session_id = harness.new_session();
@@ -5271,11 +5264,10 @@ fn acp_session_prompt_does_not_retry_once_content_shown() {
 }
 
 /// `session/request_permission` failure marks the connection as disconnected so the agent loop
-/// bails out promptly. A spec-conformant client always answers `Selected` / `Cancelled`, so any
-/// `Err` from `block_task` (channel closed or peer JSON-RPC error) signals a broken/malformed
-/// client. The agent denies the tool call, completes the current iteration, then short-circuits the
-/// next iteration via `Frontend::client_disconnected()`; the turn resolves `cancelled`, not
-/// `end_turn`.
+/// bails out promptly. A spec-conformant client always answers `Selected` / `Cancelled`, so a
+/// failed request (channel closed or peer JSON-RPC error) signals a broken/malformed client. The
+/// tool call is denied and the turn is stopped as abandoned, since nobody is left to show it to;
+/// the turn resolves `cancelled`, not `end_turn`.
 #[test]
 fn acp_session_prompt_request_permission_failure_marks_disconnect() {
     let config_toml = r#"
@@ -5581,8 +5573,8 @@ fn acp_a_cancel_sent_straight_after_a_prompt_stops_it() {
     );
 }
 
-/// Canceling a turn that is actually running must not disarm the next one. The latch exists for
-/// the cancel no turn received; a cancel a live turn consumed has already done its work.
+/// Canceling a turn that is actually running must leave the next one alone: a cancel a live turn
+/// consumed has already done its work.
 #[test]
 fn acp_canceling_a_running_turn_leaves_the_next_one_alone() {
     // First turn sleeps so the cancel lands mid-flight. Second turn is short: it must run.
@@ -5630,9 +5622,9 @@ fn acp_canceling_a_running_turn_leaves_the_next_one_alone() {
 
 /// A cancel with no prompt on its way is spent on nothing, not saved for a later one.
 ///
-/// The latch is for a prompt the editor has already sent, so a stop with nothing pending has
+/// A cancel is for a prompt the editor has already sent, so a stop with nothing pending has
 /// nothing to stop. Canceling twice is the way a user reaches this without meaning to: the second
-/// click lands after the turn resolved, and latching it kills whatever they type next.
+/// click lands after the turn resolved, and keeping it would kill whatever they type next.
 #[test]
 fn acp_a_cancel_with_nothing_pending_does_not_touch_a_later_prompt() {
     let script = serde_json::json!([
@@ -5676,10 +5668,10 @@ fn acp_a_cancel_with_nothing_pending_does_not_touch_a_later_prompt() {
     );
 }
 
-/// A prompt refused before it runs still spends the cancel that was latched for it.
+/// A prompt refused before it runs still spends the cancel sent for it.
 ///
-/// The latch belongs to one prompt. Left set, it is spent on the next prompt instead, which is the
-/// same defect one door along: the editor's stop kills a turn the user typed afterwards.
+/// A cancel belongs to one prompt. Kept, it would be spent on the next prompt instead: the
+/// editor's stop would kill a turn the user typed afterwards.
 #[test]
 fn acp_a_refused_prompt_spends_the_cancel_latched_for_it() {
     let script = serde_json::json!([[
@@ -5690,8 +5682,8 @@ fn acp_a_refused_prompt_spends_the_cancel_latched_for_it() {
     let session_id = harness.new_session();
 
     // Fired without waiting, then canceled straight away, so the cancel is handled while this
-    // prompt is still on its way and is latched for it. The `audio` block is then refused during
-    // content validation, before the turn ever resolves a session or publishes a token.
+    // prompt is still on its way. The `audio` block is then refused during content validation,
+    // before any turn starts.
     let refused_id = harness.send_request(
         "session/prompt",
         serde_json::json!({
@@ -5765,7 +5757,7 @@ fn acp_a_refused_prompt_does_not_hand_its_cancel_to_the_next_one() {
     }
 }
 
-/// `session/set_mode` does not take the runtime mutex: a mid-turn level change takes effect without
+/// `session/set_mode` does not wait behind the turn: a mid-turn level change takes effect without
 /// waiting for the turn to finish.
 #[test]
 fn acp_session_set_mode_during_long_prompt_does_not_block() {
@@ -6163,11 +6155,10 @@ fn acp_advertises_fork_capability() {
 /// `session/fork` refuses a sub-agent's id, and says so as a caller error before copying anything.
 ///
 /// A fork of a sub-agent is a sibling under the same parent (`Store::fork_session_locked`), so
-/// the copy is a worker too and `build_session_runtime` refuses to build it. That refusal alone is
-/// safe but useless to a client: it arrives as `InternalError` -- for something the caller got
-/// wrong -- naming the *copy's* id, which the client has never seen and which `discard_failed_fork`
-/// has already deleted. The HTTP door answers 422 up front for the same reason; this is its
-/// sibling, and it was left open when that one was closed.
+/// the copy would be a sub-agent's too, which no opening takes. Refused only as the copy opened,
+/// the answer would be useless to a client: an `InternalError` -- for something the caller got
+/// wrong -- naming the *copy's* id, which the client has never seen and which is deleted again. The
+/// HTTP door answers 422 up front for the same reason; this is its sibling.
 ///
 /// The worker id comes from the store rather than from a listing, because ACP's `session/list`
 /// shows root sessions and a client holding a sub-agent id got it some other way.
@@ -6236,10 +6227,10 @@ fn acp_session_fork_refuses_a_sub_agent_before_copying_it() {
 /// written for `session/load` and landed on `session/resume`, so the method editors actually call
 /// kept every side effect. Nothing caught it, because no test existed for either handler's guard.
 ///
-/// Asserts the write, not only the refusal. Reaching `build_session_runtime` is what makes this
-/// visible from outside: by then the handler has taken the worker's file lock, rewritten `cwd`,
-/// retired the background work its parent left running and replaced its roots, and answers
-/// `-32603 Internal error` for something the caller got wrong. `cwd` is the one a test can see
+/// Asserts the write, not only the refusal. A load that went on to open the sub-agent's session
+/// would by then have taken its file lock, rewritten `cwd`, retired the background work its parent
+/// left running and replaced its roots, and would answer `-32603 Internal error` for something the
+/// caller got wrong. `cwd` is the one a test can see
 /// cheaply, and it is not cosmetic: at `workspace` it is the writable boundary, and it is the
 /// directory a scheduled gate is re-checked in.
 #[test]
@@ -6769,8 +6760,8 @@ fn acp_withholds_a_failed_fires_upstream_text_when_relaying_is_off() {
     );
 }
 
-/// The inbox driver's settings for an editor: the mock profile, and a ticker fast enough that an
-/// item planted in the store is found at once.
+/// The inbox's settings for an editor: the mock profile, and a ticker fast enough that an item
+/// planted in the store is found at once.
 fn acp_inbox_config() -> String {
     format!("{ACP_UNRESTRICTED_CONFIG}\n[schedule]\npoll_interval = \"200ms\"\n")
 }
@@ -6851,9 +6842,9 @@ fn acp_an_item_waiting_for_an_open_session_opens_a_turn() {
     assert_eq!(untouched, (0, None, None, None));
 }
 
-/// A turn's end wakes the inbox driver: a followup that arrives while the editor's own prompt runs,
-/// which no pause of that turn reads, opens a turn as the prompt's turn ends, with no tick of the
-/// driver's in between (an hour here).
+/// A turn's end wakes the inbox: a followup that arrives while the editor's own prompt runs, which
+/// no pause of that turn reads, opens a turn as the prompt's turn ends, with no tick in between (an
+/// hour here).
 #[test]
 fn acp_a_followup_left_by_an_editor_s_turn_opens_a_turn_as_it_ends() {
     let script = serde_json::json!([
@@ -7832,12 +7823,11 @@ fn loading_a_compacted_session_titles_it_by_its_first_prompt() {
 
 /// The same, through `session/resume` rather than `session/load`.
 ///
-/// `handle_resume_session` carries its own copy of the permission restore, and nothing exercised
-/// it: `a_mode_set_through_acp_survives_a_reload` covers the twin in `handle_load_session`, and
-/// `acp_session_resume_adopts_without_replay` asserts nothing about the level. Deleting the resume
-/// path's block left the suite green -- and the result is a session running at the config default
-/// while its row claims a higher level, which the scheduler's fire-time re-check then trusts. Fail
-/// open, reached from the side that re-check cannot see.
+/// A resume restores the level the session recorded, as a load does
+/// (`a_mode_set_through_acp_survives_a_reload`); `acp_session_resume_adopts_without_replay`
+/// asserts nothing about the level. A resumed session running at the config default while its row
+/// claims a higher level is one the scheduler's fire-time re-check then trusts. Fail open, reached
+/// from the side that re-check cannot see.
 #[test]
 fn a_mode_set_through_acp_survives_a_resume() {
     const CONFIG: &str = r#"
@@ -7890,10 +7880,9 @@ enabled = ["read", "unrestricted"]
 /// Two halves of one invariant. `set_mode` only moved the in-memory cell, so the session row kept
 /// whatever it was created with; the scheduler's live gate re-check reads that row, which meant a
 /// gate authored after cycling to `unrestricted` was refused forever and one authored before
-/// cycling down to `read` kept firing. Persisting alone is not enough either:
-/// `build_session_runtime` seeds the permission from process config, so a reloaded session would
-/// run at the default while its row claimed the level the gate check would then trust -- the same
-/// fail-open from the other side.
+/// cycling down to `read` kept firing. Persisting alone is not enough either: a reloaded session
+/// that took its level from the process config would run at the default while its row claimed the
+/// level the gate check would then trust -- the same fail-open from the other side.
 ///
 /// Asserted through `currentModeId`, which is the client-visible form of the live cell, so this
 /// fails if either the write or the restore is dropped.
@@ -7954,11 +7943,10 @@ enabled = ["read", "unrestricted"]
 /// A turn runs on the profile the session's *row* names, not on whichever one the agent happened
 /// to be assembled with.
 ///
-/// Parking a resolved profile on the session entry whenever `session/set_config_option` could not
-/// take the runtime mutex, with only `session/prompt` draining it, would let a scheduled fire or a
-/// background-outcome turn run on the profile the user had left, and bill that account, while the
-/// row, both pickers and the reported window all said otherwise. There is no park: the row is the
-/// only carrier, and all three turn entry points read it.
+/// A profile held anywhere but on the row would let a scheduled fire or a background-outcome turn
+/// run on the profile the user had left, and bill that account, while the row, both pickers and
+/// the reported window all said otherwise. The row is the only carrier, and all three turn entry
+/// points read it.
 ///
 /// The row is moved here by a second connection to the store rather than through
 /// `session/set_config_option`, for the reason `tests/multiprocess.rs` gives at length: what is
@@ -8163,10 +8151,9 @@ vision = false
 /// A scheduled fire is a turn, so it runs on the profile the session's row names -- or it does not
 /// run at all.
 ///
-/// A fire is the entry point most exposed to a parked profile: with only `session/prompt` draining
-/// one, a fire would go on billing the account the user had left.
-/// `an_acp_turn_follows_the_provider_its_row_names` covers the prompt path; this covers the turn
-/// the inbox driver opens on a fire.
+/// A fire is the entry point most exposed to a profile held off the row: a fire would go on billing
+/// the account the user had left. `an_acp_turn_follows_the_provider_its_row_names` covers the
+/// prompt path; this covers the turn the session opens on a fire.
 ///
 /// The row is moved to a profile that is not configured, because that is the one difference a
 /// scripted provider cannot hide: the mock stands in for every profile, so a fire on the wrong one
@@ -8232,15 +8219,11 @@ fn an_acp_scheduled_fire_refuses_a_profile_the_row_no_longer_names() {
     );
 }
 
-/// `session/set_config_option` is how an ACP client moves a session onto another provider profile,
-/// and until now nothing drove it at all.
+/// `session/set_config_option` is how an ACP client moves a session onto another provider profile.
 ///
-/// A mutation sweep replaced the whole handler with `Ok(())`, emptied `build_config_options`,
-/// deleted the `!` from its configured-profile check and flipped the `!=` that decides whether the
-/// row is written, and the suite stayed green through every one. The row is what the next turn
-/// resolves against, so a switch that does not reach it is a switch that did not happen; this
-/// asserts the row by reading the value back out of `configOptions`, which `build_config_options`
-/// sources from the row rather than from the live agent.
+/// The row is what the next turn resolves against, so a switch that does not reach it is a switch
+/// that did not happen; this asserts the row by reading the value back out of `configOptions`,
+/// which is built from the row rather than from the live session.
 #[test]
 fn acp_set_config_option_moves_the_session_onto_another_profile() {
     const CONFIG: &str = r#"
@@ -8655,9 +8638,8 @@ fn acp_a_fire_due_while_a_tool_call_holds_the_turn_is_read_behind_its_results() 
 
 /// `session/cancel` stops a turn a schedule started, not only one the editor prompted.
 ///
-/// A scheduled turn publishes its token the same way, so the editor's stop button reaches it. That
-/// was asserted only by a comment: the whole path is driven by the poller, so no prompt response
-/// carries its stop reason and nothing here observed it. What proves it is the far side of the
+/// The editor's stop button reaches a turn the session started itself as it reaches a prompted one.
+/// No prompt response carries such a turn's stop reason, so what proves it is the far side of the
 /// script's sleep never being reached.
 #[test]
 fn an_acp_scheduled_turn_stops_when_the_editor_cancels() {
@@ -8702,7 +8684,7 @@ poll_interval = "200ms"
     }
 
     // Cancel only once the schedule's turn is provably streaming, or the cancel lands between turns
-    // and the latch would carry it instead, which is a different path.
+    // and stops nothing, which is a different path.
     let barrier = Instant::now() + Duration::from_secs(20);
     let started = read_until(&mut harness.reader, barrier, |line| {
         line.contains("schedule turn running")
@@ -8889,17 +8871,15 @@ fn a_fire_whose_turn_the_host_leaving_cuts_short_waits_for_the_next_start() {
     );
 }
 
-/// The ACP poller delivers a completed outcome as a turn, exactly once.
-///
-/// Nothing drove `deliver_outcomes` at all. A completed task is the case that *does* warrant a
-/// turn, which is what makes it the one that exercises this function: the claim, the stamp, the
-/// turn, and that no later sweep repeats it.
+/// A finished task is reported to the session the editor has open as a turn of its own, exactly
+/// once: the claim, the stamp, the turn, and that no later sweep repeats it. A completed task is
+/// the case that warrants a turn.
 ///
 /// Its claimed-filter is not pinned here and cannot be by a test with one claimer -- the filter is
 /// a no-op until something else claims the same row concurrently. The rule itself is covered by
 /// `background::tests::a_report_carries_only_the_outcomes_the_stamp_won`.
 #[test]
-fn the_acp_poller_delivers_a_finished_task_once() {
+fn a_finished_task_is_reported_to_its_session_once() {
     let script = serde_json::json!([[
         { "type": "text", "text": "noted the build finished" },
         { "type": "message_end", "stop_reason": "end_turn" }
@@ -8934,7 +8914,7 @@ poll_interval = "200ms"
             .expect("seed the finished task");
     }
 
-    // The poller has one round to spend. A second delivery would find none and the turn would fail.
+    // The session has one round to spend. A second report would find none and its turn would fail.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let connection = rusqlite::Connection::open(harness.database()).expect("open the store");
@@ -8974,20 +8954,20 @@ poll_interval = "200ms"
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the poller never delivered the finished task"
+            "the finished task was never reported"
         );
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 
-/// The ACP poller leaves a cancellation alone instead of spending a turn on it.
+/// A canceled task is not reported on a turn of its own: it waits for the editor's next prompt.
 ///
 /// The sibling of the fold test below: one proves the outcome arrives, this proves it does not
 /// arrive as a turn of its own. Both halves are needed, because either failure mode alone looks
 /// like the other passing.
 #[test]
-fn the_acp_poller_does_not_spend_a_turn_on_a_cancellation() {
-    // One round only. A poller that delivers would consume it and the prompt below would fail.
+fn a_canceled_task_is_not_reported_on_a_turn_of_its_own() {
+    // One round only. A turn of the report's own would consume it and the prompt below would fail.
     let script = serde_json::json!([[
         { "type": "text", "text": "answered" },
         { "type": "message_end", "stop_reason": "end_turn" }
@@ -9024,7 +9004,7 @@ poll_interval = "200ms"
             .expect("seed the canceled task");
     }
 
-    // Several poll intervals, so a delivering poller has every chance to prove itself.
+    // Several poll intervals, so a turn of the report's own has every chance to start.
     std::thread::sleep(std::time::Duration::from_secs(2));
     {
         let connection = rusqlite::Connection::open(harness.database()).expect("open the store");
@@ -9053,7 +9033,7 @@ poll_interval = "200ms"
         );
     }
 
-    // The round the poller must not have eaten is this prompt's.
+    // The round no turn of the report's own may have taken is this prompt's.
     let id = harness.prompt(&session_id, "what is in this CSV?");
     let response = harness.await_response(id);
     assert_eq!(
@@ -9173,10 +9153,8 @@ fn updates_of_kind(lines: &[String], kind: &str) -> Vec<serde_json::Value> {
 /// editor is told what reported in the screen's words: live as a card, and as the same card on a
 /// replay. The report the model read is shown nowhere.
 ///
-/// ACP has no other test for the background-outcome path, so every guard in it -- the poller's
-/// `wakes_a_host` branch, this fold, the `PromptRetention` it runs under -- could be deleted with
-/// the suite green. What is under test is what the editor's prompt carries and what the editor is
-/// shown, not whether `sleep` works.
+/// What is under test is what the editor's prompt carries and what the editor is shown, not whether
+/// `sleep` works.
 #[test]
 fn a_canceled_task_rides_the_editors_next_prompt() {
     let script = serde_json::json!([[
@@ -9884,7 +9862,7 @@ fn chunk_texts<'a>(updates: impl IntoIterator<Item = &'a serde_json::Value>) -> 
         .collect()
 }
 
-/// Plant one followup for `session_id` per body, in one transaction, so the inbox driver reads
+/// Plant one followup for `session_id` per body, in one transaction, so the session's inbox reads
 /// them together or not at all.
 fn plant_inbox_items_together(database: &Path, session_id: &str, bodies: &[&str]) {
     let mut connection = rusqlite::Connection::open(database).expect("open the store");

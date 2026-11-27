@@ -368,6 +368,35 @@ fn a_turn_that_failed_after_the_host_s_stop_answers_cancelled() {
     );
 }
 
+/// A prompt's answer carries what the turn's tree spent, its sub-agents' spend included, not what
+/// the turn spent on its own.
+#[test]
+fn a_prompt_s_answer_carries_what_its_tree_spent() {
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    let Event::Turn(TurnEvent::Ended(mut ended)) = closing(TurnStatus::Succeeded, None, None)
+    else {
+        panic!("a turn's end");
+    };
+    ended.ending.usage = TurnUsage {
+        input_tokens: 10,
+        ..Default::default()
+    };
+    ended.tree_usage = TurnUsage {
+        input_tokens: 1_010,
+        ..Default::default()
+    };
+    let said = updates.take(&Event::Turn(TurnEvent::Ended(ended)));
+    let usage = said
+        .iter()
+        .find_map(|said| match said {
+            Said::Ended(ended) => ended.answer.as_ref().ok()?.usage.clone(),
+            _ => None,
+        })
+        .expect("the prompt's answer carries its usage");
+    assert_eq!(usage.input_tokens, 1_010);
+}
+
 /// A stop sent while the turn is still being opened, before its start is told, is the stop of
 /// that turn; one that found no turn to stop is no turn's, and the next turn's failure is its
 /// own.
@@ -663,8 +692,7 @@ fn an_elicitation_the_editor_cannot_show_is_declined_in_today_s_words() {
 }
 
 /// A replay says the turns before a compaction, then the compaction where it happened, named by
-/// the generation its row holds, and never its summary as a user turn: the rows of
-/// `a_replay_says_a_compaction_where_it_happened`, read back as history.
+/// the generation its row holds, and never its summary as a user turn.
 #[test]
 fn a_replay_of_rows_says_a_compaction_where_it_happened() {
     let mut compaction = row(7, Role::User, Vec::new());

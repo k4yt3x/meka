@@ -191,8 +191,7 @@ async fn rewound(store: &Store, id: Uuid) -> Result<Rewound> {
 /// Copy session `id` as `fork` asks, the source held still by `source`: the precondition and the
 /// turn to branch before decided on the source as it is copied, the copy made by the store's one
 /// fork door, cut back to before that turn, and let go, and taken back when its branch or its
-/// read fails. HTTP's `fork_session`, ACP's `handle_fork_session`, the screen's `fork_and_lock`
-/// and `meka session fork`.
+/// read fails: the copy every fork makes, whichever host or command asks for it.
 pub(super) async fn fork(
     store: &Store,
     id: Uuid,

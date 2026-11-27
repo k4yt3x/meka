@@ -982,8 +982,8 @@ const LABELS: &[(&str, &str)] = &[
     ("[Schedule ", "crates/meka-agent/src/prompt.rs"),
     ("[Late by ", "crates/meka-agent/src/prompt.rs"),
     ("[Gate output]", "crates/meka-agent/src/prompt.rs"),
-    ("[Meka]", "src/host/acp/frontend.rs"),
-    ("[Meka warn]", "src/host/acp/frontend.rs"),
+    ("[Meka]", "src/host/acp/messages.rs"),
+    ("[Meka warn]", "src/host/acp/messages.rs"),
     (
         "[No message content]",
         "crates/meka-provider/src/anthropic/shared.rs",
@@ -1419,7 +1419,7 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
 const MOVED_HOSTS: &[&str] = &[
     "src/host/oneshot",
     "src/host/http/next",
-    "src/host/acp/next",
+    "src/host/acp",
     "src/host/tui",
 ];
 
@@ -1447,7 +1447,30 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
          moves it to the runtime",
     ),
     (
-        "src/host/acp/next/updates.rs",
+        "src/host/acp/cards.rs",
+        "meka_tools",
+        "a background report's label and direction and a checkpoint call's title, read as the \
+         screen reads them; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/acp/params.rs",
+        "meka_store",
+        "`session/list`'s row of a stored session and a sub-agent's spawn terms, which a \
+         refusal names; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/acp/prompt.rs",
+        "meka_mcp",
+        "`/mcp`'s list of each server's state; until step 5.1 or 7.1 gives it a home a host may \
+         name",
+    ),
+    (
+        "src/host/acp/prompt.rs",
+        "meka_provider",
+        "`/usage`'s account usage; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/host/acp/updates.rs",
         "meka_tools",
         "a stored call's title, read off the call alone, as the live card's is; until step 5.1 \
          or 7.1 gives it a home a host may name",

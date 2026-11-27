@@ -281,6 +281,10 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
 /// default: reading config here reported the default profile's model and backend beside a window
 /// and an effort that came from the session's, so `/status` and `/profile` contradicted each
 /// other on any resume onto a non-default profile.
+#[allow(
+    dead_code,
+    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
+)]
 pub(crate) async fn format_status(
     agent: &Agent,
     providers: &meka_provider::ProviderRegistry,

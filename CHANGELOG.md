@@ -35,11 +35,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On resume, the screen's context gauge shows the session's last measurement, not an estimate.
 - The screen reports a finished background task at once, not at the next poll.
 - A screen login to an MCP server that times out, finds no address or loses its server says so.
+- **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
+- `session/load` replays the newest 2,000 entries of history; rewound turns no longer count.
+- An editor session idle for 24 hours is let go at that moment, not up to 5 minutes later.
+- A session's first title reaches the editor when the turn that set it ends, inbox or failed.
+- An editor is told when a session's approvals are switched elsewhere, as for a level change.
+- An editor session reports a finished background task at once, not at the next poll.
+- A profile edited while an editor session is open applies from that session's next turn.
+- `session/close` waits up to 2 seconds for the background work its session started to stop.
 
 ### Fixed
 
 - An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.
 - A session reopened right after its release is not refused as attached by another process.
+- A request sent while an editor session reopens is served, not refused or dropped.
+- An editor is told why an inbox item's turn was refused before it started.
 
 ## [0.96.2] - 2026-11-22
 

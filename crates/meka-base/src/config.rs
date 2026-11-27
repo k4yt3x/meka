@@ -2112,9 +2112,6 @@ pub struct Environment {
     /// `MEKA_MOCK_TURN_HOLD`.
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     pub mock_turn_hold: Option<PathBuf>,
-    /// `MEKA_ACP_ON_RUNTIME`.
-    #[cfg(any(debug_assertions, feature = "mock-provider"))]
-    pub acp_on_runtime: Option<String>,
     /// `MEKA_MOCK_PROVIDER`.
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     pub mock_provider: Option<String>,
@@ -2137,8 +2134,6 @@ impl Environment {
             mcp_tool_timeout: std::env::var("MEKA_MCP_TOOL_TIMEOUT").ok(),
             #[cfg(any(debug_assertions, feature = "mock-provider"))]
             mock_turn_hold: std::env::var_os("MEKA_MOCK_TURN_HOLD").map(PathBuf::from),
-            #[cfg(any(debug_assertions, feature = "mock-provider"))]
-            acp_on_runtime: std::env::var("MEKA_ACP_ON_RUNTIME").ok(),
             #[cfg(any(debug_assertions, feature = "mock-provider"))]
             mock_provider: std::env::var("MEKA_MOCK_PROVIDER").ok(),
             #[cfg(any(debug_assertions, feature = "mock-provider"))]
@@ -2427,9 +2422,6 @@ pub struct ResolvedConfig {
     /// `MEKA_SERVE_ON_RUNTIME=1`.
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     pub serve_on_runtime: bool,
-    /// `meka acp` serves the editor on the runtime: `MEKA_ACP_ON_RUNTIME=1`.
-    #[cfg(any(debug_assertions, feature = "mock-provider"))]
-    pub acp_on_runtime: bool,
 }
 
 /// Deserialize an optional humantime duration string (e.g. `"24h"`, `"5m"`, `"30s"`).
@@ -3519,8 +3511,6 @@ impl ResolvedConfig {
             mock_turn_hold: environment.mock_turn_hold.clone(),
             #[cfg(any(debug_assertions, feature = "mock-provider"))]
             serve_on_runtime: environment.serve_on_runtime.as_deref() == Some("1"),
-            #[cfg(any(debug_assertions, feature = "mock-provider"))]
-            acp_on_runtime: environment.acp_on_runtime.as_deref() == Some("1"),
         }
     }
 

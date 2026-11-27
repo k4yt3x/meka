@@ -1,6 +1,18 @@
-//! `session/prompt`: content conversion, local slash commands, and the turn itself.
+//! `session/prompt`'s content: what the editor sends converted to what the model reads, the slash
+//! commands it may open with, the local commands' text, and what the answer carries.
 
-use super::*;
+use std::sync::Arc;
+
+use agent_client_protocol::v1::schema::{
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, ContentChunk,
+    EmbeddedResource, EmbeddedResourceResource, ImageContent, ResourceLink, SessionUpdate,
+    StopReason, UnstructuredCommandInput, Usage,
+};
+
+use super::{
+    errors::{acp_error_text, internal_error, invalid_params_error},
+    options::level_display_name,
+};
 
 /// What an editor's prompt says as one string, its parts' text a newline apart, for the local
 /// commands to recognize: a command with a resource attached is not one.
@@ -114,24 +126,6 @@ pub(super) async fn decode_acp_image(
         .await
         .map_err(|error| format!("failed to decode the image: {error}"))?
 }
-
-/// If `prompt_text` is a [`crate::host::COMMANDS`] invocation, render its output; otherwise `None`
-/// so the prompt falls through to skill resolution / the model. These commands take no argument,
-/// so one followed by words is prose for the model, as `/usage looks wrong, why?` is.
-pub(super) async fn try_local_command(
-    prompt_text: &str,
-    agent: &meka_agent::Agent,
-    conversation_len: usize,
-    permission: &meka_base::permission::SharedPermission,
-    shared: &crate::host::SharedDeps,
-) -> Option<String> {
-    match local_command(prompt_text)? {
-        "status" => Some(build_status_text(agent, conversation_len, permission, shared).await),
-        "mcp" => Some(build_mcp_list_text(shared).await),
-        "usage" => Some(build_usage_text(agent, shared.relay_provider_errors()).await),
-        _ => None,
-    }
-}
 /// The local command `prompt_text` is, alone on its line, if it is one.
 pub(super) fn local_command(prompt_text: &str) -> Option<&'static str> {
     let (name, extra) = split_acp_slash(prompt_text)?;
@@ -143,14 +137,6 @@ pub(super) fn local_command(prompt_text: &str) -> Option<&'static str> {
         .find(|command| command.editor_help.is_some() && command.name == name)
         .map(|command| command.name)
 }
-/// Plain-text `/usage` output for ACP clients, reusing the shared `render::format_account_usage`.
-/// A failure is worded by `acp_error_for`, the one mapping for what this wire may carry.
-pub(super) async fn build_usage_text(
-    agent: &meka_agent::Agent,
-    relay_provider_errors: bool,
-) -> String {
-    usage_text(agent.fetch_usage().await, relay_provider_errors)
-}
 /// The `/usage` output for an account's usage as it was `fetched`.
 pub(super) fn usage_text(
     fetched: meka_base::error::Result<Option<meka_provider::AccountUsage>>,
@@ -161,22 +147,9 @@ pub(super) fn usage_text(
         Ok(None) => "Account usage is not available for this backend.".to_string(),
         Err(error) => format!(
             "failed to fetch usage: {}",
-            super::acp_error_text(&error, relay_provider_errors)
+            acp_error_text(&error, relay_provider_errors)
         ),
     }
-}
-/// Plain-text `/status` output: the block the screen prints, from [`crate::host::format_status`],
-/// under a heading and after the permission level, which an ACP client may not otherwise surface.
-pub(super) async fn build_status_text(
-    agent: &meka_agent::Agent,
-    conversation_len: usize,
-    permission: &meka_base::permission::SharedPermission,
-    shared: &crate::host::SharedDeps,
-) -> String {
-    status_text(
-        permission.get(),
-        &crate::host::format_status(agent, &shared.providers, conversation_len).await,
-    )
 }
 /// The `/status` output of a session at `level` whose status block is `body`.
 pub(super) fn status_text(level: meka_base::permission::Permission, body: &str) -> String {
@@ -186,21 +159,6 @@ pub(super) fn status_text(level: meka_base::permission::Permission, body: &str) 
     )
     .trim_end()
     .to_string()
-}
-/// Plain-text `/mcp` output: each configured MCP server and its live connection state.
-pub(super) async fn build_mcp_list_text(shared: &crate::host::SharedDeps) -> String {
-    let Some(manager) = shared.mcp_manager.as_ref() else {
-        return mcp_list_text(Vec::new());
-    };
-    let mut servers = Vec::new();
-    for name in manager.server_names() {
-        let state = match manager.server_entry(&name) {
-            Some(entry) => Some(entry.state().await),
-            None => None,
-        };
-        servers.push((name, state));
-    }
-    mcp_list_text(servers)
 }
 /// The `/mcp` output for `servers`, each by its name and its state, none for one that went.
 pub(super) fn mcp_list_text(servers: Vec<(String, Option<meka_mcp::ServerState>)>) -> String {
@@ -222,22 +180,6 @@ pub(super) fn mcp_list_text(servers: Vec<(String, Option<meka_mcp::ServerState>)
     }
     out.truncate(out.trim_end().len());
     out
-}
-/// Emit a `session/update: available_commands_update` listing the [`crate::host::COMMANDS`] marked
-/// with an `editor_help`, followed by every installed skill, each as an [`AvailableCommand`].
-/// Editor clients render these as slash commands in their prompt input; picking one inserts
-/// `/<name> `. Skills whose name collides with a built-in command are dropped so the palette has no
-/// duplicates.
-///
-/// `SkillCache::current` is mtime-cached, so calling this at the top of every prompt is cheap (one
-/// `read_dir`, no parsing on the warm path).
-pub(super) async fn emit_available_commands(
-    connection: &ConnectionTo<Client>,
-    session_id: &SessionId,
-    skills: &Arc<SkillCache>,
-) {
-    let snapshot = skills.current().await;
-    send_session_update(connection, session_id, available_commands(&snapshot));
 }
 /// The `available_commands_update` of the local commands and the skills `snapshot` holds.
 pub(super) fn available_commands(snapshot: &meka_base::skills::SkillIndex) -> SessionUpdate {
@@ -312,8 +254,10 @@ pub(super) fn split_acp_slash(prompt_text: &str) -> Option<(String, String)> {
         None => (rest.to_string(), String::new()),
     })
 }
-/// Intercept a `/<skill-name> [extra]` invocation that opens an ACP prompt. Returns the one block
-/// that takes the place of every part, or `None` when they stay as they are:
+/// Intercept a `/<skill-name> [extra]` invocation that opens an ACP prompt, among the skills
+/// `index` answers, each skill's body read by `body`: the index is read only for a prompt that
+/// names a skill. Returns the one block that takes the place of every part, or `None` when they
+/// stay as they are:
 ///
 /// - Non-slash input: `None`.
 /// - Slash followed by a name that isn't a syntactically valid skill identifier (e.g. a pasted path
@@ -325,21 +269,6 @@ pub(super) fn split_acp_slash(prompt_text: &str) -> Option<(String, String)> {
 /// - `/<name>` with a syntactically valid skill name but no installed skill of that name:
 ///   `SkillNotFound`. The caller sends the original text to the model rather than failing the
 ///   prompt, because `/usr local lib` parses the same way.
-pub(super) async fn slash_to_invocation(
-    parts: &[meka_base::conversation::ContentBlock],
-    skills: &Arc<SkillCache>,
-) -> Result<Option<meka_base::conversation::ContentBlock>, SlashInvocationError> {
-    invocation_in(
-        parts,
-        async || skills.current().await,
-        async |skill: &meka_base::skills::Skill| {
-            meka_base::skills::load_skill_body(skill, skills.root()).await
-        },
-    )
-    .await
-}
-/// [`slash_to_invocation`] over the skills `index` answers, each skill's body read by `body`:
-/// the index is read only for a prompt that names a skill.
 pub(super) async fn invocation_in(
     parts: &[meka_base::conversation::ContentBlock],
     index: impl AsyncFnOnce() -> Arc<meka_base::skills::SkillIndex>,
@@ -363,7 +292,7 @@ pub(super) async fn invocation_in(
     if !meka_base::skills::looks_like_skill_invocation(&name) {
         return Ok(None);
     }
-    // A local command with words after it, which `try_local_command` left for the model.
+    // A local command with words after it, which `local_command` leaves for the model.
     if crate::host::COMMANDS
         .iter()
         .any(|command| command.editor_help.is_some() && command.name == name)
@@ -522,7 +451,7 @@ pub(super) fn invoked(
         Ok(Some(invocation)) => Ok(vec![invocation]),
         Ok(None) => Ok(parts),
         Err(SlashInvocationError::SkillNotFound(name)) => {
-            // `slash_to_invocation` only returns `SkillNotFound` for strings whose first token is
+            // `invocation_in` only returns `SkillNotFound` for strings whose first token is
             // a syntactically-valid skill name. That's deliberately a narrow filter, but it still
             // false-positives on pasted text like `/usr local lib` (parses as name=`usr`,
             // extra=`local lib`). Treat "no such skill" as "this wasn't a skill invocation after
@@ -540,218 +469,9 @@ pub(super) fn invoked(
             // the correct classification; `InvalidParams` would mislead the client into thinking
             // the user's request was malformed. The reason names a path, so it stays in the log.
             tracing::warn!("failed to load skill '{name}': {source}");
-            Err(super::internal_error(format!(
-                "failed to load skill '{name}'"
-            )))
+            Err(internal_error(format!("failed to load skill '{name}'")))
         }
     }
-}
-/// Body of the `session/prompt` spawn. Extracted so the closure stays thin. Owns `responder` and
-/// replies exactly once.
-///
-/// Lock ordering: take the outer `sessions` read lock briefly to clone the per-session
-/// `Arc<Mutex<SessionRuntime>>`, drop it, then hold *only* the per-session mutex for the duration
-/// of the turn. Cancel and other sessions remain unblocked.
-#[allow(
-    clippy::significant_drop_tightening,
-    reason = "the runtime guard is the turn's exclusivity and lives to the end on purpose"
-)]
-pub(super) async fn run_prompt_turn(
-    state: Arc<ServerState>,
-    request: PromptRequest,
-    responder: agent_client_protocol::v1::Responder<PromptResponse>,
-    admitted: Option<crate::host::TurnGuard>,
-    cx: ConnectionTo<Client>,
-) -> Result<(), agent_client_protocol::Error> {
-    let (mut parts, images) = match sent_prompt(&request.prompt).await {
-        Ok(sent) => sent,
-        Err(error) => return responder.respond_with_error(error),
-    };
-    let has_images = !images.is_empty();
-    // Ahead of the session being taken, so a prompt with nothing in it never holds the runtime
-    // mutex or publishes a cancel token: a client that pipelines a real prompt behind it must find
-    // the session free, not busy. A prompt of nothing but whitespace costs a provider round-trip to
-    // produce nothing, and a client that dropped its content on the floor should hear about it.
-    // The words are expanded below once a slash command has been resolved.
-    let prompt_text = sent_text(&parts);
-    let input = match meka_agent::TurnInput::sent(parts.clone(), images) {
-        Ok(input) => input,
-        Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
-    };
-
-    // Look up the target session by id under the outer read lock, clone the entry (cheap, two
-    // `Arc`s), drop the outer guard. From here on, only the per-session runtime mutex is held; the
-    // sibling cancellation cell is accessible to the cancel handler throughout the turn.
-    let session_id_str = request.session_id.0.as_ref().to_string();
-    let session_uuid = match parse_session_id(&session_id_str) {
-        Ok(uuid) => uuid,
-        Err(error) => return responder.respond_with_error(error),
-    };
-    let entry = match state
-        .resident_or_reopened(&cx, &session_id_str, session_uuid)
-        .await
-    {
-        Some(Ok(entry)) => entry,
-        Some(Err(error)) => return responder.respond_with_error(error),
-        None => {
-            return responder.respond_with_error(acp_error_for(
-                &MekaError::SessionNotFound(session_uuid),
-                false,
-            ));
-        }
-    };
-
-    // Acquire the runtime mutex non-blocking. If another prompt is already in flight for this
-    // session, reject explicitly: ACP models one prompt at a time per session and silent queueing
-    // also enables a race against the sibling cancellation cell (the second prompt would overwrite
-    // the first's token before the first finishes, so `session/cancel` would target the wrong
-    // turn). The lock guard is held for the entire turn so the token written below cannot be
-    // overwritten by a sibling request, and per-session pre-work serializes naturally.
-    let mut conversation = match entry.conversation.try_lock() {
-        Ok(guard) => guard,
-        // `InvalidParams`, which is what clients already handle for a second prompt on a session
-        // with one in flight; JSON-RPC has no busy code, and `InternalError` would read as a fault
-        // in the server. The holder may be a scheduled turn or a background delivery rather than a
-        // prompt, and a retry resolves either.
-        Err(_) => {
-            return responder.respond_with_error(acp_error_for(
-                &MekaError::TurnInFlight { doing: "prompt" },
-                false,
-            ));
-        }
-    };
-
-    // Under the lock and before the first round, so a switch made while the previous turn held
-    // this mutex takes effect on this one. Refused rather than run on the old profile: the client
-    // asked for a specific account, and answering from another one silently is the failure the
-    // whole per-session binding exists to prevent.
-    if let Err(error) =
-        crate::host::apply_recorded_bindings(&state.shared, &entry.agent, entry.id).await
-    {
-        return responder.respond_with_error(build_failure_error(
-            "cannot run this turn on the profile and project this session is recorded against",
-            &error,
-            state.shared.relay_provider_errors(),
-        ));
-    }
-
-    // Once the binding is applied, so the question is asked of the profile this turn runs on: a
-    // `session/set_config_option` switch reaches the agent on the line above and nowhere earlier,
-    // and a session moved onto a text-only profile must refuse the attachment even on a connection
-    // whose `initialize` advertised `image`.
-    if has_images && !entry.accepts_images() {
-        return responder.respond_with_error(images_refused());
-    }
-
-    // Install a fresh cancellation token inside the locked scope so the cancel handler (which reads
-    // the sibling cell) always sees the token for the turn currently using the runtime. The guard
-    // lives to the end of this function, which is the end of the turn.
-    let cancellation = meka_agent::TurnCancellation::new();
-    // Admitted when the prompt was dispatched, so a `session/cancel` sent straight after it stops
-    // this turn rather than the next one the user submits. A turn no dispatcher admitted (a
-    // scheduled fire, a resumed one) is admitted here, with no window to close.
-    let _published = entry.cancel.publish(
-        cancellation.clone(),
-        admitted
-            .as_ref()
-            .map(|guard| guard.admission)
-            .unwrap_or_else(|| entry.cancel.admit()),
-    );
-
-    // Refresh the slash-command palette before the prompt body resolves. This uses the per-session
-    // frontend so the notification routes to the right ACP connection.
-    let frontend = Arc::clone(&entry.frontend);
-    emit_available_commands(
-        &frontend.connection,
-        &frontend.session_id,
-        &state.shared.skills,
-    )
-    .await;
-
-    // Local slash commands (`/status`, `/mcp`, `/usage`) render text and end the turn with no model
-    // call. Checked before skill resolution so they aren't misread as unknown skills.
-    if let Some(output) = try_local_command(
-        &prompt_text,
-        &entry.agent,
-        conversation.len(),
-        &entry.cells().permission,
-        &state.shared,
-    )
-    .await
-    {
-        send_session_update(
-            &frontend.connection,
-            &frontend.session_id,
-            local_command_update(&output),
-        );
-        // A local command spends nothing, and says so: `usage` is the turn's own.
-        let none = entry.agent.session_stats_snapshot();
-        return responder
-            .respond(PromptResponse::new(StopReason::EndTurn).usage(turn_usage(&none, &none)));
-    }
-
-    // An invocation opens the prompt or is not one, and takes the place of everything sent with it.
-    parts = match invoked(
-        slash_to_invocation(&parts, &state.shared.skills).await,
-        parts,
-    ) {
-        Ok(parts) => parts,
-        Err(error) => return responder.respond_with_error(error),
-    };
-
-    let agent = &entry.agent;
-    let session_uuid = &entry.id;
-    let messages = &mut *conversation;
-    let input = input.expanded(parts);
-    // An outcome that did not warrant a turn of its own rides on this one, ahead of the editor's
-    // prompt rather than as a message of its own: see `background::render_outcomes_riding`.
-    let outcomes = if state.shared.config.background.enabled {
-        crate::host::claim_undelivered_outcomes(agent, &state.shared.store, *session_uuid).await
-    } else {
-        Vec::new()
-    };
-    let input = input.riding(outcomes);
-    // Clone the cancellation token so we can probe `is_canceled()` after the call returns. The
-    // spec mandates that any cancel arriving during a turn must surface as `StopReason::Cancelled`,
-    // even when the cancellation manifests as a provider / tool error rather than the clean
-    // `MekaError::Interrupted` path.
-    let cancel_probe = cancellation.clone();
-    let before = agent.session_stats_snapshot();
-    let result = agent.run_turn(messages, input, cancellation).await;
-    // On both sides of the turn, as every other turn path touches: the idle sweep measures from
-    // the last touch, and a long turn touched at its start alone would read as idle at its end.
-    entry.touch();
-
-    let stop_reason = match result {
-        Ok(outcome) => acp_stop_reason(outcome.stop_reason),
-        Err(MekaError::Interrupted) => StopReason::Cancelled,
-        Err(error) => {
-            if cancel_probe.is_canceled() {
-                StopReason::Cancelled
-            } else {
-                // Through the one classifier, which decides what of a failed turn an editor may
-                // read; a `Display` formatted here would carry an upstream body naming the
-                // operator's account, an MCP connector's spawn command line, or a `Database`
-                // error naming the store's path.
-                return responder.respond_with_error(acp_error_for(
-                    &error,
-                    state.shared.relay_provider_errors(),
-                ));
-            }
-        }
-    };
-
-    // The first user message defines the session title; push it once now that the turn has run and
-    // that message is in the conversation.
-    maybe_emit_session_title(
-        &frontend.connection,
-        &frontend.session_id,
-        &entry.title_sent,
-        messages.title(),
-    );
-
-    let after = agent.session_stats_snapshot();
-    responder.respond(PromptResponse::new(stop_reason).usage(turn_usage(&before, &after)))
 }
 
 /// ACP's word for a turn that ended on a reply of class `stop_reason`. The protocol's set is
@@ -765,30 +485,10 @@ pub(super) fn acp_stop_reason(stop_reason: meka_base::conversation::StopReason) 
         Class::Refusal | Class::ContentFilter => StopReason::Refusal,
     }
 }
-/// What one turn spent, for `session/prompt`'s response, which the protocol defines as the turn's
-/// usage: the session's counters after it less before, so a sub-agent's spend and a compaction's
-/// inside the turn count toward it. The `usage_update` notification carries the context gauge
-/// instead.
-pub(super) fn turn_usage(
-    before: &meka_base::stats::SessionStatsSnapshot,
-    after: &meka_base::stats::SessionStatsSnapshot,
-) -> Usage {
-    let spent = |after: u64, before: u64| after.saturating_sub(before);
-    usage_of(&meka_base::turn::TurnUsage {
-        input_tokens: spent(after.input_tokens, before.input_tokens),
-        output_tokens: spent(after.output_tokens, before.output_tokens),
-        cache_creation_input_tokens: spent(
-            after.cache_creation_input_tokens,
-            before.cache_creation_input_tokens,
-        ),
-        cache_read_input_tokens: spent(
-            after.cache_read_input_tokens,
-            before.cache_read_input_tokens,
-        ),
-    })
-}
 
-/// [`turn_usage`] for a spend already counted, `spent`, as a turn's end on the runtime carries it.
+/// What one turn spent, `spent` as its end carries it, for `session/prompt`'s response, which the
+/// protocol defines as the turn's usage: a sub-agent's spend and a compaction's inside the turn
+/// count toward it. The `usage_update` notification carries the context gauge instead.
 pub(super) fn usage_of(spent: &meka_base::turn::TurnUsage) -> Usage {
     let input = spent.input_tokens;
     let output = spent.output_tokens;
@@ -808,3 +508,6 @@ pub(super) fn usage_of(spent: &meka_base::turn::TurnUsage) -> Usage {
     // output, and reporting a made-up split would be worse than reporting none.
     usage
 }
+
+#[cfg(test)]
+mod tests;

@@ -30,7 +30,7 @@ use super::{
     *,
 };
 use crate::{
-    host::acp::frontend::SharedClientState,
+    host::acp::client::SharedClientState,
     runtime::{
         event::{Event, Row},
         history::HistoryEdge,
@@ -120,8 +120,8 @@ async fn with_editor(body: impl AsyncFnOnce(ConnectionTo<Client>, Editor)) {
         .expect("the connection runs to the test's end");
 }
 
-/// A session's reader as step 4.5d builds one, in miniature: every update sent, every prompt put
-/// to the editor and every closed one ended, and what the relay asks of it done.
+/// A session's reader as [`super::super::sessions`] builds one, in miniature: every update sent,
+/// every prompt put to the editor and every closed one ended, and what the relay asks of it done.
 struct Driven {
     reader: Reader,
     relay: Relay,
@@ -805,6 +805,68 @@ async fn a_read_stopped_mid_request_is_recorded_as_interrupted() {
         assert_eq!(
             result_of(&fixture, &session, "r1").await,
             "Tool execution interrupted."
+        );
+    })
+    .await;
+}
+
+/// A write stopped while the editor holds it is abandoned with the turn, as a read is: its call
+/// says it was interrupted, and nothing reaches the disk.
+#[tokio::test(start_paused = true)]
+async fn a_write_stopped_mid_request_is_recorded_as_interrupted() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let session = fixture
+        .session(Permission::Workspace, vec![
+            tool_round(vec![call(
+                "w1",
+                "file_write",
+                serde_json::json!({"path": "new.txt", "content": "written\n"}),
+            )]),
+            text_round("Never."),
+        ])
+        .await;
+    with_editor(async |connection, mut sent| {
+        let wire = Wire {
+            connection: connection.clone(),
+            session_id: SessionId::new(session.id().expect("its row").to_string()),
+            latch: Latch::default(),
+        };
+        let observer = Observer {
+            files: EditorFiles::attached(wire, &serving_files(), true),
+            ..editor()
+        };
+        let mut driven = Driven::attach(
+            &connection,
+            &session,
+            observer,
+            SharedClientState::default(),
+        )
+        .await;
+        within(session.start(says("write")))
+            .await
+            .expect("admitted");
+        // A write reads what it replaces first, from where the write will go.
+        let (request, responder) = within(sent.reads.recv()).await.expect("a read");
+        assert!(request.path.ends_with("new.txt"), "{request:?}");
+        responder
+            .respond(ReadTextFileResponse::new(String::new()))
+            .expect("answered");
+        let _held = within(sent.writes.recv()).await.expect("a write");
+        drop(host_stop(
+            &mut driven.reader.updates,
+            &session,
+            None,
+            CancelReason::Client,
+        ));
+        driven.until_ended().await;
+        assert_eq!(driven.ended(), "ended cancelled");
+        assert_eq!(
+            result_of(&fixture, &session, "w1").await,
+            "Tool execution interrupted."
+        );
+        assert!(
+            !fixture.work().join("new.txt").exists(),
+            "a stopped write never reaches the disk"
         );
     })
     .await;

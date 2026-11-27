@@ -27,19 +27,20 @@ use meka_base::{
 };
 use uuid::Uuid;
 
-use super::super::{
-    acp_error_for, acp_error_text,
-    frontend::{
-        CallIds, EditorThread, META_TERMINAL_EXIT, META_TERMINAL_INFO, SharedClientState,
-        approval_arguments_block, background_report_calls, checklist_to_plan, checkpoint_call,
-        checkpoint_calls, command_exit_code, command_signal, compacted_update,
+use super::{
+    approval::approval_arguments_block,
+    cards::{
+        CallIds, EditorThread, META_TERMINAL_EXIT, META_TERMINAL_INFO, background_report_calls,
+        checkpoint_call, checkpoint_calls, command_exit_code, command_signal, compacted_update,
         compaction_failed_update, compaction_started_update, completion_content_after_live_text,
-        live_output_update, mode_id_for, notice_update, reply_update, terminal_meta,
-        text_content_block, tool_call_title, tool_kind_for, tool_locations,
+        live_output_update, terminal_meta, text_content_block, tool_call_title, tool_kind_for,
+        tool_locations,
     },
-    internal_error,
+    client::SharedClientState,
+    errors::{acp_error_for, acp_error_text, internal_error},
+    messages::{checklist_to_plan, notice_update, out_of_band_prompt_update, reply_update},
+    options::mode_id_for,
     prompt::{acp_stop_reason, usage_of},
-    schedule::out_of_band_prompt_update,
 };
 use crate::{
     host::{LiveOutput, LiveOutputMode},
@@ -62,7 +63,7 @@ pub(crate) enum Said {
     /// A `session/update` to send.
     Update(Box<SessionUpdate>),
     /// A `config_option_update` is due for a session with these settings: the reader builds the
-    /// list from what the installation serves as it sends it ([`super::options_update`]).
+    /// list from what the installation serves as it sends it ([`super::options::options_update`]).
     Options(Box<SessionSettings>),
     /// A prompt to put to the editor ([`super::asks::Relay::ask`]).
     Ask(Box<Ask>),
@@ -398,7 +399,7 @@ impl Updates {
     }
 
     /// The answer to a change `asking` was told of, asked `by`: what that request pushes before
-    /// its response, as it does today, also for a change to the value the session held. A refused
+    /// its response, also for a change to the value the session held. A refused
     /// change leaves no mark, so the next change by another hand is told.
     pub(crate) fn answered(
         &mut self,
@@ -511,7 +512,6 @@ impl Updates {
     fn ended(&mut self, closing: &TurnClosing, said: &mut Vec<Said>) {
         // A call still running when its turn ends never ran. A stop the client asked for is the
         // client's to mark, as the protocol has it do for every call unfinished at a cancel.
-        self.call_ids.forget_workers();
         self.close_unrun(closing.ending.reason == Some(CancelReason::Client), said);
         self.calls.clear();
         let opening = self.turn.take();
