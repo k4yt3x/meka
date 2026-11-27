@@ -357,6 +357,8 @@ pub(crate) struct Transcript {
     /// them, which the turn's opening shows rather than decoding the images again on the screen's
     /// thread.
     offered_pictures: Vec<crate::render::tui::Picture>,
+    /// What the transcript holds between the runtime's events it takes; see [`Self::take`].
+    live: events::Live,
 }
 
 impl Transcript {
@@ -392,6 +394,7 @@ impl Transcript {
             switch_asked_after: None,
             pictures: std::collections::HashMap::new(),
             offered_pictures: Vec::new(),
+            live: events::Live::default(),
         }
     }
 
@@ -1280,20 +1283,22 @@ impl Transcript {
         }
     }
 
-    /// Put `entries` into the tail at `at`, keeping the open streams and the opening on the
-    /// entries they were on.
+    /// Put `entries` into the tail at `at`, keeping the open streams, the opening and a place held
+    /// for a notice on the entries they were on.
     fn insert_entries(&mut self, at: usize, entries: Vec<Entry>) {
         let at = at.min(self.tail.len());
         let count = entries.len();
         self.tail.splice(at..at, entries);
-        for open in [
-            &mut self.open_text,
-            &mut self.open_thinking,
-            &mut self.opening_at,
-        ] {
-            if let Some(index) = open.as_mut()
-                && *index >= at
-            {
+        for index in [
+            self.open_text.as_mut(),
+            self.open_thinking.as_mut(),
+            self.opening_at.as_mut(),
+            self.live.place_at(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if *index >= at {
                 *index += count;
             }
         }
@@ -1321,7 +1326,8 @@ impl Transcript {
         at
     }
 
-    /// Take the tail's entry at `index` out, keeping the open streams on the entries they were on.
+    /// Take the tail's entry at `index` out, keeping the open streams, the opening and a place held
+    /// for a notice on the entries they were on.
     fn remove_entry(&mut self, index: usize) {
         if index >= self.tail.len() {
             return;
@@ -1336,10 +1342,13 @@ impl Transcript {
         };
         shift(&mut self.open_text);
         shift(&mut self.open_thinking);
-        if let Some(at) = self.opening_at.as_mut()
-            && *at > index
+        for at in [self.opening_at.as_mut(), self.live.place_at()]
+            .into_iter()
+            .flatten()
         {
-            *at -= 1;
+            if *at > index {
+                *at -= 1;
+            }
         }
         self.revision += 1;
     }
@@ -1431,64 +1440,290 @@ impl Transcript {
         self.touch(index);
     }
 
+    /// Say that the session `id` was created, when the screen is set to.
+    fn session_created(&mut self, id: Uuid) {
+        if self.settings.show_session_id_on_create {
+            self.push(Item::SessionId {
+                label: "Creating new session".to_string(),
+                id: id.to_string(),
+            });
+        }
+    }
+
+    /// The running turn opens under `permission`: every prompt sent and waiting for it is its.
+    fn turn_opened(&mut self, permission: meka_base::permission::Permission) {
+        self.turn_level = Some(permission);
+        self.opening_at = self.unopened_prompts_at();
+        for index in 0..self.tail.len() {
+            if let Some(Entry {
+                item:
+                    Item::Prompt {
+                        delivered: true,
+                        ran_under,
+                        ..
+                    },
+                ..
+            }) = self.tail.get_mut(index)
+                && *ran_under == RanUnder::Pending
+            {
+                *ran_under = RanUnder::Level(permission);
+                self.touch(index);
+            }
+        }
+    }
+
+    /// The running turn ends: what it took from the inbox is delivered, what it opened under is
+    /// let go, and its calls that never ran go.
+    fn turn_closing(&mut self) {
+        let appended = std::mem::take(&mut self.appended_inbox);
+        self.mark_delivered(&appended);
+        self.turn_level = None;
+        self.nudged = false;
+        self.opening_at = None;
+        // A call with no result when the turn ended never ran: one still being written, or
+        // written whole and cut before it was run, an attempt that failed and was tried
+        // again or one the stop cut. What ran was answered, if only to say the stop
+        // interrupted it. A replay takes the same calls out where their turn ends.
+        while let Some(index) = self.tail.iter().rposition(|entry| {
+            matches!(entry.item, Item::ToolCall {
+                state: ToolState::Composing | ToolState::Running,
+                ..
+            })
+        }) {
+            self.remove_entry(index);
+        }
+    }
+
+    /// The running turn's closing row, `text`: drawn at once for a turn that succeeded, held for
+    /// one that failed or was interrupted until the host's row saying so.
+    fn turn_end_row(&mut self, status: TurnStatus, text: String) {
+        if matches!(status, TurnStatus::Succeeded) {
+            self.close_streams();
+            self.push_entry(Item::TurnEnd(text));
+        } else {
+            self.pending_turn_end = Some(Item::TurnEnd(text));
+        }
+    }
+
+    /// Draw `item`, of the opening's block at `position`: what the message says ahead of what was
+    /// sent, at `sent_at`, stands at `ahead`, ahead of the prompt it was drawn as, as a replay of
+    /// the log draws it.
+    fn place_in_opening(
+        &mut self,
+        item: Item,
+        position: usize,
+        sent_at: Option<usize>,
+        ahead: &mut Option<usize>,
+    ) {
+        self.close_streams();
+        // A fire's and a report's directions are the replay's own words for blocks
+        // the log records.
+        let replayed = matches!(item, Item::Notice { .. });
+        match *ahead {
+            Some(at) if sent_at.is_some_and(|sent| position < sent) => {
+                let mut entry = self.entry(item);
+                entry.left_to_replay = replayed;
+                self.insert_entries(at, vec![entry]);
+                *ahead = Some(at + 1);
+            }
+            _ if replayed => self.push_left_to_replay(item),
+            _ => {
+                self.push(item);
+            }
+        }
+    }
+
+    /// A thought the provider redacted, drawn as a replay of the log draws the block.
+    fn thought_redacted(&mut self) {
+        match self.open_thinking.take() {
+            Some(index) => {
+                if let Some(Entry {
+                    item: Item::Thinking { text, .. },
+                    ..
+                }) = self.tail.get_mut(index)
+                {
+                    *text = meka_base::conversation::REDACTED_THINKING.to_string();
+                }
+                self.end_thinking(index);
+            }
+            None => {
+                self.close_streams();
+                self.push(Item::Thinking {
+                    text: meka_base::conversation::REDACTED_THINKING.to_string(),
+                    estimate: None,
+                    ended: true,
+                });
+            }
+        }
+    }
+
+    /// A thought ends as the block `content`.
+    fn thought_ended(&mut self, content: &str) {
+        match self.open_thinking.take() {
+            // The text is already here; this is only the end of the block.
+            Some(index) => {
+                if let Some(Entry {
+                    item: Item::Thinking { text, .. },
+                    ..
+                }) = self.tail.get_mut(index)
+                    && text.is_empty()
+                {
+                    *text = sanitize_stream_text(content);
+                }
+                self.end_thinking(index);
+            }
+            // A block with no words is none, as on a replay of the log.
+            None if content.trim().is_empty() => {}
+            None => {
+                self.close_streams();
+                self.push(Item::Thinking {
+                    text: sanitize_stream_text(content),
+                    estimate: None,
+                    ended: true,
+                });
+            }
+        }
+    }
+
+    /// The call at `index` runs, its arguments `input` written whole.
+    fn call_started(
+        &mut self,
+        index: usize,
+        name: String,
+        input: serde_json::Value,
+        display_summary: Option<String>,
+    ) {
+        if let Some(Entry {
+            item:
+                Item::ToolCall {
+                    name: shown,
+                    input: held,
+                    summary,
+                    state,
+                    ..
+                },
+            ..
+        }) = self.tail.get_mut(index)
+        {
+            *shown = name;
+            *held = Some(input);
+            *summary = display_summary;
+            *state = ToolState::Running;
+        }
+        self.touch(index);
+    }
+
+    /// What the call at `index` wrote, `chunk`, its tail kept.
+    fn call_output(&mut self, index: usize, chunk: &str) {
+        if let Some(Entry {
+            item: Item::ToolCall { output, .. },
+            ..
+        }) = self.tail.get_mut(index)
+        {
+            output.push_str(chunk);
+            keep_tail(output, TOOL_TEXT_KEEP_BYTES);
+        }
+        self.touch(index);
+    }
+
+    /// The call at `index` returns `content`, with what its live run knows that the record does
+    /// not, `metadata`.
+    fn call_completed(
+        &mut self,
+        index: usize,
+        content: &[ToolResultContent],
+        is_error: bool,
+        metadata: Option<&meka_base::frontend::ToolOutputMetadata>,
+        display: &Option<ResultDisplay>,
+    ) {
+        if let Some(entry) = self.tail.get_mut(index) {
+            let (mut text, images) = result_text(content);
+            // A large output's result keeps its opening, and a row that streamed the
+            // output was showing how it ends, which is what was being read when it
+            // finished; a replay, which streams nothing, shows the opening. What was
+            // streamed is the command's own output, so what the result's text says
+            // around it goes around it here too: why Meka ended the command ahead,
+            // the words the text ends on after.
+            if let Item::ToolCall { output, .. } = &entry.item
+                && !output.is_empty()
+                && content
+                    .iter()
+                    .any(|part| matches!(part, ToolResultContent::LargeOutput { .. }))
+            {
+                let (reason, closing) = match &metadata {
+                    Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+                        reason,
+                        closing,
+                        ..
+                    }) => (reason.as_deref(), closing.as_deref()),
+                    _ => (None, None),
+                };
+                text = match reason {
+                    Some(reason) => format!("{reason}\n{output}"),
+                    None => output.clone(),
+                };
+                text.push_str(closing.unwrap_or_default());
+            }
+            settle_call(&mut entry.item, text, images, is_error, display.as_ref());
+        }
+        self.touch(index);
+    }
+
+    /// A sub-agent at work under the call at `index`, as `summary` says.
+    fn call_activity(&mut self, index: usize, summary: String) {
+        if let Some(Entry {
+            item: Item::ToolCall { activity, .. },
+            ..
+        }) = self.tail.get_mut(index)
+        {
+            *activity = summary;
+        }
+        self.touch(index);
+    }
+
+    /// An MCP server's progress `line` for the call at `index`.
+    fn call_progress(&mut self, index: usize, line: String) {
+        if let Some(Entry {
+            item: Item::ToolCall { progress, .. },
+            ..
+        }) = self.tail.get_mut(index)
+        {
+            *progress = Some(line);
+        }
+        self.touch(index);
+    }
+
+    /// A compaction's row and its contents, `entries`, put on the tail.
+    fn place_compaction(&mut self, entries: Vec<Entry>) {
+        // A compaction ahead of the turn's opening stands ahead of the prompt the turn
+        // opens with, as the log writes the two.
+        let ahead = (self.turn_started.is_some() && self.turn_level.is_none())
+            .then(|| self.unopened_prompts_at())
+            .flatten();
+        match ahead {
+            Some(at) => self.insert_entries(at, entries),
+            None => self.tail.extend(entries),
+        }
+        self.settle_banner();
+        self.flush_turn_end();
+    }
+
     /// Take one event from the agent.
     pub(crate) fn apply(&mut self, event: FrontendEvent) {
         match event {
-            FrontendEvent::SessionStarted { id } => {
-                if self.settings.show_session_id_on_create {
-                    self.push(Item::SessionId {
-                        label: "Creating new session".to_string(),
-                        id: id.to_string(),
-                    });
-                }
-            }
+            FrontendEvent::SessionStarted { id } => self.session_created(id),
             FrontendEvent::TurnStarted { .. } => {
                 self.flush_turn_end();
                 self.turn_started = Some(Utc::now());
                 self.close_streams();
             }
             // Every prompt sent and waiting for this turn is the turn's.
-            FrontendEvent::TurnOpened { permission } => {
-                self.turn_level = Some(permission);
-                self.opening_at = self.unopened_prompts_at();
-                for index in 0..self.tail.len() {
-                    if let Some(Entry {
-                        item:
-                            Item::Prompt {
-                                delivered: true,
-                                ran_under,
-                                ..
-                            },
-                        ..
-                    }) = self.tail.get_mut(index)
-                        && *ran_under == RanUnder::Pending
-                    {
-                        *ran_under = RanUnder::Level(permission);
-                        self.touch(index);
-                    }
-                }
-            }
+            FrontendEvent::TurnOpened { permission } => self.turn_opened(permission),
             FrontendEvent::TurnFinished => self.close_streams(),
             // The turn's closing row. A turn that succeeded closes at once; one that failed or was
             // interrupted waits for the host's row saying so, which follows this event.
             FrontendEvent::TurnEnded { ending, .. } => {
-                let appended = std::mem::take(&mut self.appended_inbox);
-                self.mark_delivered(&appended);
-                self.turn_level = None;
-                self.nudged = false;
-                self.opening_at = None;
-                // A call with no result when the turn ended never ran: one still being written, or
-                // written whole and cut before it was run, an attempt that failed and was tried
-                // again or one the stop cut. What ran was answered, if only to say the stop
-                // interrupted it. A replay takes the same calls out where their turn ends.
-                while let Some(index) = self.tail.iter().rposition(|entry| {
-                    matches!(entry.item, Item::ToolCall {
-                        state: ToolState::Composing | ToolState::Running,
-                        ..
-                    })
-                }) {
-                    self.remove_entry(index);
-                }
+                self.turn_closing();
                 let ended_at = Utc::now();
                 let elapsed = self
                     .turn_started
@@ -1503,12 +1738,7 @@ impl Transcript {
                     &ending.usage,
                     ended_at,
                 ) {
-                    if matches!(ending.status, TurnStatus::Succeeded) {
-                        self.close_streams();
-                        self.push_entry(Item::TurnEnd(text));
-                    } else {
-                        self.pending_turn_end = Some(Item::TurnEnd(text));
-                    }
+                    self.turn_end_row(ending.status, text);
                 }
             }
             // A typed prompt is never withdrawn here, and an inbox turn's withdrawal is the inbox's
@@ -1656,22 +1886,7 @@ impl Transcript {
                         | ContentBlock::ToolUse { .. }
                         | ContentBlock::ToolResult { .. } => continue,
                     };
-                    self.close_streams();
-                    // A fire's and a report's directions are the replay's own words for blocks
-                    // the log records.
-                    let replayed = matches!(item, Item::Notice { .. });
-                    match ahead {
-                        Some(at) if sent_at.is_some_and(|sent| position < sent) => {
-                            let mut entry = self.entry(item);
-                            entry.left_to_replay = replayed;
-                            self.insert_entries(at, vec![entry]);
-                            ahead = Some(at + 1);
-                        }
-                        _ if replayed => self.push_left_to_replay(item),
-                        _ => {
-                            self.push(item);
-                        }
-                    }
+                    self.place_in_opening(item, position, sent_at, &mut ahead);
                 }
             }
             FrontendEvent::AssistantTextDelta(text) => self.append_text(&text),
@@ -1685,68 +1900,11 @@ impl Transcript {
                 }
             }
             // Drawn as a replay of the log draws the block.
-            FrontendEvent::RedactedThinking => match self.open_thinking.take() {
-                Some(index) => {
-                    if let Some(Entry {
-                        item: Item::Thinking { text, .. },
-                        ..
-                    }) = self.tail.get_mut(index)
-                    {
-                        *text = meka_base::conversation::REDACTED_THINKING.to_string();
-                    }
-                    self.end_thinking(index);
-                }
-                None => {
-                    self.close_streams();
-                    self.push(Item::Thinking {
-                        text: meka_base::conversation::REDACTED_THINKING.to_string(),
-                        estimate: None,
-                        ended: true,
-                    });
-                }
-            },
-            FrontendEvent::ThinkingBlock { content } => {
-                match self.open_thinking.take() {
-                    // The text is already here; this is only the end of the block.
-                    Some(index) => {
-                        if let Some(Entry {
-                            item: Item::Thinking { text, .. },
-                            ..
-                        }) = self.tail.get_mut(index)
-                            && text.is_empty()
-                        {
-                            *text = sanitize_stream_text(&content);
-                        }
-                        self.end_thinking(index);
-                    }
-                    // A block with no words is none, as on a replay of the log.
-                    None if content.trim().is_empty() => {}
-                    None => {
-                        self.close_streams();
-                        self.push(Item::Thinking {
-                            text: sanitize_stream_text(&content),
-                            estimate: None,
-                            ended: true,
-                        });
-                    }
-                }
-            }
+            FrontendEvent::RedactedThinking => self.thought_redacted(),
+            FrontendEvent::ThinkingBlock { content } => self.thought_ended(&content),
             FrontendEvent::ToolCallComposing { id, name } => {
                 self.close_streams();
-                self.push(Item::ToolCall {
-                    id,
-                    name,
-                    input: None,
-                    summary: None,
-                    state: ToolState::Composing,
-                    output: String::new(),
-                    result: None,
-                    result_images: 0,
-                    activity: String::new(),
-                    progress: None,
-                    change: None,
-                    exit_code: None,
-                });
+                self.push(composing_call(id, name));
             }
             FrontendEvent::ToolCallStarted {
                 id,
@@ -1767,51 +1925,13 @@ impl Transcript {
                 });
                 let index = match composing {
                     Some(index) => index,
-                    None => self.push_entry(Item::ToolCall {
-                        id,
-                        name: name.clone(),
-                        input: None,
-                        summary: None,
-                        state: ToolState::Composing,
-                        output: String::new(),
-                        result: None,
-                        result_images: 0,
-                        activity: String::new(),
-                        progress: None,
-                        change: None,
-                        exit_code: None,
-                    }),
+                    None => self.push_entry(composing_call(id, name.clone())),
                 };
-                if let Some(Entry {
-                    item:
-                        Item::ToolCall {
-                            name: shown,
-                            input: held,
-                            summary,
-                            state,
-                            ..
-                        },
-                    ..
-                }) = self.tail.get_mut(index)
-                {
-                    *shown = name;
-                    *held = Some(input);
-                    *summary = display_summary;
-                    *state = ToolState::Running;
-                }
-                self.touch(index);
+                self.call_started(index, name, input, display_summary);
             }
             FrontendEvent::ToolCallOutputDelta { id, chunk } => {
                 if let Some(index) = self.tool_index(&id) {
-                    if let Some(Entry {
-                        item: Item::ToolCall { output, .. },
-                        ..
-                    }) = self.tail.get_mut(index)
-                    {
-                        output.push_str(&chunk);
-                        keep_tail(output, TOOL_TEXT_KEEP_BYTES);
-                    }
-                    self.touch(index);
+                    self.call_output(index, &chunk);
                 }
             }
             FrontendEvent::ToolCallCompleted {
@@ -1823,37 +1943,7 @@ impl Transcript {
                 ..
             } => {
                 if let Some(index) = self.tool_index(&id) {
-                    if let Some(entry) = self.tail.get_mut(index) {
-                        let (mut text, images) = result_text(&content);
-                        // A large output's result keeps its opening, and a row that streamed the
-                        // output was showing how it ends, which is what was being read when it
-                        // finished; a replay, which streams nothing, shows the opening. What was
-                        // streamed is the command's own output, so what the result's text says
-                        // around it goes around it here too: why Meka ended the command ahead,
-                        // the words the text ends on after.
-                        if let Item::ToolCall { output, .. } = &entry.item
-                            && !output.is_empty()
-                            && content
-                                .iter()
-                                .any(|part| matches!(part, ToolResultContent::LargeOutput { .. }))
-                        {
-                            let (reason, closing) = match &metadata {
-                                Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
-                                    reason,
-                                    closing,
-                                    ..
-                                }) => (reason.as_deref(), closing.as_deref()),
-                                _ => (None, None),
-                            };
-                            text = match reason {
-                                Some(reason) => format!("{reason}\n{output}"),
-                                None => output.clone(),
-                            };
-                            text.push_str(closing.unwrap_or_default());
-                        }
-                        settle_call(&mut entry.item, text, images, is_error, display.as_ref());
-                    }
-                    self.touch(index);
+                    self.call_completed(index, &content, is_error, metadata.as_ref(), &display);
                 }
             }
             // A list announced while the first page of the log is still being read waits for it,
@@ -1868,14 +1958,7 @@ impl Transcript {
                 summary,
             } => {
                 if let Some(index) = self.tool_index(&tool_call_id) {
-                    if let Some(Entry {
-                        item: Item::ToolCall { activity, .. },
-                        ..
-                    }) = self.tail.get_mut(index)
-                    {
-                        *activity = summary;
-                    }
-                    self.touch(index);
+                    self.call_activity(index, summary);
                 }
             }
             // The turn's usage reaches the screen with its ending.
@@ -1902,23 +1985,12 @@ impl Transcript {
                 }
             }
             FrontendEvent::McpProgress(update) => {
-                let line = meka_base::text::sanitize_to_line(
-                    &format!(
-                        "{}/{} {}{}",
-                        update.server_name,
-                        update.tool_name,
-                        match update.total {
-                            Some(total) if total > 0.0 =>
-                                format!("{:.0}/{:.0}", update.progress, total),
-                            _ => format!("{:.0}", update.progress),
-                        },
-                        update
-                            .message
-                            .as_deref()
-                            .map(|message| format!(" {message}"))
-                            .unwrap_or_default()
-                    ),
-                    usize::MAX,
+                let line = progress_line(
+                    &update.server_name,
+                    &update.tool_name,
+                    update.progress,
+                    update.total,
+                    update.message.as_deref(),
                 );
                 if let Some(index) = self.tail.iter().rposition(|entry| {
                     matches!(&entry.item, Item::ToolCall {
@@ -1926,14 +1998,7 @@ impl Transcript {
                         ..
                     })
                 }) {
-                    if let Some(Entry {
-                        item: Item::ToolCall { progress, .. },
-                        ..
-                    }) = self.tail.get_mut(index)
-                    {
-                        *progress = Some(line);
-                    }
-                    self.touch(index);
+                    self.call_progress(index, line);
                 }
             }
             // The transcript is a record of what was said, not a view of the model's window, so
@@ -1942,17 +2007,7 @@ impl Transcript {
             FrontendEvent::Compacted { record, .. } => {
                 self.close_streams();
                 let entries = self.compaction_entries(&record);
-                // A compaction ahead of the turn's opening stands ahead of the prompt the turn
-                // opens with, as the log writes the two.
-                let ahead = (self.turn_started.is_some() && self.turn_level.is_none())
-                    .then(|| self.unopened_prompts_at())
-                    .flatten();
-                match ahead {
-                    Some(at) => self.insert_entries(at, entries),
-                    None => self.tail.extend(entries),
-                }
-                self.settle_banner();
-                self.flush_turn_end();
+                self.place_compaction(entries);
             }
             FrontendEvent::CompactionStarted { .. } | FrontendEvent::CompactionFailed { .. } => {}
             // The compaction's row shows its checkpoint once it lands, from the record.
@@ -2398,6 +2453,49 @@ fn edge_turns(page: &meka_store::LogPage) -> (Option<Uuid>, Option<Uuid>) {
     )
 }
 
+/// A call as it starts to be written.
+fn composing_call(id: String, name: String) -> Item {
+    Item::ToolCall {
+        id,
+        name,
+        input: None,
+        summary: None,
+        state: ToolState::Composing,
+        output: String::new(),
+        result: None,
+        result_images: 0,
+        activity: String::new(),
+        progress: None,
+        change: None,
+        exit_code: None,
+    }
+}
+
+/// An MCP server's progress line for a call: the server and the tool, how far, and what it says.
+fn progress_line(
+    server: &str,
+    tool: &str,
+    progress: f64,
+    total: Option<f64>,
+    message: Option<&str>,
+) -> String {
+    meka_base::text::sanitize_to_line(
+        &format!(
+            "{}/{} {}{}",
+            server,
+            tool,
+            match total {
+                Some(total) if total > 0.0 => format!("{progress:.0}/{total:.0}"),
+                _ => format!("{progress:.0}"),
+            },
+            message
+                .map(|message| format!(" {message}"))
+                .unwrap_or_default()
+        ),
+        usize::MAX,
+    )
+}
+
 /// The readable part of a tool result, tail-capped, and how many images it carried. What Meka
 /// wrote into a result for the model alone is left out or said for a reader: a note; the caption
 /// naming where an image came from, which the count says while the image is there; the tools a
@@ -2642,6 +2740,11 @@ pub(crate) fn rewound_note(turns: usize) -> String {
     format!("Rewound {turns} turn{}", if turns == 1 { "" } else { "s" })
 }
 
+#[allow(
+    dead_code,
+    reason = "the screen draws a live turn through apply until step 4.7f calls this"
+)]
+pub(crate) mod events;
 #[allow(
     dead_code,
     reason = "the screen draws a resumed session through build_entries until step 4.7f calls this"

@@ -3,14 +3,12 @@
 //! (`load_page_above`, `load_page_below`) and through the runtime's history (`load_history_above`,
 //! `load_history_below`), and the two drawings held equal, whole.
 
-use std::time::Duration;
-
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use meka_base::{
     checklist::{ChecklistItem, ChecklistStatus},
     clock::Clock,
-    config::{CliOverrides, Environment, PromptPadding, ResolvedConfig, TurnEndFact},
+    config::{PromptPadding, TurnEndFact},
     conversation::{
         CompactionRecord, ContentBlock, Event, InboxClass, Message, ReplyCut, ReplyRecord,
         ResultDisplay, Role, Stop, StopReason, ToolResultContent,
@@ -18,7 +16,6 @@ use meka_base::{
     error::MekaError,
     frontend::FrontendEvent,
     image::ImageSource,
-    paths::Directories,
     permission::Permission,
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus, TurnUsage},
 };
@@ -29,7 +26,7 @@ use super::super::{Entry, Item, RanUnder, Settings, Transcript};
 use crate::runtime::{
     event::RowPosition,
     history::HistoryEdge,
-    process::{Runtime, RuntimeSettings, RuntimeSetup, Serves},
+    process::{Runtime, Serves},
 };
 
 /// The installation's `config.toml`: one profile, which nothing here asks to answer.
@@ -63,43 +60,9 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let config = root.path().join("config");
-        let data = root.path().join("data");
-        std::fs::create_dir_all(&config).expect("the config directory");
-        std::fs::create_dir_all(&data).expect("the data directory");
-        std::fs::write(config.join("config.toml"), CONFIG).expect("config.toml");
-        let directories = Directories::new(Some(config), Some(data));
-        let config = ResolvedConfig::resolve(
-            CliOverrides::default(),
-            &Environment::default(),
-            &directories,
-        );
-        let runtime = Runtime::open(RuntimeSetup {
-            config,
-            clock: Clock::system(),
-            serves: Serves::Nothing,
-            settings: RuntimeSettings {
-                idle_release: None,
-                delete_when_idle: false,
-                max_concurrent_turns: None,
-                inbox_retry_ceiling: Duration::from_secs(60),
-                reattach_grace: Duration::from_secs(30),
-                shutdown_grace: Duration::from_secs(5),
-                replay_events: 0,
-                default_directory: None,
-            },
-            serving: None,
-            item_error_text: None,
-            item_reason_text: None,
-            one_shot: false,
-            mcp_without_servers: false,
-            providers: None,
-            tools: Vec::new(),
-        })
-        .await
-        .expect("the runtime opens")
-        .runtime;
+        let (root, runtime) =
+            super::runtime_for_test(CONFIG, Clock::system(), Serves::Nothing, None, Vec::new())
+                .await;
         let store = runtime.store_for_test();
         let session = store.create_session(None, "mock").await.expect("a session");
         Self {

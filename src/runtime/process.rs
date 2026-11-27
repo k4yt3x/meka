@@ -295,6 +295,10 @@ struct Process {
     /// The dormant edits a test holds once before their write.
     #[cfg(test)]
     dormant_holds: std::sync::Mutex<Vec<super::catalog::HeldDormant>>,
+    /// Who a test hands the engine's events of every session opened from now on, so a drawing
+    /// from them is held equal to one from the session's own events.
+    #[cfg(test)]
+    frontend_tap: std::sync::Mutex<Option<super::sink::FrontendTap>>,
 }
 
 impl Drop for Process {
@@ -415,6 +419,8 @@ impl Runtime {
                     child_holds: std::sync::Mutex::default(),
                     #[cfg(test)]
                     dormant_holds: std::sync::Mutex::default(),
+                    #[cfg(test)]
+                    frontend_tap: std::sync::Mutex::default(),
                 }),
             },
             warnings,
@@ -850,6 +856,8 @@ impl Process {
             providers: self.providers.clone(),
             #[cfg(test)]
             tools: self.tools.clone(),
+            #[cfg(test)]
+            frontend_tap: meka_base::sync::lock(&self.frontend_tap).clone(),
         }
     }
 }
@@ -1292,6 +1300,13 @@ impl Runtime {
         *meka_base::sync::lock(&self.process.child_holds) = holds;
     }
 
+    /// Hand the engine's events of every session opened from now on to `tap`, as each engine
+    /// emits them: what the screen's drawing from the engine's events is compared through.
+    #[cfg(test)]
+    pub(crate) fn tap_frontends_for_test(&self, tap: super::sink::FrontendTap) {
+        *meka_base::sync::lock(&self.process.frontend_tap) = Some(tap);
+    }
+
     /// Where a test holds the children opened now.
     #[cfg(test)]
     pub(super) fn child_holds_for_test(&self) -> super::tree::ChildHolds {
@@ -1552,6 +1567,9 @@ struct Opening {
     providers: Option<meka_provider::ProviderFactory>,
     #[cfg(test)]
     tools: Vec<Arc<dyn meka_tools::Tool>>,
+    /// Who the session's sink hands the engine's events to, when a test taps them.
+    #[cfg(test)]
+    frontend_tap: Option<super::sink::FrontendTap>,
 }
 
 /// A session's engine and what was built with it.
@@ -1890,6 +1908,10 @@ impl Opening {
             self.runtime.clone(),
         ));
         let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
+        #[cfg(test)]
+        if let Some(tap) = &self.frontend_tap {
+            sink.tap_for_test(Arc::clone(tap));
+        }
         let write_order = sink.write_order();
         let ports = meka_tools::Ports {
             children,

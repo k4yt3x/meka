@@ -2122,6 +2122,44 @@ impl Activity {
         }
     }
 
+    /// What the agent is doing once the runtime's `event` has passed, as [`Self::note`] reads the
+    /// engine's event it stands for: a thought completed with no words is the end of one, and only
+    /// a turn that succeeded leaves the agent at work as it ends.
+    #[allow(
+        dead_code,
+        reason = "the working row reads the engine's events through note until step 4.7f calls this"
+    )]
+    pub(crate) fn take(&mut self, event: &crate::runtime::event::Event) {
+        use meka_base::conversation::ContentBlock;
+
+        use crate::runtime::event::{Event, PartDelta, PartEvent, PartKind, TurnEvent};
+        *self = match event {
+            Event::Turn(TurnEvent::Started(_)) => Self::Working,
+            Event::Turn(TurnEvent::Ended(closing))
+                if closing.ending.status == meka_base::turn::TurnStatus::Succeeded =>
+            {
+                Self::Working
+            }
+            Event::Part(PartEvent::Delta { delta, .. }) => match delta {
+                PartDelta::Reasoning(_) | PartDelta::ReasoningEstimate(_) => Self::Thinking,
+                PartDelta::Text(_) => Self::Answering,
+                _ => return,
+            },
+            Event::Part(PartEvent::Started {
+                kind: PartKind::ToolUse { .. },
+                ..
+            }) => Self::UsingTool,
+            Event::Part(PartEvent::Completed { block, .. }) => match &**block {
+                ContentBlock::Thinking { parts, .. } if parts.is_empty() => Self::Working,
+                ContentBlock::Thinking { .. } => Self::Thinking,
+                ContentBlock::ToolUse { .. } => Self::UsingTool,
+                ContentBlock::ToolResult { .. } => Self::Working,
+                _ => return,
+            },
+            _ => return,
+        };
+    }
+
     /// Whether nothing moves until the user answers, which stills the spinner.
     pub(crate) fn is_waiting(&self) -> bool {
         matches!(self, Self::Waiting)

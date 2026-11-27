@@ -192,7 +192,15 @@ pub(crate) struct Sink {
     /// What the next write made under the write order waits for between its write and its send.
     #[cfg(test)]
     wait: std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    /// Who is handed each event the engine emits, as it emits it, ahead of its translation.
+    #[cfg(test)]
+    tap: std::sync::Mutex<Option<FrontendTap>>,
 }
+
+/// What a test hands the events the engine emits to, in the order the sink takes them: how the
+/// screen's drawing from the engine's events is held equal to its drawing from the runtime's.
+#[cfg(test)]
+pub(crate) type FrontendTap = Arc<dyn Fn(&FrontendEvent) + Send + Sync>;
 
 struct TurnSide {
     reports: mpsc::Sender<Report>,
@@ -237,7 +245,15 @@ impl Sink {
             }),
             #[cfg(test)]
             wait: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            tap: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Hand each event the engine emits from now on to `tap`, as it is emitted.
+    #[cfg(test)]
+    pub(crate) fn tap_for_test(&self, tap: FrontendTap) {
+        *meka_base::sync::lock(&self.tap) = Some(tap);
     }
 
     /// The write order, which the session takes to change an item itself.
@@ -306,8 +322,14 @@ impl Sink {
 #[async_trait]
 impl Frontend for Sink {
     async fn emit(&self, event: FrontendEvent) {
-        self.send(|drafts| drafts.translate(event, tokio::time::Instant::now()))
-            .await;
+        self.send(|drafts| {
+            #[cfg(test)]
+            if let Some(tap) = meka_base::sync::lock(&self.tap).as_ref() {
+                tap(&event);
+            }
+            drafts.translate(event, tokio::time::Instant::now())
+        })
+        .await;
     }
 
     async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {

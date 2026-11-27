@@ -2,11 +2,12 @@
 //! screen draws, the same for a row read back from history as for one a turn has just written, and
 //! the pages of history the window holds, drawn through it.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use meka_base::{
     checklist::ChecklistItem,
-    conversation::{CompactionRecord, ContentBlock, ResultDisplay, Role},
+    conversation::{CompactionRecord, ContentBlock, Message, ReplyRecord, ResultDisplay, Role},
+    frontend::FireLateness,
     image::ImageSource,
     task::BackgroundTask,
     text::sanitize_stream_text,
@@ -81,40 +82,117 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
         // The live run said nothing of a prompt it took back to join a message to it.
         Row::Join { .. } => return Vec::new(),
     };
-    let ran_under = ran_under(recorded.turn_id, stored.turns);
     let mut drawn = Vec::new();
     if let Some(note) = crate::render::nudge_direction(message) {
         drawn.push(Drawn::Item(Item::note(note)));
     }
+    let blocks = Blocks::of(recorded, stored);
     // Said of a reply that ended answering nothing, as the live screen says it; one cut short did
     // not end, and its turn's row says what cut it.
-    let cut = reply.as_ref().is_some_and(|reply| reply.cut.is_some());
-    let no_answer = message.holds_no_answer() && !cut;
+    let no_answer = message.holds_no_answer() && !blocks.cut;
     let mut checklist = None;
-    let with_mentions;
-    let shown;
-    let content = if message.role == Role::User
+    for block in drawn_content(message).iter() {
+        match block {
+            ContentBlock::ToolResult { display, .. } => {
+                if let Some(items) = display
+                    .as_ref()
+                    .and_then(|display| display.checklist.clone())
+                {
+                    checklist = Some(items);
+                }
+            }
+            _ => drawn.extend(checklist.take().map(Drawn::Checklist)),
+        }
+        blocks.draw(block, None, &mut drawn);
+    }
+    drawn.extend(checklist.take().map(Drawn::Checklist));
+    if no_answer {
+        drawn.push(Drawn::Item(Item::note(NO_ANSWER)));
+    }
+    drawn.push(stop_piece(message, reply.as_ref()));
+    drawn
+}
+
+/// What `message`, recorded with `reply`, says of what stopped a reply: a row of results answers
+/// the round, and any other row holds its reply's stop, which only a reply that made calls and
+/// stopped for a reason that is not a round's has. Said after the round's results, as the live
+/// screen said it, and not at all when no round ran.
+pub(super) fn stop_piece(message: &Message, reply: Option<&ReplyRecord>) -> Drawn {
+    if message.carries_tool_results() {
+        return Drawn::RoundAnswered;
+    }
+    Drawn::Stopped(
+        reply
+            .filter(|_| {
+                message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
+            })
+            .and_then(|reply| reply.stop.as_ref())
+            .and_then(|stop| crate::render::reply_stop_direction(stop.reason)),
+    )
+}
+
+/// The blocks of `message` as a row draws them: a person's words with what an editor attached
+/// among them named in place, a reply's text as one.
+pub(super) fn drawn_content(message: &Message) -> Cow<'_, [ContentBlock]> {
+    if message.role == Role::User
         && message
             .content
             .iter()
             .any(|block| matches!(block, ContentBlock::Resource { .. }))
     {
-        with_mentions = meka_base::conversation::mentions_inline(&message.content);
-        with_mentions.as_slice()
+        Cow::Owned(meka_base::conversation::mentions_inline(&message.content))
     } else {
-        shown = message.shown_content();
-        &shown
-    };
-    for block in content {
-        if !matches!(block, ContentBlock::ToolResult { .. }) {
-            drawn.extend(checklist.take().map(Drawn::Checklist));
+        message.shown_content()
+    }
+}
+
+/// How the blocks of one message row are drawn: who said them, the level a prompt among them was
+/// said under, whether the reply was cut before it ended, and what the row does not hold. The one
+/// rule a block is drawn by, for a row read back and for one a turn has just written.
+pub(super) struct Blocks<'a> {
+    role: Role,
+    ran_under: RanUnder,
+    /// A reply cut before it ended, whose calls never ran.
+    pub(super) cut: bool,
+    stored: &'a Stored<'a>,
+}
+
+impl<'a> Blocks<'a> {
+    /// How the blocks of `recorded`, a message's row, are drawn with `stored`.
+    pub(super) fn of(recorded: &Recorded, stored: &'a Stored<'a>) -> Self {
+        let (role, cut) = match &recorded.row {
+            Row::Message { body, reply } => (
+                body.role,
+                reply.as_ref().is_some_and(|reply| reply.cut.is_some()),
+            ),
+            _ => (Role::User, false),
+        };
+        Self {
+            role,
+            ran_under: ran_under(recorded.turn_id, stored.turns),
+            cut,
+            stored,
         }
+    }
+
+    /// Push what `block` draws onto `drawn`: a fire said with how late it ran when `late` says so,
+    /// which only the live screen knows.
+    pub(super) fn draw(
+        &self,
+        block: &ContentBlock,
+        late: Option<FireLateness>,
+        drawn: &mut Vec<Drawn>,
+    ) {
+        let ran_under = self.ran_under;
         match block {
             ContentBlock::Text { text, .. } => {
                 if text.trim().is_empty() {
-                    continue;
+                    return;
                 }
-                drawn.push(Drawn::Item(match message.role {
+                drawn.push(Drawn::Item(match self.role {
                     Role::Assistant => Item::Text {
                         text: sanitize_stream_text(text),
                         streaming: false,
@@ -178,10 +256,10 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
             } => drawn.push(Drawn::Item(Item::note(crate::render::fire_direction(
                 schedule_id,
                 prompt,
-                None,
+                late,
             )))),
             ContentBlock::BackgroundReport { task_ids, .. } => drawn.push(Drawn::Item(Item::note(
-                meka_tools::background::replayed_report_direction(stored.tasks, task_ids),
+                meka_tools::background::replayed_report_direction(self.stored.tasks, task_ids),
             ))),
             // Meka's own words for the turn or the model; what was typed is drawn instead.
             ContentBlock::TurnContext { .. }
@@ -191,7 +269,7 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
             ContentBlock::Image { source } => {
                 drawn.push(Drawn::Item(Item::Image(picture_of(
                     source,
-                    stored.pictures,
+                    self.stored.pictures,
                 ))));
             }
             // A block with no words is none: the live run let its counter go as it ended.
@@ -212,7 +290,7 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
             })),
             // A call of a reply cut before it ended never ran, and the live screen took it out
             // when its turn ended.
-            ContentBlock::ToolUse { .. } if cut => {}
+            ContentBlock::ToolUse { .. } if self.cut => {}
             ContentBlock::ToolUse {
                 id, name, input, ..
             } => drawn.push(Drawn::Item(Item::ToolCall {
@@ -237,12 +315,6 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
                 is_error,
                 display,
             } => {
-                if let Some(items) = display
-                    .as_ref()
-                    .and_then(|display| display.checklist.clone())
-                {
-                    checklist = Some(items);
-                }
                 let (text, images) = result_text(content);
                 drawn.push(Drawn::Result {
                     call: tool_use_id.clone(),
@@ -254,29 +326,28 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
             }
         }
     }
-    drawn.extend(checklist.take().map(Drawn::Checklist));
-    if no_answer {
-        drawn.push(Drawn::Item(Item::note(NO_ANSWER)));
+}
+
+/// What stopped the last reply that made calls, carried through a turn's run from the reply's row
+/// to the row that answers its calls, where it is said: the one rule both halves say a reply's
+/// stop by.
+#[derive(Debug, Default)]
+pub(super) struct ReplyStop(Option<String>);
+
+impl ReplyStop {
+    /// What to say now that `piece`, a row's [`Drawn::Stopped`] or [`Drawn::RoundAnswered`], is
+    /// drawn: a reply's stop is held and says nothing yet; a round answered says the stop held,
+    /// once. Any other piece says nothing.
+    pub(super) fn say(&mut self, piece: Drawn) -> Option<String> {
+        match piece {
+            Drawn::Stopped(direction) => {
+                self.0 = direction;
+                None
+            }
+            Drawn::RoundAnswered => self.0.take(),
+            _ => None,
+        }
     }
-    // A reply that made calls and stopped for a reason that is not a round's is said after the
-    // round's results, as the live screen said it, and not at all when no round ran.
-    drawn.push(if message.carries_tool_results() {
-        Drawn::RoundAnswered
-    } else {
-        Drawn::Stopped(
-            reply
-                .as_ref()
-                .filter(|_| {
-                    message
-                        .content
-                        .iter()
-                        .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
-                })
-                .and_then(|reply| reply.stop.as_ref())
-                .and_then(|stop| crate::render::reply_stop_direction(stop.reason)),
-        )
-    });
-    drawn
 }
 
 /// A compaction's row, and what it did: the checkpoint's steps, as a turn's are drawn, then its
@@ -349,7 +420,7 @@ fn history_edge_turns(page: &HistoryPage) -> (Option<Uuid>, Option<Uuid>) {
 impl Transcript {
     /// What a row is drawn with that it does not hold: the turns, the tasks and the pictures the
     /// transcript has been handed.
-    fn stored(&self) -> Stored<'_> {
+    pub(super) fn stored(&self) -> Stored<'_> {
         Stored {
             turns: &self.turn_records,
             tasks: &self.background_tasks,
@@ -529,7 +600,7 @@ impl Transcript {
         // Where the run being drawn begins in `out`.
         let mut turn_start = 0;
         // What stopped a reply that made calls, said once the results that answered them are.
-        let mut stop_direction: Option<String> = None;
+        let mut stop = ReplyStop::default();
         for recorded in rows {
             let written = written_in(recorded);
             if written != turn {
@@ -539,7 +610,7 @@ impl Transcript {
                         out.push(entry);
                     }
                 }
-                stop_direction = None;
+                stop = ReplyStop::default();
                 turn_start = out.len();
             }
             turn = written;
@@ -579,9 +650,8 @@ impl Transcript {
                     Drawn::Checklist(items) => {
                         self.draw_batch_checklist(&mut out, &mut Some(items), &mut shown_checklist);
                     }
-                    Drawn::Stopped(direction) => stop_direction = direction,
-                    Drawn::RoundAnswered => {
-                        if let Some(direction) = stop_direction.take() {
+                    piece @ (Drawn::Stopped(_) | Drawn::RoundAnswered) => {
+                        if let Some(direction) = stop.say(piece) {
                             let entry = self.entry(Item::note(direction));
                             out.push(entry);
                         }
@@ -639,6 +709,59 @@ impl Transcript {
         }
         self.orphan_results.insert(call, result);
     }
+}
+
+/// A runtime over a temporary installation whose `config.toml` is `config`, on `clock`, serving
+/// `serves`, its sessions scripted by `providers` and given `tools`: what the tests of the stored
+/// half and of the live half draw through. The directory holds the installation until it is
+/// dropped.
+#[cfg(test)]
+pub(super) async fn runtime_for_test(
+    config: &str,
+    clock: meka_base::clock::Clock,
+    serves: crate::runtime::process::Serves,
+    providers: Option<meka_provider::ProviderFactory>,
+    tools: Vec<std::sync::Arc<dyn meka_tools::Tool>>,
+) -> (tempfile::TempDir, crate::runtime::process::Runtime) {
+    use crate::runtime::process::{Runtime, RuntimeSettings, RuntimeSetup};
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let directory = root.path().join("config");
+    let data = root.path().join("data");
+    std::fs::create_dir_all(&directory).expect("the config directory");
+    std::fs::create_dir_all(&data).expect("the data directory");
+    std::fs::write(directory.join("config.toml"), config).expect("config.toml");
+    let directories = meka_base::paths::Directories::new(Some(directory), Some(data));
+    let config = meka_base::config::ResolvedConfig::resolve(
+        meka_base::config::CliOverrides::default(),
+        &meka_base::config::Environment::default(),
+        &directories,
+    );
+    let runtime = Runtime::open(RuntimeSetup {
+        config,
+        clock,
+        serves,
+        settings: RuntimeSettings {
+            idle_release: None,
+            delete_when_idle: false,
+            max_concurrent_turns: None,
+            inbox_retry_ceiling: std::time::Duration::from_secs(60),
+            reattach_grace: std::time::Duration::from_secs(30),
+            shutdown_grace: std::time::Duration::from_secs(5),
+            replay_events: 0,
+            default_directory: None,
+        },
+        serving: None,
+        item_error_text: None,
+        item_reason_text: None,
+        one_shot: false,
+        mcp_without_servers: false,
+        providers,
+        tools,
+    })
+    .await
+    .expect("the runtime opens")
+    .runtime;
+    (root, runtime)
 }
 
 #[cfg(test)]
