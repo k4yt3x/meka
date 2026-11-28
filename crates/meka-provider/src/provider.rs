@@ -215,8 +215,8 @@ pub type PreviousMessageSlot = Arc<std::sync::Mutex<Option<String>>>;
 /// the message id the response carried, and where the turn of the request it answered stood.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainResponse {
-    pub message_id: Option<String>,
-    pub turn_position: Option<meka_base::stats::TurnPosition>,
+    pub(crate) message_id: Option<String>,
+    pub(crate) turn_position: Option<meka_base::stats::TurnPosition>,
 }
 
 /// The main thread's responses as Claude Code keeps them for that header: the last one received,
@@ -365,7 +365,7 @@ impl Attribution {
     /// since a worker's compaction is one too; then a worker's turn; then a turn of the
     /// conversation. `None` for a request that is none of those, which Claude Code leaves
     /// unclassified as well.
-    pub fn request_class(&self) -> Option<&'static str> {
+    pub(crate) fn request_class(&self) -> Option<&'static str> {
         if self.compaction.is_some() {
             Some("compaction")
         } else if self.worker.is_some() {
@@ -428,7 +428,7 @@ impl Attribution {
     }
 
     /// The id of the response before this request in its conversation, if one was recorded.
-    pub fn previous_request_id(&self) -> Option<String> {
+    pub(crate) fn previous_request_id(&self) -> Option<String> {
         self.previous_request
             .as_ref()
             .and_then(|slot| meka_base::sync::lock(slot).clone())
@@ -436,7 +436,7 @@ impl Attribution {
 
     /// Remember a response's request id where the conversation's next request reads it. A
     /// malformed id is ignored rather than sent back: the header is Anthropic's to shape.
-    pub fn record_request_id(&self, request_id: &str) {
+    pub(crate) fn record_request_id(&self, request_id: &str) {
         if !is_anthropic_request_id(request_id) {
             tracing::debug!("ignoring malformed provider request id '{request_id}'");
             return;
@@ -446,7 +446,7 @@ impl Attribution {
         }
     }
 
-    pub fn previous_message_id(&self) -> Option<String> {
+    pub(crate) fn previous_message_id(&self) -> Option<String> {
         self.previous_message
             .as_ref()
             .and_then(|slot| meka_base::sync::lock(slot).clone())
@@ -455,13 +455,13 @@ impl Attribution {
     /// Whether this request reports `diagnostics.previous_message_id`: a turn of the conversation,
     /// a worker's included, or a compaction carrying copies of the turn's slots. A request built
     /// with no attribution, as the account calls are, carries no message slot and reports none.
-    pub fn is_conversation_turn(&self) -> bool {
+    pub(crate) fn is_conversation_turn(&self) -> bool {
         self.previous_message.is_some()
     }
 }
 
 /// Record a response's message id into `slot`, ignoring anything that is not an Anthropic id.
-pub fn record_message_id(slot: &PreviousMessageSlot, message_id: &str) {
+pub(crate) fn record_message_id(slot: &PreviousMessageSlot, message_id: &str) {
     if !is_anthropic_message_id(message_id) {
         tracing::debug!("ignoring malformed provider message id '{message_id}'");
         return;
@@ -1466,6 +1466,51 @@ mod attribution_tests;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::*;
+
+    impl MainResponse {
+        /// A response the main thread received, for a test above that arms one by hand.
+        pub fn for_test(
+            message_id: Option<String>,
+            turn_position: Option<meka_base::stats::TurnPosition>,
+        ) -> Self {
+            Self {
+                message_id,
+                turn_position,
+            }
+        }
+    }
+
+    impl Attribution {
+        /// [`Self::request_class`], for a test above.
+        pub fn request_class_for_test(&self) -> Option<&'static str> {
+            self.request_class()
+        }
+
+        /// [`Self::is_conversation_turn`], for a test above.
+        pub fn is_conversation_turn_for_test(&self) -> bool {
+            self.is_conversation_turn()
+        }
+
+        /// [`Self::previous_request_id`], for a test above.
+        pub fn previous_request_id_for_test(&self) -> Option<String> {
+            self.previous_request_id()
+        }
+
+        /// [`Self::previous_message_id`], for a test above.
+        pub fn previous_message_id_for_test(&self) -> Option<String> {
+            self.previous_message_id()
+        }
+
+        /// [`Self::record_request_id`], for a test above that stands in for a response.
+        pub fn record_request_id_for_test(&self, request_id: &str) {
+            self.record_request_id(request_id);
+        }
+    }
+
+    /// [`record_message_id`], for a test above that stands in for a response.
+    pub fn record_message_id_for_test(slot: &PreviousMessageSlot, message_id: &str) {
+        record_message_id(slot, message_id);
+    }
 
     pub fn provider_for_test() -> ClaudeSubscriptionProvider {
         provider_with_base(None)

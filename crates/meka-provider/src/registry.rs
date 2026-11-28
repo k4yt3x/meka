@@ -978,39 +978,6 @@ pub async fn profile_for_config(
     )
     .await
 }
-/// The profile a session records, when `config.toml` no longer has it.
-///
-/// The one failure `--profile` is the fix for, and the only one worth naming a session in a hint
-/// about: a profile that is configured but unusable (no stored credential, an endpoint that
-/// refuses) is not moved by repinning the row.
-///
-/// The recorded name is compared against the configured set and nothing else, with no test for the
-/// empty one a migrated store can hold. `""` is a name that resolves to nothing, which is exactly
-/// what this asks, so it answers correctly without this function having to know where it came
-/// from.
-///
-/// The name itself is not returned, because nothing needs it: the refusal already printed names the
-/// profile, and the hint this gates adds only the repin command.
-///
-/// A read failure answers `false`: this runs only to decorate an error that has already been
-/// printed, and failing the process over the decoration would replace a useful message with a
-/// useless one.
-pub async fn recorded_profile_is_gone(
-    store: &Store,
-    config: &ResolvedConfig,
-    session_id: Uuid,
-) -> bool {
-    match store.recorded_profile(session_id).await {
-        Ok(Some(profile)) => !config.profiles.contains_key(&profile),
-        Ok(None) => false,
-        Err(error) => {
-            tracing::debug!(
-                "failed to read session {session_id}'s recorded profile for the setup hint: {error}"
-            );
-            false
-        }
-    }
-}
 /// Turn a session's profile into the provider it names and the per-profile facts that come with it.
 ///
 /// The one producer of [`ResolvedProfile`], so building a session and moving one mid-conversation

@@ -74,7 +74,11 @@ const RETRY_AFTER_CAP: Duration = Duration::from_secs(60);
 /// [`BACKOFF_CAP`] rather than a number of its own, because that is already this module's answer to
 /// "the longest a single wait is ever worth", and two constants would drift. It is a *floor*, not
 /// the whole answer: see [`outage_reprieve`].
-pub const OUTAGE_REPRIEVE: Duration = BACKOFF_CAP;
+pub(crate) const OUTAGE_REPRIEVE: Duration = BACKOFF_CAP;
+
+/// [`OUTAGE_REPRIEVE`], for a test above.
+#[cfg(any(test, feature = "testing"))]
+pub const OUTAGE_REPRIEVE_FOR_TEST: Duration = OUTAGE_REPRIEVE;
 
 /// How long a profile that failed a turn over to a fallback is skipped at the start of later
 /// turns: long enough that an outage is not probed on every turn, short enough that a recovered

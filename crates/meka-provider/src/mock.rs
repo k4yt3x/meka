@@ -262,7 +262,7 @@ pub struct MockProvider {
     /// Whether every round of a turn carries the whole conversation, for instance, cannot be seen
     /// in the response at all, so a test that did not record this had nothing to assert against
     /// and passed with the production path reverted.
-    streams: Mutex<Vec<StreamRequest>>,
+    streams: Mutex<Vec<RecordedStream>>,
     /// Told each time a `stream` call is recorded, for a test that waits for the provider to be
     /// asked rather than yielding until it has been.
     recorded: tokio::sync::Notify,
@@ -278,16 +278,16 @@ pub struct MockProvider {
 /// One recorded [`Provider::stream`] call. Owned rather than borrowed because a test inspects it
 /// after the turn has finished and the caller's slices are long gone.
 ///
-/// Only ever read from `#[cfg(test)]` code, but recorded unconditionally: the recording lives in
-/// `stream`, which is one function compiled for both builds, and splitting it would put a `cfg` in
-/// the middle of the mock's hot path to save three fields in a binary that already carries the
-/// whole mock.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Only ever read by a test, through [`MockProvider::streams`], but recorded unconditionally: the
+/// recording lives in `stream`, which is one function compiled for both builds, and splitting it
+/// would put a `cfg` in the middle of the mock's hot path to save three fields in a binary that
+/// already carries the whole mock.
+#[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
 #[derive(Debug, Clone)]
-pub struct StreamRequest {
-    pub system_prompt: String,
-    pub messages: Vec<Message>,
-    pub tools: Vec<ToolDefinition>,
+pub(crate) struct RecordedStream {
+    pub(crate) system_prompt: String,
+    pub(crate) messages: Vec<Message>,
+    pub(crate) tools: Vec<ToolDefinition>,
     /// The prompt this request was attributed to, read the way a real provider reads it while
     /// building its billing header.
     ///
@@ -295,27 +295,66 @@ pub struct StreamRequest {
     /// streaming path hands `stream` to `tokio::spawn`, task-locals do not cross a spawn, and
     /// nothing in the response reveals whether the attribution made it. Without this the wrapper
     /// that carries it over can be deleted and every test still passes.
-    pub prompt_id: Option<uuid::Uuid>,
+    pub(crate) prompt_id: Option<uuid::Uuid>,
     /// Where that prompt came from, recorded for the same reason.
-    pub turn_origin: Option<meka_base::turn::TurnSource>,
+    pub(crate) turn_origin: Option<meka_base::turn::TurnSource>,
     /// Where that prompt's turn stood, recorded for the same reason.
-    pub turn_position: Option<meka_base::stats::TurnPosition>,
+    pub(crate) turn_position: Option<meka_base::stats::TurnPosition>,
     /// The session the request named, for the same reason: a ChatGPT request sends it as its
     /// cache affinity, and a turn that reads it before the session exists sends none.
-    pub session_id: Option<uuid::Uuid>,
+    pub(crate) session_id: Option<uuid::Uuid>,
     /// The session at the root of the request's family, for the same reason.
-    pub root_session_id: Option<uuid::Uuid>,
+    pub(crate) root_session_id: Option<uuid::Uuid>,
     /// The response before a compaction the request named, for the same reason.
-    pub response_before_compaction: Option<crate::MainResponse>,
+    pub(crate) response_before_compaction: Option<crate::MainResponse>,
     /// The tools the session had called when the request was built, for the same reason.
+    pub(crate) tools_used: Vec<meka_base::stats::ToolUsed>,
+}
+
+/// A [`Provider::stream`] call as [`MockProvider::streams`] hands it to a test above: what the
+/// call was handed, field by field as [`RecordedStream`] holds it.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Debug, Clone)]
+pub struct StreamRequest {
+    pub system_prompt: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolDefinition>,
+    pub prompt_id: Option<uuid::Uuid>,
+    pub turn_origin: Option<meka_base::turn::TurnSource>,
+    pub turn_position: Option<meka_base::stats::TurnPosition>,
+    pub session_id: Option<uuid::Uuid>,
+    pub root_session_id: Option<uuid::Uuid>,
+    pub response_before_compaction: Option<crate::MainResponse>,
     pub tools_used: Vec<meka_base::stats::ToolUsed>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl From<RecordedStream> for StreamRequest {
+    fn from(recorded: RecordedStream) -> Self {
+        Self {
+            system_prompt: recorded.system_prompt,
+            messages: recorded.messages,
+            tools: recorded.tools,
+            prompt_id: recorded.prompt_id,
+            turn_origin: recorded.turn_origin,
+            turn_position: recorded.turn_position,
+            session_id: recorded.session_id,
+            root_session_id: recorded.root_session_id,
+            response_before_compaction: recorded.response_before_compaction,
+            tools_used: recorded.tools_used,
+        }
+    }
 }
 
 impl MockProvider {
     /// What each `stream` call was handed so far, in order.
     #[cfg(any(test, feature = "testing"))]
     pub fn streams(&self) -> Vec<StreamRequest> {
-        meka_base::sync::lock(&self.streams).clone()
+        meka_base::sync::lock(&self.streams)
+            .iter()
+            .cloned()
+            .map(StreamRequest::from)
+            .collect()
     }
 
     /// Wait until `count` `stream` calls have been recorded.
@@ -660,7 +699,7 @@ impl Provider for MockProvider {
             attribution,
             ..
         } = request;
-        meka_base::sync::lock(&self.streams).push(StreamRequest {
+        meka_base::sync::lock(&self.streams).push(RecordedStream {
             system_prompt: system_prompt.to_string(),
             messages: messages.to_vec(),
             tools: tools.to_vec(),

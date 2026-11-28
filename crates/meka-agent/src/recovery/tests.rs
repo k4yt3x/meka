@@ -452,7 +452,7 @@ async fn the_reprieve_waits_as_long_as_the_provider_asked() {
     );
     assert_eq!(
         started.elapsed(),
-        meka_provider::retry::OUTAGE_REPRIEVE,
+        meka_provider::retry::OUTAGE_REPRIEVE_FOR_TEST,
         "and with no hint it is still the constant, not whatever the last one said"
     );
 }

@@ -2460,13 +2460,13 @@ async fn a_compaction_arms_the_response_before_it_for_the_main_requests_after() 
         text_round("after"),
     ]));
     let (agent, store) = agent_with_checkpoint(provider.clone(), true).await;
-    let before = meka_provider::MainResponse {
-        message_id: Some("msg_01before".to_string()),
-        turn_position: Some(meka_base::stats::TurnPosition {
+    let before = meka_provider::MainResponse::for_test(
+        Some("msg_01before".to_string()),
+        Some(meka_base::stats::TurnPosition {
             prompt_index: 2,
             turn_index: 2,
         }),
-    };
+    );
     *meka_base::sync::lock(&agent.main_thread.last) = Some(before.clone());
     let armed = || meka_base::sync::lock(&agent.main_thread.before_compaction).clone();
     let mut messages = conversation();
@@ -2676,32 +2676,32 @@ async fn a_compaction_s_requests_name_the_conversation_s_ids_without_moving_them
     *meka_base::sync::lock(&agent.previous_request) = Some("req_011last".to_string());
 
     let attribution = agent.compaction_attribution(&CompactRequest::new(CompactionTrigger::Manual));
-    assert_eq!(attribution.request_class(), Some("compaction"));
+    assert_eq!(attribution.request_class_for_test(), Some("compaction"));
     assert!(
-        attribution.is_conversation_turn(),
+        attribution.is_conversation_turn_for_test(),
         "the compaction reports `diagnostics`"
     );
     assert_eq!(
-        attribution.previous_message_id().as_deref(),
+        attribution.previous_message_id_for_test().as_deref(),
         Some("msg_01last")
     );
     assert_eq!(
-        attribution.previous_request_id().as_deref(),
+        attribution.previous_request_id_for_test().as_deref(),
         Some("req_011last")
     );
 
-    attribution.record_request_id("req_011compaction");
-    meka_provider::record_message_id(
+    attribution.record_request_id_for_test("req_011compaction");
+    meka_provider::testing::record_message_id_for_test(
         attribution.previous_message.as_ref().expect("a copy"),
         "msg_01compaction",
     );
     assert_eq!(
-        attribution.previous_request_id().as_deref(),
+        attribution.previous_request_id_for_test().as_deref(),
         Some("req_011compaction"),
         "the copy took the compaction's own answer"
     );
     assert_eq!(
-        attribution.previous_message_id().as_deref(),
+        attribution.previous_message_id_for_test().as_deref(),
         Some("msg_01compaction")
     );
     assert_eq!(

@@ -146,7 +146,7 @@ pub(super) struct TurnRecovery {
     /// Set once the model has been nudged for a user-visible response this turn, so the recovery
     /// fires at most once and can't loop (see [`should_nudge_thinking_only`]).
     pub(super) thinking_only_nudged: bool,
-    /// Whether this turn has already spent its [`meka_provider::retry::OUTAGE_REPRIEVE`]: the
+    /// Whether this turn has already spent its `meka_provider::retry::OUTAGE_REPRIEVE`: the
     /// one wait-and-re-send-unchanged that separates a provider having a moment from a
     /// provider that cannot handle this body. Once per turn, on the first rejection that could
     /// be either, because a second would only re-measure what the first already answered.
