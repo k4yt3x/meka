@@ -250,7 +250,6 @@ pub(super) async fn record_connect_failure(
         at: std::time::Instant::now(),
         needs,
     });
-    entry.tell_status(&previous, &state);
     drop(state);
     entry.retire(previous);
 }

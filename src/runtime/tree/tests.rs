@@ -8812,7 +8812,7 @@ async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
         manager
             .server_entry(server)
             .expect("a configured server")
-            .record_instructions(Some(guidance.to_string()));
+            .record_instructions_for_test(Some(guidance.to_string()));
     }
     runtime
         .store_for_test()

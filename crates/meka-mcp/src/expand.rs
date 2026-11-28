@@ -13,22 +13,22 @@ use meka_base::config::{Expansion, McpServerConfig, expand_env_vars};
 
 /// What `${VAR}` expansion could not resolve in a server's config.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Unresolved {
+pub(crate) struct Unresolved {
     /// Every name left literal, in first-seen order.
-    pub names: Vec<String>,
+    pub(crate) names: Vec<String>,
     /// Every reference the grammar does not accept, as written and in first-seen order; see
     /// [`meka_base::config::Expansion::malformed`].
-    pub malformed: Vec<String>,
+    pub(crate) malformed: Vec<String>,
     /// Whether any of them sat in `args`, `env`, `url` or `headers`, the fields that reach the
     /// other side. A literal `Bearer ${TOKEN}` sent to a third party is a request that cannot
     /// succeed and a string the operator meant to keep in the environment; the server is refused
     /// rather than connected.
-    pub in_secret_bearing_fields: bool,
+    pub(crate) in_secret_bearing_fields: bool,
 }
 
 impl Unresolved {
     /// What was left literal, for the refusal and the warning that name it.
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         let mut parts = Vec::new();
         if !self.names.is_empty() {
             parts.push(format!(

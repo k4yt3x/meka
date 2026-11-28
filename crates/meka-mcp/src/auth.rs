@@ -24,7 +24,7 @@ use super::{McpRunningService, handler::MekaClientHandler};
 /// canonical form RFC 8707 gives a resource, which the MCP authorization spec names a server by.
 /// Scheme and host lowercase and a default port dropped, as the URL parser leaves them, and no
 /// fragment or trailing slash. A string that is not a URL stands for itself.
-pub fn canonical_endpoint(url: &str) -> String {
+pub(crate) fn canonical_endpoint(url: &str) -> String {
     let url = url.trim();
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return url.to_string();

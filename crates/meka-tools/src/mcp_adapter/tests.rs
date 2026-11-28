@@ -243,7 +243,9 @@ async fn discovery_defers_every_tool_the_eager_allowlist_does_not_name() {
     .await
     .expect("prepare");
     context.set_manager(Arc::downgrade(&manager));
-    let entry = manager.entry("notion").expect("the configured entry");
+    let entry = manager
+        .server_entry("notion")
+        .expect("the configured entry");
 
     // No registry attached yet: `Assembly::build` starts the connector before any session
     // exists, so this is the ordering that made the marks vanish.
@@ -312,7 +314,9 @@ async fn discovery_follows_the_server_s_deferral_for_the_tools_it_does_not_name(
         .await
         .expect("prepare");
         context.set_manager(Arc::downgrade(&manager));
-        let entry = manager.entry("notion").expect("the configured entry");
+        let entry = manager
+            .server_entry("notion")
+            .expect("the configured entry");
         meka_mcp::testing::connect_one(
             Arc::clone(&entry),
             Arc::clone(&manager),
@@ -395,7 +399,7 @@ async fn a_reconnect_re_lists_a_server_whose_tools_have_changed() {
     let registry = crate::ToolRegistry::new();
     let _subscription =
         crate::mcp_adapter::attach_session_registry(&manager, registry.clone()).await;
-    let entry = manager.entry("stub").expect("the configured entry");
+    let entry = manager.server_entry("stub").expect("the configured entry");
 
     meka_mcp::testing::connect_one(
         Arc::clone(&entry),
@@ -469,10 +473,10 @@ async fn shutdown_runs_while_the_manager_is_still_shared() {
         "the manager must be shared for this test to mean anything"
     );
 
-    // Runs anyway. That this compiles at all is half the guard: `shutdown` taking `&self` is
+    // Runs anyway. That this compiles at all is half the guard: the shutdown taking `&self` is
     // what makes it reachable, and a change back to `self` would fail here rather than silently
     // restoring the warn-and-skip behavior at runtime.
-    manager.shutdown().await;
+    manager.shutdown_within(meka_mcp::SHUTDOWN_BUDGET).await;
 
     // A `Pending` entry has no service, so it is left as it was; only `Connected` entries carry
     // something to close, and those are left `Disabled` once their service has been taken.
@@ -681,7 +685,7 @@ async fn a_worker_registry_takes_the_listing_without_asking_the_server_again() {
     context.set_manager(Arc::downgrade(&manager));
     for name in ["notion", "linear"] {
         meka_mcp::testing::connect_one(
-            manager.entry(name).expect("the configured entry"),
+            manager.server_entry(name).expect("the configured entry"),
             Arc::clone(&manager),
             std::time::Duration::from_secs(20),
         )
@@ -689,7 +693,7 @@ async fn a_worker_registry_takes_the_listing_without_asking_the_server_again() {
     }
     // The snapshot holds a listing for a server that is not connected now, as it does for one
     // that is reconnecting.
-    let ida = manager.entry("ida").expect("the configured entry");
+    let ida = manager.server_entry("ida").expect("the configured entry");
     manager
         .update_server_tools_for_test(&ida, ServerTools {
             tools: vec![fixture_tool("mcp__ida__decompile")],
@@ -777,7 +781,9 @@ async fn a_registry_attaching_after_discovery_still_learns_which_tools_are_defer
     )
     .await
     .expect("prepare");
-    let notion = manager.entry("notion").expect("the configured entry");
+    let notion = manager
+        .server_entry("notion")
+        .expect("the configured entry");
 
     manager
         .update_server_tools_for_test(&notion, ServerTools {
@@ -821,7 +827,9 @@ async fn a_registry_the_client_writes_takes_a_listing_at_once_and_stages_nothing
     )
     .await
     .expect("prepare");
-    let notion = manager.entry("notion").expect("the configured entry");
+    let notion = manager
+        .server_entry("notion")
+        .expect("the configured entry");
     let registry = crate::ToolRegistry::new();
     let _subscription =
         crate::mcp_adapter::attach_session_registry(&manager, registry.clone()).await;
@@ -850,7 +858,9 @@ async fn a_follower_takes_the_registrys_place_until_it_is_ended() {
     )
     .await
     .expect("prepare");
-    let notion = manager.entry("notion").expect("the configured entry");
+    let notion = manager
+        .server_entry("notion")
+        .expect("the configured entry");
     manager
         .update_server_tools_for_test(&notion, ServerTools {
             tools: vec![fixture_tool("mcp__notion__search")],
@@ -918,7 +928,9 @@ async fn a_follower_is_subscribed_before_the_registrys_own_subscription_ends() {
     )
     .await
     .expect("prepare");
-    let notion = manager.entry("notion").expect("the configured entry");
+    let notion = manager
+        .server_entry("notion")
+        .expect("the configured entry");
     manager
         .update_server_tools_for_test(&notion, ServerTools {
             tools: vec![fixture_tool("mcp__notion__search")],
@@ -984,7 +996,7 @@ async fn attach_registry_races_with_update_without_losing_tools() {
         let manager = Arc::clone(&manager);
         let name = name.clone();
         update_handles.push(tokio::spawn(async move {
-            let entry = manager.entry(&name).expect("the configured entry");
+            let entry = manager.server_entry(&name).expect("the configured entry");
             manager
                 .update_server_tools_for_test(&entry, ServerTools {
                     tools: vec![fixture_tool(&format!("mcp__{name}__ping"))],
@@ -1080,7 +1092,7 @@ async fn the_probe_settles_the_era_with_each_server() {
     modern.connect().await;
     assert_eq!(modern.version().await, "2026-07-28");
     assert_eq!(
-        modern.entry.instructions().as_deref(),
+        modern.entry.instructions_for_test().as_deref(),
         Some("call search first")
     );
     assert!(modern.registry.get("mcp__stub__search").is_some());
@@ -1105,7 +1117,10 @@ async fn the_probe_settles_the_era_with_each_server() {
     .await;
     legacy.connect().await;
     assert_eq!(legacy.version().await, "2025-11-25");
-    assert_eq!(legacy.entry.instructions().as_deref(), Some("legacy"));
+    assert_eq!(
+        legacy.entry.instructions_for_test().as_deref(),
+        Some("legacy")
+    );
     assert!(legacy.registry.get("mcp__stub__search").is_some());
     assert_eq!(&legacy.logged_methods()[..2], [
         "server/discover",
@@ -1148,7 +1163,7 @@ async fn a_failed_first_listing_fails_the_connect_until_a_retry_lists() {
         "tools": ["search"], "fail_list": -32603
     }))
     .await;
-    let mut required = McpServerConfig::clone(&stub.entry.config());
+    let mut required = McpServerConfig::clone(&stub.entry.config_for_test());
     required.required = Some(true);
     stub.entry.set_config_for_test(required);
     stub.connect().await;

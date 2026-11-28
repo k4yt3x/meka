@@ -42,8 +42,8 @@ pub(crate) fn require_server<'a>(
 }
 
 /// The endpoint `config`'s credentials are bound to and presented at: its `url` with every
-/// `${VAR}` expanded as a connect expands it, in [`meka_mcp::auth::canonical_endpoint`]'s
-/// form; empty for a stdio server, which holds none. Refused when this process's environment
+/// `${VAR}` expanded as a connect expands it, in `meka_mcp::auth::canonical_endpoint`'s form;
+/// empty for a stdio server, which holds none. Refused when this process's environment
 /// leaves a reference in the `url` unresolved: a binding made from the literal would hold the
 /// credential for a URL no connect reaches, for good.
 pub(crate) fn endpoint_of(config: &McpServerConfig) -> Result<String> {
