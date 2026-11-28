@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
-use super::*;
-use crate::host::LiveOutput;
+use super::{super::updates::LiveOutput, *};
 
 #[test]
 fn tool_kind_for_covers_builtins() {

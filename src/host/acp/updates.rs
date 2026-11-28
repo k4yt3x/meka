@@ -42,19 +42,15 @@ use super::{
     options::mode_id_for,
     prompt::{acp_stop_reason, usage_of},
 };
-use crate::{
-    host::{LiveOutput, LiveOutputMode},
-    runtime::{
-        catalog::Blob,
-        event::{
-            Answer, ApprovalAnswer, CheckpointCall, CompactionEvent, Event, InboxChange,
-            MessageRef, Notice, NoticeKind, OpenedOn, PartDelta, PartEvent, PartKind, PartRef,
-            Preview, Prompt, PromptEvent, PromptId, PromptKind, PromptOutcome, Recorded, Row,
-            SessionRecord, SessionSettings, Snapshot, TurnClosing, TurnEvent, TurnOpening, Unasked,
-            Withdrawal,
-        },
-        handle::SettingChange,
+use crate::runtime::{
+    catalog::Blob,
+    event::{
+        Answer, ApprovalAnswer, CheckpointCall, CompactionEvent, Event, InboxChange, MessageRef,
+        Notice, NoticeKind, OpenedOn, PartDelta, PartEvent, PartKind, PartRef, Preview, Prompt,
+        PromptEvent, PromptId, PromptKind, PromptOutcome, Recorded, Row, SessionRecord,
+        SessionSettings, Snapshot, TurnClosing, TurnEvent, TurnOpening, Unasked, Withdrawal,
     },
+    handle::SettingChange,
 };
 
 /// What the translator gives its reader to do, in order.
@@ -746,7 +742,7 @@ impl Updates {
             .status(ToolCallStatus::InProgress)
             .locations(tool_locations(name, input, &self.cwd))
             .raw_input(input.clone());
-        if live && crate::host::streams_output(name) {
+        if live && streams_output(name) {
             let mode = if self.client.renders_agent_terminals() {
                 LiveOutputMode::Terminal
             } else {
@@ -778,21 +774,7 @@ impl Updates {
     ) {
         let card = self.call_ids.close(id);
         let name = self.tools.remove(&card).unwrap_or_default();
-        let mut live = self.live.remove(&card);
-        // In terminal mode the client's scrollback is the only copy of what was printed.
-        if let Some(view) = live.as_mut()
-            && view.mode == LiveOutputMode::Terminal
-            && let Some(pending) = view.take_pending()
-        {
-            self.say(
-                SessionUpdate::ToolCallUpdate(live_output_update(
-                    &card,
-                    LiveOutputMode::Terminal,
-                    &pending,
-                )),
-                said,
-            );
-        }
+        let live = self.live.remove(&card);
         let status = if is_error {
             ToolCallStatus::Failed
         } else {
@@ -1489,6 +1471,91 @@ fn inlined_results(
             other => other.clone(),
         })
         .collect()
+}
+
+/// How the client shows a running command's output, which decides what one update carries.
+///
+/// The two modes are not cosmetic variants of each other. In [`Self::Terminal`] the client renders
+/// agent-owned terminals and owns a scrollback that Meka appends to, so an update carries only the
+/// bytes not yet sent and the whole output is available at the far end. In [`Self::Text`] the
+/// client can only replace a block of text, so Meka keeps the running output itself and re-sends a
+/// window of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveOutputMode {
+    /// The client appends what it is sent.
+    Terminal,
+    /// The client replaces what it shows with what it is sent.
+    Text,
+}
+
+/// Whether a tool's output is relayed while it runs. Only `shell_execute` emits
+/// [`meka_base::frontend::FrontendEvent::ToolCallOutputDelta`], and it is the one tool whose result
+/// can be minutes away; a live view opened for anything else would show nothing.
+fn streams_output(tool_name: &str) -> bool {
+    tool_name == "shell_execute"
+}
+
+/// Per-tool-call state for relaying a running command's output.
+pub(crate) struct LiveOutput {
+    mode: LiveOutputMode,
+    /// Text still to show. In [`LiveOutputMode::Text`] this is the whole (tail-capped) output,
+    /// re-sent with every delta. In [`LiveOutputMode::Terminal`] it holds a delta only while
+    /// [`LiveOutput::append`] hands it over, and is empty between deltas, because the client keeps
+    /// the scrollback.
+    text: String,
+}
+
+/// How much of the tail to keep visible while a command runs, in [`LiveOutputMode::Text`] only.
+/// That mode re-sends its whole buffer with every delta, so an uncapped buffer would make a chatty
+/// command cost quadratic in its own output. The terminal mode appends and needs no cap.
+const LIVE_OUTPUT_TAIL_BYTES: usize = 8 * meka_base::text::KIB;
+
+impl LiveOutput {
+    /// A view that holds nothing yet, for a client that shows output as `mode` says.
+    pub(crate) fn new(mode: LiveOutputMode) -> Self {
+        Self {
+            mode,
+            text: String::new(),
+        }
+    }
+
+    /// Append a delta and return what to send now: in terminal mode the delta, none when it is
+    /// empty; in text mode the whole tail held. There is no throttle here: the runtime's sink
+    /// paces a command's output, coalescing it per call and sending what it held ahead of the
+    /// call's result.
+    pub(crate) fn append(&mut self, chunk: &str) -> Option<String> {
+        self.keep(chunk);
+        match self.mode {
+            // Appending: hand over the delta and hold nothing, so the same bytes are never sent
+            // twice.
+            LiveOutputMode::Terminal => {
+                if self.text.is_empty() {
+                    None
+                } else {
+                    Some(std::mem::take(&mut self.text))
+                }
+            }
+            LiveOutputMode::Text => Some(self.text.clone()),
+        }
+    }
+
+    /// Hold `chunk` with what is held, keeping only the tail a text view shows.
+    fn keep(&mut self, chunk: &str) {
+        self.text.push_str(chunk);
+        if self.mode == LiveOutputMode::Text && self.text.len() > LIVE_OUTPUT_TAIL_BYTES {
+            let mut cut = self.text.len() - LIVE_OUTPUT_TAIL_BYTES;
+            // A byte count can land inside a multi-byte character, and both slicing and draining
+            // there panic. Advance to a boundary before either.
+            while cut < self.text.len() && !self.text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            // Prefer opening the view at a line start rather than mid-line.
+            if let Some(offset) = self.text[cut..].find('\n') {
+                cut += offset + 1;
+            }
+            self.text.drain(..cut);
+        }
+    }
 }
 
 #[cfg(test)]

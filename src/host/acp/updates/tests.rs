@@ -1256,3 +1256,53 @@ fn a_late_answer_that_nothing_was_stopped_leaves_the_running_turn_s_stop() {
     )));
     assert_eq!(said, ["ended cancelled"]);
 }
+
+fn empty_live_output() -> LiveOutput {
+    LiveOutput::new(LiveOutputMode::Text)
+}
+
+/// The live view is capped, so a command that dumps far more than the cap doesn't make every
+/// subsequent update carry the whole history. Cutting must land on a line boundary and must
+/// never split a multi-byte character (slicing off one panics).
+#[test]
+fn live_output_trims_to_a_tail_on_a_line_boundary() {
+    let mut live = empty_live_output();
+    // Multi-byte content so a naive byte-offset cut would panic rather than merely look wrong.
+    let line = "ünïcödé filler line to push past the cap\n";
+    for _ in 0..(LIVE_OUTPUT_TAIL_BYTES / line.len() + 10) {
+        live.append(line);
+    }
+    let tail = live.append("final\n").expect("update");
+    assert!(
+        tail.len() <= LIVE_OUTPUT_TAIL_BYTES + line.len(),
+        "tail should stay near the cap; got {} bytes",
+        tail.len(),
+    );
+    assert!(tail.ends_with("final\n"), "the newest output must survive");
+    assert!(
+        tail.starts_with(line),
+        "the cut must land at a line start; got {:?}",
+        &tail[..line.len().min(tail.len())],
+    );
+}
+
+/// The tail cap exists only because text mode re-sends its buffer with every delta. Applying it to
+/// terminal mode would silently drop output the client can no longer recover, so a delta larger
+/// than the cap, as the sink's coalescing can make one, goes whole.
+#[test]
+fn live_output_terminal_mode_never_drops_output_to_the_tail_cap() {
+    let mut live = LiveOutput::new(LiveOutputMode::Terminal);
+    let line = "x".repeat(LIVE_OUTPUT_TAIL_BYTES) + "\n";
+    let mut delivered = String::new();
+    let rounds = (LIVE_OUTPUT_TAIL_BYTES / line.len()) + 8;
+    for _ in 0..rounds {
+        if let Some(chunk) = live.append(&line) {
+            delivered.push_str(&chunk);
+        }
+    }
+    assert_eq!(
+        delivered.len(),
+        line.len() * rounds,
+        "every byte must reach the client exactly once, past the text-mode cap",
+    );
+}

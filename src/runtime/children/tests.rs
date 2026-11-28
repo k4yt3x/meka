@@ -170,14 +170,13 @@ async fn the_listings_say_which_task_runs_which_worker() {
     );
 }
 
-/// Drive a spawn and hand back the spec that was recorded for the worker.
-async fn spawn_and_read_spec(
+/// Drive a spawn that must be refused and hand back its error. No worker can start under
+/// `no_children_for_test`, so a refusal is all a spawn here can answer.
+async fn refusal_of_a_spawn(
     params: ToolBuilderParams,
     parent_permission: Permission,
-    parent_sid: Uuid,
     input: serde_json::Value,
-) -> Result<SubagentSpec> {
-    let store = params.materials.store.clone();
+) -> MekaError {
     let spawn = AgentSpawnTool {
         parent_permission: SharedPermission::new(parent_permission, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
@@ -187,24 +186,16 @@ async fn spawn_and_read_spec(
         remaining_depth: 1,
         absolute_depth: 0,
     };
-    let output = spawn
+    match spawn
         .execute(
             input,
             meka_tools::ToolContext::for_test(CancellationToken::new()),
         )
-        .await?;
-    let text = output.text_content();
-    let agent_id: Uuid = text
-        .lines()
-        .find_map(|line| line.strip_prefix("Agent: "))
-        .and_then(|id| Uuid::parse_str(id.trim()).ok())
-        .unwrap_or_else(|| panic!("no agent id in: {text}"));
-    let _ = parent_sid;
-    let json = store
-        .load_subagent_spec(agent_id)
-        .await?
-        .expect("a spawned worker has a spec");
-    Ok(serde_json::from_str(&json).expect("spec decodes"))
+        .await
+    {
+        Ok(output) => panic!("the spawn must be refused; got {}", output.text_content()),
+        Err(error) => error,
+    }
 }
 
 /// `write` is refused rather than clamped to `read`, so a parent asking for it learns that no
@@ -221,14 +212,12 @@ async fn memory_write_is_refused_not_clamped() {
         meka_tools::session::SharedSessionId::new(Some(parent_sid)),
     );
 
-    let error = spawn_and_read_spec(
+    let error = refusal_of_a_spawn(
         params,
         Permission::Unrestricted,
-        parent_sid,
         serde_json::json!({ "prompt": "go", "memory": "write" }),
     )
-    .await
-    .expect_err("write is not grantable");
+    .await;
     assert!(error.to_string().contains("not available to sub-agents"));
     // A refused spawn leaves nothing behind.
     assert_eq!(

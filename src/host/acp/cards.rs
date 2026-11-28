@@ -13,8 +13,7 @@ use meka_base::{
     workspace::{SharedCwd, resolve_against_cwd},
 };
 
-use super::client::SharedClientState;
-use crate::host::LiveOutputMode;
+use super::{client::SharedClientState, updates::LiveOutputMode};
 
 /// `_meta` key naming an agent-owned terminal so the client registers it. Without this the client
 /// has nothing to attach output to and buffers it against an id it was never told about (Zed parks
