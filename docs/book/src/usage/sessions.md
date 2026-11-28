@@ -584,6 +584,9 @@ meka session set 550e8400 pinned true
 meka session set 550e8400 pinned false
 ```
 
+From the screen, `/pin on` pins the session you are in and `/pin off` unpins it; a bare `/pin` picks
+one of the two, the cursor on the pin as it stands.
+
 Pinned sessions are ordered among themselves by when they were pinned, newest on top, so the shelf
 does not reshuffle as you use them; unpin and pin again to move one to the top. `meka session
 show` prints when a session was pinned, the JSON forms carry it as `pinned_at`, and the listing
@@ -689,6 +692,11 @@ Read from stdin with `-`:
 ```bash
 cat session.json | meka session import -
 ```
+
+From the screen, `/import <file>` imports an archive the same way, reading a relative path from the
+session's working directory and `~` as your home directory, and names the new root's id for
+`/resume`; the screen stays on the session it is on. It takes no `--profile`, so every session keeps
+the profile its archive names, as an import without the flag does.
 
 The import preserves the full conversation, per-message timestamps, cumulative stats, scratchpad entries, the title and the pin, and the name of the profile the session ran on. That name is all an archive carries about the profile: the settings themselves come from whatever `[profiles.<name>]` and its account say on the installation importing it. An archive naming a profile this installation does not configure, on its root or on a sub-agent spawned with one, is refused rather than restored as a session every resume would refuse; `meka --profile <name> session import` moves every session in the archive onto a configured profile instead, the same explicit act that moves a session on resume. An archive that names no profile adopts this installation's default; if nothing can supply one, because no `default_profile` is set and several profiles are configured, the import is refused: name one with `meka --profile <name> session import`. An archive whose messages reference an image it does not carry and this store does not hold is refused as malformed before anything is written.
 

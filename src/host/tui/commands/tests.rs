@@ -121,6 +121,47 @@ fn the_project_grammar_parses_every_shape_to_a_verb() {
     }
 }
 
+/// Every shape `/pin` and `/import` take parses to its verb: `/pin` bare or with any word, which
+/// the screen answers, and `/import` with the whole of what follows as its file, or with none,
+/// which the holder answers.
+#[test]
+fn the_pin_and_import_grammar_parses_every_shape_to_a_verb() {
+    for (line, word) in [
+        ("/pin", None),
+        ("/pin on", Some("on")),
+        ("/pin off", Some("off")),
+        ("/pin maybe", Some("maybe")),
+    ] {
+        let command = parse_slash_command(line);
+        assert!(
+            matches!(&command, Some(SlashCommand::Pin(parsed)) if parsed.as_deref() == word),
+            "{line}"
+        );
+        assert_eq!(
+            command.map(|command| command.answered_by()),
+            Some(Answerer::Screen),
+            "{line}"
+        );
+    }
+    for (line, file) in [
+        ("/import", None),
+        ("/import   ", None),
+        ("/import archive.json", Some("archive.json")),
+        ("/import my archive.json", Some("my archive.json")),
+    ] {
+        let command = parse_slash_command(line);
+        assert!(
+            matches!(&command, Some(SlashCommand::Import(parsed)) if parsed.as_deref() == file),
+            "{line}"
+        );
+        assert_eq!(
+            command.map(|command| command.answered_by()),
+            Some(Answerer::Host),
+            "{line}"
+        );
+    }
+}
+
 /// A login from the screen that ends other than done or failed says how, where a failed one is
 /// said: not completed in time, with how to start it again; no address to open; its server
 /// removed. One a newer login replaced, or that leaving cut, says nothing.

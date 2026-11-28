@@ -159,6 +159,12 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
         editor_help: None,
     },
     HostCommand {
+        name: "pin",
+        help: "Pick or set whether this session is pinned",
+        arg_hint: "[on|off]",
+        editor_help: None,
+    },
+    HostCommand {
         name: "permission",
         help: "Pick or set the permission level",
         arg_hint: "[level]",
@@ -204,6 +210,12 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
         name: "export",
         help: "Export the current session as Markdown",
         arg_hint: "",
+        editor_help: None,
+    },
+    HostCommand {
+        name: "import",
+        help: "Import a session from a JSON export",
+        arg_hint: "<file>",
         editor_help: None,
     },
     HostCommand {

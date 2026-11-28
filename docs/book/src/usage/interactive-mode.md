@@ -351,10 +351,10 @@ PgDn and the wheel scroll it, its footer says how many rows are above and below,
 **Enter** closes it, and nothing of it stays on the transcript. What the screen holds the answer to
 works at any time, a turn running or not: the
 listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/help`, `/log`), the
-settings (`/permission`, `/approvals`, `/title`), `/task cancel` and `/schedule cancel`, and `/exit`.
-A change of level, approvals or title takes effect once the session has served it, a moment after the
+settings (`/permission`, `/approvals`, `/title`, `/pin`), `/task cancel` and `/schedule cancel`, and `/exit`.
+A change of level, approvals, title or pin takes effect once the session has served it, a moment after the
 key, and is refused when the session's row cannot record it.
-A command that needs the agent's turn to be over (`/compact`, `/rewind`, `/resume <id>`, `/fork`, `/export`,
+A command that needs the agent's turn to be over (`/compact`, `/rewind`, `/resume <id>`, `/fork`, `/export`, `/import`,
 `/cd`, `/status`, `/usage`, every `/mcp` verb and prompt, `/skill <name>`,
 `/profile <name>`, `/project open <name>` and `/project close`) is refused while a turn runs, in a panel naming it: stop the turn with Esc
 first, or wait for it to end. `/resume` and `/fork` are refused as well while the session
@@ -366,7 +366,7 @@ refusal, a failure or an empty list, is a panel as well, closed with Esc, and le
 the transcript: a warning is a row as it happens, and the debug lines around it are there to read
 without restarting.
 
-A bare `/permission`, `/approvals`, `/profile`, `/project` or `/resume` is a **picker**: the choices in a panel with the
+A bare `/permission`, `/approvals`, `/pin`, `/profile`, `/project` or `/resume` is a **picker**: the choices in a panel with the
 cursor on the current one, Up and Down (or **j** and **k**) to move it, PgUp and PgDn to move it by
 a page, Ctrl+Home and Ctrl+End to the ends, **Enter** to apply, **Esc** to leave it as it was. In `/resume`'s list, **/** starts typing a filter that keeps only the rows
 matching the text; **Esc** stops typing and keeps the filter, and a second **Esc** closes the list. With an argument each sets the value directly. A bare `/skill`, `/memory`, `/task` or
@@ -381,6 +381,7 @@ with their state, and **Enter** offers reconnect, login and logout for the picke
 | `/exit` (or `/quit`) | Leave |
 | `/session` | Show the current session id |
 | `/title [text]` | Show this session's title, or set it |
+| `/pin [on\|off]` | Pick or set whether this session is [pinned](./sessions.md#pinning-a-session) |
 | `/permission [level]` | Pick or set the permission level |
 | `/approvals [on\|off]` | Pick or set whether calls above the level are submitted for approval |
 | `/profile [name]` | Pick or set the profile this session runs on |
@@ -389,6 +390,7 @@ with their state, and **Enter** offers reconnect, login and logout for the picke
 | `/compact [instructions]` | Summarize and compact the session, optionally saying what to keep |
 | `/rewind [N]` | Drop the last N turns from the conversation (default 1) |
 | `/export` | Export the current session as Markdown |
+| `/import <file>` | Import a session from a JSON export |
 | `/fork` | Fork this session and continue in the copy |
 | `/cd [path]` | Change working directory (bare: back to where Meka started) |
 | `/skill [name] [extra]` | Pick a skill to run, or run one by name with extra context |
@@ -411,7 +413,10 @@ server the session's MCP client holds with its live state (`pending` / `connecte
 accepted for `--all`, and cancelling a task that has already finished says so; a schedule's row in
 the `/schedule` picker says `held` when its gate says it cannot fire; `/schedule cancel`, `/task cancel` and the two `show`s take an id or any
 unique prefix; `/cd ~` still goes home; `/export` writes `session-<id>.md` in the working directory
-and prints where it landed; `/skill <name>` prepends anything typed after the name to the skill body,
+and prints where it landed; `/import <file>` reads a relative path from the session's working
+directory and `~` as home, as `/cd` does, imports the [archive](./sessions.md#importing-a-session) as `meka session import` does
+without `--profile`, and names the root it wrote for `/resume`, leaving the screen on the session
+it is on; `/title` and `/pin` before the first turn say there is no session yet; `/skill <name>` prepends anything typed after the name to the skill body,
 and the transcript shows `Running skill '<name>'` with those words under it, live and on a resume,
 as it does `Running prompt '<server>:<prompt>'` for an MCP prompt;
 `/memory` lists memories most important first; `/mcp login <server>` puts the authorization URL
@@ -422,7 +427,7 @@ Typing `/` opens the list of commands above the composer, each with its descript
 narrows as you type. **Up** and **Down** move the pick, **Enter** runs the picked command, **Tab**
 fills it in so you can go on to an argument, and **Esc** closes the list until you type again. An
 argument's list opens the same way: permission levels for `/permission`, `on`/`off` for
-`/approvals`, configured profile names for `/profile`, `open` and `close` then the project names
+`/approvals` and `/pin`, configured profile names for `/profile`, `open` and `close` then the project names
 for `/project`, installed skill names for `/skill`, the
 subcommands and configured servers for `/mcp`, and directory paths for `/cd` (Tab after a completed
 directory drills into its subdirectories).

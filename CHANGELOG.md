@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `/pin [on|off]` pins or unpins the session on the screen.
+- `/import <file>` imports a session archive from the screen.
+
 ### Changed
 
 - **Breaking:** Feed event ids rise but are not consecutive; `feed.gap` says what was missed.

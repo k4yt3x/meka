@@ -177,6 +177,7 @@ enum PanelKind {
     /// The levels offered, in the order drawn.
     Permission(Vec<meka_base::permission::Permission>),
     Approvals,
+    Pin,
     /// The profile names offered, in the order drawn.
     Profile(Vec<String>),
     /// The projects offered, in the order drawn, the first row being "No project".
@@ -1875,6 +1876,7 @@ impl<'held> Screen<'held> {
                 }
             }
             PanelKind::Approvals => self.set_approvals(index == 0),
+            PanelKind::Pin => self.set_pin(index == 0),
             PanelKind::Profile(names) => {
                 if let Some(name) = names.get(index) {
                     self.run_command_line(format!("/profile {name}")).await;
@@ -1921,6 +1923,46 @@ impl<'held> Screen<'held> {
                 if approvals { "on" } else { "off" }
             )),
         );
+    }
+
+    fn set_pin(&mut self, pinned: bool) {
+        self.change(
+            SettingChange::Pinned(pinned),
+            Some(format!("Pin set to: {}", if pinned { "on" } else { "off" })),
+        );
+    }
+
+    /// A switch's command, `command` (`/approvals` or `/pin`): bare, a picker of on and off whose
+    /// cursor is on the switch as it stands, `on`, and whose pick `kind` applies; with `on` or
+    /// `off`, the switch set by `set`; with any other word, refused.
+    fn answer_switch(
+        &mut self,
+        command: &str,
+        argument: Option<&str>,
+        on: bool,
+        kind: PanelKind,
+        set: fn(&mut Self, bool),
+    ) {
+        match argument.map(str::trim) {
+            None | Some("") => {
+                let choices = ["on", "off"]
+                    .into_iter()
+                    .map(|label| Choice {
+                        label: label.to_string(),
+                        key: None,
+                        description: None,
+                    })
+                    .collect();
+                self.open_panel(
+                    Panel::with_choices(Vec::new(), choices, usize::from(!on)),
+                    kind,
+                );
+            }
+            Some(word @ ("on" | "off")) => set(self, word == "on"),
+            Some(other) => self.reply(format!(
+                "'{other}' is not a setting: `{command}` takes on or off"
+            )),
+        }
     }
 
     /// Change a setting of the session held, sent now so that what is sent after it is served
@@ -2703,37 +2745,39 @@ impl<'held> Screen<'held> {
                     Err(error) => self.reply(error),
                 }
             }
-            SlashCommand::Approvals(argument) => match argument.as_deref().map(str::trim) {
-                None | Some("") => {
-                    let approvals = self
-                        .live()
-                        .settings
-                        .map_or(self.record.settings.approvals, |settings| {
-                            settings.approvals
-                        });
-                    let picked = if approvals { 0 } else { 1 };
-                    let choices = vec![
-                        Choice {
-                            label: "on".to_string(),
-                            key: None,
-                            description: None,
-                        },
-                        Choice {
-                            label: "off".to_string(),
-                            key: None,
-                            description: None,
-                        },
-                    ];
-                    self.open_panel(
-                        Panel::with_choices(Vec::new(), choices, picked),
-                        PanelKind::Approvals,
-                    );
+            SlashCommand::Approvals(argument) => {
+                let approvals = self
+                    .live()
+                    .settings
+                    .map_or(self.record.settings.approvals, |settings| {
+                        settings.approvals
+                    });
+                self.answer_switch(
+                    "/approvals",
+                    argument.as_deref(),
+                    approvals,
+                    PanelKind::Approvals,
+                    Self::set_approvals,
+                );
+            }
+            // Refused before the session has a row, as `/title` is.
+            SlashCommand::Pin(argument) => {
+                if session_id.is_none() {
+                    self.reply("No active session yet");
+                    return;
                 }
-                Some(word @ ("on" | "off")) => self.set_approvals(word == "on"),
-                Some(other) => self.reply(format!(
-                    "'{other}' is not a setting: `/approvals` takes on or off"
-                )),
-            },
+                let pinned = self
+                    .live()
+                    .settings
+                    .map_or(self.record.settings.pinned, |settings| settings.pinned);
+                self.answer_switch(
+                    "/pin",
+                    argument.as_deref(),
+                    pinned,
+                    PanelKind::Pin,
+                    Self::set_pin,
+                );
+            }
             SlashCommand::Title(text) => {
                 let Some(id) = session_id else {
                     self.reply("No active session yet");

@@ -4761,6 +4761,114 @@ fn the_title_is_set_and_shown() {
     );
 }
 
+/// `/pin on` pins the session and says so in a row; a bare `/pin` is a picker on the pin as it
+/// stands, so Enter keeps it; a word that is neither on nor off is refused in a panel.
+#[test]
+fn the_pin_is_set_and_shown() {
+    let install = screen_install("read", "", "");
+    let screens = run_screen(&install, TWO_TURNS, &[
+        "hi",
+        "/pin on",
+        "/pin",
+        "\r",
+        "/pin maybe",
+        "\x1b",
+        "/exit",
+    ]);
+    let picker = &screens[3];
+    assert!(
+        picker.iter().any(|row| row == "  on") && picker.iter().any(|row| row == "  off"),
+        "the picker offers on and off: {picker:#?}"
+    );
+    assert_panel_says(
+        &screens[5],
+        "'maybe' is not a setting: `/pin` takes on or off",
+    );
+    let rows = final_screen(&screens);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.as_str() == "• Pin set to: on")
+            .count(),
+        2,
+        "the pin set, then kept by the picker's Enter: {rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("Pin set to: off")),
+        "{rows:#?}"
+    );
+    assert!(
+        !session_column(&install, "pinned_at").is_empty(),
+        "the session's row is pinned"
+    );
+}
+
+/// `/import <file>` reads the archive from the session's working directory and says how many
+/// sessions it wrote and how to resume the root; a file that is not there is refused in a panel.
+/// The screen stays where it was, and the imported session is there to resume.
+#[test]
+fn an_archive_is_imported_from_the_session_s_directory_and_a_bad_path_is_refused() {
+    let source = screen_install("read", "", "");
+    run_screen(&source, TWO_TURNS, &["ARCHIVED_PROMPT", "/exit"]);
+    let install = screen_install("read", "", "");
+    let archives = install.work_dir().join("archives");
+    std::fs::create_dir_all(&archives).expect("a directory for the archive");
+    let archive = archives.join("archive.json");
+    let exported = source
+        .meka(&[
+            "session",
+            "export",
+            &session_column(&source, "id"),
+            "--format",
+            "json",
+            "-o",
+            archive.to_str().expect("a path"),
+        ])
+        .status()
+        .expect("meka session export");
+    assert!(exported.success(), "the archive is exported");
+    let screens = run_screen(&install, TWO_TURNS, &[
+        "/cd archives",
+        "/import missing.json",
+        "\x1b",
+        "/import archive.json",
+        "/resume",
+        "\r",
+        "/exit",
+    ]);
+    let refusal = screens[2]
+        .iter()
+        .map(|row| row.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        refusal.contains(&format!(
+            "Failed to read '{}': No such file or directory",
+            archives.join("missing.json").display()
+        )) && screens[2].last().map(String::as_str) == Some("  Esc to close"),
+        "the path is read from the session's directory and refused in a panel: {:#?}",
+        screens[2]
+    );
+    let imported = &screens[4];
+    assert!(
+        imported.iter().any(|row| {
+            row.strip_prefix("• Imported 1 session(s); resume the root with `/resume ")
+                .and_then(|rest| rest.strip_suffix('`'))
+                .is_some_and(|id| id.len() == 36)
+        }),
+        "the import says what it wrote and how to resume it: {imported:#?}"
+    );
+    assert!(
+        !imported.iter().any(|row| row.contains("ARCHIVED_PROMPT")),
+        "the screen stays on its session: {imported:#?}"
+    );
+    let rows = final_screen(&screens);
+    assert!(
+        rows.iter().any(|row| row.contains("ARCHIVED_PROMPT"))
+            && rows.iter().any(|row| row.contains("First answer.")),
+        "the imported session is resumed: {rows:#?}"
+    );
+}
+
 /// `/profile <name>` moves the session onto the profile, the status row and the session's row
 /// with it; a name no profile has is refused in a panel and moves nothing.
 #[test]

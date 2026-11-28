@@ -1134,3 +1134,204 @@ async fn a_cancel_of_a_finished_task_says_it_had_already_finished() {
     assert_eq!(drawn_with(&screen, "had already finished"), 1);
     assert_eq!(drawn_with(&screen, "Canceling"), 0);
 }
+
+/// What the panel open on `screen` draws, its rows run together.
+fn panel_shows(screen: &mut Screen<'_>) -> String {
+    let Some(Overlay::Panel { panel, .. }) = screen.overlay.as_mut() else {
+        panic!("a panel is open");
+    };
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 8)).expect("a terminal");
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()))
+        .expect("drawn");
+    terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect()
+}
+
+/// The choice the cursor of the `/pin` picker open on `screen` is on; none with no such picker.
+fn pin_picked(screen: &Screen<'_>) -> Option<usize> {
+    match &screen.overlay {
+        Some(Overlay::Panel {
+            panel,
+            kind: PanelKind::Pin,
+        }) => panel.picked(),
+        _ => None,
+    }
+}
+
+/// `/pin` with a word sets the pin of the session held and says so, and a bare `/pin` is a picker
+/// whose cursor is on the pin as it stands; any other word is refused in `/approvals`'s sentence.
+#[tokio::test]
+async fn a_pin_is_set_and_said_and_its_picker_opens_on_the_pin() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen
+        .answer_locally(SlashCommand::Pin(Some("maybe".to_string())))
+        .await;
+    let shown = panel_shows(&mut screen);
+    assert!(
+        shown.contains("'maybe' is not a setting: `/pin` takes on or off"),
+        "{shown}"
+    );
+    screen.close_overlay();
+    screen.answer_locally(SlashCommand::Pin(None)).await;
+    assert_eq!(pin_picked(&screen), Some(1), "off, as the pin stands");
+    screen.close_overlay();
+    screen
+        .answer_locally(SlashCommand::Pin(Some("on".to_string())))
+        .await;
+    loop {
+        let event = receiver.recv().await.expect("the pin is answered");
+        let answered = matches!(event, UiEvent::Posted(Posted::Item(_) | Posted::Reply(_)));
+        screen.handle_ui(event);
+        if answered {
+            break;
+        }
+    }
+    assert_eq!(drawn_with(&screen, "Pin set to: on"), 1);
+    screen.answer_locally(SlashCommand::Pin(None)).await;
+    assert_eq!(pin_picked(&screen), Some(0), "on, as the pin now stands");
+}
+
+/// A pin asked of a session with no row yet is refused as a title is.
+#[tokio::test]
+async fn a_pin_before_the_session_has_a_row_is_refused_as_a_title_is() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen
+        .answer_locally(SlashCommand::Pin(Some("on".to_string())))
+        .await;
+    let shown = panel_shows(&mut screen);
+    assert!(shown.contains("No active session yet"), "{shown}");
+}
+
+/// What the holder answers `/import` with, `file` read from `directory`: the words of each reply
+/// and each note.
+async fn import_answered(
+    held: &Held,
+    sender: &UiSender,
+    directory: &Path,
+    file: Option<&str>,
+) -> Vec<String> {
+    super::super::commands::answer(
+        SlashCommand::Import(file.map(str::to_string)),
+        super::super::commands::Asking {
+            runtime: held.runtime().clone(),
+            session: held.session().clone(),
+            sender: sender.clone(),
+            launch_cwd: directory.to_path_buf(),
+            directory: directory.to_path_buf(),
+        },
+    )
+    .await
+    .into_iter()
+    .map(|posted| match posted {
+        Posted::Reply(text) => text,
+        Posted::Item(item) => match *item {
+            Item::Notice { text, .. } => text,
+            other => panic!("an import notes what it did: {other:?}"),
+        },
+        _ => panic!("an import replies or notes"),
+    })
+    .collect()
+}
+
+/// `/import <file>` reads the archive from the session's directory and imports it, saying how
+/// many sessions it wrote and how to resume the root from the screen, and stays on its session; a
+/// tilde spells home and an absolute path is read as given. A bare `/import` says what it takes; a
+/// file that cannot be read, one that is not an archive and one the catalog refuses are refused in
+/// the words `meka session import` says them in.
+#[tokio::test]
+async fn an_import_says_what_it_wrote_and_a_bad_file_is_refused_in_the_shell_s_words() {
+    let (root, held, _snapshot, _sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let archive = held
+        .runtime()
+        .catalog()
+        .export(session)
+        .await
+        .expect("an archive");
+    let mut archive = serde_json::to_value(&archive).expect("an archive as JSON");
+    std::fs::write(root.path().join("archive.json"), archive.to_string()).expect("written");
+    std::fs::write(root.path().join("notes.txt"), "not an archive").expect("written");
+    archive["sessions"][0]["profile"] = "gone".into();
+    std::fs::write(root.path().join("elsewhere.json"), archive.to_string()).expect("written");
+    // Named for this run alone, so nothing under the home directory is there to be read.
+    let unique = format!("{}.json", Uuid::new_v4());
+    let at_home = meka_base::paths::expand_user_path("~")
+        .expect("a home directory")
+        .join(&unique);
+    let tilde = format!("~/{unique}");
+    let other = tempfile::tempdir().expect("a directory beside the session's");
+    let absolute = other.path().join("missing.json");
+    let answered = async |file| import_answered(&held, &sender, root.path(), file).await;
+
+    assert_eq!(answered(None).await, ["/import takes a file"]);
+    let missing = root.path().join("missing.json");
+    let unread = std::fs::read_to_string(&missing).expect_err("no such file");
+    assert_eq!(answered(Some("missing.json")).await, [format!(
+        "failed to read '{}': {unread}",
+        missing.display()
+    )]);
+    let unread = std::fs::read_to_string(&at_home).expect_err("no such file");
+    assert_eq!(
+        answered(Some(&tilde)).await,
+        [format!("failed to read '{}': {unread}", at_home.display())],
+        "a tilde spells home, not a directory in the session's"
+    );
+    let unread = std::fs::read_to_string(&absolute).expect_err("no such file");
+    assert_eq!(
+        answered(absolute.to_str()).await,
+        [format!("failed to read '{}': {unread}", absolute.display())],
+        "an absolute path is read as given"
+    );
+    let unparsed = crate::runtime::catalog::parse_session_export(b"not an archive")
+        .err()
+        .expect("not an archive");
+    assert_eq!(answered(Some("notes.txt")).await, [unparsed.to_string()]);
+    let refused = answered(Some("elsewhere.json")).await;
+    assert!(
+        refused.len() == 1
+            && refused[0].contains("'gone'")
+            && refused[0].ends_with("so import it with `meka --profile <name> session import`"),
+        "{refused:?}"
+    );
+
+    let said = answered(Some("archive.json")).await;
+    let root_id = said
+        .first()
+        .and_then(|said| said.strip_prefix("Imported 1 session(s); resume the root with `/resume "))
+        .and_then(|rest| rest.strip_suffix('`'))
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let Some(root_id) = root_id else {
+        panic!("the import says what it wrote: {said:?}");
+    };
+    held.runtime()
+        .catalog()
+        .show(root_id)
+        .await
+        .expect("the imported root is stored");
+    assert_eq!(held.session().id(), Some(session), "the screen stays");
+}

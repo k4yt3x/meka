@@ -14,7 +14,7 @@ use meka_base::{conversation, error::MekaError, text::Precision};
 use crate::{
     cli,
     runtime::{
-        catalog::{ImportBinding, Listed, Page, SessionFilter, SessionHit, SessionSweep},
+        catalog::{ImportBinding, Imported, Listed, Page, SessionFilter, SessionHit, SessionSweep},
         edits::{Fork, RewindTo, Transcript},
         handle::SettingChange,
         process::Runtime,
@@ -650,8 +650,7 @@ pub(crate) async fn import_session(
             .map_err(|error| anyhow::anyhow!("failed to read stdin: {error}"))?;
         buffer
     } else {
-        std::fs::read_to_string(input)
-            .map_err(|error| anyhow::anyhow!("failed to read '{input}': {error}"))?
+        read_archive(std::path::Path::new(input))?
     };
     let export = crate::runtime::catalog::parse_session_export(raw.as_bytes())?;
 
@@ -667,14 +666,27 @@ pub(crate) async fn import_session(
         })
         .await?;
 
-    meka_base::streams::write_stderr_line(format!(
-        "Imported {count} session(s); resume the root with `meka -r {root}`",
-        count = imported.written,
-        root = imported.root
-    ));
+    meka_base::streams::write_stderr_line(imported_sentence(&imported, "meka -r"));
     // The one line a script reads: the id it can resume.
     crate::render::write_stdout_line(imported.root)?;
     Ok(())
+}
+
+/// The text of the archive file at `path`, or why it could not be read, as every surface that
+/// imports a file says it.
+pub(crate) fn read_archive(path: &std::path::Path) -> anyhow::Result<String> {
+    std::fs::read_to_string(path)
+        .map_err(|error| anyhow::anyhow!("failed to read '{}': {error}", path.display()))
+}
+
+/// What an import says it did: how many sessions it wrote, and the command that resumes its root,
+/// `resume` followed by the root's id, each surface giving its own.
+pub(crate) fn imported_sentence(imported: &Imported, resume: &str) -> String {
+    format!(
+        "Imported {count} session(s); resume the root with `{resume} {root}`",
+        count = imported.written,
+        root = imported.root
+    )
 }
 
 /// Remove the named sessions, every session, or those not updated for `older_than_days`.

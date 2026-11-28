@@ -282,7 +282,7 @@ impl Completer {
                 token_start,
                 pos,
             ),
-            "approvals" if argument_index == 1 => terminal_suggestions(
+            "approvals" | "pin" if argument_index == 1 => terminal_suggestions(
                 ["on", "off"].iter().map(|state| state.to_string()),
                 prefix,
                 token_start,
@@ -1251,35 +1251,37 @@ fn shorten_under_home(path: &std::path::Path, homes: Option<&HomeSpellings>) -> 
     path.display().to_string()
 }
 
-/// Resolve what a `/cd` argument names: the launch directory when it is empty, otherwise whatever
-/// [`meka_base::paths::expand_user_path`] makes of it. `None` only when a tilde needs the home
-/// directory and it cannot be determined.
+/// Where a path a person typed on the screen points, for the session whose working directory is
+/// `directory`: a tilde spells home, as [`meka_base::paths::expand_user_path`] has it wherever a
+/// user types a path, and a relative path lands inside the session's directory, the agent's
+/// current view, so `/cd subdir` and `/import a.json` read where the agent works. Refused with the
+/// sentence to say when a tilde needs the home directory and it cannot be determined.
+pub(crate) fn resolve_typed_path(directory: &Path, typed: &str) -> Result<PathBuf, String> {
+    match meka_base::paths::expand_user_path(typed) {
+        Some(expanded) => Ok(directory.join(expanded)),
+        None => Err("Failed to determine the home directory".to_string()),
+    }
+}
+
+/// Where `/cd` moves a session whose working directory is `cwd`, in the one spelling every door
+/// records, or the failure to report.
 ///
 /// A bare `/cd` returns to the directory Meka was started in, where a shell's `cd` would go home.
 /// A resumed session opens in the directory it recorded, so "take me back to my shell" is the
 /// move a user wants here, and at `workspace` the working directory is the writable boundary,
 /// which makes `$HOME` the widest possible default. `~` still spells home.
-fn expand_cd_target(launch_cwd: &std::path::Path, target: &str) -> Option<PathBuf> {
-    if target.is_empty() {
-        return Some(launch_cwd.to_path_buf());
-    }
-    meka_base::paths::expand_user_path(target)
-}
-
-/// Where `/cd` moves a session whose working directory is `cwd`, in the one spelling every door
-/// records, or the failure to report.
 pub(crate) fn handle_cd(
     cwd: &Path,
     launch_cwd: &std::path::Path,
     target: &str,
 ) -> Result<PathBuf, String> {
-    let Some(raw) = expand_cd_target(launch_cwd, target) else {
-        return Err("Failed to determine the home directory".to_string());
+    let resolved = if target.is_empty() {
+        // Joined as a typed path is, so a launch directory that could not be read (`.`) is the
+        // session's own.
+        cwd.join(launch_cwd)
+    } else {
+        resolve_typed_path(cwd, target)?
     };
-    // Relative inputs resolve against the session's own directory, so `/cd subdir` lands inside
-    // the agent's current view; the acceptor then puts the result in the one spelling every door
-    // records.
-    let resolved = cwd.join(&raw);
     meka_base::workspace::accept_cwd(&resolved)
         .map_err(|error| format!("Cannot change the working directory: {error}"))
 }

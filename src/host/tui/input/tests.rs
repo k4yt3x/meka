@@ -241,6 +241,14 @@ fn an_argument_completes_from_what_the_command_takes() {
         .map(|row| row.value)
         .collect();
     assert_eq!(levels, vec!["workspace"]);
+    for line in ["/approvals ", "/pin "] {
+        let switches: Vec<String> = completer
+            .suggestions(line, line.len(), &cwd())
+            .into_iter()
+            .map(|row| row.value)
+            .collect();
+        assert_eq!(switches, vec!["on", "off"], "{line}");
+    }
     let servers: Vec<String> = completer
         .suggestions("/mcp login ", 11, &cwd())
         .into_iter()

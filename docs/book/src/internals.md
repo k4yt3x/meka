@@ -330,7 +330,7 @@ with `--oneshot`.
 | Rewind | `/rewind` | no | no | `POST /{id}/rewind` | `rewind` |
 | Compact | `/compact` | automatic only | automatic only | `POST /{id}/compact` | no |
 | Export | `/export` (Markdown) | no | no | `GET /{id}/export` | `export` |
-| Import | no | no | no | `POST /v1/sessions/import` | `import` |
+| Import | `/import` | no | no | `POST /v1/sessions/import` | `import` |
 | Profile switch | `/profile` | `--profile` at launch | `session/set_config_option` | `PATCH` `profile` | no; `meka -r --profile` repins |
 | Level switch | `/permission`, Shift+Tab | `--permission` at launch | `session/set_mode`, config option | `PATCH` `permission`, live | no |
 | Approvals | `/approvals` | config only | `session/set_config_option` | `PATCH` `approvals`, live | no |

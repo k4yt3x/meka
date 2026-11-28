@@ -135,6 +135,31 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Err(error) => vec![Posted::Reply(error.to_string())],
             }
         }
+        SlashCommand::Import(None) => vec![Posted::Reply("/import takes a file".to_string())],
+        SlashCommand::Import(Some(file)) => {
+            let path = match super::input::resolve_typed_path(&directory, &file) {
+                Ok(path) => path,
+                Err(message) => return vec![Posted::Reply(message)],
+            };
+            let raw = match crate::cli::session::read_archive(&path) {
+                Ok(raw) => raw,
+                Err(error) => return vec![Posted::Reply(error.to_string())],
+            };
+            let archive = match crate::runtime::catalog::parse_session_export(raw.as_bytes()) {
+                Ok(archive) => archive,
+                Err(error) => return refused(&error, "/import"),
+            };
+            match runtime
+                .catalog()
+                .import(archive, crate::runtime::catalog::ImportBinding::default())
+                .await
+            {
+                Ok(imported) => vec![note(crate::cli::session::imported_sentence(
+                    &imported, "/resume",
+                ))],
+                Err(error) => refused(&error, "/import"),
+            }
+        }
         SlashCommand::Cd(argument) => {
             let moved = match super::input::handle_cd(
                 &directory,
@@ -298,6 +323,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
         SlashCommand::Exit
         | SlashCommand::Help
         | SlashCommand::Title(_)
+        | SlashCommand::Pin(_)
         | SlashCommand::Permission(_)
         | SlashCommand::Approvals(_)
         | SlashCommand::Profile(None)
@@ -550,6 +576,8 @@ pub(crate) enum SlashCommand {
     Session,
     /// `/title [text]`: show this session's title, or set it.
     Title(Option<String>),
+    /// `/pin [on|off]`: pick whether this session is pinned, or set it.
+    Pin(Option<String>),
     Permission(Option<String>),
     /// `/approvals [on|off]`: show or set whether calls above the level are submitted for
     /// approval.
@@ -565,6 +593,8 @@ pub(crate) enum SlashCommand {
     /// `/compact [instructions]`: compact now, optionally saying what to keep or drop.
     Compact(Option<String>),
     Export,
+    /// `/import <file>`: import a session archive; none when no file was named.
+    Import(Option<String>),
     /// `/fork`: copy the current session and continue in the copy.
     Fork,
     Cd(Option<String>),
@@ -659,6 +689,7 @@ impl SlashCommand {
             SlashCommand::Resume(Some(_)) => Answerer::Host,
             SlashCommand::Compact { .. } => Answerer::Host,
             SlashCommand::Export => Answerer::Host,
+            SlashCommand::Import(_) => Answerer::Host,
             SlashCommand::Fork => Answerer::Host,
             SlashCommand::McpList => Answerer::Host,
             SlashCommand::McpLogin { .. } => Answerer::Host,
@@ -671,6 +702,7 @@ impl SlashCommand {
             SlashCommand::MemoryShow { .. } => Answerer::Screen,
             SlashCommand::Rewind { .. } => Answerer::Host,
             SlashCommand::Title { .. } => Answerer::Screen,
+            SlashCommand::Pin(_) => Answerer::Screen,
             SlashCommand::RewindInvalid(_) => Answerer::Host,
             SlashCommand::ScheduleCancel { .. } => Answerer::Screen,
             SlashCommand::ScheduleList => Answerer::Screen,
@@ -709,6 +741,7 @@ pub(crate) fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "title" => Some(SlashCommand::Title(
             argument.filter(|text| !text.is_empty()),
         )),
+        "pin" => Some(SlashCommand::Pin(argument)),
         "memory" => Some(parse_memory_slash(argument.as_deref().unwrap_or(""))),
         "schedule" => Some(parse_schedule_slash(argument.as_deref().unwrap_or(""))),
         "task" => Some(parse_task_slash(argument.as_deref().unwrap_or(""))),
@@ -726,6 +759,9 @@ pub(crate) fn parse_slash_command(input: &str) -> Option<SlashCommand> {
             },
         }),
         "export" => Some(SlashCommand::Export),
+        "import" => Some(SlashCommand::Import(
+            argument.filter(|path| !path.is_empty()),
+        )),
         "fork" => Some(SlashCommand::Fork),
         "cd" => Some(SlashCommand::Cd(argument)),
         "mcp" => Some(parse_mcp_slash(argument.as_deref().unwrap_or(""))),
