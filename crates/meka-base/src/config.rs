@@ -86,7 +86,7 @@ pub struct InstructionsConfig {
     /// is empty unless written: a relative entry lets whatever sits in that directory speak with
     /// the operator's authority, and under `serve` and ACP the client chooses the directory. Read
     /// when a session opens rather than at startup for the same reason, see
-    /// `runtime::assembly::build_session_agent_with`. A leading `~` is expanded (see
+    /// `runtime::assembly::build_session_agent`. A leading `~` is expanded (see
     /// [`expand_user_path`]).
     pub files: Option<Vec<String>>,
 }

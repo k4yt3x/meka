@@ -279,7 +279,7 @@ impl Assembly {
 
         // Kick off the MCP background connector once for the whole process. The connector writes
         // tool discoveries through `update_server_tools`, which fans them out to every attached
-        // registry, so per-session registries built later via `build_session_agent_with` see the
+        // registry, so per-session registries built later via `build_session_agent` see the
         // tools as servers come online. Idempotent on second call.
         if let Some(manager) = &mcp_manager {
             manager.start_connector(meka_mcp::McpRuntimeConfig::from_config(&config));
@@ -345,12 +345,7 @@ impl Assembly {
         }
     }
 }
-/// What a session's tools reach above the tools through: the runtime's ports.
-enum SessionPorts {
-    OfTheRuntime(meka_tools::Ports),
-}
-
-/// Per-session agent assembly behind [`build_session_agent_with`]. Builds the tool registry (with
+/// Per-session agent assembly behind [`build_session_agent`]. Builds the tool registry (with
 /// the session's cwd / permission / frontend baked into the builtins, and `agent_spawn` and the
 /// `context_*` tools registered by the builder itself, its tools reaching what sits above them
 /// through `ports`), adds the MCP resource meta-tools, attaches the registry to the MCP manager,
@@ -453,17 +448,9 @@ pub(crate) async fn session_stats_for(
 /// sessions of their own, and stop their runs and cancel their schedules themselves. The registry
 /// it dispatches through and the cells it drives are reachable from the agent; the registry is
 /// already attached to the MCP manager.
-pub(crate) async fn build_session_agent_with(
+pub(crate) async fn build_session_agent(
     shared: &Assembly,
     ports: meka_tools::Ports,
-    spec: SessionSpec,
-) -> Result<Agent> {
-    build_session_agent_on(shared, SessionPorts::OfTheRuntime(ports), spec).await
-}
-
-async fn build_session_agent_on(
-    shared: &Assembly,
-    ports: SessionPorts,
     spec: SessionSpec,
 ) -> Result<Agent> {
     let SessionSpec {
@@ -533,11 +520,7 @@ async fn build_session_agent_on(
     };
     let session_stats = session_stats_for(&shared.store, session_id).await?;
     let materials = shared.materials(session_stats);
-    match ports {
-        SessionPorts::OfTheRuntime(ports) => {
-            assemble_agent_with(materials, cells, agent_options, ports).await
-        }
-    }
+    assemble_agent_with(materials, cells, agent_options, ports).await
 }
 /// This session's copy of the process-wide options: the standing text, with the files
 /// `[instructions].files` names read against `directory` and appended, the whole of it measured

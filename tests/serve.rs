@@ -17020,7 +17020,7 @@ fn instructions_require_sessions_read_not_merely_any_read_scope() {
     assert_eq!(palette.status(), 200);
 }
 
-/// The counters `GET /context` reports are hoisted `Arc`s handed to `build_session_agent_with`, and
+/// The counters `GET /context` reports are hoisted `Arc`s handed to `build_session_agent`, and
 /// the agent writes them through differently-named handles. Nothing type-checks that the two ends
 /// are the same allocation: pass a fresh `Arc` at either site and this endpoint reports an
 /// unmeasured window forever, which `used: null` renders as a plausible answer rather than a bug.
@@ -19372,7 +19372,7 @@ fn a_locked_worker_is_refused_as_undrivable_rather_than_as_busy() {
 ///
 /// The wiring, not the predicate: `refuse_a_spawned_session` has its own unit test, which passes
 /// with every call of it deleted. A worker's `[subagents]` denials, memory and instruction grants
-/// and permission ceiling live in `subagent_spec_json`, which `build_session_agent_with` never
+/// and permission ceiling live in `subagent_spec_json`, which `build_session_agent` never
 /// reads, so without the refusal a `sessions:w` holder could POST a turn at a worker id and drive
 /// that conversation with the full built-in set at the host's level.
 ///

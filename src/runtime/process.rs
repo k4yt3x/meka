@@ -43,7 +43,7 @@ use super::{
     apply::EditQueue,
     arrivals::{SessionArrivals, read_for_turns_in_flight},
     assembly::{
-        Assembly, HostServing, RetentionWindows, SessionSpec, SharedDeps, build_session_agent_with,
+        Assembly, HostServing, RetentionWindows, SessionSpec, SharedDeps, build_session_agent,
         claim_session, migration_context, prepare_mcp_client, refuse_a_spawned_session,
         resolve_profile_switch, resume_working_directory, shutdown_mcp_manager,
         spawn_expiry_sweeper, spawned_refusal, store_path, sweep_expired,
@@ -2099,7 +2099,7 @@ impl Opening {
             tasks: Arc::clone(&runs) as Arc<dyn meka_tools::task_tools::Tasks>,
             schedules: Arc::new(SessionSchedules::new(Arc::clone(&sink), store.clone())),
         };
-        let agent = build_session_agent_with(&self.assembly, ports, SessionSpec {
+        let agent = build_session_agent(&self.assembly, ports, SessionSpec {
             session_id,
             permission: SharedPermission::new(level, self.assembly.config.enabled_permissions)
                 .with_approvals(approvals),
