@@ -628,7 +628,7 @@ struct Screen<'held> {
     record: SessionRecord,
     /// The sub-agents of the session held at work, for the status row.
     children: std::collections::HashSet<Uuid>,
-    /// The level Shift+Tab last asked for, until the session tells it served.
+    /// The level Shift+Tab last asked for, until the session tells it served or refuses it.
     asked_level: Option<meka_base::permission::Permission>,
     /// What the agent is doing, as the stream last said; the working row's word.
     activity: view::Activity,
@@ -1370,6 +1370,11 @@ impl<'held> Screen<'held> {
         self.dirty = true;
         match event {
             UiEvent::Posted(posted) => self.take_posted(posted),
+            UiEvent::LevelRefused(level) => {
+                if self.asked_level == Some(level) {
+                    self.asked_level = None;
+                }
+            }
             UiEvent::LoginQuestion { prompt, responder } => self.ask(Question::Elicitation {
                 prompt,
                 responder: Responder::Login(responder),
@@ -1970,14 +1975,25 @@ impl<'held> Screen<'held> {
 
     /// Change a setting of the session held, sent now so that what is sent after it is served
     /// after it, and answered off the screen's task with `note`, or why it was refused. The screen
-    /// is not busy with it: it waits on nothing the session does.
+    /// is not busy with it: it waits on nothing the session does. A level refused is told first,
+    /// ahead of why, so no press that follows the refusal steps from a level the session never
+    /// took.
     fn change(&mut self, change: SettingChange, note: Option<String>) {
+        let level = match &change {
+            SettingChange::Level(level) => Some(*level),
+            _ => None,
+        };
         let changed = self.held.session().set(change);
         let sender = self.launch.sender.clone();
         tokio::spawn(async move {
             let posted = match changed.await {
                 Ok(_) => note.map(|note| Posted::Item(Box::new(Item::note(note)))),
-                Err(error) => super::held::refusal(&error, "").map(Posted::Reply),
+                Err(error) => {
+                    if let Some(level) = level {
+                        frontend::send(&sender, UiEvent::LevelRefused(level));
+                    }
+                    super::held::refusal(&error, "").map(Posted::Reply)
+                }
             };
             if let Some(posted) = posted {
                 frontend::send(&sender, UiEvent::Posted(posted));

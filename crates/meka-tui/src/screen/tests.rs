@@ -682,6 +682,47 @@ async fn a_prompt_whose_start_is_refused_is_settled_as_one_nothing_ran() {
     assert_eq!(prompt, Some(super::super::model::RanUnder::Unrecorded));
 }
 
+/// A level the session refused is not the level the next Shift+Tab steps from: the press after a
+/// refusal asks for the same level again, never the one past it, which the person did not ask for.
+#[tokio::test]
+async fn a_press_after_a_refused_level_asks_for_that_level_again() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    held.runtime()
+        .store_for_test()
+        .run_sql_for_test(
+            "CREATE TRIGGER refuse_session_writes BEFORE UPDATE ON sessions \
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
+        .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let held_level = screen.record.settings.level;
+    screen.cycle_permission();
+    let asked = screen.asked_level.expect("a level is asked for");
+    assert_ne!(asked, held_level);
+    // The refusal reaches the screen: why, said as a reply, comes last.
+    loop {
+        match receiver.recv().await {
+            Some(UiEvent::Posted(Posted::Reply(why))) => {
+                assert!(why.contains("refused by the test"), "{why}");
+                break;
+            }
+            Some(event) => screen.handle_ui(event),
+            None => panic!("the change was answered nothing"),
+        }
+    }
+    assert_eq!(screen.record.settings.level, held_level, "nothing changed");
+    screen.cycle_permission();
+    assert_eq!(screen.asked_level, Some(asked));
+}
+
 /// The first page of a session the screen opens on is read up to the snapshot's position and not
 /// past it: a row written after the snapshot arrives as an event, and the page drawing it too would
 /// draw it twice.

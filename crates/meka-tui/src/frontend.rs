@@ -64,6 +64,9 @@ pub(crate) enum UiEvent {
         prompt: meka_base::frontend::ElicitationPrompt,
         responder: tokio::sync::oneshot::Sender<meka_base::frontend::ElicitationResponse>,
     },
+    /// The session refused a change to this level: the level Shift+Tab asked for is asked no
+    /// longer, so the next press steps from the level the session holds.
+    LevelRefused(meka_base::permission::Permission),
     /// Each MCP server with its state, for the picker a bare `/mcp` opens.
     McpServers(Vec<McpServerRow>),
     /// History read whole, as the screen opens a session, moves to one or reads one again: the
