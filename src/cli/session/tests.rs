@@ -1,3 +1,5 @@
+use meka_store::Store;
+
 use super::*;
 
 /// A timestamp that will not parse is still a cell, not a license to draw.
@@ -29,11 +31,38 @@ fn an_unparseable_timestamp_cannot_draw_over_the_line_above_it() {
 
 /// The rows as their own resolution universe, for tests about layout rather than about the
 /// store the ids came from.
-fn ids_of(sessions: &[meka_store::SessionSummary]) -> Vec<String> {
+fn ids_of(sessions: &[Listed]) -> Vec<String> {
     sessions
         .iter()
-        .map(|session| session.id.to_string())
+        .filter_map(|listed| listed.record.id())
+        .map(|id| id.to_string())
         .collect()
+}
+
+/// A process made for a command over `store`, as `main` makes one, on an installation with no
+/// `config.toml`; the directory lives as long as the process is used.
+fn commands_runtime(store: &Store) -> (Runtime, tempfile::TempDir) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let config = meka_base::config::ResolvedConfig::resolve(
+        meka_base::config::CliOverrides::default(),
+        &meka_base::config::Environment::default(),
+        &meka_base::paths::Directories::new(Some(directory.path().to_path_buf()), None),
+    );
+    (Runtime::for_commands(config, store.clone()), directory)
+}
+
+/// The first ten sessions `store` lists, as the catalog lists them.
+async fn listed(store: &Store) -> Vec<Listed> {
+    let (runtime, _directory) = commands_runtime(store);
+    runtime
+        .catalog()
+        .list(SessionFilter::default(), Page {
+            limit: NonZeroU32::new(10),
+            ..Page::default()
+        })
+        .await
+        .expect("list")
+        .sessions
 }
 /// Neither authored cell in `meka session list` can forge a row or carry an escape.
 ///
@@ -63,10 +92,7 @@ async fn no_session_row_can_be_forged_by_its_own_preview() {
         .await
         .expect("seed a first message");
 
-    let (sessions, _) = manager
-        .list_sessions(10, None, &meka_store::SessionFilter::default())
-        .await
-        .expect("list");
+    let sessions = listed(&manager).await;
     let table = meka_base::text::format_table(
         &session_columns(false),
         &session_rows(&sessions, &ids_of(&sessions), false),
@@ -122,28 +148,28 @@ async fn a_pinned_session_is_marked_and_a_match_shows_its_words() {
         .await
         .expect("seed");
 
-    let (sessions, _) = store
-        .list_sessions(10, None, &meka_store::SessionFilter::default())
-        .await
-        .expect("list");
+    let sessions = listed(&store).await;
     let rows = session_rows(&sessions, &ids_of(&sessions), false);
     assert_eq!(rows[0][3], "* kept words");
     assert_eq!(rows[1][3], "plain words about herons");
 
-    let found = store
-        .search_sessions(
+    let (runtime, _directory) = commands_runtime(&store);
+    let found = runtime
+        .catalog()
+        .search(
             "herons",
-            10,
-            meka_store::SessionReach::Store(meka_store::SessionFilter {
+            SessionFilter {
                 include_children: false,
                 ..Default::default()
-            }),
+            },
+            10,
         )
         .await
         .expect("search");
     let ids: Vec<String> = found
         .iter()
-        .map(|found| found.session.id.to_string())
+        .filter_map(|hit| hit.session.record.id())
+        .map(|id| id.to_string())
         .collect();
     let rows = search_rows(&found, &ids);
     assert_eq!(rows.len(), 1);
@@ -177,10 +203,7 @@ async fn the_provider_column_takes_what_it_needs_and_the_preview_takes_the_rest(
                 .await
                 .expect("seed");
         }
-        let (sessions, _) = manager
-            .list_sessions(10, None, &meka_store::SessionFilter::default())
-            .await
-            .expect("list");
+        let sessions = listed(&manager).await;
         meka_base::text::format_table(
             &session_columns(false),
             &session_rows(&sessions, &ids_of(&sessions), false),
@@ -218,80 +241,12 @@ async fn the_provider_column_takes_what_it_needs_and_the_preview_takes_the_rest(
     }
 }
 
-/// A `config.toml` that does not parse leaves nothing to check an archive's profile against.
-/// The import is refused before anything is written and names the parse error, rather than
-/// writing the archive's profile name unchecked over a warning.
-#[tokio::test]
-async fn an_unreadable_config_refuses_an_import_before_anything_is_written() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("config.toml"), "bogus = 1\n").expect("write config");
-    let archive = dir.path().join("archive.json");
-    std::fs::write(
-        &archive,
-        serde_json::json!({
-            "format_version": meka_store::export::SESSION_EXPORT_FORMAT_VERSION,
-            "meka_version": "0.0.0",
-            "exported_at": "2020-01-01T00:00:00Z",
-            "root_session_id": "11111111-1111-4111-8111-111111111111",
-            "sessions": [{
-                "id": "11111111-1111-4111-8111-111111111111",
-                "parent_id": null,
-                "created_at": "2020-01-01T00:00:00Z",
-                "updated_at": "2020-01-01T00:00:00Z",
-                "working_directory": null,
-                "permission": null,
-                "approvals": false,
-                "capabilities_json": null,
-                "additional_workspace_directories": [],
-                "subagent_spec_json": null,
-                "profile": "work",
-                "stats": meka_base::stats::SessionStatsSnapshot::default(),
-                "events": [],
-                "scratchpad_entries": {},
-            }],
-            "blobs": [],
-        })
-        .to_string(),
-    )
-    .expect("write archive");
-    let store = Store::for_test().await;
-    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
-    let result = import_session(
-        &store,
-        &archive.to_string_lossy(),
-        meka_base::config::CliOverrides::default(),
-        &meka_base::config::Environment::default(),
-        &directories,
-    )
-    .await;
-
-    let error = match result {
-        Ok(()) => panic!("an unreadable config must refuse the import"),
-        Err(error) => error.to_string(),
-    };
-    assert!(
-        error.contains("failed to parse") && error.contains("bogus"),
-        "the parse error is the answer: {error}"
-    );
-    let (sessions, _) = store
-        .list_sessions(10, None, &meka_store::SessionFilter {
-            include_children: true,
-            ..Default::default()
-        })
-        .await
-        .expect("list");
-    assert!(
-        sessions.is_empty(),
-        "a refused import writes nothing: {sessions:?}"
-    );
-}
-
 /// Zero days means "not updated since this instant", i.e. everything. Easy to type when you
 /// meant "today's", and unrecoverable, so it is refused rather than run.
 #[tokio::test]
 async fn delete_older_than_zero_days_is_refused() {
-    let manager = meka_store::Store::for_test().await;
-    let error = crate::cli::session::delete_sessions(&manager, &[], false, Some(0))
+    let (runtime, _directory) = commands_runtime(&Store::for_test().await);
+    let error = delete_sessions(&runtime, &[], false, Some(0))
         .await
         .expect_err("zero must be refused");
     assert!(error.to_string().contains("--all"), "{error}");
@@ -301,7 +256,7 @@ async fn delete_older_than_zero_days_is_refused() {
 /// `delete_all_sessions` would pass every error-path test in this file while wiping the DB.
 #[tokio::test]
 async fn delete_older_than_days_deletes_only_the_old() {
-    let manager = meka_store::Store::for_test().await;
+    let manager = Store::for_test().await;
     let old = manager
         .create_session(None, "test-profile".to_string())
         .await
@@ -316,7 +271,8 @@ async fn delete_older_than_days_deletes_only_the_old() {
         .await
         .expect("backdate");
 
-    crate::cli::session::delete_sessions(&manager, &[], false, Some(30))
+    let (runtime, _directory) = commands_runtime(&manager);
+    delete_sessions(&runtime, &[], false, Some(30))
         .await
         .expect("sweep");
 
@@ -327,8 +283,8 @@ async fn delete_older_than_days_deletes_only_the_old() {
 /// No selector at all should say what the options are, not silently do nothing.
 #[tokio::test]
 async fn delete_with_no_selector_explains_itself() {
-    let manager = meka_store::Store::for_test().await;
-    let error = crate::cli::session::delete_sessions(&manager, &[], false, None)
+    let (runtime, _directory) = commands_runtime(&Store::for_test().await);
+    let error = delete_sessions(&runtime, &[], false, None)
         .await
         .expect_err("no selector must be an error");
     let text = error.to_string();
@@ -356,7 +312,8 @@ async fn a_refused_session_does_not_abandon_the_rest_of_the_list() {
         .lock_session(held)
         .expect("another process holds it");
 
-    let outcome = delete_sessions(&manager, &[held, after], false, None).await;
+    let (runtime, _directory) = commands_runtime(&manager);
+    let outcome = delete_sessions(&runtime, &[held, after], false, None).await;
 
     assert!(
         outcome.is_err(),

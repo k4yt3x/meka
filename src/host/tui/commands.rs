@@ -111,14 +111,18 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
             let Some(id) = session.id() else {
                 return vec![Posted::Reply("No active session to export".to_string())];
             };
-            match crate::cli::session::export_session(
-                runtime.store_lent_for_export(),
+            // Read by the session's own command, which refuses while anything is in flight: a
+            // copy taken mid-turn ends on a prompt nothing answered.
+            let transcript = match runtime.catalog().transcript(id).await {
+                Ok(transcript) => transcript,
+                Err(error) => return refused(&error, "/export"),
+            };
+            match crate::cli::session::write_session_export(
                 id,
                 None,
                 crate::cli::SessionExportFormat::Markdown,
-            )
-            .await
-            {
+                &crate::cli::session::transcript_markdown(id, &transcript),
+            ) {
                 // Shown absolute: `/cd` moves the session's directory while the export lands in
                 // the process's, so a bare filename would point at the wrong one.
                 Ok(Some(path)) => {

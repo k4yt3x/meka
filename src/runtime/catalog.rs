@@ -7,7 +7,7 @@
 //! in the registry, which an opening waits behind, and its lock, for the length of the edit;
 //! another process holding it refuses every edit but a label's.
 
-use std::{future::Future, num::NonZeroU32, sync::Arc};
+use std::{future::Future, num::NonZeroU32, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
 use meka_base::{
@@ -17,14 +17,14 @@ use meka_base::{
     permission::Permission,
     turn::{CancelReason, TurnRecord},
 };
-pub(crate) use meka_store::SessionFilter;
+pub(crate) use meka_store::{SessionFilter, SessionSweep};
 use meka_store::{SessionReach, SessionSummary, Store};
 use tokio::{sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 
 use super::{
     assembly::{Assembly, refuse_a_spawned_session},
-    edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
+    edits::{self, Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
     event::{
         InboxChange, ProfileFit, Recorded, RowPosition, SessionRecord, SessionSettings,
         SessionState, Withdrawal,
@@ -103,6 +103,14 @@ pub(crate) struct Imported {
     /// Every session written, the root and its sub-agents', whether or not it read back.
     pub(crate) written: usize,
     pub(crate) records: Vec<SessionRecord>,
+}
+
+/// What a deletion of several sessions answered: each one's outcome, in the order they were named,
+/// and the merge of the search index after them, made when any went.
+#[derive(Debug)]
+pub(crate) struct Deletions {
+    pub(crate) outcomes: Vec<Result<()>>,
+    pub(crate) merged: Result<()>,
 }
 
 /// A session a search found, with the words it was found by.
@@ -271,6 +279,13 @@ impl Catalog {
                 ..listed
             })
         })
+    }
+
+    /// Every stored session's id, the sub-agents' with them: what an id a person types is resolved
+    /// among, and so what a listing's shortened ids are sized against.
+    pub(crate) fn ids(&self) -> Pending<Vec<String>> {
+        let catalog = self.clone();
+        answered(async move { catalog.store().all_session_ids().await })
     }
 
     /// Whether session `id` was spawned, as its row records it, and by whom: none for a root's row
@@ -612,6 +627,21 @@ impl Catalog {
         )
     }
 
+    /// Session `id`'s transcript, its history as recorded and its scratchpad entries, read while
+    /// the session stands still as its archive is: by its own command when it is resident here,
+    /// under its lock otherwise.
+    pub(crate) fn transcript(&self, id: Uuid) -> Pending<Transcript> {
+        self.edit(
+            id,
+            SessionHandle::transcript,
+            move |catalog, mut claim| async move {
+                catalog.require(id).await?;
+                claim.hold(catalog.store().lock_session(id)?);
+                edits::transcript(catalog.store(), id).await
+            },
+        )
+    }
+
     /// Delete session `id` with every row of its tree, answered once it is gone: by the session's
     /// own command when it is resident here, which waits for what it runs and deletes its rows as
     /// it closes; through the store's door that refuses a session someone holds otherwise, a
@@ -640,6 +670,42 @@ impl Catalog {
                 Ok(())
             },
         )
+    }
+
+    /// Delete each of `ids` as [`Self::delete`] deletes one, one after another in the order given,
+    /// answered with each one's outcome in its place: a refusal stops nothing after it. Then, when
+    /// any went, the search index is merged, so the words of what went leave the store's storage
+    /// as well as its answers.
+    pub(crate) fn delete_each(&self, ids: Vec<Uuid>) -> Pending<Deletions> {
+        let catalog = self.clone();
+        answered(async move {
+            let mut outcomes = Vec::with_capacity(ids.len());
+            for id in ids {
+                outcomes.push(catalog.delete(id).await);
+            }
+            let merged = if outcomes.iter().any(Result::is_ok) {
+                catalog.store().optimize_search_index().await
+            } else {
+                Ok(())
+            };
+            Ok(Deletions { outcomes, merged })
+        })
+    }
+
+    /// Delete every session nobody holds, in this process or another, each with its tree, answered
+    /// with how many went and how many were left for being held; the store merges the search index
+    /// once any went. Told nothing on the process stream: the sweep answers no ids.
+    pub(crate) fn delete_all(&self) -> Pending<SessionSweep> {
+        let catalog = self.clone();
+        answered(async move { catalog.store().delete_all_sessions().await })
+    }
+
+    /// Delete every root session no turn has touched within `window`, neither pinned nor holding a
+    /// schedule, that nobody holds, each with its tree, answered and told as [`Self::delete_all`]
+    /// is.
+    pub(crate) fn delete_unused_for(&self, window: Duration) -> Pending<SessionSweep> {
+        let catalog = self.clone();
+        answered(async move { catalog.store().delete_expired_sessions(window).await })
     }
 
     /// Leave `item` for session `id`, answered with it as the store has it: by the session's own
@@ -703,11 +769,12 @@ impl Catalog {
 
     /// Recreate the sessions of `archive` under new ids, bound as `bind` says, answered with the
     /// root's new id, how many sessions were written and each one's record, the root first, each
-    /// told created once. Every refusal comes before the write: a level not enabled here, and what
-    /// the store's planner refuses (a format it cannot bring forward, no session, an id twice, a
-    /// profile or a project this installation lacks). A row that cannot be read back after the
-    /// write is left out of the records and logged, as the import that wrote it cannot be answered
-    /// as one that did not; the root and the count are what was written.
+    /// told created once. Every refusal comes before the write: settings that did not resolve,
+    /// whose level and profiles are a placeholder's, a level not enabled here, and what the store's
+    /// planner refuses (a format it cannot bring forward, no session, an id twice, a profile or a
+    /// project this installation lacks). A row that cannot be read back after the write is left
+    /// out of the records and logged, as the import that wrote it cannot be answered as one that
+    /// did not; the root and the count are what was written.
     pub(crate) fn import(
         &self,
         archive: meka_store::export::SessionExport,
@@ -716,6 +783,7 @@ impl Catalog {
         let catalog = self.clone();
         answered(async move {
             let config = &catalog.assembly().config;
+            config.require_readable_config()?;
             let level = bind.level.unwrap_or(config.permission);
             refuse_a_disabled_level(config, level)?;
             let store = catalog.store();

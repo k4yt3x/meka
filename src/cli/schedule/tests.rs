@@ -5,61 +5,6 @@ use meka_base::{
 
 use super::*;
 
-/// `/schedule show` answers inside the conversation, like everything else on that surface.
-///
-/// `/schedule` lists one session's schedules and `/schedule cancel` resolves against that
-/// session alone. A `show` that scanned every session would print a schedule the listing above
-/// it never mentioned and the `cancel` beside it would refuse, and would leak another
-/// conversation's prompt and gate command into this one. The CLI passes `None` and does scan
-/// everything, because there the operator has an id and no session.
-#[tokio::test]
-async fn the_repl_resolves_a_schedule_only_inside_its_own_session() {
-    let manager = meka_store::Store::open(
-        std::path::Path::new(":memory:"),
-        &meka_store::migrations::Context::adopting(None),
-        meka_base::clock::Clock::system(),
-    )
-    .await
-    .expect("open");
-    let mine = manager
-        .create_session(None, "p".to_string())
-        .await
-        .expect("session");
-    let theirs = manager
-        .create_session(None, "p".to_string())
-        .await
-        .expect("session");
-
-    let mut schedule = schedule_with(None);
-    schedule.session_id = theirs;
-    manager
-        .schedule_store()
-        .create_schedule(&schedule, usize::MAX)
-        .await
-        .expect("create");
-
-    assert!(
-        resolve_schedule(&manager, &schedule.id[..8], Some(mine))
-            .await
-            .is_err(),
-        "another session's schedule must not resolve here"
-    );
-    assert_eq!(
-        resolve_schedule(&manager, &schedule.id[..8], Some(theirs))
-            .await
-            .expect("its own session finds it")
-            .id,
-        schedule.id
-    );
-    assert_eq!(
-        resolve_schedule(&manager, &schedule.id[..8], None)
-            .await
-            .expect("the CLI scans every session")
-            .id,
-        schedule.id
-    );
-}
-
 /// `meka schedule cancel` reaches a row this build cannot decode: every listing skips it, and
 /// the store's warning about it names this command as the way to cancel it.
 #[tokio::test]
@@ -83,7 +28,8 @@ async fn the_cli_cancels_a_schedule_this_build_cannot_decode() {
         .await
         .expect("a row no build decodes");
 
-    cancel(&manager, &id[..8])
+    let (runtime, _directory) = commands_runtime(&manager);
+    cancel(&runtime, &id[..8])
         .await
         .expect("cancel resolves the stored id");
     let left: i64 = connection
@@ -124,6 +70,32 @@ fn shell_gate(command: &str, predicate: GatePredicate) -> Gate {
     }
 }
 
+/// A process made for a command over `store`, as `main` makes one, on an installation with no
+/// `config.toml`; the directory lives as long as the process is used.
+fn commands_runtime(store: &meka_store::Store) -> (Runtime, tempfile::TempDir) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let config = meka_base::config::ResolvedConfig::resolve(
+        meka_base::config::CliOverrides::default(),
+        &meka_base::config::Environment::default(),
+        &meka_base::paths::Directories::new(Some(directory.path().to_path_buf()), None),
+    );
+    (Runtime::for_commands(config, store.clone()), directory)
+}
+
+/// What `schedule show` says of `schedule` at `level`: the verdict the schedules door gives,
+/// against `tools`, in the words this module gives it.
+fn withheld_summary(
+    memory: &meka_base::schedule::SchedulerMemory,
+    schedule: &Schedule,
+    level: Option<Permission>,
+    tools: Option<&dyn meka_base::schedule::GateTools>,
+) -> &'static str {
+    withheld_words(
+        &meka_base::schedule::schedule_withheld(memory, schedule, level, tools),
+        level,
+    )
+}
+
 /// Nothing the model wrote reaches the terminal as control characters or as extra rows.
 ///
 /// Four cells carry model-authored text: a shell command, a tool name an MCP server chose, a
@@ -148,14 +120,7 @@ fn no_cell_can_carry_an_escape_or_forge_a_row() {
     // way something hostile arrives in this column.
     schedule.prompt =
         "watch the thing\u{1b}[31m\nffffffff  every 1m  now  -  -  -  harmless".to_string();
-    let schedules = [(schedule, None)];
-    let rows = rows_for(
-        &meka_base::schedule::SchedulerMemory::default(),
-        &schedules,
-        Layout::Unscoped,
-        None,
-        &Resolvable::of(&schedules),
-    );
+    let rows = rows_for(&[&schedule], &Resolvable::of(&[&schedule]));
 
     let table = meka_base::text::format_table(&COLUMNS, &rows);
     assert_eq!(table.lines().count(), 2, "one schedule, one row: {table}");
@@ -170,60 +135,6 @@ fn no_cell_can_carry_an_escape_or_forge_a_row() {
                  unreadability: {line:?}"
         );
     }
-}
-
-/// The recorded level is clamped by the enabled set before anything is concluded from it.
-///
-/// Where the fire door reads a session's recorded level it also applies `[permissions].enabled`
-/// and refuses what falls outside it. This listing did not, so narrowing the enabled set and
-/// restarting left the operator's own table reporting a schedule as healthy that the running
-/// host declines on every sweep. Exercised through `with_levels` rather than `rows_for`,
-/// because `rows_for` is handed a level that has already been through this and would pass
-/// either way.
-#[tokio::test]
-async fn a_level_the_enabled_set_excludes_is_not_treated_as_the_session_level() {
-    let manager = meka_store::Store::open(
-        std::path::Path::new(":memory:"),
-        &Default::default(),
-        meka_base::clock::Clock::system(),
-    )
-    .await
-    .expect("open in-memory database");
-    let session = manager
-        .create_session(None, "test-profile".to_string())
-        .await
-        .expect("create session");
-    manager
-        .update_session(session, meka_store::SessionPatch {
-            permission: Some(Permission::Unrestricted),
-            ..Default::default()
-        })
-        .await
-        .expect("record the level the session was set to");
-
-    let mut schedule = schedule_with(None);
-    schedule.session_id = session;
-
-    let permissive = meka_base::config::ResolvedScheduleConfig::default();
-    assert_eq!(
-        with_levels(&manager, &permissive, vec![schedule.clone()]).await[0].1,
-        Some(Permission::Unrestricted),
-        "with the default enabled set the recorded level is the answer"
-    );
-
-    let narrowed = meka_base::config::ResolvedScheduleConfig {
-        enabled_permissions: meka_base::permission::EnabledPermissions::from_levels([
-            Permission::Read,
-        ])
-        .expect("a single level is a non-empty set"),
-        ..meka_base::config::ResolvedScheduleConfig::default()
-    };
-    assert_eq!(
-        with_levels(&manager, &narrowed, vec![schedule]).await[0].1,
-        Some(Permission::None),
-        "once the installation stops permitting that level the row runs nothing, which is what \
-             the fire door reads too, instead of reporting the schedule as healthy"
-    );
 }
 
 /// A verdict that needs no permission level is still reached without one.
@@ -313,53 +224,6 @@ fn the_verdict_distinguishes_cannot_fire_from_cannot_tell() {
     assert_eq!(healthy, "no", "and an authorized gate is not withheld");
 }
 
-/// The `Held` cell distinguishes a verdict from a shrug.
-///
-/// `/schedule` is the only surface that renders this cell, and its three values mean different
-/// things: `yes` is "this schedule cannot fire", blank is "it can", and `?` is "this process
-/// cannot establish which". Blank and `?` are the pair worth pinning, because swapping them
-/// turns "I did not check" into "it will fire" on the surface an operator uses to find out why
-/// a schedule is silent.
-#[test]
-fn the_held_cell_separates_a_verdict_from_an_unanswerable_question() {
-    let held_cell = |gate: Option<Gate>, level: Option<Permission>| {
-        let schedules = [(schedule_with(gate), level)];
-        rows_for(
-            &meka_base::schedule::SchedulerMemory::default(),
-            &schedules,
-            Layout::SessionScoped,
-            None,
-            &Resolvable::of(&schedules),
-        )[0][4]
-            .clone()
-    };
-
-    assert_eq!(
-        held_cell(
-            Some(shell_gate("gh pr checks", GatePredicate::Changed)),
-            Some(Permission::Read)
-        ),
-        "yes",
-        "a shell gate below `unrestricted` cannot fire, and the column says so"
-    );
-    assert_eq!(
-        held_cell(
-            Some(shell_gate("gh pr checks", GatePredicate::Changed)),
-            Some(Permission::Unrestricted)
-        ),
-        "no",
-        "an authorized gate will fire, and the column says so rather than `not checked`"
-    );
-    assert_eq!(
-        held_cell(
-            Some(shell_gate("gh pr checks", GatePredicate::Changed)),
-            None
-        ),
-        "unknown",
-        "a level that could not be established is unanswerable, not healthy"
-    );
-}
-
 /// The table holds 120 columns against the widest cell every column can produce.
 ///
 /// `format_duration_short` renders `{days}d {hours}h`, nine columns once the days reach four
@@ -381,29 +245,17 @@ fn the_table_holds_its_budget_against_the_widest_row_it_can_draw() {
     ] {
         let mut schedule = schedule.clone();
         schedule.next_fire_at = chrono::Utc::now() + offset;
-        for (layout, columns) in [
-            (Layout::Unscoped, &COLUMNS),
-            (Layout::SessionScoped, &SESSION_SCOPED_COLUMNS),
-        ] {
-            let schedules = [(schedule.clone(), Some(Permission::Read))];
-            let table = meka_base::text::format_table(
-                columns,
-                &rows_for(
-                    &meka_base::schedule::SchedulerMemory::default(),
-                    &schedules,
-                    layout,
-                    None,
-                    &Resolvable::of(&schedules),
-                ),
+        let table = meka_base::text::format_table(
+            &COLUMNS,
+            &rows_for(&[&schedule], &Resolvable::of(&[&schedule])),
+        );
+        for row in table.lines() {
+            let width = meka_base::text::display_width(row);
+            assert!(
+                width <= meka_base::text::TABLE_WIDTH,
+                "the row is {width} columns against a budget of {}: {row}",
+                meka_base::text::TABLE_WIDTH
             );
-            for row in table.lines() {
-                let width = meka_base::text::display_width(row);
-                assert!(
-                    width <= meka_base::text::TABLE_WIDTH,
-                    "{layout:?} row is {width} columns against a budget of {}: {row}",
-                    meka_base::text::TABLE_WIDTH
-                );
-            }
         }
     }
 }
@@ -415,48 +267,18 @@ fn the_table_holds_its_budget_against_the_widest_row_it_can_draw() {
 /// structured call still cannot read alike. What each one *runs* is [`show`]'s job.
 #[test]
 fn the_gate_column_names_the_kind() {
-    let shell = &rows_for(
-        &meka_base::schedule::SchedulerMemory::default(),
-        &[(
-            schedule_with(Some(shell_gate("web_fetch", GatePredicate::Changed))),
-            None,
-        )],
-        Layout::Unscoped,
-        None,
-        &Resolvable::of(&[(
-            schedule_with(Some(shell_gate("web_fetch", GatePredicate::Changed))),
-            None,
-        )]),
-    )[0][4];
-    let tool = &rows_for(
-        &meka_base::schedule::SchedulerMemory::default(),
-        &[(
-            schedule_with(Some(Gate {
-                probe: GateProbe::Tool {
-                    name: "web_fetch".to_string(),
-                    arguments: serde_json::json!({}),
-                },
-                predicate: GatePredicate::Changed,
-                last_output: None,
-                permission: Permission::Read,
-            })),
-            None,
-        )],
-        Layout::Unscoped,
-        None,
-        &Resolvable::of(&[(
-            schedule_with(Some(Gate {
-                probe: GateProbe::Tool {
-                    name: "web_fetch".to_string(),
-                    arguments: serde_json::json!({}),
-                },
-                predicate: GatePredicate::Changed,
-                last_output: None,
-                permission: Permission::Read,
-            })),
-            None,
-        )]),
-    )[0][4];
+    let shell = schedule_with(Some(shell_gate("web_fetch", GatePredicate::Changed)));
+    let shell = &rows_for(&[&shell], &Resolvable::of(&[&shell]))[0][4];
+    let tool = schedule_with(Some(Gate {
+        probe: GateProbe::Tool {
+            name: "web_fetch".to_string(),
+            arguments: serde_json::json!({}),
+        },
+        predicate: GatePredicate::Changed,
+        last_output: None,
+        permission: Permission::Read,
+    }));
+    let tool = &rows_for(&[&tool], &Resolvable::of(&[&tool]))[0][4];
 
     assert_eq!(shell, "shell");
     assert_eq!(tool, "tool");
@@ -464,52 +286,11 @@ fn the_gate_column_names_the_kind() {
         shell, tool,
         "an unsandboxed `sh -c` and a structured call must not read alike"
     );
+    let ungated = schedule_with(None);
     assert_eq!(
-        rows_for(
-            &meka_base::schedule::SchedulerMemory::default(),
-            &[(schedule_with(None), None)],
-            Layout::Unscoped,
-            None,
-            &Resolvable::of(&[(schedule_with(None), None)])
-        )[0][4],
+        rows_for(&[&ungated], &Resolvable::of(&[&ungated]))[0][4],
         "-",
         "and an ungated schedule says so, rather than leaving the cell ambiguous"
-    );
-}
-
-/// `meka schedule list` spans every session, so a row that does not name one names nothing.
-///
-/// The column is absent from the screen's listing, which is already scoped to one conversation.
-/// Both header sets are asserted against the row width, since a header and a row that disagree
-/// shift every cell under the wrong title without failing anything.
-#[test]
-fn the_session_column_appears_only_where_it_can_differ() {
-    let schedule = schedule_with(None);
-    let unscoped = &rows_for(
-        &meka_base::schedule::SchedulerMemory::default(),
-        &[(schedule.clone(), None)],
-        Layout::Unscoped,
-        None,
-        &Resolvable::of(&[(schedule.clone(), None)]),
-    )[0];
-    let scoped = &rows_for(
-        &meka_base::schedule::SchedulerMemory::default(),
-        &[(schedule.clone(), None)],
-        Layout::SessionScoped,
-        None,
-        &Resolvable::of(&[(schedule.clone(), None)]),
-    )[0];
-
-    assert_eq!(unscoped.len(), COLUMNS.len());
-    assert_eq!(scoped.len(), SESSION_SCOPED_COLUMNS.len());
-    assert_eq!(
-        unscoped[1],
-        schedule.session_id.to_string()[..8],
-        "the session cell is the id's prefix, which is what `--session` now accepts"
-    );
-    assert_eq!(
-        scoped[1], unscoped[2],
-        "and dropping it must shift the row, not blank one cell"
     );
 }
 
@@ -575,19 +356,11 @@ fn one_session_with_several_schedules_does_not_widen_the_session_column() {
         schedule.prompt = "x".repeat(200);
         schedule
     };
-    let rows = rows_for(
-        &meka_base::schedule::SchedulerMemory::default(),
-        &[
-            (schedule("7f3a1b2c-0000-0000-0000-000000000000"), None),
-            (schedule("9e5d4c3b-0000-0000-0000-000000000000"), None),
-        ],
-        Layout::Unscoped,
-        None,
-        &Resolvable::of(&[
-            (schedule("7f3a1b2c-0000-0000-0000-000000000000"), None),
-            (schedule("9e5d4c3b-0000-0000-0000-000000000000"), None),
-        ]),
+    let (first, second) = (
+        schedule("7f3a1b2c-0000-0000-0000-000000000000"),
+        schedule("9e5d4c3b-0000-0000-0000-000000000000"),
     );
+    let rows = rows_for(&[&first, &second], &Resolvable::of(&[&first, &second]));
 
     assert_eq!(
         rows[0][1].chars().count(),
@@ -618,17 +391,10 @@ fn a_widened_id_is_paid_for_out_of_the_prompt() {
     first.prompt = long.clone();
     second.prompt = long;
 
-    let schedules = [(first, None), (second, None)];
-    let rows = rows_for(
-        &meka_base::schedule::SchedulerMemory::default(),
-        &schedules,
-        Layout::SessionScoped,
-        None,
-        &Resolvable::of(&schedules),
-    );
+    let rows = rows_for(&[&first, &second], &Resolvable::of(&[&first, &second]));
     let widened = rows[0][0].chars().count();
     assert!(widened > meka_base::text::ID_PREFIX);
-    for row in meka_base::text::format_table(&SESSION_SCOPED_COLUMNS, &rows)
+    for row in meka_base::text::format_table(&COLUMNS, &rows)
         .lines()
         .skip(1)
     {
@@ -649,27 +415,9 @@ fn a_widened_id_is_paid_for_out_of_the_prompt() {
 fn an_overdue_occurrence_reads_as_due() {
     let mut schedule = schedule_with(None);
     schedule.next_fire_at = chrono::Utc::now() - chrono::Duration::hours(3);
-    assert_eq!(
-        rows_for(
-            &meka_base::schedule::SchedulerMemory::default(),
-            &[(schedule, None)],
-            Layout::Unscoped,
-            None,
-            &Resolvable::of(&[])
-        )[0][3],
-        "due"
-    );
+    assert_eq!(rows_for(&[&schedule], &Resolvable::of(&[]))[0][3], "due");
 
     let mut soon = schedule_with(None);
     soon.next_fire_at = chrono::Utc::now() + chrono::Duration::minutes(90);
-    assert_eq!(
-        rows_for(
-            &meka_base::schedule::SchedulerMemory::default(),
-            &[(soon, None)],
-            Layout::Unscoped,
-            None,
-            &Resolvable::of(&[])
-        )[0][3],
-        "1h 29m"
-    );
+    assert_eq!(rows_for(&[&soon], &Resolvable::of(&[]))[0][3], "1h 29m");
 }

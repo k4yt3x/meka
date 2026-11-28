@@ -1576,6 +1576,33 @@ async fn a_cancel_answers_by_where_its_task_is() {
     ));
 }
 
+/// A prefix that begins no task of the session's names none, and neither does a blank one,
+/// which every id begins: an unset variable must not reach the only task running and stop it.
+#[tokio::test(start_paused = true)]
+async fn a_prefix_that_begins_no_task_or_is_blank_names_none_and_stops_nothing() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = door(&install, &scripts, Vec::new()).await;
+    let session = stored(&install, &runtime).await;
+    let store = runtime.store_for_test();
+    let task = meka_store::background::testing::task_fixture(&store, session, "sleep 600").await;
+    let tasks = runtime.tasks();
+
+    let error = within(tasks.resolve(session, ""))
+        .await
+        .expect_err("an empty prefix names no task");
+    assert!(
+        error.to_string().contains("no background task"),
+        "it must read as a miss, not as an ambiguity: {error}"
+    );
+    assert!(within(tasks.resolve(session, "deadbeef")).await.is_err());
+    assert_eq!(
+        row(&store, &task.id).await.status,
+        TaskStatus::Running,
+        "and the task must still be running"
+    );
+}
+
 /// A cancel through the session tells the record as canceled by the time it is answered, though
 /// the run, which ignores its stop, has not ended.
 #[tokio::test(start_paused = true)]

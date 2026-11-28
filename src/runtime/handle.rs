@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use super::{
-    edits::{Compact, Compacted, Fork, RewindTo, Rewound},
+    edits::{Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
     event::{
         Answer as PromptAnswer, ClosedBecause, ObserverId, PromptEvent, PromptId, RowPosition,
         SessionRecord, SessionSettings, SessionState, TurnOpening,
@@ -105,6 +105,9 @@ pub(super) enum Command {
     },
     Export {
         answer: Answer<meka_store::export::SessionExport>,
+    },
+    Transcript {
+        answer: Answer<Transcript>,
     },
     Delete {
         answer: Answer<()>,
@@ -468,6 +471,11 @@ impl SessionHandle {
     /// The session's archive, made while it stands still: refused while anything is in flight.
     pub(crate) fn export(&self) -> Pending<meka_store::export::SessionExport> {
         self.send(|answer| Command::Export { answer })
+    }
+
+    /// The session's transcript, read while it stands still: refused while anything is in flight.
+    pub(crate) fn transcript(&self) -> Pending<Transcript> {
+        self.send(|answer| Command::Transcript { answer })
     }
 
     /// Delete the session's rows, its tree's with them, and let it go as deleted: refused while

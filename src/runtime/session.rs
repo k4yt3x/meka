@@ -51,7 +51,7 @@ use uuid::Uuid;
 use super::{
     arrivals::{PutBack, SessionArrivals, Take},
     assembly::refuse_a_spawned_session,
-    edits::{self, Compact, Compacted, Fork, RewindTo, Rewound},
+    edits::{self, Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
     event::{
         Answer as PromptAnswer, Asked, ChildEvent, ClosedBecause, CompactionEvent, Event, EventId,
         HighWaterMark, InboxChange, Numbered, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef,
@@ -427,6 +427,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::Rewind { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Fork { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Export { answer } => reply(answer, Err(failure.clone())),
+            Command::Transcript { answer } => reply(answer, Err(failure.clone())),
             Command::Delete { answer } => reply(answer, Err(failure.clone())),
             Command::Release { answer, .. } => reply(answer, Ok(Released::nothing())),
             Command::CancelRun { answer, .. } => reply(answer, Err(failure.clone())),
@@ -564,14 +565,17 @@ enum Done {
     Rewound(Result<Rewound>),
     Forked(Result<SessionSummary>),
     Exported(Result<SessionExport>),
+    Transcribed(Result<Transcript>),
 }
 
-/// Where an edit in flight is answered. An export writes nothing, so one whose session dies under
-/// it is not owed: its caller is told the session closed, and makes it again from the rows.
+/// Where an edit in flight is answered. An export and a transcript write nothing, so one whose
+/// session dies under it is not owed: its caller is told the session closed, and makes it again
+/// from the rows.
 enum Owing {
     Rewind(Owed<Rewound>),
     Fork(Owed<SessionRecord>),
     Export(Answer<SessionExport>),
+    Transcript(Answer<Transcript>),
 }
 
 impl Owing {
@@ -579,6 +583,7 @@ impl Owing {
     fn died(self) {
         match self {
             Self::Export(answer) => reply(answer, Err(edit_died("export the session"))),
+            Self::Transcript(answer) => reply(answer, Err(edit_died("export the session"))),
             // Answered so as it is let go.
             owed @ (Self::Rewind(_) | Self::Fork(_)) => drop(owed),
         }
@@ -1096,6 +1101,11 @@ impl Session {
             Command::Export { answer } => {
                 if let Some(answer) = self.idle_for(answer, "export the session") {
                     self.export(answer);
+                }
+            }
+            Command::Transcript { answer } => {
+                if let Some(answer) = self.idle_for(answer, "export the session") {
+                    self.transcript(answer);
                 }
             }
             Command::Delete { answer } => {
@@ -1728,6 +1738,19 @@ impl Session {
         self.begin_edit(Owing::Export(answer), move |conversation| async move {
             let exported = meka_store::export::build_session_export(&store, id).await;
             (conversation, Box::new(Done::Exported(exported)))
+        });
+    }
+
+    /// The session's transcript, read from its rows on a task the conversation is lent to, so the
+    /// session stands still for it.
+    fn transcript(&mut self, answer: Answer<Transcript>) {
+        let Some(id) = self.id.get().copied() else {
+            return reply(answer, Err(MekaError::SessionNotStored));
+        };
+        let store = self.store.clone();
+        self.begin_edit(Owing::Transcript(answer), move |conversation| async move {
+            let transcribed = edits::transcript(&store, id).await;
+            (conversation, Box::new(Done::Transcribed(transcribed)))
         });
     }
 
@@ -3351,6 +3374,9 @@ impl Session {
                     owed.answer(forked.map(|row| self.record_of(row)));
                 }
                 (Owing::Export(answer), Some(Done::Exported(exported))) => reply(answer, exported),
+                (Owing::Transcript(answer), Some(Done::Transcribed(transcribed))) => {
+                    reply(answer, transcribed);
+                }
                 (owing, _) => owing.died(),
             }
         }
@@ -4061,8 +4087,8 @@ fn is_activity(command: &Command) -> bool {
         | Command::HoldFlightForTest { .. }
         | Command::HoldAtForTest { .. }
         | Command::HoldChildrenForTest { .. } => false,
-        // An export is a read of the rows, made while the session stands still.
-        Command::Export { .. } => false,
+        // An export and a transcript are reads of the rows, made while the session stands still.
+        Command::Export { .. } | Command::Transcript { .. } => false,
         Command::Start { .. }
         | Command::Stop { .. }
         | Command::Answer { .. }

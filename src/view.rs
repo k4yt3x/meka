@@ -25,7 +25,7 @@ use meka_base::{
     turn::TurnRecord,
 };
 use meka_mcp::AdvertisedTool;
-use meka_store::{SessionMatch, SessionSummary};
+use meka_store::SessionSummary;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -241,17 +241,6 @@ pub(crate) struct SessionMatchView {
     /// The position of the message the excerpt was taken from, present beside it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) excerpt_position: Option<i64>,
-}
-
-impl SessionMatchView {
-    /// The view of `found`, its last turn's failure worded by `wording`.
-    pub(crate) fn new(found: &SessionMatch, wording: impl Fn(&MekaError) -> String) -> Self {
-        Self {
-            session: SessionView::new(&found.session, wording),
-            excerpt: found.excerpt.clone(),
-            excerpt_position: found.excerpt_position,
-        }
-    }
 }
 
 /// A project as `meka project list` prints it and the `/v1/projects` routes answer with: its name,

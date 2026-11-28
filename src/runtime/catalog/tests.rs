@@ -4067,3 +4067,292 @@ async fn a_fork_s_copy_is_told_created_once_from_a_resident_source_and_a_dormant
         assert_eq!(created, 1, "resident: {resident}");
     }
 }
+
+// What a process made for a command asks of the catalog.
+
+/// An archive of one session on `profile`, with nothing said in it.
+fn an_archive_on(profile: &str) -> meka_store::export::SessionExport {
+    let archive = serde_json::json!({
+        "format_version": meka_store::export::SESSION_EXPORT_FORMAT_VERSION,
+        "meka_version": "0.0.0",
+        "exported_at": "2020-01-01T00:00:00Z",
+        "root_session_id": "11111111-1111-4111-8111-111111111111",
+        "sessions": [{
+            "id": "11111111-1111-4111-8111-111111111111",
+            "parent_id": null,
+            "created_at": "2020-01-01T00:00:00Z",
+            "updated_at": "2020-01-01T00:00:00Z",
+            "working_directory": null,
+            "permission": null,
+            "approvals": false,
+            "capabilities_json": null,
+            "additional_workspace_directories": [],
+            "subagent_spec_json": null,
+            "profile": profile,
+            "stats": meka_base::stats::SessionStatsSnapshot::default(),
+            "turns": [],
+            "events": [],
+            "scratchpad_entries": {},
+        }],
+        "blobs": [],
+    });
+    meka_store::export::parse_session_export(archive.to_string().as_bytes()).expect("an archive")
+}
+
+/// Every session `store` lists, the sub-agents' with them.
+async fn every_session(store: &meka_store::Store) -> Vec<SessionSummary> {
+    store
+        .list_sessions(0, None, &SessionFilter {
+            include_children: true,
+            ..Default::default()
+        })
+        .await
+        .expect("listed")
+        .0
+}
+
+/// A `config.toml` that does not parse leaves nothing to check an archive's profile against.
+/// The import is refused before anything is written and names the parse error, rather than
+/// writing the archive's profile name unchecked over a warning.
+#[tokio::test(start_paused = true)]
+async fn an_import_over_a_config_that_does_not_parse_is_refused_before_anything_is_written() {
+    let install = Install::configured("bogus = 1\n");
+    let store = install.store_again().await;
+    let runtime = install.commands_runtime(&store, meka_base::config::CliOverrides::default());
+
+    let result = within(
+        runtime
+            .catalog()
+            .import(an_archive_on("work"), ImportBinding::default()),
+    )
+    .await;
+
+    let error = match result {
+        Ok(_) => panic!("an unreadable config must refuse the import"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("failed to parse") && error.contains("bogus"),
+        "the parse error is the answer: {error}"
+    );
+    let sessions = every_session(&store).await;
+    assert!(
+        sessions.is_empty(),
+        "a refused import writes nothing: {sessions:?}"
+    );
+}
+
+/// `--permission` naming a level `[permissions].enabled` leaves out binds no import to anything:
+/// resolving records it as the settings' error and leaves `none` standing in for it, which the
+/// import is refused over rather than binding its sessions to.
+#[tokio::test(start_paused = true)]
+async fn an_import_under_a_level_the_settings_refused_is_refused_and_writes_nothing() {
+    let install = Install::new();
+    let store = install.store_again().await;
+    let runtime = install.commands_runtime(&store, meka_base::config::CliOverrides {
+        permission: Some(Permission::Unrestricted),
+        ..Default::default()
+    });
+
+    let refused = within(
+        runtime
+            .catalog()
+            .import(an_archive_on("test-profile"), ImportBinding::default()),
+    )
+    .await
+    .map(|imported| imported.root);
+
+    assert!(
+        matches!(&refused, Err(MekaError::Config(said)) if said.contains("`--permission`")),
+        "{refused:?}"
+    );
+    let sessions = every_session(&store).await;
+    assert!(sessions.is_empty(), "nothing written: {sessions:?}");
+}
+
+/// How many segments the session search index holds, which a merge makes one.
+async fn index_segments(store: &meka_store::Store) -> i64 {
+    // The schedules' handle lends a test the store's one connection, which no other handle does.
+    store
+        .schedule_store()
+        .connection
+        .call(|connection| -> rusqlite::Result<i64> {
+            connection.query_row(
+                "SELECT count(DISTINCT segid) FROM messages_fts_idx",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .expect("the index's segments")
+}
+
+/// A session of `store`'s whose words are in the search index.
+async fn with_words(store: &meka_store::Store, words: &str) -> Uuid {
+    let id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    store
+        .save_event(
+            id,
+            &LogEvent::Append(meka_base::conversation::Message::user(words)),
+            None,
+        )
+        .await
+        .expect("its words");
+    id
+}
+
+/// A deletion of several sessions answers each in its place, in the order named: one another
+/// process holds is refused and stops nothing after it. The search index is merged once, after,
+/// and only when something went.
+#[tokio::test(start_paused = true)]
+async fn a_deletion_of_several_answers_each_in_its_place_and_merges_the_index_once_any_went() {
+    let install = Install::new();
+    let store = install.store_again().await;
+    let runtime = install.commands_runtime(&store, meka_base::config::CliOverrides::default());
+    let held = with_words(&store, "herons at the lake").await;
+    let after = with_words(&store, "cranes at the river").await;
+    let unknown = Uuid::new_v4();
+    let _lock = store.lock_session(held).expect("another process holds it");
+    let unmerged = index_segments(&store).await;
+    assert!(
+        unmerged > 1,
+        "each write is a segment of its own: {unmerged}"
+    );
+
+    let refused = within(runtime.catalog().delete_each(vec![held]))
+        .await
+        .expect("answered");
+    assert!(
+        matches!(refused.outcomes.as_slice(), [Err(MekaError::SessionLocked(locked))] if *locked == held),
+        "{refused:?}"
+    );
+    assert!(refused.merged.is_ok());
+    assert_eq!(
+        index_segments(&store).await,
+        unmerged,
+        "nothing went, so nothing was merged"
+    );
+
+    let deletions = within(runtime.catalog().delete_each(vec![held, unknown, after]))
+        .await
+        .expect("answered");
+    match deletions.outcomes.as_slice() {
+        [
+            Err(MekaError::SessionLocked(locked)),
+            Err(MekaError::SessionNotFound(missing)),
+            Ok(()),
+        ] => {
+            assert_eq!((*locked, *missing), (held, unknown));
+        }
+        other => panic!("each answered in its place: {other:?}"),
+    }
+    assert!(deletions.merged.is_ok());
+    assert!(store.session_exists(held).await.expect("reads"), "kept");
+    assert!(
+        !store.session_exists(after).await.expect("reads"),
+        "deleted"
+    );
+    assert_eq!(index_segments(&store).await, 1, "merged once one went");
+}
+
+/// The sweeps answer how many sessions went and how many they left for being held: by age, the
+/// ones no turn touched within the window; every one, otherwise.
+#[tokio::test(start_paused = true)]
+async fn the_sweeps_answer_what_went_and_what_they_left_for_being_held() {
+    let install = Install::new();
+    let store = install.store_again().await;
+    let runtime = install.commands_runtime(&store, meka_base::config::CliOverrides::default());
+    let catalog = runtime.catalog();
+    let long_ago = (store.clock().now() - chrono::TimeDelta::days(100)).to_rfc3339();
+    let old = with_words(&store, "old").await;
+    let recent = with_words(&store, "recent").await;
+    let held = with_words(&store, "held").await;
+    for id in [old, held] {
+        store
+            .set_session_updated_at_for_test(id, &long_ago)
+            .await
+            .expect("aged");
+    }
+    let _lock = store.lock_session(held).expect("another process holds it");
+
+    let swept = within(catalog.delete_unused_for(Duration::from_secs(30 * 86_400)))
+        .await
+        .expect("swept");
+    assert_eq!((swept.deleted, swept.attached_elsewhere), (1, 1));
+    assert!(!store.session_exists(old).await.expect("reads"));
+    assert!(store.session_exists(recent).await.expect("reads"));
+
+    let swept = within(catalog.delete_all()).await.expect("swept");
+    assert_eq!((swept.deleted, swept.attached_elsewhere), (1, 1));
+    assert!(!store.session_exists(recent).await.expect("reads"));
+    assert!(store.session_exists(held).await.expect("reads"));
+}
+
+/// The ids a typed prefix resolves among are every session's, a sub-agent's with them.
+#[tokio::test(start_paused = true)]
+async fn the_ids_are_every_session_s_the_sub_agents_with_them() {
+    let install = Install::new();
+    let store = install.store_again().await;
+    let runtime = install.commands_runtime(&store, meka_base::config::CliOverrides::default());
+    let root = with_words(&store, "root").await;
+    let child = child_of(&install, &store, root).await;
+
+    let mut ids = within(runtime.catalog().ids()).await.expect("the ids");
+    ids.sort();
+    let mut expected = vec![root.to_string(), child.to_string()];
+    expected.sort();
+    assert_eq!(ids, expected);
+}
+
+/// A transcript is read while the session stands still: refused while its turn runs, and read
+/// once the turn has ended, with what the turn said.
+#[tokio::test(start_paused = true)]
+async fn a_transcript_while_a_turn_runs_is_refused_and_one_after_it_reads_its_rows() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let gate = CancellationToken::new();
+    let id = with_turns(&install, &runtime, &scripts, &[], vec![holding(&gate)]).await;
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    within(handle.start(says("hold"))).await.expect("admitted");
+    next_start(&mut events).await;
+
+    let refused = within(runtime.catalog().transcript(id)).await.map(|_| ());
+    assert!(
+        matches!(refused, Err(MekaError::TurnInFlight { .. })),
+        "{refused:?}"
+    );
+    gate.cancel();
+    next_end(&mut events).await;
+
+    let transcript = within(runtime.catalog().transcript(id))
+        .await
+        .expect("read once the turn ended");
+    let history = store.load_history(id).await.expect("the history");
+    assert!(!history.is_empty());
+    assert_eq!(transcript.history.len(), history.len());
+}
+
+/// A transcript of a session another process holds is refused as locked.
+#[tokio::test(start_paused = true)]
+async fn a_transcript_of_a_session_another_process_holds_is_refused_as_locked() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let holder = install.runtime(&scripts).await;
+    within(holder.session(id).status()).await.expect("held");
+
+    let refused = within(runtime.catalog().transcript(id)).await.map(|_| ());
+    assert!(
+        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == id),
+        "{refused:?}"
+    );
+}

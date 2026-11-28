@@ -1565,42 +1565,26 @@ fn a_session_with_no_row_yet_is_no_active_session() {
     );
 }
 
-#[tokio::test]
-async fn a_schedule_not_found_is_worded_as_the_show_door_words_it() {
-    let store = meka_store::Store::for_test().await;
-    let today = crate::cli::schedule::show(
-        &store,
-        "abc",
-        &meka_base::config::ResolvedScheduleConfig::default(),
-        Some(Uuid::new_v4()),
-    )
-    .await
-    .expect_err("no schedule");
+#[test]
+fn a_schedule_not_found_is_worded_as_the_show_door_words_it() {
     assert_eq!(
-        refusal(&MekaError::ScheduleNotFound { id: "abc".into() }, ""),
-        Some(crate::render::tui::screen_voice(&today.to_string()).into_owned())
+        refusal(&MekaError::ScheduleNotFound { id: "abc".into() }, "").as_deref(),
+        Some("No schedule matching 'abc'")
     );
 }
 
 /// A task no prefix names is worded as the task doors the screen called word it.
-#[tokio::test]
-async fn a_task_not_found_is_worded_as_the_task_doors_word_it() {
-    let store = meka_store::Store::for_test().await;
-    let session = store
-        .create_session(None, "mock".to_string())
-        .await
-        .expect("a session");
-    let today = crate::cli::background::cancel(&store, session, Some("zzzzzzzz"))
-        .await
-        .expect_err("no task");
+#[test]
+fn a_task_not_found_is_worded_as_the_task_doors_word_it() {
     assert_eq!(
         refusal(
             &MekaError::TaskNotFound {
                 task: "zzzzzzzz".into()
             },
             ""
-        ),
-        Some(crate::render::tui::screen_voice(&today.to_string()).into_owned())
+        )
+        .as_deref(),
+        Some("No background task matching 'zzzzzzzz'")
     );
 }
 

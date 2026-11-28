@@ -6168,6 +6168,15 @@ const EMPTY_LISTINGS: [(&str, &str); 3] = [
 /// from [`EMPTY_LISTINGS`] because `skill list` refuses a `config.toml` that does not load.
 const STORE_LISTINGS: [(&str, &str); 2] = [("memory", "No memories."), ("skill", "No skills.")];
 
+/// [`EMPTY_LISTINGS`] and `schedule list`, which answers from the store too but refuses a
+/// `config.toml` that does not load.
+const READ_ONLY_LISTINGS: [(&str, &str); 4] = [
+    EMPTY_LISTINGS[0],
+    EMPTY_LISTINGS[1],
+    EMPTY_LISTINGS[2],
+    ("schedule", "No schedules."),
+];
+
 /// A one-shot of `install` in its working directory, on the script [`run_scripted`] writes.
 fn run_scripted_in_work_dir(install: &Install, args: &[&str]) -> std::process::Output {
     scripted_command(install, args)
@@ -6177,8 +6186,8 @@ fn run_scripted_in_work_dir(install: &Install, args: &[&str]) -> std::process::O
 }
 
 /// A configured MCP server is started by a run and by no listing: `session list`, `project list`,
-/// `recall list`, `memory list` and `skill list` start nothing, and say what they say without the
-/// server.
+/// `recall list`, `schedule list`, `memory list` and `skill list` start nothing, and say what they
+/// say without the server.
 #[cfg(unix)]
 #[test]
 fn the_listings_start_no_configured_mcp_server() {
@@ -6206,7 +6215,7 @@ fn the_listings_start_no_configured_mcp_server() {
     install.write_config(&config(&marker));
     let without = Install::new();
     without.write_config(LISTING_CONFIG);
-    for (command, _) in EMPTY_LISTINGS.into_iter().chain(STORE_LISTINGS) {
+    for (command, _) in READ_ONLY_LISTINGS.into_iter().chain(STORE_LISTINGS) {
         let listed = run_isolated(&install, &[command, "list"]);
         assert!(
             listed.status.success(),
@@ -6238,7 +6247,7 @@ fn stale_tool_and_sub_agent_entries_are_warned_of_by_a_run_and_by_no_listing() {
         "{LISTING_CONFIG}\n[tools]\ndisabled_tools = [\"no_such_tool\"]\n\n[subagents]\n\
          disabled_servers = [\"ghost\"]\ndisabled_tools = [\"no_such_tool\"]\n"
     ));
-    for (command, empty) in EMPTY_LISTINGS.into_iter().chain(STORE_LISTINGS) {
+    for (command, empty) in READ_ONLY_LISTINGS.into_iter().chain(STORE_LISTINGS) {
         let listed = run_isolated(&install, &[command, "list"]);
         assert!(listed.status.success(), "`{command} list`");
         assert!(listed.stdout.is_empty(), "`{command} list`");
@@ -6510,10 +6519,10 @@ fn a_session_import_at_a_level_not_enabled_is_refused_before_the_archive_is_read
     assert_eq!(String::from_utf8_lossy(&listed.stderr), "No sessions.\n");
 }
 
-/// `schedule list --format json` judges no session's level, so a schedule its session's level
-/// holds back carries no `withheld` there; `schedule show` judges it and says why.
+/// `schedule list --format json` and `schedule show` both judge a schedule at its session's level,
+/// so one its session's level holds back carries the same `withheld` in each.
 #[test]
-fn schedule_list_json_judges_no_level_and_show_judges_the_session_s() {
+fn schedule_list_json_and_show_judge_the_session_s_level() {
     let install = Install::new();
     install.write_config(LISTING_CONFIG);
     let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hello"]);
@@ -6550,17 +6559,285 @@ fn schedule_list_json_judges_no_level_and_show_judges_the_session_s() {
     ]));
     let row = &listed["schedules"][0];
     assert_eq!(row["id"], schedule, "{listed}");
-    assert!(row.get("withheld").is_none(), "{row}");
+    let withheld = "the session is at none, where nothing is executable, so a scheduled turn could \
+                    neither act on this nor cancel it";
+    assert_eq!(row["withheld"], withheld, "{row}");
 
     let shown = json_stdout(run_isolated(&install, &[
         "schedule", "show", schedule, "--format", "json",
     ]));
-    assert_eq!(
-        shown["withheld"],
-        "the session is at none, where nothing is executable, so a scheduled turn could neither \
-         act on this nor cancel it",
-        "{shown}"
+    assert_eq!(shown["withheld"], withheld, "{shown}");
+}
+
+/// The lock `Store::lock_session` takes on session `id` of `install`, taken here as a screen open
+/// on the session would hold it; held until the file is dropped.
+fn hold_session(install: &Install, id: &str) -> std::fs::File {
+    let locks = install.data_dir().join("locks");
+    std::fs::create_dir_all(&locks).expect("the locks directory");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(locks.join(format!("{id}.lock")))
+        .expect("open the session's lock file");
+    lock.try_lock().expect("nobody holds the session yet");
+    lock
+}
+
+/// Plant an ungated hourly schedule on `session`, due in an hour.
+fn plant_schedule(install: &Install, session: &str, schedule: &str) {
+    let now = chrono::Utc::now();
+    store(install)
+        .execute(
+            "INSERT INTO schedules (id, session_id, kind, spec, prompt, created_at, \
+             next_fire_at) VALUES (?1, ?2, 'every', '1h', 'watch the thing', ?3, ?4)",
+            rusqlite::params![
+                schedule,
+                session,
+                now.to_rfc3339(),
+                (now + chrono::Duration::hours(1)).to_rfc3339()
+            ],
+        )
+        .expect("plant a schedule");
+}
+
+/// A session another process holds answers every `meka session` command as before: it is listed,
+/// shown and found, takes a title and a pin, which move neither its `updated_at` nor, pinned
+/// again, its pin's time; a fork and an export are refused as a copy of a conversation being
+/// written, a rewind and a removal as the holder's; the sweeps leave it and say so; and its
+/// schedule is canceled. Nothing of its conversation changes.
+#[test]
+fn a_held_session_is_read_labeled_and_its_schedule_canceled_and_refuses_a_copy_rewind_or_removal() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
     );
+    let id = only_session(&install);
+    let schedule = "7f3a1b2c-0000-4000-8000-000000000000";
+    plant_schedule(&install, &id, schedule);
+    let messages = || -> i64 {
+        store(&install)
+            .query_row(
+                "SELECT count(*) FROM messages WHERE session_id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .expect("count the messages")
+    };
+    let stamps = || -> (String, Option<String>, Option<String>) {
+        store(&install)
+            .query_row(
+                "SELECT updated_at, title, pinned_at FROM sessions WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("read the row")
+    };
+    let before = messages();
+    let (updated_at, ..) = stamps();
+    let _lock = hold_session(&install, &id);
+
+    for arguments in [
+        vec!["session", "list"],
+        vec!["session", "show", id.as_str()],
+        vec!["session", "search", "hello"],
+    ] {
+        let output = run_isolated(&install, &arguments);
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&id[..8]),
+            "{arguments:?} names the session"
+        );
+    }
+
+    let titled = run_isolated(&install, &["session", "set", &id, "title", "Held"]);
+    assert!(
+        titled.status.success() && titled.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&titled.stderr)
+    );
+    let pinned = run_isolated(&install, &["session", "set", &id, "pinned", "true"]);
+    assert!(
+        pinned.status.success() && pinned.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+    let (after_title, title, pinned_at) = stamps();
+    assert_eq!(title.as_deref(), Some("Held"));
+    assert_eq!(
+        after_title, updated_at,
+        "a label does not move `updated_at`"
+    );
+    let pinned_at = pinned_at.expect("pinned");
+    let again = run_isolated(&install, &["session", "set", &id, "pinned", "true"]);
+    assert!(again.status.success());
+    assert_eq!(
+        stamps().2.as_deref(),
+        Some(pinned_at.as_str()),
+        "a pin set again keeps its time"
+    );
+    let unpinned = run_isolated(&install, &["session", "set", &id, "pinned", "false"]);
+    assert!(unpinned.status.success());
+    assert_eq!(stamps(), (updated_at, Some("Held".to_string()), None));
+
+    let copying = format!(
+        "Error: session already attached by another process: {id}: a conversation cannot be \
+         copied while it is being written; close the Meka that has it open and try again\n"
+    );
+    for arguments in [
+        vec!["session", "fork", id.as_str()],
+        vec!["session", "export", id.as_str(), "--output", "-"],
+        vec![
+            "session",
+            "export",
+            id.as_str(),
+            "--format",
+            "json",
+            "--output",
+            "-",
+        ],
+    ] {
+        let output = run_isolated(&install, &arguments);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            copying,
+            "{arguments:?}"
+        );
+    }
+
+    let rewound = run_isolated(&install, &["session", "rewind", &id, "-n", "1"]);
+    assert_eq!(rewound.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&rewound.stderr),
+        format!("Error: session already attached by another process: {id}\n")
+    );
+
+    let removed = run_isolated(&install, &["session", "remove", &id]);
+    assert_eq!(removed.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&removed.stderr),
+        format!(
+            "Cannot remove {id}: session already attached by another process: {id}\nError: 1 of \
+             1 session(s) were not removed; see the errors above\n"
+        )
+    );
+
+    let canceled = run_isolated(&install, &["schedule", "cancel", &schedule[..8]]);
+    assert!(
+        canceled.status.success() && canceled.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&canceled.stderr)
+    );
+    let left: i64 = store(&install)
+        .query_row("SELECT count(*) FROM schedules", [], |row| row.get(0))
+        .expect("count the schedules");
+    assert_eq!(left, 0, "the held session's schedule is canceled");
+
+    // Unpinned and without a schedule, so the age sweep would take it but for the hold.
+    store(&install)
+        .execute(
+            "UPDATE sessions SET updated_at = '2020-01-01T00:00:00+00:00' WHERE id = ?1",
+            rusqlite::params![id],
+        )
+        .expect("age the session");
+    for arguments in [vec!["session", "remove", "--all"], vec![
+        "session",
+        "remove",
+        "--older-than-days",
+        "1",
+    ]] {
+        let output = run_isolated(&install, &arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{arguments:?}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{arguments:?}: {stderr}");
+        assert!(
+            stderr.contains(" WARN ")
+                && stderr.contains(
+                    "left 1 session(s) alone: another Meka process has them open; close it and \
+                     run this again"
+                ),
+            "{arguments:?}: {stderr}"
+        );
+    }
+
+    assert_eq!(
+        messages(),
+        before,
+        "the conversation is as the holder left it"
+    );
+    let sessions: i64 = store(&install)
+        .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+        .expect("count the sessions");
+    assert_eq!(sessions, 1, "no copy was made and nothing was removed");
+}
+
+/// A rewind of more turns than the conversation has is refused naming the session and the count
+/// asked for, and cuts nothing.
+#[test]
+fn a_rewind_past_the_turns_there_are_names_the_count_asked_for() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let id = only_session(&install);
+    let rows = || -> i64 {
+        store(&install)
+            .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
+            .expect("count the rows")
+    };
+    let before = rows();
+
+    let output = run_isolated(&install, &["session", "rewind", &id, "-n", "5"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("Error: nothing to rewind: session {id} has fewer than 5 turn(s)\n")
+    );
+    assert_eq!(rows(), before, "nothing was cut");
+}
+
+/// The commands that answer from the settings refuse a `config.toml` that does not load, ahead of
+/// what they read: `session import` before the archive, `schedule list` and `schedule show` before
+/// the store.
+#[test]
+fn the_commands_that_read_the_settings_refuse_a_config_that_does_not_load() {
+    let install = Install::new();
+    install.write_config(&format!("stray_unknown_key = 1\n{LISTING_CONFIG}"));
+    let missing = install.root().join("missing.json");
+    let missing = missing.to_string_lossy();
+    for arguments in [
+        vec!["session", "import", &*missing],
+        vec!["schedule", "list"],
+        vec!["schedule", "show", "7f3a1b2c"],
+    ] {
+        let output = run_isolated(&install, &arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        let refusal = stderr
+            .split_once("\nError: configuration error: failed to parse ")
+            .map(|(_, refusal)| refusal);
+        assert!(
+            refusal.is_some_and(|refusal| refusal.contains("unknown field `stray_unknown_key`")),
+            "{arguments:?} is refused for the file: {stderr}"
+        );
+    }
 }
 
 /// `[memory].enabled` and `[skills].enabled` decide what an agent is offered, not what the operator
@@ -6755,6 +7032,270 @@ fn memory_refusals_of_the_store_s_own_are_said_in_these_words() {
          inline_max_bytes`); shorten 'tone' (60 B) or 'deploy' (10 B), or set `load: index` on one \
          that is not a standing rule\n"
     );
+}
+
+/// The ids of the root sessions of `install`, oldest first.
+fn root_sessions(install: &Install) -> Vec<String> {
+    let store = store(install);
+    let mut statement = store
+        .prepare("SELECT id FROM sessions WHERE parent_session_id IS NULL ORDER BY created_at, id")
+        .expect("prepare");
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("the root sessions")
+}
+
+/// The ids `meka <args> --format json` lists under `key`.
+fn listed_ids(install: &Install, args: &[&str], key: &str) -> Vec<String> {
+    let mut arguments = args.to_vec();
+    arguments.extend(["--format", "json"]);
+    let listed = json_stdout(run_isolated(install, &arguments));
+    listed[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{args:?} lists `{key}`: {listed}"))
+        .iter()
+        .map(|row| row["id"].as_str().expect("an id").to_string())
+        .collect()
+}
+
+/// `session list` and `session search` leave the sub-agents' sessions out unless
+/// `--include-children` asks for them, and `--limit` bounds the listing.
+#[test]
+fn session_list_and_search_honor_their_limit_and_whether_sub_agents_are_included() {
+    let install = Install::new();
+    write_capable_config(&install);
+    let work = install.work_dir();
+    let delegated = run_scripted_from(
+        &install,
+        &work,
+        r#"[
+          [{"type":"tool_use_start","id":"call-1","name":"agent_spawn"},
+           {"type":"tool_use_end","input":{"prompt":"say hello"}},
+           {"type":"message_end","stop_reason":"tool_use"}],
+          [{"type":"text","text":"hello from the worker"},{"type":"message_end","stop_reason":"end_turn"}],
+          [{"type":"text","text":"dispatched"},{"type":"message_end","stop_reason":"end_turn"}]
+        ]"#,
+        &["--oneshot", "-p", "delegate a hello"],
+    );
+    assert!(
+        delegated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&delegated.stderr)
+    );
+    let second = run_scripted_from(
+        &install,
+        &work,
+        r#"[[{"type":"text","text":"ok"},{"type":"message_end","stop_reason":"end_turn"}]]"#,
+        &["--oneshot", "-p", "a second hello"],
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let mut roots = root_sessions(&install);
+    assert_eq!(roots.len(), 2, "two runs, two root sessions");
+    let worker: String = store(&install)
+        .query_row(
+            "SELECT id FROM sessions WHERE parent_session_id IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("exactly one worker row");
+    roots.sort();
+    let mut every = roots.clone();
+    every.push(worker);
+    every.sort();
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+
+    assert_eq!(
+        sorted(listed_ids(&install, &["session", "list"], "sessions")),
+        roots,
+        "a listing is of the root sessions"
+    );
+    assert_eq!(
+        sorted(listed_ids(
+            &install,
+            &["session", "list", "--include-children"],
+            "sessions"
+        )),
+        every,
+        "`--include-children` lists the sub-agent's session too"
+    );
+    assert_eq!(
+        listed_ids(&install, &["session", "list", "--limit", "1"], "sessions").len(),
+        1,
+        "`--limit` bounds the listing"
+    );
+    assert_eq!(
+        sorted(listed_ids(
+            &install,
+            &["session", "search", "hello"],
+            "sessions"
+        )),
+        roots,
+        "a search is of the root sessions"
+    );
+    assert_eq!(
+        sorted(listed_ids(
+            &install,
+            &["session", "search", "hello", "--include-children"],
+            "sessions"
+        )),
+        every,
+        "`--include-children` searches the sub-agent's session too"
+    );
+}
+
+/// `session remove --older-than-days` counts days: a session two hours old stays where one a
+/// hundred days old goes. And an id named twice fails the command for the second, which finds its
+/// session gone, after the first removed it.
+#[test]
+fn session_remove_by_age_counts_days_and_an_id_already_gone_fails_the_command() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    for prompt in ["first", "second"] {
+        let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", prompt]);
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+    }
+    let roots = root_sessions(&install);
+    let (old, recent) = (&roots[0], &roots[1]);
+    let now = chrono::Utc::now();
+    for (id, age) in [
+        (old, chrono::Duration::days(100)),
+        (recent, chrono::Duration::hours(2)),
+    ] {
+        store(&install)
+            .execute(
+                "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
+                rusqlite::params![id, (now - age).to_rfc3339()],
+            )
+            .expect("age the session");
+    }
+
+    let swept = run_isolated(&install, &["session", "remove", "--older-than-days", "1"]);
+    assert!(
+        swept.status.success() && swept.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&swept.stderr)
+    );
+    assert_eq!(
+        root_sessions(&install),
+        std::slice::from_ref(recent),
+        "the session a hundred days old went and the one two hours old stayed"
+    );
+
+    let twice = run_isolated(&install, &["session", "remove", recent, recent]);
+    assert_eq!(twice.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&twice.stderr),
+        format!(
+            "session '{recent}' not found\nError: 1 of 2 session(s) were not removed; see the \
+             errors above\n"
+        )
+    );
+    assert!(
+        root_sessions(&install).is_empty(),
+        "the first naming removed it"
+    );
+}
+
+/// `meka --profile <name> session import` binds the archive's sessions to that profile, and
+/// without the flag they keep the profile the archive names.
+#[test]
+fn session_import_binds_the_archive_to_the_profile_the_run_names() {
+    let install = Install::new();
+    install.write_config(&format!(
+        "{LISTING_CONFIG}\n[profiles.other]\naccount = \"mock\"\nmodel = \"other-model\"\n"
+    ));
+    let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let source = only_session(&install);
+    let archive = install.root().join("archive.json");
+    let archive = archive.to_str().expect("path");
+    let exported = run_isolated(&install, &[
+        "session", "export", &source, "--format", "json", "-o", archive,
+    ]);
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let import = |flags: &[&str]| -> String {
+        let mut arguments = flags.to_vec();
+        arguments.extend(["session", "import", archive]);
+        let imported = run_isolated(&install, &arguments);
+        assert!(
+            imported.status.success(),
+            "{}",
+            String::from_utf8_lossy(&imported.stderr)
+        );
+        let id = String::from_utf8_lossy(&imported.stdout).trim().to_string();
+        store(&install)
+            .query_row("SELECT profile FROM sessions WHERE id = ?1", [&id], |row| {
+                row.get(0)
+            })
+            .expect("the imported row")
+    };
+    assert_eq!(import(&[]), "mock", "the profile the archive names");
+    assert_eq!(
+        import(&["--profile", "other"]),
+        "other",
+        "the profile the run names"
+    );
+}
+
+/// `schedule list --session` lists that session's schedules and no other's.
+#[test]
+fn schedule_list_narrows_to_the_session_named() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    for prompt in ["first", "second"] {
+        let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", prompt]);
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+    }
+    let roots = root_sessions(&install);
+    let schedules = [
+        "7f3a1b2c-0000-4000-8000-000000000000",
+        "9d4e5f6a-0000-4000-8000-000000000000",
+    ];
+    for (session, schedule) in roots.iter().zip(schedules) {
+        plant_schedule(&install, session, schedule);
+    }
+    let mut every = listed_ids(&install, &["schedule", "list"], "schedules");
+    every.sort();
+    assert_eq!(
+        every, schedules,
+        "an unscoped listing is of every session's"
+    );
+    for (session, schedule) in roots.iter().zip(schedules) {
+        assert_eq!(
+            listed_ids(
+                &install,
+                &["schedule", "list", "--session", session],
+                "schedules"
+            ),
+            [schedule],
+            "`--session` narrows the listing to that session's"
+        );
+    }
 }
 
 /// `meka skill` over a `config.toml` that does not load is refused with the parse error, a listing

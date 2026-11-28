@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An editor is told when a session's approvals are switched elsewhere, as for a level change.
 - `session/close` waits up to 2 seconds for the background work its session started to stop.
 - `meka skill` and `meka memory` refusals match the hosts': no `invalid request:`, no skill path.
+- `meka schedule list --format json` gives `withheld` at each session's level, as `show` does.
 
 ### Removed
 

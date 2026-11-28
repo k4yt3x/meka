@@ -450,11 +450,11 @@ Four surfaces report it, and each says only what it can establish:
   schedule whose session level it could not read, since that is unestablished rather than fine.
 - **`meka schedule show`** spells the same verdict out on a `withheld:` line. It is a separate
   process from any host and so cannot resolve a tool gate, reporting that as unknown rather than as
-  fine. `meka schedule list` does not carry it at all: a column that is blank on almost every row is
-  a poor use of a table this wide.
+  fine. `meka schedule list` carries it as the `withheld` field under `--format json`, and not in
+  its table: a column that is blank on almost every row is a poor use of a table this wide.
 
-  Both apply `[permissions].enabled` when reading a session's recorded level, so neither can report
-  a schedule as able to fire that the host refuses.
+  Both judge each schedule at its session's recorded level and apply `[permissions].enabled` when
+  reading it, so neither can report a schedule as able to fire that the host refuses.
 - **`GET /v1/schedules`**, with or without `?session=`, carries a `withheld` field with the same
   sentence, absent when the schedule can fire.
 

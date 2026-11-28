@@ -295,6 +295,17 @@ impl Install {
         .expect("the store opens again")
     }
 
+    /// A process made for a command over `store`, as `main` makes one, on this installation's
+    /// settings as `overrides` resolve them.
+    pub(in crate::runtime) fn commands_runtime(
+        &self,
+        store: &Store,
+        overrides: CliOverrides,
+    ) -> Runtime {
+        let config = ResolvedConfig::resolve(overrides, &Environment::default(), &self.directories);
+        Runtime::for_commands(config, store.clone())
+    }
+
     /// The installation's `config.toml`.
     pub(in crate::runtime) fn config_file(&self) -> PathBuf {
         self.directories.config_file().expect("a config file")

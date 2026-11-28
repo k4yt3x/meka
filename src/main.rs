@@ -271,12 +271,19 @@ fn run_on_runtime(
                     .await
                 }
                 cli::Command::Session { action } => {
-                    crate::cli::session::run_session_subcommand(
+                    with_commands_runtime(
                         &store,
-                        action,
-                        cli_ref.overrides(),
+                        cli_ref,
                         environment,
                         directories,
+                        async |runtime| {
+                            cli::session::run_session_subcommand(
+                                runtime,
+                                action,
+                                cli_ref.profile.as_deref(),
+                            )
+                            .await
+                        },
                     )
                     .await
                 }
@@ -323,8 +330,14 @@ fn run_on_runtime(
                     cli::instructions::run_instructions_subcommand(action, environment, directories)
                 }
                 cli::Command::Schedule { action } => {
-                    crate::cli::schedule::run(&store, action, cli_ref, environment, directories)
-                        .await
+                    with_commands_runtime(
+                        &store,
+                        cli_ref,
+                        environment,
+                        directories,
+                        async |runtime| cli::schedule::run(runtime, action).await,
+                    )
+                    .await
                 }
                 #[cfg(target_os = "linux")]
                 cli::Command::Confine { .. } => {

@@ -1,15 +1,18 @@
 //! The edits of a session's rows that a session resident here makes on its own task and the
-//! catalog makes on a dormant one, each one function both paths call: a rewind, a fork, and what a
-//! compaction's caller is answered. Each stands for the hosts' own, which phase 4 deletes.
+//! catalog makes on a dormant one, each one function both paths call: a rewind, a fork, what a
+//! compaction's caller is answered, and the transcript a copy for a person is made from. Each
+//! stands for the hosts' own, which phase 4 deletes.
 
-use std::{num::NonZeroUsize, path::PathBuf};
+use std::{collections::HashMap, num::NonZeroUsize, path::PathBuf};
 
 use meka_agent::{Agent, RewindCut};
 use meka_base::{
     conversation::Conversation,
     error::{MekaError, Result},
 };
-use meka_store::{ForkOverrides, SessionSummary, SourceLock, Store, inbox::ChangedItem};
+use meka_store::{
+    ForkOverrides, RecordedEvent, SessionSummary, SourceLock, Store, inbox::ChangedItem,
+};
 use uuid::Uuid;
 
 use super::{
@@ -69,6 +72,28 @@ pub(crate) struct Compact {
 pub(crate) struct Compacted {
     pub(crate) compaction: Recorded,
     pub(crate) position: RowPosition,
+}
+
+/// A session's history as it was recorded, each message once where it was said, with what its
+/// provider said of each reply, and its scratchpad entries by name: what a person's copy of the
+/// conversation is made from.
+#[derive(Debug, Clone)]
+pub(crate) struct Transcript {
+    pub(crate) history: Vec<RecordedEvent>,
+    pub(crate) scratchpad_entries: HashMap<String, String>,
+}
+
+/// Session `id`'s transcript, read from its rows: what a resident session reads while it stands
+/// still, and the catalog under a dormant one's lock.
+pub(super) async fn transcript(store: &Store, id: Uuid) -> Result<Transcript> {
+    Ok(Transcript {
+        history: store.load_history(id).await?,
+        scratchpad_entries: store
+            .load_all_scratchpad_entries(id)
+            .await?
+            .into_iter()
+            .collect(),
+    })
 }
 
 /// Refused as [`MekaError::Precondition`] when session `id`'s conversation is no longer at
