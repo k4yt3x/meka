@@ -27,8 +27,6 @@
 
 mod cli;
 mod host;
-mod relay;
-mod render;
 
 use clap::Parser;
 use meka_base::config::ResolvedConfig;
@@ -66,8 +64,8 @@ fn main() -> anyhow::Result<()> {
         2 => "debug",
         _ => "trace",
     };
-    // Route tracing through `relay::RELAY` so the screen can later install its channel and show
-    // log lines as items rather than have them painted over. Without one installed
+    // Route tracing through `meka_host::relay::RELAY` so the screen can later install its channel
+    // and show log lines as items rather than have them painted over. Without one installed
     // (non-interactive subcommands, the startup window) the relay is a plain stderr writer; the
     // screen's layer hands it each event's level and message instead of the formatted line.
     let rust_log = std::env::var("RUST_LOG").ok();
@@ -76,14 +74,17 @@ fn main() -> anyhow::Result<()> {
         tracing_subscriber::registry()
             .with(
                 tracing_subscriber::fmt::layer()
-                    .with_writer(relay::RELAY.clone())
+                    .with_writer(meka_host::relay::RELAY.clone())
                     // Colored for a terminal alone: a redirected stderr would keep the escapes.
                     .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
                     .with_filter(build_log_filter(rust_log.as_deref(), log_level)),
             )
             .with(
-                relay::ScreenLayer::new(build_log_filter(rust_log.as_deref(), log_level))
-                    .with_filter(build_screen_log_filter(rust_log.as_deref(), log_level)),
+                meka_host::relay::ScreenLayer::new(build_log_filter(
+                    rust_log.as_deref(),
+                    log_level,
+                ))
+                .with_filter(build_screen_log_filter(rust_log.as_deref(), log_level)),
             )
             .init();
     }
@@ -157,7 +158,11 @@ fn main() -> anyhow::Result<()> {
                         .map(|shared| &**shared)
                 })
                 .and_then(std::io::Error::get_ref)
-                .is_some_and(|inner| inner.downcast_ref::<render::ReaderHungUp>().is_some())
+                .is_some_and(|inner| {
+                    inner
+                        .downcast_ref::<meka_host::render::ReaderHungUp>()
+                        .is_some()
+                })
         })
     {
         return Ok(());
@@ -198,7 +203,7 @@ fn run_on_runtime(
         return runtime.block_on(async move {
             let (setup, asked) = host::oneshot::compaction_setup(config);
             let opened = meka_runtime::process::Runtime::open(setup).await?;
-            let interruptions = host::terminal::Interruptions::of_the_process();
+            let interruptions = meka_host::terminal::Interruptions::of_the_process();
             host::oneshot::compact(
                 opened,
                 asked,
@@ -493,7 +498,7 @@ fn run_on_runtime(
     // before any session/MCP setup. The invocation, `--prompt` as its directive, then takes the
     // place of the prompt as the first turn's input. Resolved config comes first because
     // `[skills] additional_directories` decides which roots the lookup sees.
-    let skill_invocation = runtime.block_on(host::build_skill_invocation(
+    let skill_invocation = runtime.block_on(meka_host::build_skill_invocation(
         cli.skill.as_deref(),
         cli.prompt.as_deref(),
         &config.skill_roots(),
@@ -636,7 +641,7 @@ async fn async_main(
         };
         let (setup, asked) = host::oneshot::setup(config);
         let opened = meka_runtime::process::Runtime::open(setup).await?;
-        let interruptions = host::terminal::Interruptions::of_the_process();
+        let interruptions = meka_host::terminal::Interruptions::of_the_process();
         return host::oneshot::run(opened, asked, opening, interruptions).await;
     }
     if serve_mode {
@@ -665,7 +670,7 @@ async fn async_main(
             return Err(error.into());
         }
     };
-    let interruptions = host::terminal::Interruptions::of_the_process();
+    let interruptions = meka_host::terminal::Interruptions::of_the_process();
     host::tui::run(opened, launching, opening, interruptions).await
 }
 

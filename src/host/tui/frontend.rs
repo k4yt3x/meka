@@ -76,7 +76,7 @@ pub(crate) enum UiEvent {
         /// The session's task rows, as on [`Self::HistoryPage`].
         tasks: Vec<meka_base::task::BackgroundTask>,
         /// The pictures of the images the page holds, by the hash they rest under.
-        pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
+        pictures: std::collections::HashMap<String, meka_host::render::tui::Picture>,
         /// What waits in the session's inbox for a turn to read it, which no row holds yet.
         waiting: Vec<meka_base::inbox::InboxItem>,
         /// The window it was read for; the screen drops a read for a window it has let go of.
@@ -89,7 +89,7 @@ pub(crate) enum UiEvent {
         /// The session's task rows as of the read, for the direction a replayed report says.
         tasks: Vec<meka_base::task::BackgroundTask>,
         /// The pictures of the images the page holds, as on [`Self::Reloaded`].
-        pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
+        pictures: std::collections::HashMap<String, meka_host::render::tui::Picture>,
         /// The window it was read for, as on [`Self::Reloaded`].
         generation: u64,
     },

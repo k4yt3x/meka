@@ -23,6 +23,7 @@ use meka_base::{
     permission::Permission,
     sandbox::{SandboxState, WarnContext},
 };
+use meka_host::terminal::{BACKGROUND_EXIT_GRACE, Interruptions, Leaving};
 use meka_runtime::{
     handle::TurnInput,
     process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
@@ -32,7 +33,6 @@ use self::{
     frontend::UiEvent,
     held::{Asked, Held, Post, Refused, Typed},
 };
-use super::terminal::{BACKGROUND_EXIT_GRACE, Interruptions, Leaving};
 
 /// Lines `tracing` can queue for the screen before the oldest falls through to stderr.
 const LOG_QUEUE_LINES: usize = 512;
@@ -46,7 +46,7 @@ const INBOX_RETRY_CEILING: Duration = Duration::from_secs(60 * 60);
 /// revision the binary was built from, and the queue that holds what is logged until the screen
 /// draws it.
 pub(crate) struct Launching {
-    logs: crate::relay::ScreenLogs,
+    logs: meka_host::relay::ScreenLogs,
     /// The revision the binary was built from, which the banner shows beside the version:
     /// `build.rs`'s `MEKA_GIT_REVISION`, none when the build embedded none.
     revision: Option<&'static str>,
@@ -93,7 +93,7 @@ pub(crate) fn setup(
     // Where the shell was. Kept apart from a session's directory because the two part company the
     // moment a resumed session opens somewhere else, and a bare `/cd` returns here.
     let launch_directory = meka_base::workspace::launch_directory()?;
-    let logs = crate::relay::RELAY.attach_screen(LOG_QUEUE_LINES);
+    let logs = meka_host::relay::RELAY.attach_screen(LOG_QUEUE_LINES);
     let request = &config.request;
     let launching = Launching {
         logs,
@@ -221,7 +221,7 @@ async fn go(
         Ok(held) => held,
         Err(Refused { error, resumed }) => {
             logs.release();
-            crate::render::render_error(&error);
+            meka_host::render::render_error(&error);
             // The hint is for a session whose own profile is gone, which only its id and a repin
             // can move: not for a profile `--profile` named.
             if let (Some(session_id), Some(move_to)) = (resumed, move_to.as_deref())
@@ -229,10 +229,12 @@ async fn go(
                     error.downcast_ref::<MekaError>()
                 && requested_profile.as_deref() != Some(name.as_str())
             {
-                crate::render::render_profile_setup_hint(crate::render::MissingSessionProfile {
-                    session_id,
-                    move_to,
-                });
+                meka_host::render::render_profile_setup_hint(
+                    meka_host::render::MissingSessionProfile {
+                        session_id,
+                        move_to,
+                    },
+                );
             }
             return Err(AlreadyReported.into());
         }

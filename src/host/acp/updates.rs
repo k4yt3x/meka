@@ -871,7 +871,7 @@ impl Updates {
                         self.user_row(recorded, body, previewed, drawn, said);
                         // A nudge's stage direction and an interrupt's advisory are told after the
                         // row of what they brought in, and are read ahead of it.
-                        let awaited = if crate::render::nudge_direction(body).is_some() {
+                        let awaited = if meka_host::render::nudge_direction(body).is_some() {
                             Some(NoticeKind::StageDirection)
                         } else {
                             interrupted.then_some(NoticeKind::Advisory)
@@ -939,7 +939,7 @@ impl Updates {
             // says it.
             Row::Rewind { turns, .. } => {
                 if let Drawn::Stored(_) = drawn {
-                    let line = crate::host::rewound_note(*turns);
+                    let line = meka_host::rewound_note(*turns);
                     self.say(super::prompt::line_update(&line), said);
                 }
             }
@@ -998,7 +998,7 @@ impl Updates {
         }
         // A nudge is Meka's words: said as the stage direction the live screen said, on a replay.
         if let Drawn::Stored(_) = drawn
-            && let Some(note) = crate::render::nudge_direction(body)
+            && let Some(note) = meka_host::render::nudge_direction(body)
         {
             self.say_notice(
                 meka_base::frontend::Notice::stage_direction(NoticeLevel::Info, note.to_string()),
@@ -1189,13 +1189,13 @@ impl Updates {
         for item in &waiting.given_up {
             let reason = item.failure.as_deref().unwrap_or_default();
             self.say_notice(
-                meka_base::frontend::Notice::warn(crate::render::give_up_notice(item, reason)),
+                meka_base::frontend::Notice::warn(meka_host::render::give_up_notice(item, reason)),
                 said,
             );
         }
         if let Some(not_before) = waiting.put_off.iter().find_map(|item| item.not_before) {
             self.say_notice(
-                meka_base::frontend::Notice::info(crate::render::deferral_notice(
+                meka_base::frontend::Notice::info(meka_host::render::deferral_notice(
                     &waiting.put_off,
                     not_before,
                 )),

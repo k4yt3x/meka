@@ -15,6 +15,13 @@ use meka_base::{
     conversation::InboxClass,
     frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
 };
+use meka_host::{
+    render::{
+        tui as draw,
+        tui::{TEXT_EDGE, gray},
+    },
+    terminal::{Escalation, Interruption, Interruptions},
+};
 use meka_runtime::{
     event::{
         Answer, ChildEvent, CompactionEvent, Event as SessionEvent, HistoryChange, PromptEvent,
@@ -45,13 +52,6 @@ use super::{
     model::{Item, Transcript},
     panel::{BodyScroll, Choice, Panel},
     view::{self, StatusFacts, Viewport},
-};
-use crate::{
-    host::terminal::{Escalation, Interruption, Interruptions},
-    render::{
-        tui as draw,
-        tui::{TEXT_EDGE, gray},
-    },
 };
 
 /// Log lines kept for `/log`: enough to read back a turn's worth, little enough to hold.
@@ -141,7 +141,7 @@ pub(crate) struct ScreenLaunch {
     /// The screen's own sending half, for the reads and the answers it awaits off its task.
     pub(crate) sender: UiSender,
     /// `tracing` lines, routed here by the relay so none lands on the terminal.
-    pub(crate) logs: crate::relay::ScreenLogs,
+    pub(crate) logs: meka_host::relay::ScreenLogs,
     pub(crate) transcript: Transcript,
     /// The session held, as the screen attached to it: taken once the history it is read up to
     /// is drawn.
@@ -594,7 +594,7 @@ struct Landed {
     page: HistoryPage,
     turns: Vec<meka_base::turn::TurnRecord>,
     tasks: Vec<meka_base::task::BackgroundTask>,
-    pictures: Option<std::collections::HashMap<String, crate::render::tui::Picture>>,
+    pictures: Option<std::collections::HashMap<String, meka_host::render::tui::Picture>>,
     /// What waits in the session's inbox.
     waiting: Vec<meka_base::inbox::InboxItem>,
 }
@@ -609,7 +609,7 @@ struct Screen<'held> {
     overlay: Option<Overlay>,
     skill_watch: meka_base::skills::SkillNameWatch,
     /// What was logged lately, at every level the screen's layer keeps, for `/log`.
-    log_ring: std::collections::VecDeque<crate::relay::LogLine>,
+    log_ring: std::collections::VecDeque<meka_host::relay::LogLine>,
     /// What makes the screen busy.
     waits: Waits,
     /// Since when the screen has been busy, which a turn's start sets anew: the working row's
@@ -2922,7 +2922,7 @@ impl<'held> Screen<'held> {
             SlashCommand::ScheduleList => match session_id {
                 Some(id) => match self.held.runtime().schedules().list(Some(id)).await {
                     Ok(schedules) if schedules.is_empty() => {
-                        self.reply(crate::render::schedule::no_schedules());
+                        self.reply(meka_host::render::schedule::no_schedules());
                     }
                     Ok(schedules) => {
                         let shown = meka_base::text::unique_prefix_len(
@@ -2967,9 +2967,12 @@ impl<'held> Screen<'held> {
                     .await
                 {
                     Ok(listed) => self.listing_panel(
-                        crate::render::schedule::show_lines(
+                        meka_host::render::schedule::show_lines(
                             &listed.schedule,
-                            crate::render::schedule::withheld_words(&listed.withheld, listed.level),
+                            meka_host::render::schedule::withheld_words(
+                                &listed.withheld,
+                                listed.level,
+                            ),
                         ),
                         Ok::<(), String>(()),
                     ),
@@ -2990,7 +2993,9 @@ impl<'held> Screen<'held> {
                         .await
                     {
                         Ok(canceled) => {
-                            self.push(Item::note(crate::render::schedule::canceled(&canceled.id)));
+                            self.push(Item::note(meka_host::render::schedule::canceled(
+                                &canceled.id,
+                            )));
                         }
                         Err(error) => {
                             if let Some(sentence) = super::held::refusal(&error, "") {
@@ -3013,7 +3018,7 @@ impl<'held> Screen<'held> {
                     .await
                 {
                     Ok(tasks) if tasks.is_empty() => {
-                        self.reply(crate::render::task::no_tasks());
+                        self.reply(meka_host::render::task::no_tasks());
                     }
                     Ok(tasks) => {
                         let shown = meka_base::text::unique_prefix_len(
@@ -3056,7 +3061,7 @@ impl<'held> Screen<'held> {
                     .await
                 {
                     Ok(task) => self.listing_panel(
-                        crate::render::task::show_lines(&task, chrono::Utc::now()),
+                        meka_host::render::task::show_lines(&task, chrono::Utc::now()),
                         Ok::<(), String>(()),
                     ),
                     Err(error) => self.listing_panel(
@@ -3115,8 +3120,8 @@ impl<'held> Screen<'held> {
         let tasks = self.held.runtime().tasks();
         let Some(prefix) = prefix else {
             match tasks.cancel_every(session).await {
-                Ok(0) => self.reply(crate::render::task::none_running()),
-                Ok(canceled) => self.push(Item::note(crate::render::task::canceling(canceled))),
+                Ok(0) => self.reply(meka_host::render::task::none_running()),
+                Ok(canceled) => self.push(Item::note(meka_host::render::task::canceling(canceled))),
                 Err(error) => self.reply(error.to_string()),
             }
             return;
@@ -3127,9 +3132,9 @@ impl<'held> Screen<'held> {
         };
         match canceled {
             Ok(meka_base::task::Canceled::Finished(task)) => {
-                self.push(Item::note(crate::render::task::already_finished(&task)));
+                self.push(Item::note(meka_host::render::task::already_finished(&task)));
             }
-            Ok(_) => self.push(Item::note(crate::render::task::canceling(1))),
+            Ok(_) => self.push(Item::note(meka_host::render::task::canceling(1))),
             Err(error) => {
                 if let Some(sentence) = super::held::refusal(&error, "") {
                     self.reply(sentence);
@@ -4243,7 +4248,7 @@ fn pasted_image_path(text: &str) -> Option<PathBuf> {
 
 /// A log line as the row its level asks for: a warning and an error in their glyphs, the rest,
 /// which only `-v` lets through, dimmed with the module that wrote them.
-fn log_item(line: crate::relay::LogLine) -> Item {
+fn log_item(line: meka_host::relay::LogLine) -> Item {
     match line.level {
         tracing::Level::ERROR => Item::Error(line.message),
         tracing::Level::WARN => Item::Notice {

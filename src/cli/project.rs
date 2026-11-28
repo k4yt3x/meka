@@ -73,7 +73,10 @@ async fn run_list(runtime: &Runtime, format: crate::cli::OutputFormat) -> anyhow
                     ]
                 })
                 .collect();
-            crate::render::write_stdout(meka_base::text::format_table(&PROJECT_COLUMNS, &rows))?;
+            meka_host::render::write_stdout(meka_base::text::format_table(
+                &PROJECT_COLUMNS,
+                &rows,
+            ))?;
         }
     }
     Ok(())

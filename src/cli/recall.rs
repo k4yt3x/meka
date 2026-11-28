@@ -16,7 +16,7 @@ pub(crate) fn run_recall_subcommand(
                 meka_base::streams::write_stderr_line("No recall entries.");
             } else {
                 for entry in entries {
-                    crate::render::write_stdout_line(&entry)?;
+                    meka_host::render::write_stdout_line(&entry)?;
                 }
             }
         }

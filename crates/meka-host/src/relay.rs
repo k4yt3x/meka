@@ -23,25 +23,25 @@ use tracing_subscriber::fmt::MakeWriter;
 /// Process-global relay. Tracing's `MakeWriter` clones this; the screen installs its sender at
 /// startup. Stays uninstalled for non-interactive commands, so they keep getting plain stderr
 /// output.
-pub(crate) static RELAY: LazyLock<Relay> = LazyLock::new(Relay::new);
+pub static RELAY: LazyLock<Relay> = LazyLock::new(Relay::new);
 
 /// One log event as the screen shows it: the level decides the row's glyph, the target is named
 /// only on the lines `-v` lets through.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LogLine {
-    pub(crate) at: chrono::DateTime<chrono::Utc>,
-    pub(crate) level: tracing::Level,
-    pub(crate) target: String,
-    pub(crate) message: String,
+pub struct LogLine {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub level: tracing::Level,
+    pub target: String,
+    pub message: String,
     /// Whether the user's own log filter passes it: drawn on the transcript when it does, kept
     /// for `/log` either way.
-    pub(crate) shown: bool,
+    pub shown: bool,
 }
 
 /// Routes log output to the screen when it has installed its sender; falls back to stderr
 /// otherwise.
 #[derive(Clone)]
-pub(crate) struct Relay {
+pub struct Relay {
     /// The sending half of the screen's log channel; the screen keeps the receiving half, so this
     /// is all a logging thread can hold.
     sender: Arc<RwLock<Option<SyncSender<LogLine>>>>,
@@ -68,7 +68,7 @@ impl Relay {
     /// the queue's receiving end. From here on nothing the relay sees reaches stderr until the
     /// returned value is dropped, which is what makes the queue safe to open before the screen
     /// is: what the screen never drew goes to stderr then, rather than nowhere.
-    pub(crate) fn attach_screen(&self, capacity: usize) -> ScreenLogs {
+    pub fn attach_screen(&self, capacity: usize) -> ScreenLogs {
         let (sender, receiver) = std::sync::mpsc::sync_channel(capacity);
         self.install(sender);
         self.set_screen_attached(true);
@@ -108,20 +108,20 @@ impl Relay {
 /// has drained it for the last time. Dropping it stops the queuing and writes whatever was queued
 /// and never drawn to stderr: the lines logged while a session was assembled, when the run fails
 /// before the screen opens, and the lines a turn the exit cut short logs after the screen is gone.
-pub(crate) struct ScreenLogs {
+pub struct ScreenLogs {
     receiver: std::sync::mpsc::Receiver<LogLine>,
 }
 
 impl ScreenLogs {
     /// The next queued line, or `None` when the queue is empty; never waits.
-    pub(crate) fn try_recv(&self) -> Option<LogLine> {
+    pub fn try_recv(&self) -> Option<LogLine> {
         self.receiver.try_recv().ok()
     }
 
     /// Stop queuing and write what was queued to stderr, where it would have gone unqueued: the
     /// lines the user's own filter passes, the screen having queued the rest for `/log` alone. Done
     /// before an error is printed on the way out, so the lines read in the order they happened.
-    pub(crate) fn release(&self) {
+    pub fn release(&self) {
         RELAY.set_screen_attached(false);
         for line in self.drain_shown() {
             meka_base::streams::write_stderr_line(line);
@@ -156,7 +156,7 @@ impl Drop for ScreenLogs {
 /// formatting layer that writes the line for every other host. It is given a wider filter than
 /// the user asked for, so `/log` has the lines a `-v` would have shown; the user's own filter
 /// decides which of them the transcript draws.
-pub(crate) struct ScreenLayer {
+pub struct ScreenLayer {
     shown: tracing_subscriber::EnvFilter,
     /// Where the lines go: the process's relay, or a private one under test.
     relay: Relay,
@@ -164,7 +164,7 @@ pub(crate) struct ScreenLayer {
 
 impl ScreenLayer {
     /// A layer whose lines are drawn on the transcript when `shown` passes them.
-    pub(crate) fn new(shown: tracing_subscriber::EnvFilter) -> Self {
+    pub fn new(shown: tracing_subscriber::EnvFilter) -> Self {
         Self {
             shown,
             relay: RELAY.clone(),
@@ -259,7 +259,7 @@ impl<'a> MakeWriter<'a> for Relay {
 
 /// Per-write borrow handed back to the tracing formatter. `screen_attached` is read at write time
 /// so the routing reflects the live screen state, not whatever it was at `make_writer`.
-pub(crate) struct RelayWriter {
+pub struct RelayWriter {
     screen_attached: Arc<AtomicBool>,
 }
 

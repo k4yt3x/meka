@@ -295,7 +295,7 @@ impl Screen {
                         let blob = within(catalog.blob(self.id, hash)).await.expect("blob");
                         pictures.insert(
                             hash.clone(),
-                            crate::render::tui::Picture::from_bytes(&blob.bytes),
+                            meka_host::render::tui::Picture::from_bytes(&blob.bytes),
                         );
                     }
                 }
@@ -1302,7 +1302,7 @@ async fn an_invocation_s_images_show_the_pictures_offered_through_the_runtime() 
         data: base64::engine::general_purpose::STANDARD.encode(&png),
     };
     let mut screen = Screen::open(vec![text_round("Looked.")], Vec::new()).await;
-    let offered = crate::render::tui::Picture::from_source(&image);
+    let offered = meka_host::render::tui::Picture::from_source(&image);
     screen.draw(|screen| screen.offer_pictures(vec![offered.clone()]));
     screen
         .start(
@@ -3958,7 +3958,7 @@ fn a_drawn_steer_its_turn_took_is_delivered_when_the_turn_ends() {
 #[test]
 fn a_report_riding_an_image_prompt_stands_ahead_of_it() {
     let mut transcript = transcript();
-    transcript.push(Item::Image(crate::render::tui::Picture::unread()));
+    transcript.push(Item::Image(meka_host::render::tui::Picture::unread()));
     took(&mut transcript, &[
         opened(),
         said(1, meka_base::conversation::Role::User, vec![

@@ -550,7 +550,7 @@ async fn a_replayed_image_draws_the_picture_read_for_its_page_through_the_runtim
             _ => None,
         })
         .expect("the image rests in a blob");
-    let picture = crate::render::tui::Picture::from_bytes(
+    let picture = meka_host::render::tui::Picture::from_bytes(
         &base64::engine::general_purpose::STANDARD
             .decode(png())
             .expect("the bytes"),
@@ -571,7 +571,7 @@ async fn a_replayed_image_draws_the_picture_read_for_its_page_through_the_runtim
     let unread = fixture.drawn_whole().await;
     assert!(
         matches!(&drawn(&unread)[..], [(Item::Image(shown), ..)]
-            if *shown == crate::render::tui::Picture::unread()),
+            if *shown == meka_host::render::tui::Picture::unread()),
         "{:?}",
         drawn(&unread)
     );

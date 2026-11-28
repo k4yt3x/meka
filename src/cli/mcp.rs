@@ -103,7 +103,7 @@ pub(crate) async fn list_servers(
         meka_base::text::Column::content("Permission"),
         meka_base::text::Column::remainder("Target"),
     ];
-    crate::render::write_stdout(meka_base::text::format_table(&columns, &rows))?;
+    meka_host::render::write_stdout(meka_base::text::format_table(&columns, &rows))?;
     report_orphaned_credentials(&orphans)?;
     Ok(())
 }
@@ -122,7 +122,7 @@ fn report_orphaned_credentials(orphans: &[String]) -> Result<()> {
     ));
     // The action only: deleting the entry by hand is the usual cause, but a rollback that itself
     // failed leaves the same trace, so a hint naming one cause would mislead the other.
-    crate::render::render_hint("Delete one with `meka mcp remove <name>`.");
+    meka_host::render::render_hint("Delete one with `meka mcp remove <name>`.");
     Ok(())
 }
 
@@ -233,7 +233,7 @@ pub(crate) async fn run_get(
                 .join(", "),
         ));
     }
-    crate::render::write_stdout(meka_base::text::format_fields(&fields))?;
+    meka_host::render::write_stdout(meka_base::text::format_fields(&fields))?;
     Ok(())
 }
 
@@ -375,7 +375,7 @@ pub(crate) async fn run_tools(
             ]
         })
         .collect();
-    crate::render::write_stdout(meka_base::text::format_table(
+    meka_host::render::write_stdout(meka_base::text::format_table(
         &crate::cli::tool::TOOL_TABLE_COLUMNS,
         &rows,
     ))?;

@@ -3,8 +3,7 @@
 
 use clap::Parser;
 use meka_base::permission::Permission;
-
-use crate::render::export::SessionExportFormat;
+use meka_host::render::export::SessionExportFormat;
 
 pub(crate) mod account;
 pub(crate) mod background;
@@ -1391,7 +1390,7 @@ pub(crate) fn read_secret_from_stdin(
 /// A `show` command's answer under `--format json`: one pretty-printed object, and nothing else on
 /// stdout.
 pub(crate) fn write_json(document: &impl serde::Serialize) -> std::io::Result<()> {
-    crate::render::write_stdout_line(serde_json::to_string_pretty(document)?)
+    meka_host::render::write_stdout_line(serde_json::to_string_pretty(document)?)
 }
 
 /// A `list` command's answer under `--format json`: `{"<nouns>": [...]}`, the envelope the HTTP

@@ -326,9 +326,8 @@ impl ExecuteCommandTool {
         if !sandboxed {
             return Ok(());
         }
-        // Configured backend isn't usable on this host. Hard-error with the specific reason so the
-        // model can surface it via `render::render_error` rather than treat the failure as a tool
-        // result it could try to recover from.
+        // Configured backend isn't usable on this host: refused with the specific reason and its
+        // remedy, which the model reads as the call's error result.
         let Some(reason) = meka_base::sandbox::backend_unavailable_reason(&self.backend_probe)
         else {
             return Ok(());

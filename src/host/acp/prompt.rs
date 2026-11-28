@@ -8,12 +8,12 @@ use agent_client_protocol::v1::schema::{
     EmbeddedResource, EmbeddedResourceResource, ImageContent, ResourceLink, SessionUpdate,
     StopReason, UnstructuredCommandInput, Usage,
 };
+use meka_host::CommandWords;
 
 use super::{
     errors::{acp_error_text, internal_error, invalid_params_error},
     options::level_display_name,
 };
-use crate::host::CommandWords;
 
 /// What an editor's prompt says as one string, its parts' text a newline apart, for the local
 /// commands to recognize: a command with a resource attached is not one.
@@ -140,7 +140,7 @@ pub(super) struct LocalCommand {
 /// the prompt to the model.
 pub(super) fn local_command(prompt_text: &str) -> Option<LocalCommand> {
     let (name, extra) = split_acp_slash(prompt_text)?;
-    let command = crate::host::COMMANDS
+    let command = meka_host::COMMANDS
         .iter()
         .find(|command| command.editor_help.is_some() && command.name == name)?;
     let words = match CommandWords::read(command.name, &extra) {
@@ -190,7 +190,7 @@ pub(super) fn usage_text(
     relay_provider_errors: bool,
 ) -> String {
     match fetched {
-        Ok(Some(usage)) => crate::render::format_account_usage(&usage),
+        Ok(Some(usage)) => meka_host::render::format_account_usage(&usage),
         Ok(None) => "Account usage is not available for this backend.".to_string(),
         Err(error) => format!(
             "failed to fetch usage: {}",
@@ -233,7 +233,7 @@ pub(super) fn mcp_list_text(
 /// The `available_commands_update` of the local commands and the skills `snapshot` holds: a local
 /// command whose words are read carries its words' hint as its input, and any other none.
 pub(super) fn available_commands(snapshot: &meka_base::skills::SkillIndex) -> SessionUpdate {
-    let mut commands: Vec<AvailableCommand> = crate::host::COMMANDS
+    let mut commands: Vec<AvailableCommand> = meka_host::COMMANDS
         .iter()
         .filter_map(|command| {
             let offered = AvailableCommand::new(command.name, command.editor_help?);
@@ -251,7 +251,7 @@ pub(super) fn available_commands(snapshot: &meka_base::skills::SkillIndex) -> Se
             .skills
             .iter()
             .filter(|skill| {
-                !crate::host::COMMANDS
+                !meka_host::COMMANDS
                     .iter()
                     .any(|command| command.editor_help.is_some() && command.name == skill.name)
             })
@@ -348,7 +348,7 @@ pub(super) async fn invocation_in(
         return Ok(None);
     }
     // A local command with words after it, which `local_command` leaves for the model.
-    if crate::host::COMMANDS
+    if meka_host::COMMANDS
         .iter()
         .any(|command| command.editor_help.is_some() && command.name == name)
     {

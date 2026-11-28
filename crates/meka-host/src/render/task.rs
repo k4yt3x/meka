@@ -6,15 +6,15 @@ use meka_base::{task::BackgroundTask, text::Column};
 
 /// What a printed prefix will be resolved against: the tasks and the sessions the command that
 /// takes it back scans.
-pub(crate) struct Resolvable {
-    pub(crate) tasks: Vec<String>,
-    pub(crate) sessions: Vec<String>,
+pub struct Resolvable {
+    pub tasks: Vec<String>,
+    pub sessions: Vec<String>,
 }
 
 impl Resolvable {
     /// The rows as their own universe: the truth for a listing nothing narrowed, and for one
     /// session's tasks where the id is resolved in that session alone.
-    pub(crate) fn of(tasks: &[BackgroundTask]) -> Self {
+    pub fn of(tasks: &[BackgroundTask]) -> Self {
         Self {
             tasks: tasks.iter().map(|task| task.id.clone()).collect(),
             sessions: tasks
@@ -45,7 +45,7 @@ fn columns(with_session: bool) -> Vec<Column> {
 /// The task listing as a terminal shows it, the `Session` column among the rest when
 /// `with_session`. Each id is cut to the shortest prefix that names its task, or its session,
 /// among `resolvable`'s, and never below the usual eight.
-pub(crate) fn table(
+pub fn table(
     tasks: &[BackgroundTask],
     resolvable: &Resolvable,
     with_session: bool,
@@ -101,17 +101,17 @@ fn rows_for(
 }
 
 /// What a listing of a session's tasks, or every session's, says when there are none.
-pub(crate) fn no_tasks() -> &'static str {
+pub fn no_tasks() -> &'static str {
     "No background tasks."
 }
 
 /// What a cancel of every running task of a session says when none was running.
-pub(crate) fn none_running() -> &'static str {
+pub fn none_running() -> &'static str {
     "No running background tasks."
 }
 
 /// What a cancel says of the `count` tasks it told to stop.
-pub(crate) fn canceling(count: usize) -> String {
+pub fn canceling(count: usize) -> String {
     format!(
         "Canceling {}",
         meka_base::text::counted(count as u64, "background task", "background tasks")
@@ -119,14 +119,14 @@ pub(crate) fn canceling(count: usize) -> String {
 }
 
 /// What a cancel of `task` says when it had finished before the cancel reached it.
-pub(crate) fn already_finished(task: &BackgroundTask) -> String {
+pub fn already_finished(task: &BackgroundTask) -> String {
     format!("Background task {} had already finished.", task.short_id())
 }
 
 /// One `name: value` line per field, separated from printing so the alignment and the sanitizing
 /// can be asserted. Five of the values are model-authored or server-chosen, and this is the one
 /// surface that prints them untruncated.
-pub(crate) fn show_lines(
+pub fn show_lines(
     task: &meka_base::task::BackgroundTask,
     now: chrono::DateTime<chrono::Utc>,
 ) -> String {

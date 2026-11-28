@@ -13,6 +13,10 @@ use meka_base::{
     conversation::InboxClass,
     text::{display_width, wrap_to_width},
 };
+use meka_host::render::{
+    tui as draw,
+    tui::{ACT_GLYPH, BACK_TO_BOTTOM, ERROR_GLYPH, TEXT_EDGE, WARNING_GLYPH, gray},
+};
 use ratatui::{
     Frame,
     buffer::{Buffer, Cell, CellDiffOption},
@@ -25,9 +29,6 @@ use ratatui::{
 use super::{
     input::COMPOSER_BACKGROUND,
     model::{Entry, Item, RanUnder, ToolState, Transcript},
-};
-use crate::render::tui::{
-    self as draw, ACT_GLYPH, BACK_TO_BOTTOM, ERROR_GLYPH, TEXT_EDGE, WARNING_GLYPH, gray,
 };
 
 /// Rows left between two items.

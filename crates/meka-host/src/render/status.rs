@@ -5,7 +5,7 @@ use meka_base::streams::write_stderr_line;
 
 use super::*;
 
-pub(crate) fn render_session_id(label: &str, id: &str) {
+pub fn render_session_id(label: &str, id: &str) {
     write_stderr_line(super::output::colored_for_stderr(
         format!("{label}: {id}"),
         Color::DarkGrey,
@@ -13,19 +13,19 @@ pub(crate) fn render_session_id(label: &str, id: &str) {
 }
 /// The resolved model parameters shown at the top of the `/status` report, borrowed from the active
 /// config plus the provider's settled effort. All optional so a mis-selected profile still renders.
-pub(crate) struct ModelStatus<'a> {
-    pub(crate) model: Option<&'a str>,
+pub struct ModelStatus<'a> {
+    pub model: Option<&'a str>,
     /// Active profile name (e.g. `claude-max`).
-    pub(crate) profile: Option<&'a str>,
+    pub profile: Option<&'a str>,
     /// The project the session is on, when it is on one.
-    pub(crate) project: Option<&'a str>,
+    pub project: Option<&'a str>,
     /// The account the profile bills.
-    pub(crate) account: Option<&'a str>,
+    pub account: Option<&'a str>,
     /// The backend the profile's account names.
-    pub(crate) backend: Option<meka_base::config::Backend>,
+    pub backend: Option<meka_base::config::Backend>,
     /// The reasoning effort sent on the wire, or `None` when the request sends none.
-    pub(crate) effort: Option<&'a str>,
-    pub(crate) thinking: meka_base::config::ThinkingMode,
+    pub effort: Option<&'a str>,
+    pub thinking: meka_base::config::ThinkingMode,
 }
 /// The body of the session-status block, without ANSI and without the header line.
 ///
@@ -33,7 +33,7 @@ pub(crate) struct ModelStatus<'a> {
 /// no shared body each re-implements the formatting and they drift. Pairs with
 /// the hosts' `/status`, which print this under a colored header. The same shape as
 /// [`format_account_usage`], for the same reason.
-pub(crate) fn format_session_status(
+pub fn format_session_status(
     snap: &meka_base::stats::SessionStatsSnapshot,
     model: &ModelStatus,
     message_count: usize,
@@ -133,7 +133,7 @@ pub(crate) fn format_session_status(
 /// Plain-text (no ANSI) rendering of account rate-limit usage, shared by the screen/ACP `/usage`
 /// command and the `meka account usage` CLI. Kept ANSI-free so the CLI can pipe it into scripts
 /// unchanged; the trailing newline lets callers `print!`/`eprint!` it directly.
-pub(crate) fn format_account_usage(usage: &meka_runtime::doors::AccountUsage) -> String {
+pub fn format_account_usage(usage: &meka_runtime::doors::AccountUsage) -> String {
     let mut out = String::from("Account usage\n");
     if usage.windows.is_empty() {
         out.push_str("  (no usage windows reported)\n");
@@ -248,11 +248,11 @@ pub(crate) fn format_reset_time(epoch_seconds: i64) -> String {
 /// merely missing its credential to repin a session that is bound exactly where it belongs. And
 /// there has to be somewhere to move it, so a config with no profiles at all gets the generic
 /// example instead of a command with nothing to put in it.
-pub(crate) struct MissingSessionProfile<'a> {
+pub struct MissingSessionProfile<'a> {
     /// The session `--profile` would repin, which is the only thing that can rewrite the binding.
-    pub(crate) session_id: uuid::Uuid,
+    pub session_id: uuid::Uuid,
     /// The configured profile to suggest moving to.
-    pub(crate) move_to: &'a str,
+    pub move_to: &'a str,
 }
 /// The one-line hint under the error printed when the agent fails to build.
 ///
@@ -264,7 +264,7 @@ pub(crate) struct MissingSessionProfile<'a> {
 ///
 /// Nothing in any other case: the error above names its own remedy, whether a credential to log in
 /// or the profiles that are configured, and a second one beside it would be an alternative.
-pub(crate) fn render_profile_setup_hint(missing: MissingSessionProfile<'_>) {
+pub fn render_profile_setup_hint(missing: MissingSessionProfile<'_>) {
     write_stderr_line(format!(
         "Move this session onto a configured profile: `meka -r {} --profile {}`",
         missing.session_id, missing.move_to
@@ -297,9 +297,7 @@ fn capitalized(words: &str) -> String {
 /// The row a reply that made calls says when it stopped for a reason that is not a round's: its
 /// calls run, and the turn goes on, so the row that closes the turn does not say it. `None` for a
 /// round that stopped to have its calls run, or ended as an answer.
-pub(crate) fn reply_stop_direction(
-    stop_reason: meka_base::conversation::StopReason,
-) -> Option<String> {
+pub fn reply_stop_direction(stop_reason: meka_base::conversation::StopReason) -> Option<String> {
     stop_words(stop_reason).map(|words| format!("Reply {words}"))
 }
 
@@ -308,7 +306,7 @@ pub(crate) fn reply_stop_direction(
 /// nothing, is left out rather than stated as zero. A turn whose last reply was cut, refused or
 /// stopped for a reason Meka has no class for says so, since its last answer would otherwise read
 /// as complete.
-pub(crate) fn turn_end_summary(
+pub fn turn_end_summary(
     facts: &[meka_base::config::TurnEndFact],
     status: meka_base::turn::TurnStatus,
     stop_reason: Option<meka_base::conversation::StopReason>,
@@ -379,7 +377,7 @@ pub(crate) fn turn_end_summary(
 
 /// What the screen and an editor tell the person watching when the items a failed turn opened on
 /// wait for their next attempt at `not_before`. The failure itself was shown as the turn ended.
-pub(crate) fn deferral_notice(
+pub fn deferral_notice(
     items: &[meka_base::inbox::InboxItem],
     not_before: chrono::DateTime<chrono::Utc>,
 ) -> String {
@@ -404,7 +402,7 @@ pub(crate) fn deferral_notice(
 
 /// What the screen and an editor tell the person watching when `item` is given up on for
 /// `reason`.
-pub(crate) fn give_up_notice(item: &meka_base::inbox::InboxItem, reason: &str) -> String {
+pub fn give_up_notice(item: &meka_base::inbox::InboxItem, reason: &str) -> String {
     let given_up = match &item.origin {
         meka_base::inbox::InboxOrigin::Sent { .. } => "a message".to_string(),
         meka_base::inbox::InboxOrigin::Fire(_) => one_item(item),

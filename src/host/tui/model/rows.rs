@@ -13,6 +13,7 @@ use meka_base::{
     text::sanitize_stream_text,
     turn::TurnRecord,
 };
+use meka_host::{render::tui::Picture, rewound_note};
 use meka_runtime::{
     event::{Recorded, Row},
     history::HistoryPage,
@@ -23,7 +24,6 @@ use super::{
     Entry, HISTORY_WINDOW_ROWS, Item, NO_ANSWER, OrphanResult, Page, RanUnder, ToolState,
     Transcript, compaction_steps, result_text, settle_call,
 };
-use crate::{host::rewound_note, render::tui::Picture};
 
 /// What a row is drawn with that the row does not hold, handed in beside it.
 pub(crate) struct Stored<'a> {
@@ -81,7 +81,7 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
         Row::Join { .. } => return Vec::new(),
     };
     let mut drawn = Vec::new();
-    if let Some(note) = crate::render::nudge_direction(message) {
+    if let Some(note) = meka_host::render::nudge_direction(message) {
         drawn.push(Drawn::Item(Item::note(note)));
     }
     let blocks = Blocks::of(recorded, stored);
@@ -128,7 +128,7 @@ pub(super) fn stop_piece(message: &Message, reply: Option<&ReplyRecord>) -> Draw
                     .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
             })
             .and_then(|reply| reply.stop.as_ref())
-            .and_then(|stop| crate::render::reply_stop_direction(stop.reason)),
+            .and_then(|stop| meka_host::render::reply_stop_direction(stop.reason)),
     )
 }
 
@@ -251,7 +251,7 @@ impl<'a> Blocks<'a> {
                 schedule_id,
                 prompt,
                 ..
-            } => drawn.push(Drawn::Item(Item::note(crate::render::fire_direction(
+            } => drawn.push(Drawn::Item(Item::note(meka_host::render::fire_direction(
                 schedule_id,
                 prompt,
                 late,

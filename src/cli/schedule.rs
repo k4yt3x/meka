@@ -5,12 +5,10 @@
 //! agent creates schedules through `schedule_create`, where the session is unambiguous.
 
 use meka_base::{error::Result, schedule::Schedule};
+use meka_host::render::schedule::{Resolvable, no_schedules, show_lines, table, withheld_words};
 use meka_runtime::{process::Runtime, schedules::ListedSchedule};
 
-use crate::{
-    cli::ScheduleAction,
-    render::schedule::{Resolvable, no_schedules, show_lines, table, withheld_words},
-};
+use crate::cli::ScheduleAction;
 
 pub(crate) async fn run(runtime: &Runtime, action: &ScheduleAction) -> anyhow::Result<()> {
     match action {
@@ -91,7 +89,7 @@ fn render(
     }
 
     let schedules: Vec<&Schedule> = listed.iter().map(|listed| &listed.schedule).collect();
-    crate::render::write_stdout(table(&schedules, resolvable, true))?;
+    meka_host::render::write_stdout(table(&schedules, resolvable, true))?;
     Ok(())
 }
 
@@ -110,7 +108,7 @@ async fn show(runtime: &Runtime, id_prefix: &str, format: crate::cli::OutputForm
         crate::cli::write_json(&schedule_view(&listed))?;
         return Ok(());
     }
-    crate::render::write_stdout(show_lines(
+    meka_host::render::write_stdout(show_lines(
         &listed.schedule,
         withheld_words(&listed.withheld, listed.level),
     ))?;

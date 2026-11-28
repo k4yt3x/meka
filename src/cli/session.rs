@@ -10,6 +10,9 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use meka_base::{error::MekaError, text::Precision};
+use meka_host::render::export::{
+    SessionExportFormat, imported_sentence, read_archive, transcript_markdown, write_session_export,
+};
 use meka_runtime::{
     catalog::{ImportBinding, Listed, Page, SessionFilter, SessionHit, SessionSweep},
     edits::{Fork, RewindTo},
@@ -18,13 +21,7 @@ use meka_runtime::{
     view::{SessionMatchView, SessionView},
 };
 
-use crate::{
-    cli,
-    render::export::{
-        SessionExportFormat, imported_sentence, read_archive, transcript_markdown,
-        write_session_export,
-    },
-};
+use crate::cli;
 
 /// The listing's columns: an id prefix every session command accepts, the timestamp, the profile
 /// and, once the store has a project, the project for information, and the first message's words
@@ -107,7 +104,7 @@ pub(crate) async fn fork_session_command(
             "Forked session; resume it with `meka -r {forked}`"
         )),
     }
-    crate::render::write_stdout_line(forked)?;
+    meka_host::render::write_stdout_line(forked)?;
     Ok(())
 }
 
@@ -301,7 +298,7 @@ pub(crate) async fn search_sessions(
         return Ok(());
     }
     let resolvable = catalog.ids().await?;
-    crate::render::write_stdout(meka_base::text::format_table(
+    meka_host::render::write_stdout(meka_base::text::format_table(
         &SEARCH_COLUMNS,
         &search_rows(&found, &resolvable),
     ))?;
@@ -408,7 +405,7 @@ async fn show_session(
             meka_base::text::sanitize_to_line(&session.title, usize::MAX),
         ),
     ];
-    crate::render::write_stdout(meka_base::text::format_fields(&fields))?;
+    meka_host::render::write_stdout(meka_base::text::format_fields(&fields))?;
     Ok(())
 }
 
@@ -481,7 +478,7 @@ pub(crate) async fn list_sessions(
     // the ones this listing chose to show.
     let resolvable = catalog.ids().await?;
     let with_project = !runtime.installation().projects().await?.is_empty();
-    crate::render::write_stdout(meka_base::text::format_table(
+    meka_host::render::write_stdout(meka_base::text::format_table(
         &session_columns(with_project),
         &session_rows(&sessions, &resolvable, with_project),
     ))?;
@@ -613,7 +610,7 @@ pub(crate) async fn import_session(
 
     meka_base::streams::write_stderr_line(imported_sentence(&imported, "meka -r"));
     // The one line a script reads: the id it can resume.
-    crate::render::write_stdout_line(imported.root)?;
+    meka_host::render::write_stdout_line(imported.root)?;
     Ok(())
 }
 

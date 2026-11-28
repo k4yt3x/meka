@@ -26,6 +26,10 @@ use meka_base::{
     conversation::PromptRetention, error::MekaError, permission::SharedPermission,
     schedule::Schedule, task::Canceled, turn::CancelReason,
 };
+use meka_host::{
+    CommandWords, RewindWords, ScheduleWords, TaskWords,
+    render::{schedule, task},
+};
 use meka_runtime::{
     catalog::{ContextView, Page, SessionCursor, SessionFilter},
     edits::{Compact, Fork, RewindTo},
@@ -53,10 +57,6 @@ use super::{
     },
     sessions::{ANSWERS, ChangeResponder, Host, Job, Opening, Session, no_id, nothing_spent},
     updates::{AskedBy, HostStop},
-};
-use crate::{
-    host::{CommandWords, RewindWords, ScheduleWords, TaskWords},
-    render::{schedule, task},
 };
 
 /// Serve the editor on `transport` with `host`'s sessions until `main` ends.
@@ -725,16 +725,16 @@ async fn rewound(
         RewindWords::Bare => 1,
         RewindWords::Count(turns) => turns,
         RewindWords::NotACount(word) => {
-            return Err(invalid_params_error(crate::host::rewind_not_a_count(&word)));
+            return Err(invalid_params_error(meka_host::rewind_not_a_count(&word)));
         }
     };
     let Some(count) = NonZeroUsize::new(turns) else {
-        return Err(invalid_params_error(crate::host::rewind_of_nothing()));
+        return Err(invalid_params_error(meka_host::rewind_of_nothing()));
     };
     match session.handle.rewind(RewindTo::Turns(count), None).await {
-        Ok(_) => Ok(LocalAnswer::Line(crate::host::rewound_note(turns))),
+        Ok(_) => Ok(LocalAnswer::Line(meka_host::rewound_note(turns))),
         Err(MekaError::TooFewTurns { .. } | MekaError::SessionNotStored) => Err(
-            invalid_params_error(crate::host::rewind_past_the_turns(turns)),
+            invalid_params_error(meka_host::rewind_past_the_turns(turns)),
         ),
         Err(error) => Err(acp_error_for(&error, relay)),
     }
@@ -749,7 +749,7 @@ async fn exported(
     relay: bool,
 ) -> Result<LocalAnswer, agent_client_protocol::Error> {
     let Some(id) = within else {
-        return Err(invalid_params_error(crate::host::no_session_to_export()));
+        return Err(invalid_params_error(meka_host::no_session_to_export()));
     };
     let transcript = host
         .runtime
@@ -768,14 +768,14 @@ async fn exported(
             "the session's directory is not valid Unicode",
         ));
     };
-    crate::render::export::write_session_export(
+    meka_host::render::export::write_session_export(
         id,
         Some(written),
-        crate::render::export::SessionExportFormat::Markdown,
-        &crate::render::export::transcript_markdown(id, &transcript),
+        meka_host::render::export::SessionExportFormat::Markdown,
+        &meka_host::render::export::transcript_markdown(id, &transcript),
     )
     .map_err(|error| internal_error(error.to_string()))?;
-    Ok(LocalAnswer::Line(crate::host::exported_note(&path)))
+    Ok(LocalAnswer::Line(meka_host::exported_note(&path)))
 }
 
 /// `/task`: the tasks of session `within`, one of them in full, or a cancel of one or of every
@@ -901,9 +901,9 @@ async fn status_shown(
         },
         None => (0, 0, 0, 0),
     };
-    let body = crate::render::format_session_status(
+    let body = meka_host::render::format_session_status(
         &status.spend,
-        &crate::render::ModelStatus {
+        &meka_host::render::ModelStatus {
             model: settings
                 .as_ref()
                 .and_then(|settings| settings.model.as_deref()),

@@ -2606,9 +2606,9 @@ impl Agent {
                         .await;
                 }
                 // `trim` rather than `is_empty`, matching the question replay asks of the same
-                // block in `render::render_message_history`: a block of whitespace has nothing to
-                // show, and the two must not disagree about that or a resumed transcript gains a
-                // block the live turn skipped.
+                // block in the screen's `host::tui::model::rows::draw_row`: a block of whitespace
+                // has nothing to show, and the two must not disagree about that or a resumed
+                // transcript gains a block the live turn skipped.
                 ContentBlock::Thinking { parts, .. }
                     if !meka_base::conversation::reasoning_text(parts)
                         .trim()
@@ -3650,10 +3650,11 @@ impl Agent {
 /// How a thought ends on the surfaces: as a block when it has `words` to show, else as the end of
 /// one that showed none.
 ///
-/// Whether there is anything to *show* is the question `render::render_message_history` asks of the
-/// same block on replay, so a resumed transcript cannot gain or lose a block against the live turn.
-/// Nothing to render still ends the thought, so a frontend showing a live indicator can close it
-/// instead of holding the line open for an event that may never come.
+/// Whether there is anything to *show* is the question the screen's
+/// `host::tui::model::rows::draw_row` asks of the same block on replay, so a resumed transcript
+/// cannot gain or lose a block against the live turn. Nothing to render still ends the thought, so
+/// a frontend showing a live indicator can close it instead of holding the line open for an event
+/// that may never come.
 fn thought_end(words: String) -> FrontendEvent {
     if words.trim().is_empty() {
         FrontendEvent::ThinkingEnded

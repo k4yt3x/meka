@@ -110,7 +110,7 @@ pub(crate) async fn list(
         })
         .collect();
 
-    crate::render::write_stdout(meka_base::text::format_table(
+    meka_host::render::write_stdout(meka_base::text::format_table(
         &memory_columns(with_project),
         &rows,
     ))?;
@@ -198,7 +198,7 @@ pub(crate) async fn run_get(
         "body",
         meka_base::text::format_size(entry.body.as_deref().unwrap_or_default().len()),
     ));
-    crate::render::write_stdout(meka_base::text::format_fields(&fields))?;
+    meka_host::render::write_stdout(meka_base::text::format_fields(&fields))?;
     Ok(())
 }
 
@@ -221,9 +221,9 @@ pub(crate) async fn show(
         return Ok(());
     }
     let body = memory::render_for_model(&entry.body.unwrap_or_default());
-    crate::render::write_stdout(&body)?;
+    meka_host::render::write_stdout(&body)?;
     if !body.ends_with('\n') {
-        crate::render::write_stdout_line("")?;
+        meka_host::render::write_stdout_line("")?;
     }
     Ok(())
 }

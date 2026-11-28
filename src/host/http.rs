@@ -200,7 +200,7 @@ async fn listen(state: &state::ServeState, exit_on_stdin_close: bool) -> anyhow:
             .into_future(),
     );
     tokio::select! {
-        () = crate::host::wait_for_shutdown_signal() => {}
+        () = meka_host::wait_for_shutdown_signal() => {}
         () = wait_for_stdin_to_close(), if exit_on_stdin_close => {
             tracing::info!("standard input closed, draining");
         }

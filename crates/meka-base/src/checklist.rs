@@ -705,9 +705,9 @@ impl SharedChecklist {
 /// `reported` is tagged open again, with how the task ended and the reason it was deferred for,
 /// because [`is_open`] holds the turn to it. Plain text for the model alone, in the tool echo, the
 /// nudge and the compaction copy, so every list the model reads shows the item as the turn's end
-/// holds it; the terminal rendering is `render::render_checklist`. The tag stands between the id
-/// and the text so what Meka says about the item comes ahead of the words the model wrote, which
-/// may say anything, and the id is delimited whatever the text opens with.
+/// holds it; the terminal rendering is `meka_host::render::tui::checklist_rows`. The tag stands
+/// between the id and the text so what Meka says about the item comes ahead of the words the model
+/// wrote, which may say anything, and the id is delimited whatever the text opens with.
 pub fn format_item(item: &ChecklistItem, reported: &[ReportedTask]) -> String {
     let tag = match item.status {
         ChecklistStatus::Pending | ChecklistStatus::InProgress => item.status.name().to_string(),

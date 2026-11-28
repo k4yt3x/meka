@@ -18,6 +18,14 @@ use meka_base::{
     inbox::{InboxItem, InboxOrigin},
     turn::{CancelReason, TurnStatus},
 };
+use meka_host::{
+    terminal,
+    terminal::{
+        BACKGROUND_EXIT_GRACE, Escalation, Heard, INTERRUPT_DRAIN_GRACE, Interruption,
+        Interruptions, Ladder, Leaving, Opening, Rung, SIGNALED_EXIT_BOUND,
+        background_cancellation_notice, until,
+    },
+};
 use meka_runtime::{
     edits::Fork,
     event::{Answer, Event, ObserverId, PromptId, SessionState, Snapshot, TurnEvent},
@@ -32,14 +40,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{commands::SlashCommand, model::Item};
-use crate::host::{
-    terminal,
-    terminal::{
-        BACKGROUND_EXIT_GRACE, Escalation, Heard, INTERRUPT_DRAIN_GRACE, Interruption,
-        Interruptions, Ladder, Leaving, Opening, Rung, SIGNALED_EXIT_BOUND,
-        background_cancellation_notice, until,
-    },
-};
 
 /// Who the inbox items the screen leaves say sent them.
 const TERMINAL_SOURCE: &str = "terminal";
@@ -687,10 +687,10 @@ impl Held {
         if self.asked.announce_exit
             && let Some(id) = self.session.id()
         {
-            crate::render::render_session_id("Leaving session", &id.to_string());
+            meka_host::render::render_session_id("Leaving session", &id.to_string());
         }
         if let Some(notice) = background_cancellation_notice(self.session.live().tasks_running) {
-            crate::render::render_annotation(&notice);
+            meka_host::render::render_annotation(&notice);
         }
         let release = self.session.release(Undelivered::Stay);
         let Some(released) = self.race(interruptions, release).await else {

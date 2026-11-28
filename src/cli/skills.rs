@@ -74,7 +74,7 @@ fn print_list(skills: &[skills::Skill], native_root: Option<&Path>, paths: bool)
         meka_base::streams::write_stderr_line("No skills.");
         return Ok(());
     }
-    crate::render::write_stdout(render_list(skills, native_root, paths))?;
+    meka_host::render::write_stdout(render_list(skills, native_root, paths))?;
     Ok(())
 }
 
@@ -133,7 +133,7 @@ pub(crate) async fn run_get(
     let body_bytes = std::fs::metadata(&skill.body_path)
         .map(|m| m.len())
         .unwrap_or(0);
-    crate::render::write_stdout(meka_base::text::format_fields(&get_fields(
+    meka_host::render::write_stdout(meka_base::text::format_fields(&get_fields(
         &skill, body_bytes,
     )))?;
     Ok(())
@@ -216,7 +216,7 @@ pub(crate) async fn run_show(
         ))?;
         return Ok(());
     }
-    crate::render::write_stdout(skills.body(name).await?)?;
+    meka_host::render::write_stdout(skills.body(name).await?)?;
     Ok(())
 }
 
@@ -237,7 +237,7 @@ pub(crate) async fn run_add(skills: &Skills, args: AddArgs<'_>) -> Result<()> {
     if !saved.kept.is_empty() {
         // Printed, not logged: the user asked for a replacement and did not entirely get one, and
         // the exit code says success.
-        crate::render::render_hint(&format!(
+        meka_host::render::render_hint(&format!(
             "The skill was written; removing {} from the previous version failed.",
             saved.kept.join(", ")
         ));
@@ -247,7 +247,7 @@ pub(crate) async fn run_add(skills: &Skills, args: AddArgs<'_>) -> Result<()> {
     let skill_md = saved.written.skill.body_path;
     // Held rather than propagated: the path is the answer, but `--edit` is the rest of the command,
     // and a stdout that went away must not decide whether the editor opens.
-    let written = crate::render::write_stdout_line(skill_md.display());
+    let written = meka_host::render::write_stdout_line(skill_md.display());
 
     if args.edit {
         // Through the shared builder, which splits `$EDITOR` on whitespace: `code --wait` is an

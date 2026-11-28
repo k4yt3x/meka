@@ -1,6 +1,6 @@
 //! Text helpers with no terminal behind them: widths, truncation, sanitizing, columns and the
-//! id-prefix rules. Everything here is pure, so any layer may use it; what knows the terminal's
-//! width or writes to a stream lives in `render`.
+//! id-prefix rules. Everything here is pure, so any layer may use it; what writes to a terminal
+//! lives above it, in `meka_host::render` and the screen, and a raw write to a stream in `streams`.
 
 use std::sync::LazyLock;
 

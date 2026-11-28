@@ -77,7 +77,7 @@ async fn list(runtime: &Runtime, session: &str, format: OutputFormat) -> Result<
             .collect(),
         false => Vec::new(),
     };
-    crate::render::write_stdout(table(&items, &schedules))?;
+    meka_host::render::write_stdout(table(&items, &schedules))?;
     Ok(())
 }
 
@@ -159,7 +159,7 @@ async fn add(runtime: &Runtime, session: &str, message: &str, source: Option<&st
             key: None,
         })
         .await?;
-    crate::render::write_stdout_line(enqueued.item.id)?;
+    meka_host::render::write_stdout_line(enqueued.item.id)?;
     Ok(())
 }
 

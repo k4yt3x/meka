@@ -310,7 +310,7 @@ async fn run_list(
             ]
         })
         .collect();
-    crate::render::write_stdout(meka_base::text::format_table(&ACCOUNT_COLUMNS, &rows))?;
+    meka_host::render::write_stdout(meka_base::text::format_table(&ACCOUNT_COLUMNS, &rows))?;
     report_account_problems(&orphans, &config_file)?;
     Ok(())
 }
@@ -364,7 +364,7 @@ pub(super) fn report_unknown_backends(config_file: &config::ConfigFile) {
         let error = meka_base::text::sanitize_for_display(&error);
         meka_base::streams::write_stderr_line("");
         meka_base::streams::write_stderr_line(format!("Account '{name}': {error}"));
-        crate::render::render_hint(&format!(
+        meka_host::render::render_hint(&format!(
             "Set `backend` under `[accounts.{name}]` to one of those."
         ));
     }
@@ -385,7 +385,7 @@ fn report_orphaned_accounts(orphans: &[String]) -> anyhow::Result<()> {
     // The action only. Deleting the block by hand is the usual cause, but an `add` that stored the
     // secret and then failed to write the account leaves the same trace, so a hint that named one
     // cause would send that user looking for an edit they never made.
-    crate::render::render_hint("Delete one with `meka account remove <name>`.");
+    meka_host::render::render_hint("Delete one with `meka account remove <name>`.");
     Ok(())
 }
 
@@ -688,7 +688,9 @@ async fn run_introspection(
         View::Usage => match accounts.usage(&account).await? {
             Some(usage) => match format {
                 crate::cli::OutputFormat::Plain => {
-                    crate::render::write_stdout(crate::render::format_account_usage(&usage))?;
+                    meka_host::render::write_stdout(meka_host::render::format_account_usage(
+                        &usage,
+                    ))?;
                 }
                 crate::cli::OutputFormat::Json => {
                     crate::cli::write_json(&UsageOutput {
@@ -717,7 +719,7 @@ async fn run_introspection(
             };
             let written = match format {
                 crate::cli::OutputFormat::Plain => {
-                    crate::render::write_stdout(format_whoami_plain(&out))
+                    meka_host::render::write_stdout(format_whoami_plain(&out))
                 }
                 crate::cli::OutputFormat::Json => crate::cli::write_json(&out),
             };
@@ -738,7 +740,7 @@ async fn run_introspection(
                 };
                 match format {
                     crate::cli::OutputFormat::Plain => {
-                        crate::render::write_stdout(format_stats_plain(&out))?
+                        meka_host::render::write_stdout(format_stats_plain(&out))?
                     }
                     crate::cli::OutputFormat::Json => crate::cli::write_json(&out)?,
                 }

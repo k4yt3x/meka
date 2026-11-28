@@ -313,7 +313,7 @@ impl Transcript {
         }
         let put_off = std::mem::take(&mut self.live.put_off);
         if let Some(not_before) = put_off.iter().find_map(|item| item.not_before) {
-            self.push(Item::note(crate::render::deferral_notice(
+            self.push(Item::note(meka_host::render::deferral_notice(
                 &put_off, not_before,
             )));
         }
@@ -685,7 +685,7 @@ impl Transcript {
                 ContentBlock::Inbox { .. } | ContentBlock::Scheduled { .. }
             )
         });
-        let holder = if crate::render::nudge_direction(message).is_some() {
+        let holder = if meka_host::render::nudge_direction(message).is_some() {
             Some(Holder::Nudge)
         } else if interrupted && brought_an_item {
             Some(Holder::Arrivals)
@@ -904,7 +904,7 @@ impl Transcript {
         if let Some(index) = said.and_then(|id| self.tail.iter().position(|entry| entry.id == id)) {
             self.remove_entry(index);
         }
-        let id = self.push(Item::note(crate::render::deferral_notice(
+        let id = self.push(Item::note(meka_host::render::deferral_notice(
             &items, not_before,
         )));
         if let Some(refused) = self.live.refused.as_mut() {
@@ -928,7 +928,7 @@ fn items_of(drawn: Vec<Drawn>) -> Vec<Item> {
 fn given_up(item: &InboxItem) -> Item {
     Item::Notice {
         level: NoticeLevel::Warn,
-        text: crate::render::give_up_notice(item, item.failure.as_deref().unwrap_or_default()),
+        text: meka_host::render::give_up_notice(item, item.failure.as_deref().unwrap_or_default()),
     }
 }
 

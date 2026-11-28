@@ -140,6 +140,7 @@ humantime-serde = { workspace = true }
 image = { workspace = true }
 meka-agent = { path = "crates/meka-agent" }
 meka-base = { path = "crates/meka-base" }
+meka-host = { path = "crates/meka-host" }
 meka-mcp = { path = "crates/meka-mcp" }
 meka-provider = { path = "crates/meka-provider" }
 meka-runtime = { path = "crates/meka-runtime" }
@@ -183,6 +184,7 @@ winres = { workspace = true }
 [dev-dependencies]
 meka-agent = { path = "crates/meka-agent", features = ["testing"] }
 meka-base = { path = "crates/meka-base", features = ["testing"] }
+meka-host = { path = "crates/meka-host", features = ["testing"] }
 meka-mcp = { path = "crates/meka-mcp", features = ["testing"] }
 meka-provider = { path = "crates/meka-provider", features = ["testing"] }
 meka-runtime = { path = "crates/meka-runtime", features = ["testing"] }

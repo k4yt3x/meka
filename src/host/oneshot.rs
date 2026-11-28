@@ -18,6 +18,13 @@ use meka_base::{
     sandbox::{SandboxState, WarnContext},
     turn::{TurnStatus, TurnUsage},
 };
+use meka_host::{
+    terminal,
+    terminal::{
+        BACKGROUND_EXIT_GRACE, Heard, INTERRUPT_DRAIN_GRACE, Interruption, Interruptions, Ladder,
+        Leaving, Opening, Rung, SIGNALED_EXIT_BOUND, background_cancellation_notice, until,
+    },
+};
 use meka_runtime::{
     edits::Compact,
     event::{
@@ -32,11 +39,6 @@ use meka_runtime::{
 #[cfg(test)]
 use meka_runtime::{process::NewSession, process::WriteRow};
 use tokio::time::Instant;
-
-use super::terminal::{
-    self, BACKGROUND_EXIT_GRACE, Heard, INTERRUPT_DRAIN_GRACE, Interruption, Interruptions, Ladder,
-    Leaving, Opening, Rung, SIGNALED_EXIT_BOUND, background_cancellation_notice, until,
-};
 
 /// Where the lines a plain run's turn says went before the run moved onto the runtime, which they
 /// keep, so a filter on a target still finds them.
@@ -579,7 +581,7 @@ impl Run {
                     .is_err()
                 {
                     tracing::warn!(
-                        target: "meka::host::terminal",
+                        target: "meka_host::terminal",
                         "background tasks did not unwind within {INTERRUPT_DRAIN_GRACE:?}; exiting \
                          anyway"
                     );
@@ -884,7 +886,7 @@ struct TurnReport {
 /// out.txt` against a full disk reports success over an empty file. A reader that hung up is
 /// excluded: it stopped reading on purpose, and every tool in a pipeline is entitled to do that.
 fn write_stdout(line: &str, what: &'static str) -> anyhow::Result<()> {
-    match crate::render::write_stdout_line(line) {
+    match meka_host::render::write_stdout_line(line) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(error) => {

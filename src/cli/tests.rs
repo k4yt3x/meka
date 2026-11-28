@@ -1717,8 +1717,8 @@ fn every_value_enum_has_one_spelling_and_refuses_the_rest() {
     check(&DeferredTools::ALL, DeferredTools::name);
     check(&OutputFormat::ALL, OutputFormat::name);
     check(
-        &crate::render::export::SessionExportFormat::ALL,
-        crate::render::export::SessionExportFormat::name,
+        &meka_host::render::export::SessionExportFormat::ALL,
+        meka_host::render::export::SessionExportFormat::name,
     );
     check(
         &meka_base::task::TaskStatus::ALL,

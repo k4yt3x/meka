@@ -236,7 +236,7 @@ pub(super) fn scalar_text(value: &serde_json::Value, budget: usize) -> String {
 /// indentation. Every row stays within `width` and nothing is cut, because the surfaces that draw
 /// one, the approval prompt and the screen's expanded call, are where a decision needs the whole of
 /// what is being written.
-pub(crate) fn render_whole_params(input: &serde_json::Value, width: usize) -> Vec<String> {
+pub fn render_whole_params(input: &serde_json::Value, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     match input {
         serde_json::Value::Object(fields) => {

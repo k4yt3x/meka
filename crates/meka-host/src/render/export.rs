@@ -10,7 +10,7 @@ use meka_runtime::{catalog::Imported, edits::Transcript};
 /// Rendered from the history so pre-compaction turns are included. Compaction only hides older
 /// turns from the model (it appends a boundary, never deletes), so the export walks the log and
 /// renders every turn once plus a marker at each compaction point.
-pub(crate) fn transcript_markdown(session_id: uuid::Uuid, transcript: &Transcript) -> String {
+pub fn transcript_markdown(session_id: uuid::Uuid, transcript: &Transcript) -> String {
     conversation::format_session_as_markdown(
         session_id,
         transcript
@@ -24,7 +24,7 @@ pub(crate) fn transcript_markdown(session_id: uuid::Uuid, transcript: &Transcrip
 /// Write `body`, session `session_id`'s export in `format`, to `output` (`-` for stdout), or to
 /// `session-<id>.<ext>` in the working directory when no path was given, answered with the path
 /// written.
-pub(crate) fn write_session_export(
+pub fn write_session_export(
     session_id: uuid::Uuid,
     output: Option<&str>,
     format: SessionExportFormat,
@@ -71,14 +71,14 @@ fn write_export(path: &std::path::Path, body: &str) -> std::io::Result<()> {
 
 /// The text of the archive file at `path`, or why it could not be read, as every surface that
 /// imports a file says it.
-pub(crate) fn read_archive(path: &std::path::Path) -> anyhow::Result<String> {
+pub fn read_archive(path: &std::path::Path) -> anyhow::Result<String> {
     std::fs::read_to_string(path)
         .map_err(|error| anyhow::anyhow!("failed to read '{}': {error}", path.display()))
 }
 
 /// What an import says it did: how many sessions it wrote, and the command that resumes its root,
 /// `resume` followed by the root's id, each surface giving its own.
-pub(crate) fn imported_sentence(imported: &Imported, resume: &str) -> String {
+pub fn imported_sentence(imported: &Imported, resume: &str) -> String {
     format!(
         "Imported {count} session(s); resume the root with `{resume} {root}`",
         count = imported.written,
@@ -88,7 +88,7 @@ pub(crate) fn imported_sentence(imported: &Imported, resume: &str) -> String {
 
 /// Output format for `meka session export`. One spelling, [`Self::name`], on `--format`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionExportFormat {
+pub enum SessionExportFormat {
     /// Rendered Markdown (single session).
     Markdown,
     /// Structured JSON (round-trippable; includes sub-agent children).
@@ -97,10 +97,10 @@ pub(crate) enum SessionExportFormat {
 
 impl SessionExportFormat {
     /// Every format, in the order the names sort.
-    pub(crate) const ALL: [SessionExportFormat; 2] = [Self::Json, Self::Markdown];
+    pub const ALL: [SessionExportFormat; 2] = [Self::Json, Self::Markdown];
 
     /// The one spelling `--format` takes.
-    pub(crate) const fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Markdown => "markdown",
             Self::Json => "json",

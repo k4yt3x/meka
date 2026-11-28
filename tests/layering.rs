@@ -37,10 +37,11 @@ const RANKS: &[(&str, u32)] = &[
     ("main", 0),
     // The hosts and the clap handlers, side by side: a slash command and its subcommand each run
     // their own handler and draw with the same functions of `render`, so neither names the other.
+    // `host` is also `meka-host`'s root, what the hosts share.
     ("host", 1),
     ("cli", 1),
-    // Presentation, reached only from the layers that own a terminal; `render` draws what the
-    // runtime answers them, so it sits above the runtime.
+    // `meka-host`, beside its root. Presentation, reached only from the layers that own a
+    // terminal; `render` draws what the runtime answers them, so it sits above the runtime.
     ("relay", 2),
     ("render", 3),
     // `meka-runtime`. The layer that owns sessions, between the hosts and the agent.
@@ -117,6 +118,7 @@ const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[
     ("tools", &["session", "background"]),
     ("agent", &["prompt"]),
     ("runtime", &["installation", "scheduler", "view"]),
+    ("host", &["relay", "render"]),
 ];
 
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
@@ -810,7 +812,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: ages and expiries in a listing",
     ),
     (
-        "src/render/schedule.rs",
+        "crates/meka-host/src/render/schedule.rs",
         "display: how far off a schedule's next fire is",
     ),
     ("crates/meka-base/src/clock.rs", "the system clock itself"),
@@ -858,9 +860,9 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "crates/meka-provider/src/credential.rs",
         "token expiry arithmetic; the provider layer holds no clock",
     ),
-    ("src/relay.rs", "record: a log line's time"),
+    ("crates/meka-host/src/relay.rs", "record: a log line's time"),
     (
-        "src/render/status.rs",
+        "crates/meka-host/src/render/status.rs",
         "display: how long until a quota resets",
     ),
     (
@@ -1398,7 +1400,7 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
 /// is `<path>.rs` or under `<path>/`. Its production code names no crate below the runtime but as
 /// [`HOST_LEDGER`] allows; what a host presents of those layers, it names where the runtime
 /// re-exports it, beside the door that hands it out.
-const MOVED_HOSTS: &[&str] = &["src/host", "src/render", "src/relay", "src/cli"];
+const MOVED_HOSTS: &[&str] = &["src/host", "src/cli", "crates/meka-host/src"];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
 /// among them: its model is every layer's.

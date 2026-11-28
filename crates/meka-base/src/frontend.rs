@@ -2,14 +2,14 @@
 //!
 //! `Agent::run_turn` emits its user-facing output (streamed assistant text, thinking blocks,
 //! tool-call indicators, checklists, token usage) and its tool-approval requests through `Arc<dyn
-//! Frontend>` instead of calling `render::*` and `std::sync::mpsc` directly. The runtime's sink
-//! is one impl, which the screen and the one-shot draw from; ACP, a Telegram bridge, or a web UI
-//! become additional impls without touching the agent core.
+//! Frontend>` instead of calling `meka_host::render::*` and `std::sync::mpsc` directly. The
+//! runtime's sink is the impl every host's sessions run on, and every host draws from the events it
+//! publishes, so a new surface observes those events without touching the agent core.
 //!
 //! This module owns the trait, the event/permission types, and the two UI-agnostic impls
-//! ([`SilentFrontend`], [`PermissionForwardingFrontend`]). Concrete UI impls live with their UI
-//! (the runtime's `Sink` in `runtime`, `AcpFrontend` in `host::acp`) so the
-//! abstraction layer never depends on a specific frontend by name.
+//! ([`SilentFrontend`], [`PermissionForwardingFrontend`]). The others live with what drives them
+//! (the runtime's `Sink` in `meka_runtime::sink`, a sub-agent's `ChildFrontend` in
+//! `meka_runtime::tree`) so the abstraction layer never depends on a specific frontend by name.
 //!
 //! The event-based shape mirrors ACP's `session/update` notification: one channel for every kind
 //! of agent-emitted output, discriminated by the [`FrontendEvent`] variant.

@@ -2453,6 +2453,7 @@ dependencies = [
  "libc",
  "meka-agent",
  "meka-base",
+ "meka-host",
  "meka-mcp",
  "meka-provider",
  "meka-runtime",
@@ -2553,6 +2554,32 @@ dependencies = [
  "yaml_serde",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "meka-host"
+version = "0.96.2"
+dependencies = [
+ "ansi-to-tui",
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "crossterm",
+ "image",
+ "meka-base",
+ "meka-provider",
+ "meka-runtime",
+ "pulldown-cmark",
+ "ratatui",
+ "serde_json",
+ "syntect",
+ "tokio",
+ "tracing",
+ "tracing-log",
+ "tracing-subscriber",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "uuid",
 ]
 
 [[package]]

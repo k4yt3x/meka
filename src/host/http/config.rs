@@ -316,7 +316,7 @@ impl ResolvedServeConfig {
         // Read before the fields below consume `raw`, and through the shared reading so `meka acp`
         // and `meka serve` cannot come to disagree about what a deployment configured to withhold
         // withholds.
-        let relay_provider_errors = crate::host::relay_provider_errors(Some(&raw));
+        let relay_provider_errors = meka_host::relay_provider_errors(Some(&raw));
         // Through the reading `meka inbox list` shares, so the deadline it prints is this server's.
         let inbox_retry_ceiling = meka_runtime::process::inbox_retry_ceiling(Some(&raw));
         // A zero `max_*` is refused at config time: it would 429 every turn or 413 every request,

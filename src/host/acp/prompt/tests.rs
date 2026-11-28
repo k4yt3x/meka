@@ -1,8 +1,8 @@
 use base64::Engine as _;
 use meka_base::skills::SkillCache;
+use meka_host::{RewindWords, ScheduleWords, TaskWords};
 
 use super::*;
-use crate::host::{RewindWords, ScheduleWords, TaskWords};
 
 /// A prompt's `usage` is what that turn spent, as its end carries it: each tier in its own field
 /// and every tier in the total.

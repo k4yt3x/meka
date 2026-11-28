@@ -34,16 +34,16 @@ const SESSION_COLUMN: usize = 1;
 /// Not the rows being drawn. `meka schedule list --session <id>` shows one conversation's schedules
 /// while `show` and `cancel` scan all of them, so a width sized to the rows printed an id those
 /// commands then refused as ambiguous.
-pub(crate) struct Resolvable {
-    pub(crate) schedules: Vec<String>,
-    pub(crate) sessions: Vec<String>,
+pub struct Resolvable {
+    pub schedules: Vec<String>,
+    pub sessions: Vec<String>,
 }
 
 impl Resolvable {
     /// The rows as their own universe: the truth for an unfiltered listing, for one session's
     /// schedules where the id is resolved in that session alone, and what a test about layout
     /// wants.
-    pub(crate) fn of(schedules: &[&Schedule]) -> Self {
+    pub fn of(schedules: &[&Schedule]) -> Self {
         Self {
             schedules: schedules
                 .iter()
@@ -131,11 +131,7 @@ fn rows_for(schedules: &[&Schedule], resolvable: &Resolvable) -> Vec<Vec<String>
 
 /// The schedule listing as a terminal shows it, the `Session` column among the rest when
 /// `with_session`: the shell's, and an editor's of one session's schedules.
-pub(crate) fn table(
-    schedules: &[&Schedule],
-    resolvable: &Resolvable,
-    with_session: bool,
-) -> String {
+pub fn table(schedules: &[&Schedule], resolvable: &Resolvable, with_session: bool) -> String {
     let kept = |place: usize| with_session || place != SESSION_COLUMN;
     let columns: Vec<meka_base::text::Column> = COLUMNS
         .iter()
@@ -157,12 +153,12 @@ pub(crate) fn table(
 }
 
 /// What a listing of a session's schedules, or every session's, says when there are none.
-pub(crate) fn no_schedules() -> &'static str {
+pub fn no_schedules() -> &'static str {
     "No schedules."
 }
 
 /// What a cancel of the schedule `id` says, naming it by the prefix the screen shows.
-pub(crate) fn canceled(id: &str) -> String {
+pub fn canceled(id: &str) -> String {
     format!(
         "Canceled schedule {}",
         id.get(..meka_base::text::ID_PREFIX).unwrap_or(id)
@@ -171,7 +167,7 @@ pub(crate) fn canceled(id: &str) -> String {
 
 /// `schedule show`'s lines for `schedule`, which `withheld` says in words can fire or not: the
 /// shell's and the screen's alike.
-pub(crate) fn show_lines(schedule: &meka_base::schedule::Schedule, withheld: &str) -> String {
+pub fn show_lines(schedule: &meka_base::schedule::Schedule, withheld: &str) -> String {
     let mut fields = vec![
         ("id", schedule.id.clone()),
         ("session", schedule.session_id.to_string()),
@@ -233,7 +229,7 @@ pub(crate) fn show_lines(schedule: &meka_base::schedule::Schedule, withheld: &st
 /// Three answers, because this command has no MCP manager and so cannot resolve a tool gate at all.
 /// Encoded as `yes` / `?` / blank, a blank would be a verdict that reads as missing data; with a
 /// line to itself each one can say which it is.
-pub(crate) fn withheld_words(
+pub fn withheld_words(
     withheld: &meka_base::schedule::Withheld,
     level: Option<meka_base::permission::Permission>,
 ) -> &'static str {

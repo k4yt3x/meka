@@ -62,7 +62,7 @@ pub(crate) fn run_instructions_subcommand(
             if let Some(text) =
                 meka_base::instructions::join(standing.map(|found| found.text), listed)
             {
-                crate::render::write_stdout_line(&text)?;
+                meka_host::render::write_stdout_line(&text)?;
             }
         }
         crate::cli::InstructionsAction::Path { format } => {
@@ -104,7 +104,7 @@ pub(crate) fn run_instructions_subcommand(
                 .map(|(path, exists)| vec![path, if exists { "yes" } else { "no" }.to_string()])
                 .collect();
             // The path is what you open, so it is shown in full.
-            crate::render::write_stdout(meka_base::text::format_table(
+            meka_host::render::write_stdout(meka_base::text::format_table(
                 &[
                     meka_base::text::Column::content("Path"),
                     meka_base::text::Column::content("Exists"),

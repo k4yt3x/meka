@@ -42,7 +42,10 @@ pub(crate) fn run_tool_subcommand(
                     ]
                 })
                 .collect();
-            crate::render::write_stdout(meka_base::text::format_table(&TOOL_TABLE_COLUMNS, &rows))?;
+            meka_host::render::write_stdout(meka_base::text::format_table(
+                &TOOL_TABLE_COLUMNS,
+                &rows,
+            ))?;
         }
         crate::cli::ToolAction::Show { name, format } => {
             let tools = runtime.builtin_tools()?;
@@ -59,7 +62,7 @@ pub(crate) fn run_tool_subcommand(
                 crate::cli::write_json(&shown)?;
                 return Ok(());
             }
-            crate::render::write_stdout(render_shown(&shown)?)?;
+            meka_host::render::write_stdout(render_shown(&shown)?)?;
         }
     }
     Ok(())

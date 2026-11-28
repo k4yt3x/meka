@@ -26,29 +26,29 @@ use super::*;
 
 /// The column every item's text starts in, behind its one-glyph gutter. The composer and the
 /// prompt block use the same edge, so the whole screen shares one left margin.
-pub(crate) const TEXT_EDGE: usize = 2;
+pub const TEXT_EDGE: usize = 2;
 /// The column at the screen's right edge no words reach, as the gutter keeps the left: the
 /// transcript, the composer, a panel, a question, the completion list and the status row all stop
 /// a column short, while a shade behind them (a prompt's, an open run's, a panel's) runs to the
 /// edge.
-pub(crate) const RIGHT_MARGIN: usize = 1;
+pub const RIGHT_MARGIN: usize = 1;
 /// The bar down the composer's left edge, and a sent prompt's, in the permission level's color,
 /// or red in the shell mode.
-pub(crate) const COMPOSER_BAR: &str = "▎";
+pub const COMPOSER_BAR: &str = "▎";
 /// The thumb of the scroll bar in the composer's right margin, while it holds more rows than it
 /// shows.
-pub(crate) const SCROLL_THUMB: &str = "▐";
+pub const SCROLL_THUMB: &str = "▐";
 /// The gutter glyph of an act: a tool call, a thinking block, a notice, a stage direction.
-pub(crate) const ACT_GLYPH: &str = "•";
+pub const ACT_GLYPH: &str = "•";
 /// The gutter glyph of a warning.
-pub(crate) const WARNING_GLYPH: &str = "!";
+pub const WARNING_GLYPH: &str = "!";
 /// The gutter glyph of an error.
-pub(crate) const ERROR_GLYPH: &str = "■";
+pub const ERROR_GLYPH: &str = "■";
 /// The lead of the first row under a tool call: its result, its progress, its sub-agent's record.
 const CONNECTOR: &str = "└ ";
 /// The shade an open run of steps sits on, from its row through its last step, so what the run
 /// holds is told from what stands around it.
-pub(crate) const RUN_BACKGROUND: Color = Color::Indexed(234);
+pub const RUN_BACKGROUND: Color = Color::Indexed(234);
 /// The shade a code block sits on, so it is told from the prose around it: a step darker than an
 /// open run's and a sent prompt's, so a block inside a run reads as an inset and a block is not
 /// taken for a prompt.
@@ -57,26 +57,26 @@ const CODE_BACKGROUND: Color = Color::Indexed(233);
 /// own background and a shade then swallows: a mid gray from the fixed palette, lighter than the
 /// chrome's gray and dimmer than the words beside it. Also the bar of a prompt nothing says the
 /// level of yet.
-pub(crate) const DIM_ON_SHADE: Color = Color::Indexed(245);
+pub const DIM_ON_SHADE: Color = Color::Indexed(245);
 /// The gutter glyph of a folded run of steps or a closed compaction.
-pub(crate) const FOLDED_GLYPH: &str = "▸";
+pub const FOLDED_GLYPH: &str = "▸";
 /// The gutter glyph of a run of steps opened under its row, or an open compaction.
-pub(crate) const OPENED_GLYPH: &str = "▾";
+pub const OPENED_GLYPH: &str = "▾";
 /// What the gap row says while the view is scrolled up from the bottom.
-pub(crate) const BACK_TO_BOTTOM: &str = "↓ back to bottom";
+pub const BACK_TO_BOTTOM: &str = "↓ back to bottom";
 /// Lines of a command a collapsed call shows after its first, which its row holds; a single line
 /// past these is shown rather than counted, since the count would take its row.
-pub(crate) const COMMAND_PREVIEW_ROWS: usize = 2;
+pub const COMMAND_PREVIEW_ROWS: usize = 2;
 /// Rows a collapsed tool call shows of its result: the opening of it, which is where a listing's
 /// header, a file's first lines and an error's first word sit.
-pub(crate) const PREVIEW_ROWS: usize = 3;
+pub const PREVIEW_ROWS: usize = 3;
 /// Rows a collapsed call shows of the change it made to a file. A change is the result rather
 /// than a glance at one, so it gets the room a small edit takes whole; a rewrite of a file is
 /// still counted past this.
-pub(crate) const DIFF_PREVIEW_ROWS: usize = 20;
+pub const DIFF_PREVIEW_ROWS: usize = 20;
 
 /// The gray every dimmed row is drawn in.
-pub(crate) fn gray() -> Style {
+pub fn gray() -> Style {
     Style::default().fg(Color::DarkGray)
 }
 
@@ -87,11 +87,11 @@ pub(crate) const ACCENT: Color = Color::Cyan;
 /// choice, the back-to-bottom pill. True color rather than the palette's white, because most
 /// terminal themes paint that slot the same shade as the default foreground, and a prompt in it
 /// stands out of nothing.
-pub(crate) const WHITE: Color = Color::Rgb(255, 255, 255);
+pub const WHITE: Color = Color::Rgb(255, 255, 255);
 
 /// How a row of the transcript copies when a selection covers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RowCopy {
+pub enum RowCopy {
     /// Its text from the text edge on: what stands in the gutter is the screen's mark, not text.
     Text,
     /// A code row: the `columns` from `from`, its code without the margins around it, glued to
@@ -125,7 +125,7 @@ impl RowCopy {
 }
 
 /// A row as it is drawn and as it copies.
-pub(crate) type Row = (Line<'static>, RowCopy);
+pub type Row = (Line<'static>, RowCopy);
 
 /// The lines of `rows`, without how they copy.
 #[cfg(test)]
@@ -140,7 +140,7 @@ pub(crate) fn markdown_lines(markdown: &str, width: usize) -> Vec<Line<'static>>
 }
 
 /// Markdown laid out at `width` in the answer's look, each row with how it copies.
-pub(crate) fn markdown_rows(markdown: &str, width: usize) -> Vec<Row> {
+pub fn markdown_rows(markdown: &str, width: usize) -> Vec<Row> {
     lay_out(markdown, width, &ANSWER)
 }
 
@@ -151,7 +151,7 @@ pub(crate) fn thinking_lines(markdown: &str, width: usize) -> Vec<Line<'static>>
 }
 
 /// Markdown laid out at `width` in the reasoning's look, each row with how it copies.
-pub(crate) fn thinking_rows(markdown: &str, width: usize) -> Vec<Row> {
+pub fn thinking_rows(markdown: &str, width: usize) -> Vec<Row> {
     lay_out(markdown, width, &REASONING)
 }
 
@@ -162,7 +162,7 @@ pub(crate) fn thinking_rows(markdown: &str, width: usize) -> Vec<Row> {
 /// inside a code block the settled text has not closed is laid out with it, as the code row it
 /// is; a line that continues a block above it, as an item's second line does, settles into place
 /// when it ends. `reasoning` picks the reasoning's look.
-pub(crate) fn streaming_rows(text: &str, width: usize, reasoning: bool) -> Vec<Row> {
+pub fn streaming_rows(text: &str, width: usize, reasoning: bool) -> Vec<Row> {
     let look = if reasoning { &REASONING } else { &ANSWER };
     let (settled, open) = match text.rfind('\n') {
         Some(cut) => text.split_at(cut + 1),
@@ -789,7 +789,7 @@ fn syntect_style(style: syntect::highlighting::Style) -> Style {
 /// to `width`. A reset is kept as no style at all: it asks for the terminal's own colors, which
 /// is what a span without a style has, and kept as a reset it would undo what the screen lays
 /// over a row, the shade of an open run and the reversal of the keyboard's cursor.
-pub(crate) fn ansi_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+pub fn ansi_lines(text: &str, width: usize) -> Vec<Line<'static>> {
     use ansi_to_tui::IntoText;
     let lines = match text.into_text() {
         Ok(parsed) => parsed.lines,
@@ -824,7 +824,7 @@ pub(crate) fn ansi_lines(text: &str, width: usize) -> Vec<Line<'static>> {
 
 /// Plain text wrapped to `width`, every row in `style`. Any width above zero is honored: this
 /// lays out text inside an area the caller has already sized, with no chrome of its own to fit.
-pub(crate) fn plain_lines(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+pub fn plain_lines(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     let width = width.max(1);
     let text = meka_base::text::expand_tabs(text);
     let mut lines = Vec::new();
@@ -843,7 +843,7 @@ pub(crate) fn plain_lines(text: &str, width: usize, style: Style) -> Vec<Line<'s
 /// One styled line cut into rows no wider than `width`, at a space where one falls in the row and
 /// inside a word otherwise, every character keeping the style it came with. What the terminal
 /// would otherwise clip at the right edge is what this keeps.
-pub(crate) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+pub fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     fold_line(line, width, Breaks::Spaces)
 }
 
@@ -871,7 +871,7 @@ enum Breaks {
 /// ([`meka_base::text::format_columns_row`]); a row with no gap ahead of the break hangs at its own
 /// indentation, and one whose hang would leave fewer than [`MIN_NESTED_WIDTH`] columns hangs at its
 /// indentation, then not at all.
-pub(crate) fn wrap_listing_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+pub fn wrap_listing_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let characters = line_characters(line);
     let rows = fold_characters(&characters, width, Breaks::Spaces);
@@ -1093,7 +1093,7 @@ pub(crate) fn gutter_rows(
 }
 
 /// [`edge_rows`] for rows that say how they copy.
-pub(crate) fn edge_copy_rows(rows: Vec<Row>) -> Vec<Row> {
+pub fn edge_copy_rows(rows: Vec<Row>) -> Vec<Row> {
     let (lines, copies): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     edge_rows(lines)
         .into_iter()
@@ -1102,7 +1102,7 @@ pub(crate) fn edge_copy_rows(rows: Vec<Row>) -> Vec<Row> {
 }
 
 /// Rows at the text edge with nothing in the gutter.
-pub(crate) fn edge_rows(rows: Vec<Line<'static>>) -> Vec<Line<'static>> {
+pub fn edge_rows(rows: Vec<Line<'static>>) -> Vec<Line<'static>> {
     let pad = " ".repeat(TEXT_EDGE);
     rows.into_iter()
         .map(|mut line| {
@@ -1122,7 +1122,7 @@ const PICTURE_COLUMNS: u32 = 512;
 /// An image as the screen draws it: the pixel size its header states, and a copy small enough to
 /// scale to any width when it is laid out, or none when its pixels would not decode.
 #[derive(Clone, PartialEq)]
-pub(crate) struct Picture {
+pub struct Picture {
     size: Option<(u32, u32)>,
     pixels: Option<std::sync::Arc<image::RgbaImage>>,
 }
@@ -1139,14 +1139,14 @@ impl std::fmt::Debug for Picture {
 
 impl Picture {
     /// `bytes` decoded, and scaled down to the most the screen ever draws of them.
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+    pub fn from_bytes(bytes: &[u8]) -> Self {
         let (size, decoded) = meka_base::image::decode_for_display(bytes);
         let pixels = decoded.map(|decoded| std::sync::Arc::new(kept_copy(decoded)));
         Self { size, pixels }
     }
 
     /// The image `source` holds, when its bytes are here rather than in the store.
-    pub(crate) fn from_source(source: &meka_base::image::ImageSource) -> Self {
+    pub fn from_source(source: &meka_base::image::ImageSource) -> Self {
         use base64::Engine as _;
         let bytes = source.base64_data().and_then(|data| {
             base64::engine::general_purpose::STANDARD
@@ -1160,7 +1160,7 @@ impl Picture {
     }
 
     /// An image whose bytes were not read.
-    pub(crate) fn unread() -> Self {
+    pub fn unread() -> Self {
         Self {
             size: None,
             pixels: None,
@@ -1169,7 +1169,7 @@ impl Picture {
 
     /// What stands in for the image when its pixels would not decode, the size its header states
     /// included when it states one.
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         match self.size {
             Some((width, height)) => format!("[image {width}x{height}]"),
             None => "[image]".to_string(),
@@ -1287,7 +1287,7 @@ impl Sample for f32 {
 /// [`PICTURE_ROWS`] rows without growing past its kept copy; a pixel more than half transparent
 /// leaves the terminal's own background. `None` when its pixels would not decode, or none of them
 /// is opaque enough to draw, which would be rows of nothing.
-pub(crate) fn picture_rows(picture: &Picture, width: usize) -> Option<Vec<Line<'static>>> {
+pub fn picture_rows(picture: &Picture, width: usize) -> Option<Vec<Line<'static>>> {
     let pixels = picture.pixels.as_deref()?;
     let columns = u32::try_from(width).unwrap_or(u32::MAX);
     let (scaled_width, scaled_height) = fitted(pixels.dimensions(), columns, 2 * PICTURE_ROWS);
@@ -1357,7 +1357,7 @@ fn scaled(
 /// in the conversation rather than something said in it. The words are centered on the whole
 /// row, which is how the eye takes it, and the glyph and the icon stand outside that measure.
 /// Where the rule has no room on either side, the row is the icon and the words, cut at the edge.
-pub(crate) fn boundary_row(glyph: &str, icon: &str, words: &str, width: usize) -> Line<'static> {
+pub fn boundary_row(glyph: &str, icon: &str, words: &str, width: usize) -> Line<'static> {
     let gutter = Span::styled(format!("{glyph:<TEXT_EDGE$}"), gray());
     let words_width = display_width(words);
     let words_start = width.saturating_sub(words_width) / 2;
@@ -1386,7 +1386,7 @@ pub(crate) fn boundary_row(glyph: &str, icon: &str, words: &str, width: usize) -
 }
 
 /// Plain text wrapped under a glyph: a notice, a stage direction, an error.
-pub(crate) fn glyph_text_rows(
+pub fn glyph_text_rows(
     glyph: &str,
     glyph_style: Style,
     text: &str,
@@ -1420,7 +1420,7 @@ pub(crate) fn connector_rows(rows: Vec<Line<'static>>) -> Vec<Line<'static>> {
 }
 
 /// The columns the connector takes from a row's width.
-pub(crate) fn connector_indent() -> usize {
+pub fn connector_indent() -> usize {
     TEXT_EDGE + display_width(CONNECTOR)
 }
 
@@ -1428,7 +1428,7 @@ pub(crate) fn connector_indent() -> usize {
 /// behind `$`, and what the call produced on the `└` elbow with its continuation rows flush
 /// under it. With nothing produced the last argument takes the elbow, so the tree ends rather
 /// than hangs. Every row's text sits at the same column, [`connector_indent`].
-pub(crate) fn tree_rows(
+pub fn tree_rows(
     arguments: Vec<Line<'static>>,
     program_first: bool,
     body: Vec<Line<'static>>,
@@ -1456,7 +1456,7 @@ pub(crate) fn tree_rows(
 /// the shade, the rest of the row is painted with it, since a terminal drops the background of
 /// trailing spaces after a reset, and it is dimmed as [`on_shade`] dims. The line's own style, a
 /// cursor's reversal say, stays the line's.
-pub(crate) fn shaded_row(line: Line<'static>, shade: Color, width: usize) -> Line<'static> {
+pub fn shaded_row(line: Line<'static>, shade: Color, width: usize) -> Line<'static> {
     let line = on_shade(line);
     let mut used = 0;
     let mut spans: Vec<Span<'static>> = line
@@ -1488,7 +1488,7 @@ pub(crate) fn shaded_row(line: Line<'static>, shade: Color, width: usize) -> Lin
 /// rows laid out elsewhere passes here: the transcript's runs and code blocks, a panel, a
 /// question, the completion list. The composer, which draws its own few dimmed words, draws them
 /// in [`DIM_ON_SHADE`] itself.
-pub(crate) fn on_shade(line: Line<'static>) -> Line<'static> {
+pub fn on_shade(line: Line<'static>) -> Line<'static> {
     // The palette's dark gray by name, or by its slot, as a program's `38;5;8` names it.
     let dim = |style: Style| {
         if matches!(style.fg, Some(Color::DarkGray | Color::Indexed(8))) {
@@ -1520,7 +1520,7 @@ fn has_background(style: Style) -> bool {
 /// marker), so stopping at the blank shows the payload and counts the rest without knowing either
 /// by name. A single row past `most` is shown rather than counted, since the count would take its
 /// row. Blank rows ahead of the first block are dropped, and a preview never holds a blank row.
-pub(crate) fn preview_rows(rows: Vec<Line<'static>>, most: usize) -> Vec<Line<'static>> {
+pub fn preview_rows(rows: Vec<Line<'static>>, most: usize) -> Vec<Line<'static>> {
     let rows: Vec<Line<'static>> = rows.into_iter().skip_while(is_blank).collect();
     let mut block = rows
         .iter()
@@ -1545,7 +1545,7 @@ pub(crate) fn preview_rows(rows: Vec<Line<'static>>, most: usize) -> Vec<Line<'s
 /// The one row a collapsed thinking block is: the label, then the first words of the block once
 /// it has ended, or its last line while it streams, which reads as what the model is doing now;
 /// the token estimate when the provider only counts; the bare label while the block is empty.
-pub(crate) fn thinking_row(
+pub fn thinking_row(
     thinking: &str,
     estimate: Option<u64>,
     streaming: bool,
@@ -1593,7 +1593,7 @@ pub(crate) fn thinking_row(
 }
 
 /// The row an expanded thinking block opens with.
-pub(crate) fn thinking_label_row() -> Line<'static> {
+pub fn thinking_label_row() -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("{ACT_GLYPH:<TEXT_EDGE$}"), gray()),
         Span::styled("Thinking".to_string(), gray()),
@@ -1602,7 +1602,7 @@ pub(crate) fn thinking_label_row() -> Line<'static> {
 
 /// What a tool call's row says after its name: the primary parameter, trimmed and on one line,
 /// or nothing when the call has none worth showing.
-pub(crate) fn tool_summary(
+pub fn tool_summary(
     name: &str,
     input: &serde_json::Value,
     display_summary: Option<&str>,
@@ -1676,7 +1676,7 @@ fn longest_fitting(count: usize, fits: impl Fn(usize) -> bool) -> usize {
 /// Spans cut to `budget` columns at their end, `…` in the last column when something went, every
 /// character keeping its style; whole when they fit. Always the end and never the middle: a
 /// mark in the middle of a line is easy to miss, and what is shown then passes for the whole.
-pub(crate) fn cut_spans(spans: Vec<Span<'static>>, budget: usize) -> Vec<Span<'static>> {
+pub fn cut_spans(spans: Vec<Span<'static>>, budget: usize) -> Vec<Span<'static>> {
     let whole: String = spans.iter().map(|span| span.content.as_ref()).collect();
     if meka_base::text::display_width(&whole) <= budget {
         return spans;
@@ -1699,7 +1699,7 @@ pub(crate) fn cut_spans(spans: Vec<Span<'static>>, budget: usize) -> Vec<Span<'s
 }
 
 /// A line cut the way [`cut_spans`] cuts.
-pub(crate) fn cut_line(line: Line<'static>, budget: usize) -> Line<'static> {
+pub fn cut_line(line: Line<'static>, budget: usize) -> Line<'static> {
     Line::from(cut_spans(line.spans, budget))
 }
 
@@ -1719,7 +1719,7 @@ pub(crate) fn without_closing_period(text: &str) -> &str {
 /// above all, whose words follow a prefix there, reads here as the screen's own do. A line that
 /// opens with a number, a mark or a name keeps it: a word of anything but lowercase letters, a
 /// tool's name among them.
-pub(crate) fn screen_voice(text: &str) -> std::borrow::Cow<'_, str> {
+pub fn screen_voice(text: &str) -> std::borrow::Cow<'_, str> {
     let text = without_closing_period(text);
     let first_word = text
         .split(|character: char| character.is_whitespace() || character == ':')
@@ -1740,7 +1740,7 @@ pub(crate) fn screen_voice(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Plain text cut the way [`cut_spans`] cuts.
-pub(crate) fn cut_text(text: &str, budget: usize) -> String {
+pub fn cut_text(text: &str, budget: usize) -> String {
     cut_spans(vec![Span::raw(text.to_string())], budget)
         .iter()
         .map(|span| span.content.as_ref())
@@ -1749,7 +1749,7 @@ pub(crate) fn cut_text(text: &str, budget: usize) -> String {
 
 /// Plain text cut the way [`cut_text`] cuts but from its start, `…` in the first column: for a
 /// path, whose tail is what tells it from the next.
-pub(crate) fn cut_text_start(text: &str, budget: usize) -> String {
+pub fn cut_text_start(text: &str, budget: usize) -> String {
     if meka_base::text::display_width(text) <= budget {
         return text.to_string();
     }
@@ -1793,7 +1793,7 @@ pub(crate) fn tool_name_spans(name: &str, budget: usize) -> Vec<Span<'static>> {
 }
 
 /// How many lines a change put in and took out, shown on its call's row as `+3 -1`.
-pub(crate) fn change_tag(change: &meka_base::conversation::Change) -> Vec<Span<'static>> {
+pub fn change_tag(change: &meka_base::conversation::Change) -> Vec<Span<'static>> {
     vec![
         Span::styled(
             format!("+{}", change.added),
@@ -1807,7 +1807,7 @@ pub(crate) fn change_tag(change: &meka_base::conversation::Change) -> Vec<Span<'
 }
 
 /// What a failed call's row says of it, in red: the code a command exited with, or that it failed.
-pub(crate) fn failure_tag(exit_code: Option<i32>) -> Vec<Span<'static>> {
+pub fn failure_tag(exit_code: Option<i32>) -> Vec<Span<'static>> {
     let text = match exit_code {
         Some(code) => format!("exit {code}"),
         None => "failed".to_string(),
@@ -1817,7 +1817,7 @@ pub(crate) fn failure_tag(exit_code: Option<i32>) -> Vec<Span<'static>> {
 
 /// A tool call's row: its name, then its summary (styled by the caller, cut at the edge when it
 /// does not fit), then `tag`, what the call changed or how it failed, which is never cut.
-pub(crate) fn tool_row(
+pub fn tool_row(
     name: &str,
     summary: Vec<Span<'static>>,
     tag: Vec<Span<'static>>,
@@ -1842,7 +1842,7 @@ pub(crate) fn tool_row(
 
 /// The columns a [`tool_row`] `width` wide leaves its summary after the name and `tag`, or none
 /// where that is below [`TOOL_ARGUMENT_FLOOR`] and the row shows no summary.
-pub(crate) fn summary_room(name: &str, tag: &[Span<'static>], width: usize) -> usize {
+pub fn summary_room(name: &str, tag: &[Span<'static>], width: usize) -> usize {
     let name_width: usize = tool_name_spans(name, width.saturating_sub(TEXT_EDGE + tag_room(tag)))
         .iter()
         .map(|span| display_width(&span.content))
@@ -1869,7 +1869,7 @@ fn tag_room(tag: &[Span<'static>]) -> usize {
 
 /// `spans` with their first `columns` dimmed: a part of a command that does nothing, drawn as it
 /// ran but out of the way of the part that does.
-pub(crate) fn dim_front(spans: Vec<Span<'static>>, columns: usize) -> Vec<Span<'static>> {
+pub fn dim_front(spans: Vec<Span<'static>>, columns: usize) -> Vec<Span<'static>> {
     let characters = characters_of(&spans);
     let front = front_columns(&characters, columns).len();
     let mut dimmed: Vec<(char, Style)> = characters;
@@ -1891,10 +1891,7 @@ const ADDED_MARK: Color = Color::Indexed(120);
 /// on a green one across the width, its number and sign in the tint's light shade and its text in
 /// white, which reads on both whatever the terminal's theme, and the rest dimmed, hunks apart from
 /// each other set off by `…`. A long line wraps under its text, as the expanded form shows it.
-pub(crate) fn change_rows(
-    change: &meka_base::conversation::Change,
-    width: usize,
-) -> Vec<Line<'static>> {
+pub fn change_rows(change: &meka_base::conversation::Change, width: usize) -> Vec<Line<'static>> {
     diff_rows(change, width, true)
         .into_iter()
         .map(|(row, _)| row)
@@ -1905,7 +1902,7 @@ pub(crate) fn change_rows(
 /// to cut at the edge, and a count of the lines past them, the lines the record left out among
 /// them and the marks between hunks not. A single line past them is shown rather than counted,
 /// as a result's preview shows it, and a mark between hunks never ends the rows shown.
-pub(crate) fn change_preview(
+pub fn change_preview(
     change: &meka_base::conversation::Change,
     width: usize,
     most: usize,
@@ -2011,7 +2008,7 @@ fn diff_rows(
 /// holds hundreds of calls. The lines are highlighted together, so each reads in the state the one
 /// before leaves, but afresh after a line the cut shortened, whose state its whole line would not
 /// leave: a string the cut opened would color every line under it.
-pub(crate) fn command_lines(
+pub fn command_lines(
     command: &str,
     language: &str,
     most: usize,
@@ -2033,7 +2030,7 @@ pub(crate) fn command_lines(
 }
 
 /// A program an expanded call ran, highlighted as `language` and wrapped whole at `width`.
-pub(crate) fn command_rows(command: &str, language: &str, width: usize) -> Vec<Line<'static>> {
+pub fn command_rows(command: &str, language: &str, width: usize) -> Vec<Line<'static>> {
     command_lines(command, language, usize::MAX, usize::MAX)
         .iter()
         .flat_map(|line| wrap_line(line, width.max(1)))
@@ -2044,7 +2041,7 @@ pub(crate) fn command_rows(command: &str, language: &str, width: usize) -> Vec<L
 /// full, wrapped to `width`, because expanded means everything and a cut is what hides a command's
 /// tail. The block's own first level of indent is taken off, since the call's rows supply the
 /// column; deeper levels keep theirs.
-pub(crate) fn argument_rows(
+pub fn argument_rows(
     input: &serde_json::Value,
     omit: &[&str],
     style: Style,
@@ -2073,7 +2070,7 @@ pub(crate) fn argument_rows(
 
 /// The checklist as rows: the label, then one row per item under it, the item in progress in
 /// yellow ahead of the rest in gray. Empty for an empty list.
-pub(crate) fn checklist_rows(
+pub fn checklist_rows(
     items: &[meka_base::checklist::ChecklistItem],
     width: usize,
 ) -> Vec<Line<'static>> {
@@ -2118,11 +2115,7 @@ pub(crate) fn checklist_rows(
 /// expanded call, every one of them and wrapped rather than cut, because what the block hides is
 /// what the user authorizes unseen. In the foreground rather than dimmed, since the panel's
 /// background is itself gray.
-pub(crate) fn approval_rows(
-    name: &str,
-    input: &serde_json::Value,
-    width: usize,
-) -> Vec<Line<'static>> {
+pub fn approval_rows(name: &str, input: &serde_json::Value, width: usize) -> Vec<Line<'static>> {
     let width = width
         .saturating_sub(connector_indent())
         .max(MIN_OUTPUT_WIDTH);

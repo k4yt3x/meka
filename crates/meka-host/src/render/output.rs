@@ -12,14 +12,14 @@ use super::*;
 /// tool exits, Meka crashes. Every write of an answer goes through this or [`write_stdout_line`],
 /// which is what makes the `io::Result` the truth about what reached the terminal rather than a
 /// formality.
-pub(crate) fn write_stdout(text: impl std::fmt::Display) -> io::Result<()> {
+pub fn write_stdout(text: impl std::fmt::Display) -> io::Result<()> {
     let mut out = io::stdout().lock();
     write!(out, "{text}")
         .and_then(|()| out.flush())
         .map_err(reader_hung_up)
 }
 /// [`write_stdout`] plus the newline, without building a second string to hold it.
-pub(crate) fn write_stdout_line(line: impl std::fmt::Display) -> io::Result<()> {
+pub fn write_stdout_line(line: impl std::fmt::Display) -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "{line}")
         .and_then(|()| out.flush())
@@ -33,7 +33,7 @@ pub(crate) fn write_stdout_line(line: impl std::fmt::Display) -> io::Result<()> 
 /// destination and the data did not land -- is a failure, and answering 0 to it reports success
 /// over lost data. The kind alone cannot tell those apart, so the ones from here carry this.
 #[derive(Debug)]
-pub(crate) struct ReaderHungUp;
+pub struct ReaderHungUp;
 impl std::fmt::Display for ReaderHungUp {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("the reader of stdout stopped reading")
@@ -61,7 +61,7 @@ pub(crate) fn colored_for_stderr(text: impl std::fmt::Display, color: Color) -> 
     }
 }
 
-pub(crate) fn render_hint(message: &str) {
+pub fn render_hint(message: &str) {
     write_stderr_line(colored_for_stderr(rows_of(message), Color::DarkGrey));
 }
 
@@ -71,7 +71,7 @@ fn rows_of(message: &str) -> &str {
     message.trim_end_matches('\n')
 }
 /// Print a single-line CLI error to stderr in the project's standard format.
-pub(crate) fn render_error(error: &dyn std::fmt::Display) {
+pub fn render_error(error: &dyn std::fmt::Display) {
     write_stderr_line(format!(
         "{} {}",
         colored_for_stderr("Error:", Color::Red),
@@ -93,7 +93,7 @@ pub(crate) fn render_error(error: &dyn std::fmt::Display) {
 /// stopped, in the same register as `(truncated)`.
 ///
 /// Every caller passes one of Meka's own strings, so there is nothing here to sanitize.
-pub(crate) fn render_annotation(note: &str) {
+pub fn render_annotation(note: &str) {
     write_stderr_line(colored_for_stderr(
         format!("({})", rows_of(note)),
         Color::Yellow,

@@ -17,14 +17,14 @@ use syntect::{
     parsing::{SyntaxReference, SyntaxSet},
 };
 
-pub(crate) mod export;
+pub mod export;
 mod history;
 mod output;
-pub(crate) mod schedule;
+pub mod schedule;
 mod status;
-pub(crate) mod task;
+pub mod task;
 mod tool_params;
-pub(crate) mod tui;
+pub mod tui;
 
 use meka_base::text::{
     TRUNCATION_MARKER, display_width, elide_to_width, format_token_count, sanitize_to_line,
@@ -32,9 +32,7 @@ use meka_base::text::{
 };
 
 use self::tool_params::*;
-pub(crate) use self::{
-    history::nudge_direction, output::*, status::*, tool_params::render_whole_params,
-};
+pub use self::{history::nudge_direction, output::*, status::*, tool_params::render_whole_params};
 
 /// Narrowest width at which a line can be composed at all.
 ///
@@ -270,7 +268,7 @@ const FIRE_DIRECTION_PROMPT_COLUMNS: usize = 40;
 /// one already running: the schedule, its lateness when that is material, and the opening of its
 /// prompt, which the person wrote and needs only to recognize. A fire read back from the log
 /// carries no lateness: it is news as it happens, and a replay is not the time for it.
-pub(crate) fn fire_direction(
+pub fn fire_direction(
     schedule_id: &str,
     prompt: &str,
     late: Option<meka_base::frontend::FireLateness>,

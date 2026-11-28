@@ -3,12 +3,10 @@
 //! holding its session, so a cancel recorded from a shell would say canceled of a run that goes on.
 
 use meka_base::{error::Result, task::TaskStatus};
+use meka_host::render::task::{Resolvable, no_tasks, show_lines, table};
 use meka_runtime::{process::Runtime, tree::TaskFilter};
 
-use crate::{
-    cli::{OutputFormat, TaskAction},
-    render::task::{Resolvable, no_tasks, show_lines, table},
-};
+use crate::cli::{OutputFormat, TaskAction};
 
 /// `meka task`, on a process that opens no session: a session another process holds is read as
 /// any other.
@@ -65,7 +63,7 @@ async fn list(
             sessions: runtime.catalog().ids().await?,
         },
     };
-    crate::render::write_stdout(table(&listed, &resolvable, true, chrono::Utc::now()))?;
+    meka_host::render::write_stdout(table(&listed, &resolvable, true, chrono::Utc::now()))?;
     Ok(())
 }
 
@@ -77,6 +75,6 @@ async fn show(runtime: &Runtime, prefix: &str, format: OutputFormat) -> Result<(
         crate::cli::write_json(&meka_runtime::view::BackgroundTaskView::from(task))?;
         return Ok(());
     }
-    crate::render::write_stdout(show_lines(&task, chrono::Utc::now()))?;
+    meka_host::render::write_stdout(show_lines(&task, chrono::Utc::now()))?;
     Ok(())
 }

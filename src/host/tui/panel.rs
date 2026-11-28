@@ -10,6 +10,10 @@
 //! A body longer than its rows is read through a [`BodyScroll`], here and in the question that
 //! takes a typed answer, so whatever cuts a body can scroll it and says how much is out of view.
 
+use meka_host::render::{
+    tui as draw,
+    tui::{TEXT_EDGE, gray},
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -17,8 +21,6 @@ use ratatui::{
     text::{Line, Span, Text},
     widgets::{Clear, Paragraph},
 };
-
-use crate::render::tui::{self as draw, TEXT_EDGE, gray};
 
 /// One thing a panel offers to pick.
 #[derive(Debug, Clone, PartialEq, Eq)]

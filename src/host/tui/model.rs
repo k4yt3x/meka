@@ -137,7 +137,7 @@ pub(crate) enum Item {
     /// The row that closes a turn: how it ended and the facts `[display].turn_end_summary` lists.
     TurnEnd(String),
     /// An input image, drawn as its picture.
-    Image(crate::render::tui::Picture),
+    Image(meka_host::render::tui::Picture),
     /// What a session with nothing in its log opens on: the build, and what the agent carries
     /// for the whole session. The session's own facts are the status row's. Gone once the
     /// conversation starts; see [`Self::keeps_banner`].
@@ -344,11 +344,11 @@ pub(crate) struct Transcript {
     switch_asked_after: Option<u64>,
     /// The pictures of the images the next page of the log holds, by the hash they rest under,
     /// since a page holds an image as a reference into the store.
-    pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
+    pictures: std::collections::HashMap<String, meka_host::render::tui::Picture>,
     /// The pictures the composer drew of the images an invocation took, in the order it sent
     /// them, which the turn's opening shows rather than decoding the images again on the screen's
     /// thread.
-    offered_pictures: Vec<crate::render::tui::Picture>,
+    offered_pictures: Vec<meka_host::render::tui::Picture>,
     /// What the transcript holds between the runtime's events it takes; see [`Self::take`].
     live: events::Live,
 }
@@ -516,14 +516,14 @@ impl Transcript {
 
     /// The pictures the composer drew of the images the turn about to open took with an
     /// invocation, in the order they were sent.
-    pub(crate) fn offer_pictures(&mut self, pictures: Vec<crate::render::tui::Picture>) {
+    pub(crate) fn offer_pictures(&mut self, pictures: Vec<meka_host::render::tui::Picture>) {
         self.offered_pictures = pictures;
     }
 
     /// The pictures of the images the page about to be loaded holds, by the hash they rest under.
     pub(crate) fn set_pictures(
         &mut self,
-        pictures: std::collections::HashMap<String, crate::render::tui::Picture>,
+        pictures: std::collections::HashMap<String, meka_host::render::tui::Picture>,
     ) {
         self.pictures = pictures;
     }
@@ -603,7 +603,7 @@ impl Transcript {
         let elapsed = DateTime::parse_from_rfc3339(&record.started_at)
             .ok()
             .and_then(|started| (ended_at - started.with_timezone(&Utc)).to_std().ok());
-        let text = crate::render::turn_end_summary(
+        let text = meka_host::render::turn_end_summary(
             &self.settings.turn_end_summary,
             status,
             record.stop_reason,

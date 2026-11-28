@@ -12,6 +12,7 @@
 use std::{num::NonZeroUsize, path::PathBuf, sync::Arc};
 
 use meka_base::error::MekaError;
+use meka_host::{RewindWords, ScheduleWords, TaskWords};
 use meka_runtime::{
     edits::{Compact, RewindTo},
     handle::{SessionHandle, SettingChange, TurnInput},
@@ -24,7 +25,6 @@ use super::{
     held::{Posted, refusal},
     model::Item,
 };
-use crate::host::{RewindWords, ScheduleWords, TaskWords};
 
 /// What a command the holder answers is asked with: the process, the session held, where the
 /// screen's own events go, and what a `/cd` resolves against.
@@ -88,27 +88,25 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
             }
         }
         SlashCommand::RewindInvalid(argument) => {
-            vec![Posted::Reply(crate::host::rewind_not_a_count(&argument))]
+            vec![Posted::Reply(meka_host::rewind_not_a_count(&argument))]
         }
         SlashCommand::Rewind(turns) => {
             let turns = turns.unwrap_or(1);
             let Some(count) = NonZeroUsize::new(turns) else {
-                return vec![Posted::Reply(crate::host::rewind_of_nothing().to_string())];
+                return vec![Posted::Reply(meka_host::rewind_of_nothing().to_string())];
             };
             match session.rewind(RewindTo::Turns(count), None).await {
                 // The rewind's row says so, and the screen reads history again behind it.
                 Ok(_) => Vec::new(),
                 Err(MekaError::TooFewTurns { .. } | MekaError::SessionNotStored) => {
-                    vec![Posted::Reply(crate::host::rewind_past_the_turns(turns))]
+                    vec![Posted::Reply(meka_host::rewind_past_the_turns(turns))]
                 }
                 Err(error) => refused(&error, "/rewind"),
             }
         }
         SlashCommand::Export => {
             let Some(id) = session.id() else {
-                return vec![Posted::Reply(
-                    crate::host::no_session_to_export().to_string(),
-                )];
+                return vec![Posted::Reply(meka_host::no_session_to_export().to_string())];
             };
             // Read by the session's own command, which refuses while anything is in flight: a
             // copy taken mid-turn ends on a prompt nothing answered.
@@ -116,11 +114,11 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Ok(transcript) => transcript,
                 Err(error) => return refused(&error, "/export"),
             };
-            match crate::render::export::write_session_export(
+            match meka_host::render::export::write_session_export(
                 id,
                 None,
-                crate::render::export::SessionExportFormat::Markdown,
-                &crate::render::export::transcript_markdown(id, &transcript),
+                meka_host::render::export::SessionExportFormat::Markdown,
+                &meka_host::render::export::transcript_markdown(id, &transcript),
             ) {
                 // Shown absolute: `/cd` moves the session's directory while the export lands in
                 // the process's, so a bare filename would point at the wrong one.
@@ -128,7 +126,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                     let shown = std::env::current_dir()
                         .map(|dir| dir.join(&path))
                         .unwrap_or(path);
-                    vec![note(crate::host::exported_note(&shown))]
+                    vec![note(meka_host::exported_note(&shown))]
                 }
                 Ok(None) => Vec::new(),
                 Err(error) => vec![Posted::Reply(error.to_string())],
@@ -140,7 +138,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Ok(path) => path,
                 Err(message) => return vec![Posted::Reply(message)],
             };
-            let raw = match crate::render::export::read_archive(&path) {
+            let raw = match meka_host::render::export::read_archive(&path) {
                 Ok(raw) => raw,
                 Err(error) => return vec![Posted::Reply(error.to_string())],
             };
@@ -153,7 +151,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 .import(archive, meka_runtime::catalog::ImportBinding::default())
                 .await
             {
-                Ok(imported) => vec![note(crate::render::export::imported_sentence(
+                Ok(imported) => vec![note(meka_host::render::export::imported_sentence(
                     &imported, "/resume",
                 ))],
                 Err(error) => refused(&error, "/import"),
@@ -238,7 +236,9 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Err(error) => return vec![Posted::Reply(error.to_string())],
             };
             match runtime.accounts().usage(&account).await {
-                Ok(Some(usage)) => vec![Posted::Show(crate::render::format_account_usage(&usage))],
+                Ok(Some(usage)) => vec![Posted::Show(meka_host::render::format_account_usage(
+                    &usage,
+                ))],
                 Ok(None) => vec![Posted::Reply(
                     "Account usage is not available for this backend".to_string(),
                 )],
@@ -397,9 +397,9 @@ async fn status(runtime: &Runtime, session: &SessionHandle) -> Vec<Posted> {
         .installation()
         .profile_settings(&settings.profile)
         .ok();
-    vec![Posted::Show(crate::render::format_session_status(
+    vec![Posted::Show(meka_host::render::format_session_status(
         &status.spend,
-        &crate::render::ModelStatus {
+        &meka_host::render::ModelStatus {
             model: served.as_ref().and_then(|served| served.model.as_deref()),
             profile: Some(settings.profile.as_str()),
             project: settings.project.as_deref(),
@@ -991,7 +991,7 @@ const MCP_HELP_ROWS: [(&str, &str); 5] = [
 /// column.
 fn help_command_rows() -> String {
     let mut rows: Vec<(String, &str)> = Vec::new();
-    for command in crate::host::COMMANDS {
+    for command in meka_host::COMMANDS {
         let left = if command.arg_hint.is_empty() {
             format!("/{}", command.name)
         } else {

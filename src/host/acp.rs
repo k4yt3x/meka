@@ -91,7 +91,7 @@ pub(crate) struct Serving {
 pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Serving) {
     let serving = Serving {
         vision: config.vision,
-        relay_provider_errors: crate::host::relay_provider_errors(config.serve.as_ref()),
+        relay_provider_errors: meka_host::relay_provider_errors(config.serve.as_ref()),
         client_filesystem: config.acp.client_filesystem,
         run_roots: config.request.additional_workspace_directories.clone(),
         readable_roots: config.request.additional_readable_directories.clone(),
@@ -159,7 +159,7 @@ async fn serve_on_stdio(
                 () = stdin_eof.cancelled() => {
                     tracing::info!("ACP client disconnected (stdin EOF); shutting down");
                 }
-                () = crate::host::wait_for_shutdown_signal() => {
+                () = meka_host::wait_for_shutdown_signal() => {
                     tracing::info!("shutting down the ACP server");
                 }
             }

@@ -298,7 +298,7 @@ fn the_list_follows_the_line_and_esc_closes_it_until_the_line_changes() {
         .completion
         .as_ref()
         .expect("the list opens on the slash");
-    assert_eq!(open.rows.len(), crate::host::COMMANDS.len());
+    assert_eq!(open.rows.len(), meka_host::COMMANDS.len());
     composer.pick_next();
     let moved_to = composer.completion.as_ref().unwrap().rows[1].value.clone();
     let narrowing = moved_to.chars().nth(1).unwrap();
@@ -336,7 +336,7 @@ fn attachment(label: &str) -> Attachment {
             data: String::new(),
         },
         label: label.into(),
-        picture: crate::render::tui::Picture::unread(),
+        picture: meka_host::render::tui::Picture::unread(),
     }
 }
 

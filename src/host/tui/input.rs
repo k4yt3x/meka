@@ -247,7 +247,7 @@ impl Completer {
             // Still in the command word: complete command names. Aliases are not offered, since
             // `/exit` and `/quit` side by side would be noise.
             let typed = line.get(1..pos).unwrap_or("");
-            return crate::host::COMMANDS
+            return meka_host::COMMANDS
                 .iter()
                 .filter(|command| command.name.starts_with(typed))
                 .map(|command| Suggestion {
@@ -468,7 +468,7 @@ pub(crate) struct Attachment {
     /// What the chip says: the file's name, or the pixel size of a clipboard image.
     pub(crate) label: String,
     /// What the transcript draws of it once it is sent.
-    pub(crate) picture: crate::render::tui::Picture,
+    pub(crate) picture: meka_host::render::tui::Picture,
 }
 
 /// Where the composer's text went in a frame, and how much of it the frame left out.
@@ -868,7 +868,7 @@ impl Composer {
         );
         let area = if self.has_attachments() && area.height > 0 {
             let dim = Style::default()
-                .fg(crate::render::tui::DIM_ON_SHADE)
+                .fg(meka_host::render::tui::DIM_ON_SHADE)
                 .bg(COMPOSER_BACKGROUND);
             let chips: Vec<ratatui::text::Span<'static>> = self
                 .chips
@@ -908,7 +908,7 @@ impl Composer {
             let first = characters.next().map(String::from).unwrap_or_default();
             let rest: String = characters.collect();
             let dim = Style::default()
-                .fg(crate::render::tui::DIM_ON_SHADE)
+                .fg(meka_host::render::tui::DIM_ON_SHADE)
                 .bg(COMPOSER_BACKGROUND);
             frame.render_widget(
                 ratatui::widgets::Paragraph::new(ratatui::text::Line::from(vec![

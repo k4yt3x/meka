@@ -489,7 +489,10 @@ fn run_list(
                     ]
                 })
                 .collect();
-            crate::render::write_stdout(meka_base::text::format_table(&PROFILE_COLUMNS, &rows))?;
+            meka_host::render::write_stdout(meka_base::text::format_table(
+                &PROFILE_COLUMNS,
+                &rows,
+            ))?;
         }
     }
     // After every branch, the empty one included: a `default_profile` naming nothing over zero
@@ -540,7 +543,7 @@ fn report_broken_profiles(config_file: &config::ConfigFile) {
             "`default_profile` names '{default}': {}",
             meka_base::text::unknown_name("profile", &default, config_file.profiles.keys())
         ));
-        crate::render::render_hint("Point it at one with `meka profile use <name>`.");
+        meka_host::render::render_hint("Point it at one with `meka profile use <name>`.");
     }
     // A profile whose account is gone is listed with `-` for its backend, and said aloud: it is the
     // state a hand-deleted `[accounts.<name>]` leaves, and every session on it refuses to run.
@@ -553,7 +556,9 @@ fn report_broken_profiles(config_file: &config::ConfigFile) {
                 "Profile '{name}': {}",
                 meka_base::text::unknown_name("account", &account, config_file.accounts.keys())
             ));
-            crate::render::render_hint(&format!("Create it with `meka account add {account}`."));
+            meka_host::render::render_hint(&format!(
+                "Create it with `meka account add {account}`."
+            ));
         }
     }
     crate::cli::account::report_unknown_backends(config_file);

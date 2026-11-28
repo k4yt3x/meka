@@ -294,8 +294,8 @@ fn clipboard_pixels_become_a_png() {
     );
 }
 
-fn line(level: tracing::Level, message: &str) -> crate::relay::LogLine {
-    crate::relay::LogLine {
+fn line(level: tracing::Level, message: &str) -> meka_host::relay::LogLine {
+    meka_host::relay::LogLine {
         at: chrono::Utc::now(),
         level,
         target: "meka::agent::turn".to_string(),
@@ -543,7 +543,7 @@ fn screen_for_test<'held>(
     sandbox_state: meka_base::sandbox::SandboxState,
     ui_receiver: tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
     sender: UiSender,
-    logs: crate::relay::ScreenLogs,
+    logs: meka_host::relay::ScreenLogs,
 ) -> Screen<'held> {
     Screen::new(
         ScreenLaunch {
@@ -587,7 +587,7 @@ fn screen_for_test<'held>(
 async fn a_read_of_a_session_let_go_of_is_dropped() {
     let (_root, mut held, snapshot, sandbox, receiver, sender) = held_for_test().await;
     let generation = held.generation();
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(&mut held, snapshot, sandbox, receiver, sender, logs);
     let child_started = |child| {
         Read::Event(std::sync::Arc::new(SessionEvent::Child(
@@ -651,7 +651,7 @@ fn the_screen_waits_on_a_done_owed_its_own_start_and_the_turn_in_flight() {
 #[tokio::test]
 async fn a_prompt_whose_start_is_refused_is_settled_as_one_nothing_ran() {
     let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_for_test().await;
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -690,7 +690,7 @@ async fn the_first_page_is_read_up_to_the_snapshot_and_not_past_it() {
     let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
     let session = held.session().id().expect("a stored session");
     let store = held.runtime().store_for_test();
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -746,7 +746,7 @@ fn receiver_for_test() -> tokio::sync::mpsc::UnboundedReceiver<UiEvent> {
 async fn a_stop_withdraws_the_question_on_screen() {
     let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
     let session = held.session().id();
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -853,7 +853,7 @@ async fn a_switch_ended_during_the_opening_read_draws_nothing_of_the_session_lef
         .await
         .expect("a prompt saved");
     let generation = held.generation();
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -884,7 +884,7 @@ async fn a_rewind_and_a_turn_behind_the_opening_read_leave_the_turn_drawn_once()
     let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
     let end = history_end(&snapshot).unwrap_or_default();
     let generation = held.generation();
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -930,7 +930,7 @@ async fn the_work_at_attach_is_counted_once_the_opening_read_lands() {
     let (_root, mut held, mut snapshot, sandbox, mut receiver, sender) =
         held_on_for_test(true).await;
     snapshot.children_at_work = vec![Uuid::new_v4()];
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -954,7 +954,7 @@ async fn a_followup_a_whole_read_drew_is_drawn_once_when_its_queued_comes_behind
     let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
     let session = held.session().id().expect("a stored session");
     let end = history_end(&snapshot);
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -1000,7 +1000,7 @@ async fn a_followup_a_whole_read_drew_is_drawn_once_when_its_queued_comes_behind
 #[tokio::test]
 async fn a_login_that_lapses_with_its_form_up_leaves_its_sentence_on_screen() {
     let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -1068,7 +1068,7 @@ async fn a_login_that_lapses_with_its_form_up_leaves_its_sentence_on_screen() {
 #[tokio::test]
 async fn a_command_the_holder_answers_keeps_the_screen_busy_until_its_done() {
     let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_for_test().await;
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -1124,7 +1124,7 @@ async fn a_cancel_of_a_finished_task_says_it_had_already_finished() {
         )
         .await
         .expect("the task finished");
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -1173,7 +1173,7 @@ fn pin_picked(screen: &Screen<'_>) -> Option<usize> {
 #[tokio::test]
 async fn a_pin_is_set_and_said_and_its_picker_opens_on_the_pin() {
     let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -1214,7 +1214,7 @@ async fn a_pin_is_set_and_said_and_its_picker_opens_on_the_pin() {
 #[tokio::test]
 async fn a_pin_before_the_session_has_a_row_is_refused_as_a_title_is() {
     let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
@@ -1436,7 +1436,7 @@ async fn another_session_s_task_is_none_of_the_screen_s_to_show_or_cancel() {
         .start_background_task(&task)
         .await
         .expect("a task started");
-    let logs = crate::relay::RELAY.attach_screen(8);
+    let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
         &mut held,
         snapshot,
