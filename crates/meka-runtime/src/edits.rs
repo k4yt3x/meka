@@ -250,25 +250,25 @@ pub(super) async fn fork(
         .inspect_err(|error| {
             tracing::warn!(
                 "failed to lock forked session {} ahead of its row: {error}",
-                copy.id
+                copy
             );
         })
         .ok();
     let made = async {
         if let Some((turn, cut)) = branch {
-            cut_rows(store, copy.id, RewindTo::Turn(turn), cut).await?;
+            cut_rows(store, copy, RewindTo::Turn(turn), cut).await?;
         }
-        session_row(store, copy.id).await
+        session_row(store, copy).await
     }
     .await;
     // Let go: whoever continues in the copy opens it.
     drop(lock);
     if made.is_err()
-        && let Err(error) = store.delete_session_unless_attached(copy.id).await
+        && let Err(error) = store.delete_session_unless_attached(copy).await
     {
         tracing::warn!(
             "failed to take back fork {} that was not finished: {error}",
-            copy.id
+            copy
         );
     }
     made

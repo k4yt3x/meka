@@ -1537,7 +1537,7 @@ impl Agent {
     async fn create_session_for_turn(&self) -> Result<Uuid> {
         // Created and locked in one step, the lock taken first. See
         // [`meka_store::Store::create_session_locked`] for why the order is the whole of it.
-        let (created, lock) = self
+        let (id, lock) = self
             .journal
             .ensure_session(crate::NewSessionRow {
                 cwd: Some(self.cells.cwd.get()),
@@ -1551,7 +1551,6 @@ impl Agent {
                 project: self.project().unwrap_or_default(),
             })
             .await?;
-        let id = created.id;
         self.hold_the_lock_on_a_created_session(lock.ok());
         // The cell is the one holder: every tool and the host read the id from here.
         self.cells.session_id.set(id);

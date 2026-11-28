@@ -16,7 +16,7 @@ use meka_provider::{
     Provider, ToolDefinition,
     mock::{MockEvent, MockProvider, text_round},
 };
-use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep, inbox::NewInboxItem};
+use meka_store::{RecordedEvent, Store, TurnSweep, inbox::NewInboxItem};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -958,7 +958,7 @@ impl Journal for Dying {
         &self,
         row: NewSessionRow,
     ) -> Result<(
-        CreatedSession,
+        Uuid,
         std::result::Result<meka_base::fs::FileLock, MekaError>,
     )> {
         self.journal.ensure_session(row).await

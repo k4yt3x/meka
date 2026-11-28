@@ -24,9 +24,8 @@ async fn the_log_is_read_in_pages_from_its_end() {
             .await
             .expect("seed");
     }
-    let words = |page: &LogPage| -> Vec<String> {
-        page.rows
-            .iter()
+    let words = |page: &[LogRow]| -> Vec<String> {
+        page.iter()
             .map(|row| match &row.event {
                 meka_base::conversation::Event::Append(message) => {
                     message.text_content().to_string()
@@ -37,19 +36,19 @@ async fn the_log_is_read_in_pages_from_its_end() {
     };
     let last = store.log_page_before(id, None, 3).await.expect("page");
     assert_eq!(words(&last), vec!["message 5", "message 6", "message 7"]);
-    let floor = last.rows[0].id;
+    let floor = last[0].id;
     let older = store
         .log_page_before(id, Some(floor), 3)
         .await
         .expect("page");
     assert_eq!(words(&older), vec!["message 2", "message 3", "message 4"]);
     let oldest = store
-        .log_page_before(id, Some(older.rows[0].id), 3)
+        .log_page_before(id, Some(older[0].id), 3)
         .await
         .expect("page");
     assert_eq!(words(&oldest), vec!["message 1"]);
     let end = store.last_log_row(id).await.expect("end").expect("rows");
-    assert_eq!(end, last.rows[2].id);
+    assert_eq!(end, last[2].id);
     assert!(
         store
             .last_log_row(Uuid::new_v4())
@@ -303,7 +302,7 @@ async fn a_fork_names_the_tools_its_source_called() {
         .await
         .expect("fork")
         .expect("the source exists");
-    let copied = store.load_session_stats(forked.id).await.expect("load");
+    let copied = store.load_session_stats(forked).await.expect("load");
     assert_eq!(copied.tools_used, stats.tools_used);
 }
 
@@ -342,14 +341,14 @@ async fn a_fork_copies_the_turns_its_messages_name() {
         .await
         .expect("fork")
         .expect("the source exists");
-    let copied = row(&store, forked.id)
+    let copied = row(&store, forked)
         .await
         .last_turn
         .expect("the copy has the turn");
     assert_ne!(copied.id, turn, "under an id of its own");
     assert_eq!(copied.status, None, "copied as it was: open");
     let stamps: Vec<Option<Uuid>> = store
-        .load_events_with_timestamps(forked.id)
+        .load_events_with_timestamps(forked)
         .await
         .expect("load")
         .into_iter()
@@ -389,11 +388,7 @@ async fn a_fork_copies_why_a_turn_was_canceled() {
         .await
         .expect("fork")
         .expect("the source exists");
-    let copied = store
-        .turn_store()
-        .load_turns(forked.id)
-        .await
-        .expect("turns");
+    let copied = store.turn_store().load_turns(forked).await.expect("turns");
     assert_eq!(copied.len(), 1);
     assert_eq!(copied[0].status, Some(TurnStatus::Canceled));
     assert_eq!(copied[0].reason, Some(CancelReason::Abandoned));
@@ -429,13 +424,7 @@ async fn a_turn_s_level_travels_through_a_fork_an_export_and_an_import() {
         .expect("fork")
         .expect("the source exists");
     assert_eq!(
-        levels(
-            store
-                .turn_store()
-                .load_turns(forked.id)
-                .await
-                .expect("turns")
-        ),
+        levels(store.turn_store().load_turns(forked).await.expect("turns")),
         [Permission::Workspace]
     );
     let archive = crate::export::build_session_export(&store, id)
@@ -516,7 +505,7 @@ async fn a_failed_turn_s_refusal_travels_through_its_row_a_fork_an_export_and_an
         .await
         .expect("fork")
         .expect("the source exists");
-    assert_eq!(failures(forked.id).await, recorded);
+    assert_eq!(failures(forked).await, recorded);
     let archive = crate::export::build_session_export(&store, id)
         .await
         .expect("export");
@@ -1638,7 +1627,6 @@ async fn a_rewound_stretch_is_read_back_by_row() {
         .log_page_before(id, None, 20)
         .await
         .expect("read the log")
-        .rows
         .iter()
         .map(|row| row.id)
         .collect();
@@ -2109,7 +2097,7 @@ async fn a_fork_keeps_the_title_and_starts_unpinned_and_an_import_restores_both(
         .await
         .expect("fork")
         .expect("the source exists");
-    let copied = row(&store, copy.id).await;
+    let copied = row(&store, copy).await;
     assert_eq!(copied.title, "Kept");
     assert_eq!(copied.pinned_at, None);
 
@@ -2371,7 +2359,7 @@ async fn a_reply_keeps_its_own_fields_and_its_record_wherever_its_row_goes() {
     assert_eq!(
         held(
             store
-                .load_events_with_timestamps(forked.id)
+                .load_events_with_timestamps(forked)
                 .await
                 .expect("load")
         ),
@@ -2416,9 +2404,9 @@ async fn fork_copies_the_conversation_and_leaves_the_source_alone() {
         .await
         .expect("fork")
         .expect("source exists");
-    assert_ne!(forked.id, source);
+    assert_ne!(forked, source);
 
-    let copy_events = store.load_events(forked.id).await.expect("copy events");
+    let copy_events = store.load_events(forked).await.expect("copy events");
     let source_events = store.load_events(source).await.expect("source events");
     assert_eq!(
         serde_json::to_string(&copy_events).expect("serialize copy"),
@@ -2427,7 +2415,7 @@ async fn fork_copies_the_conversation_and_leaves_the_source_alone() {
     );
     assert_eq!(
         store
-            .load_all_scratchpad_entries(forked.id)
+            .load_all_scratchpad_entries(forked)
             .await
             .expect("copy outputs"),
         store
@@ -2438,7 +2426,7 @@ async fn fork_copies_the_conversation_and_leaves_the_source_alone() {
     );
 
     let copy = store
-        .session_info(forked.id)
+        .session_info(forked)
         .await
         .expect("info")
         .expect("row");
@@ -2450,10 +2438,7 @@ async fn fork_copies_the_conversation_and_leaves_the_source_alone() {
     assert_eq!(copy.cwd, original.cwd);
     assert_eq!(copy.additional_roots, original.additional_roots);
     assert_eq!(copy.title, original.title);
-    let copy_stats = store
-        .load_session_stats(forked.id)
-        .await
-        .expect("copy stats");
+    let copy_stats = store.load_session_stats(forked).await.expect("copy stats");
     assert_eq!(copy_stats.turns, 3);
     assert_eq!(copy_stats.input_tokens, 4242);
     assert_eq!(
@@ -2465,7 +2450,7 @@ async fn fork_copies_the_conversation_and_leaves_the_source_alone() {
         "the copy continues numbering where the source stood"
     );
     assert!(
-        token_of(&store, forked.id).await.is_none(),
+        token_of(&store, forked).await.is_none(),
         "the bearer-token fingerprint is never inherited"
     );
 
@@ -2509,7 +2494,7 @@ async fn fork_stamps_fresh_timestamps_so_retention_gc_spares_it() {
         .expect("retention sweep");
     assert_eq!(deleted.deleted, 1, "only the stale source is swept");
     assert!(
-        store.session_exists(forked.id).await.expect("exists"),
+        store.session_exists(forked).await.expect("exists"),
         "the fork must survive the sweep that removes its stale source"
     );
 }
@@ -2541,7 +2526,7 @@ async fn fork_does_not_copy_sub_agent_children() {
         .expect("fork")
         .expect("source exists");
 
-    let tree = store.load_session_tree(forked.id).await.expect("tree");
+    let tree = store.load_session_tree(forked).await.expect("tree");
     assert_eq!(tree.len(), 1, "the fork stands alone");
     assert_eq!(
         tree[0].parent_id, None,
@@ -2575,7 +2560,7 @@ async fn fork_overrides_replace_the_workspace() {
         .expect("source exists");
 
     let copy = store
-        .session_info(forked.id)
+        .session_info(forked)
         .await
         .expect("info")
         .expect("row");
@@ -2584,7 +2569,7 @@ async fn fork_overrides_replace_the_workspace() {
         "/elsewhere/docs"
     )]);
     assert_eq!(
-        token_of(&store, forked.id).await.as_deref(),
+        token_of(&store, forked).await.as_deref(),
         Some("token-fingerprint")
     );
 }
@@ -2607,7 +2592,7 @@ async fn fork_can_override_additional_roots_to_empty() {
         .expect("source exists");
 
     let copy = store
-        .session_info(forked.id)
+        .session_info(forked)
         .await
         .expect("info")
         .expect("row");
@@ -2648,7 +2633,6 @@ async fn concurrent_forks_of_one_source_each_get_a_complete_copy() {
                 .await
                 .expect("fork")
                 .expect("source exists")
-                .id
         }));
     }
     let mut ids = Vec::new();
@@ -2687,15 +2671,15 @@ async fn deleting_the_source_leaves_the_fork_intact() {
         .expect("source exists");
     assert!(store.delete_session(source).await.expect("delete"));
 
-    assert!(store.session_exists(forked.id).await.expect("exists"));
+    assert!(store.session_exists(forked).await.expect("exists"));
     assert_eq!(
-        store.load_events(forked.id).await.expect("copy").len(),
+        store.load_events(forked).await.expect("copy").len(),
         expected,
         "the fork keeps its own copy of the conversation"
     );
     assert_eq!(
         store
-            .load_all_scratchpad_entries(forked.id)
+            .load_all_scratchpad_entries(forked)
             .await
             .expect("outputs")
             .len(),
@@ -2738,13 +2722,13 @@ async fn a_fork_keeps_its_images_when_the_source_is_deleted() {
 
     assert!(
         store
-            .load_session_blob(forked.id, &hash)
+            .load_session_blob(forked, &hash)
             .await
             .expect("load")
             .is_some(),
         "the fork references the blob under its own message rows"
     );
-    let mut events = store.load_events(forked.id).await.expect("events");
+    let mut events = store.load_events(forked).await.expect("events");
     store.inline_blobs(&mut events).await.expect("inline");
     let last = events.last().expect("the copied image turn");
     assert!(
@@ -2768,18 +2752,14 @@ async fn deleting_a_fork_removes_the_rows_it_copied() {
         .expect("fork")
         .expect("source exists");
 
-    assert!(store.delete_session(forked.id).await.expect("delete"));
+    assert!(store.delete_session(forked).await.expect("delete"));
     assert!(
-        store
-            .load_events(forked.id)
-            .await
-            .expect("events")
-            .is_empty(),
+        store.load_events(forked).await.expect("events").is_empty(),
         "the copied event log must go with the row"
     );
     assert!(
         store
-            .load_all_scratchpad_entries(forked.id)
+            .load_all_scratchpad_entries(forked)
             .await
             .expect("outputs")
             .is_empty(),
@@ -3043,7 +3023,7 @@ async fn a_fork_of_a_worker_is_a_worker() {
         .expect("fork")
         .expect("the sub-agent exists");
     let info = store
-        .session_info(forked_worker.id)
+        .session_info(forked_worker)
         .await
         .expect("read")
         .expect("the copy exists");
@@ -3055,7 +3035,7 @@ async fn a_fork_of_a_worker_is_a_worker() {
     );
     assert_eq!(
         store
-            .load_subagent_spec(forked_worker.id)
+            .load_subagent_spec(forked_worker)
             .await
             .expect("read the copy's spec"),
         Some("{\"tools\":[]}".to_string()),
@@ -3070,7 +3050,7 @@ async fn a_fork_of_a_worker_is_a_worker() {
         .expect("the parent exists");
     assert_eq!(
         store
-            .session_info(forked_root.id)
+            .session_info(forked_root)
             .await
             .expect("read")
             .expect("the copy exists")
@@ -3892,7 +3872,7 @@ async fn the_context_occupancy_persists_and_is_absent_until_recorded() {
         .expect("fork")
         .expect("the source exists");
     assert_eq!(
-        store.load_context_tokens(fork.id).await.expect("load"),
+        store.load_context_tokens(fork).await.expect("load"),
         Some(123_456)
     );
 
@@ -4012,7 +3992,7 @@ async fn an_unreadable_row_is_warned_about_once_across_readers() {
         .log_page_before(session_id, None, 10)
         .await
         .expect("page");
-    assert!(page.rows.is_empty(), "the row is dropped: {page:#?}");
+    assert!(page.is_empty(), "the row is dropped: {page:#?}");
     assert_eq!(
         meka_base::sync::lock(&store.warned_rows).len(),
         1,
@@ -4507,7 +4487,7 @@ async fn a_fork_refuses_a_source_another_process_holds_and_trusts_a_caller_that_
         .expect("a caller that holds the source forks it")
         .expect("the source exists");
     assert!(copy_lock.is_ok(), "the copy's own lock is still taken");
-    assert_ne!(copied.id, source);
+    assert_ne!(copied, source);
     drop(held);
 
     let (copied_again, _lock) = store
@@ -4515,7 +4495,7 @@ async fn a_fork_refuses_a_source_another_process_holds_and_trusts_a_caller_that_
         .await
         .expect("a released source forks")
         .expect("the source exists");
-    assert_ne!(copied_again.id, copied.id);
+    assert_ne!(copied_again, copied);
 }
 
 /// A probe of an id that names nothing leaves no lock file behind, like the copy's claim.
@@ -4773,8 +4753,7 @@ async fn a_session_touched_since_it_was_listed_survives_the_retention_delete() {
         )
         .await
         .expect("create")
-        .0
-        .id;
+        .0;
     let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
     let sweep = store
         .delete_the_unattached_among(&[fresh], "", Some(cutoff.as_str()))
@@ -5423,7 +5402,7 @@ async fn a_fork_commits_as_it_goes() {
         "the copy's row was committed ahead of its messages"
     );
     assert_eq!(
-        store.load_history(forked.id).await.expect("history").len(),
+        store.load_history(forked).await.expect("history").len(),
         rows,
         "and every row arrived"
     );
@@ -5431,10 +5410,7 @@ async fn a_fork_commits_as_it_goes() {
         .list_sessions(10, None, &SessionFilter::default())
         .await
         .expect("list");
-    assert!(
-        listed.iter().any(|session| session.id == forked.id),
-        "whole"
-    );
+    assert!(listed.iter().any(|session| session.id == forked), "whole");
 }
 
 /// A compaction's copies of the turns it kept are the model's after its boundary and nobody
@@ -5511,7 +5487,7 @@ async fn a_compaction_s_copies_are_the_model_s_alone() {
         .await
         .expect("page");
     assert_eq!(
-        texts(page.rows.into_iter().map(|row| row.event).collect()),
+        texts(page.into_iter().map(|row| row.event).collect()),
         history
     );
     let indexed: i64 = store
@@ -5535,7 +5511,7 @@ async fn a_compaction_s_copies_are_the_model_s_alone() {
     assert_eq!(
         texts(
             store
-                .load_history(forked.id)
+                .load_history(forked)
                 .await
                 .expect("history")
                 .into_iter()
@@ -5664,7 +5640,7 @@ async fn a_copy_says_where_it_was_said_through_a_fork_and_an_archive() {
         .await
         .expect("fork")
         .expect("the source exists");
-    let pairs = copies_say(forked.id).await;
+    let pairs = copies_say(forked).await;
     assert_eq!(pairs.len(), 2, "the fork's copies");
     assert!(
         pairs.iter().all(|(says, stands_for)| says == stands_for),
@@ -6229,7 +6205,7 @@ async fn session_metadata_round_trips() {
         .await
         .expect("create with metadata");
     let meta_info = store
-        .session_info(with_meta.id)
+        .session_info(with_meta)
         .await
         .expect("session_info")
         .expect("meta row");
@@ -6242,21 +6218,21 @@ async fn session_metadata_round_trips() {
         Some(r#"{"supports_reasoning_stream":true}"#)
     );
     assert_eq!(
-        token_of(&store, with_meta.id).await.as_deref(),
+        token_of(&store, with_meta).await.as_deref(),
         Some("token_fp_1234"),
         "token_id round-trips through the DB"
     );
 
     // `update_session` flips the persisted value.
     store
-        .update_session(with_meta.id, SessionPatch {
+        .update_session(with_meta, SessionPatch {
             permission: Some(meka_base::permission::Permission::Workspace),
             ..Default::default()
         })
         .await
         .expect("update permission");
     let after_flip = store
-        .session_info(with_meta.id)
+        .session_info(with_meta)
         .await
         .expect("session_info")
         .expect("post-flip row");
@@ -7471,7 +7447,7 @@ async fn sessions_record_their_project_and_the_doors_filter_count_and_move_by_it
         .await
         .expect("fork")
         .expect("source exists");
-    assert_eq!(info(forked.id).await, "webdev");
+    assert_eq!(info(forked).await, "webdev");
 
     // A patch moves a session onto a project or off one, and moves `updated_at` with it,
     // since what the session runs as has changed.

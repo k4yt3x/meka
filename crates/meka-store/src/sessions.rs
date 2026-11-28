@@ -411,16 +411,6 @@ fn runs_of(
     runs
 }
 
-/// A page of the log, oldest row first.
-#[derive(Debug, Clone, Default)]
-pub struct LogPage {
-    pub rows: Vec<LogRow>,
-}
-/// The session a creation or a fork wrote.
-#[derive(Debug, Clone)]
-pub struct CreatedSession {
-    pub id: Uuid,
-}
 /// Metadata for one session row, used by JSON session export to reconstruct a session and its
 /// sub-agent tree. Omits the derived `title` and the `token_id` fingerprint (which is tied to the
 /// exporting deployment and must not travel).
@@ -1794,7 +1784,6 @@ impl Store {
             String::new(),
         )
         .await
-        .map(|created| created.id)
     }
 
     /// [`Self::create_session`] for a session on a project.
@@ -1815,7 +1804,6 @@ impl Store {
             project.into(),
         )
         .await
-        .map(|created| created.id)
     }
 
     /// Like [`Self::create_session`] but also persists the HTTP API's per-session metadata
@@ -1840,7 +1828,7 @@ impl Store {
         token_id: Option<String>,
         profile: impl Into<String>,
         project: String,
-    ) -> Result<CreatedSession> {
+    ) -> Result<Uuid> {
         self.insert_session_row(
             Uuid::new_v4(),
             cwd,
@@ -1854,7 +1842,8 @@ impl Store {
         .await
     }
 
-    /// Create a session and take its lock, in that order: the lock **before** the row.
+    /// Create a session and take its lock, in that order: the lock **before** the row. Answers the
+    /// new session's id with its lock.
     ///
     /// The ordering is the entire point. Committing the row first leaves a window (microseconds
     /// wide, but real) in which the session is visible to `SELECT id FROM sessions` and held by
@@ -1890,7 +1879,7 @@ impl Store {
         // The project the session opens on, empty for none: what the host or the run selected,
         // recorded with the row so every later process reads the same answer.
         project: String,
-    ) -> Result<(CreatedSession, std::result::Result<FileLock, MekaError>)> {
+    ) -> Result<(Uuid, std::result::Result<FileLock, MekaError>)> {
         let session_id = Uuid::new_v4();
         let lock = self.claim_a_fresh_id(session_id);
         // A failed insert leaves the claim's file in place here, unlike the two sibling doors that
@@ -2178,7 +2167,7 @@ impl Store {
         token_id: Option<String>,
         profile: String,
         project: String,
-    ) -> Result<CreatedSession> {
+    ) -> Result<Uuid> {
         let created_at = self.clock.now().to_rfc3339();
         let cwd_string = cwd.map(|path| path.display().to_string());
 
@@ -2207,7 +2196,7 @@ impl Store {
             .await
             .map_err(|error| MekaError::Database(format!("failed to create session: {error}")))?;
 
-        Ok(CreatedSession { id: session_id })
+        Ok(session_id)
     }
 
     /// [`Self::create_child_session`] for a sub-agent of a session on no project.
@@ -2401,9 +2390,10 @@ impl Store {
             .map_err(|error| MekaError::Database(format!("failed to load sub-agent spec: {error}")))
     }
 
-    /// Copy `source`'s conversation into a new session and return it, or `Ok(None)` when `source`
-    /// doesn't exist (callers map that to their own not-found shape). The copy is listed by nothing
-    /// until it is whole, and a failure takes back what it wrote; see [`Self::fork_session_into`].
+    /// Copy `source`'s conversation into a new session and return the copy's id with its lock, or
+    /// `Ok(None)` when `source` doesn't exist (callers map that to their own not-found shape). The
+    /// copy is listed by nothing until it is whole, and a failure takes back what it wrote; see
+    /// [`Self::fork_session_into`].
     ///
     /// What travels: the event log verbatim (per-event timestamps included), `scratchpad_entries`,
     /// `permission`, `capabilities_json`, the cumulative stats, and `cwd` / `additional_roots`
@@ -2454,7 +2444,7 @@ impl Store {
         source: Uuid,
         overrides: ForkOverrides,
         source_lock: SourceLock,
-    ) -> Result<Option<(CreatedSession, std::result::Result<FileLock, MekaError>)>> {
+    ) -> Result<Option<(Uuid, std::result::Result<FileLock, MekaError>)>> {
         // First, so a refusal costs no claim on a copy that will not be made.
         let (_queued, source_held) = match source_lock {
             SourceLock::Probe => {
@@ -2510,7 +2500,7 @@ impl Store {
         &self,
         source: Uuid,
         overrides: ForkOverrides,
-    ) -> Result<Option<CreatedSession>> {
+    ) -> Result<Option<Uuid>> {
         Ok(self
             .fork_session_locked(source, overrides, SourceLock::Probe)
             .await?
@@ -2523,7 +2513,7 @@ impl Store {
         new_id: Uuid,
         source: Uuid,
         overrides: ForkOverrides,
-    ) -> Result<Option<CreatedSession>> {
+    ) -> Result<Option<Uuid>> {
         let created_at = self.clock.now().to_rfc3339();
         let cwd_override = overrides.cwd.map(|path| path.display().to_string());
         // A flag rather than a nested `Option`: "inherit" and "override with no roots" both encode
@@ -2659,7 +2649,7 @@ impl Store {
             self.remove_unfinished_copies(ids).await;
             return Err(error);
         }
-        Ok(Some(CreatedSession { id: new_id }))
+        Ok(Some(new_id))
     }
 
     /// Copy `source`'s messages up to row `ceiling` into `target`, [`COPY_ROWS_PER_TRANSACTION`]
@@ -4056,13 +4046,11 @@ impl Store {
         session_id: Uuid,
         before: Option<i64>,
         rows: usize,
-    ) -> Result<LogPage> {
+    ) -> Result<Vec<LogRow>> {
         let (stored, _) = self
             .read_log_rows(session_id, HistoryEdge::Before(before), rows)
             .await?;
-        Ok(LogPage {
-            rows: decode_log_rows(stored, &self.warned_rows),
-        })
+        Ok(decode_log_rows(stored, &self.warned_rows))
     }
 
     /// A page of the session's history: up to `limit` entries on the side of `edge` it names,

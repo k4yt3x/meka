@@ -226,7 +226,7 @@ async fn a_turn_records_the_profile_that_served_it() {
         .expect("the source exists");
     let copied = store
         .turn_store()
-        .load_turns_for_test(forked.id)
+        .load_turns_for_test(forked)
         .await
         .expect("turns");
     assert_eq!(copied[0].profile.as_deref(), Some("backup"));

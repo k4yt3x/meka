@@ -33,7 +33,7 @@ use meka_base::{
     task::BackgroundTask,
     turn::{TurnEnding, TurnSource},
 };
-use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep, inbox::ChangedItem};
+use meka_store::{RecordedEvent, Store, TurnSweep, inbox::ChangedItem};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -309,9 +309,9 @@ impl Journal for Sink {
     async fn ensure_session(
         &self,
         row: NewSessionRow,
-    ) -> Result<(CreatedSession, std::result::Result<FileLock, MekaError>)> {
+    ) -> Result<(Uuid, std::result::Result<FileLock, MekaError>)> {
         let created = self.journal.ensure_session(row).await?;
-        let session = created.0.id;
+        let session = created.0;
         self.send(|_| vec![Report::SessionCreated { session }])
             .await;
         Ok(created)
@@ -1331,7 +1331,7 @@ fn changed(items: Vec<ChangedItem>, out: &mut Vec<Taken>) {
 /// repair, whose meaning the next row can change: then the log is settled below it.
 async fn settled_end(store: &Store, session: Uuid) -> Result<(RowPosition, RowPosition, bool)> {
     let page = store.log_page_before(session, None, 2).await?;
-    let mut rows = page.rows.iter().rev();
+    let mut rows = page.iter().rev();
     let Some(last) = rows.next() else {
         return Ok((RowPosition(0), RowPosition(0), false));
     };

@@ -2395,7 +2395,7 @@ async fn write_row(
     directory: &Path,
     profile: &str,
 ) -> Result<(Uuid, meka_base::fs::FileLock)> {
-    let (created, lock) = store
+    let (id, lock) = store
         .create_session_locked(
             Some(directory.to_path_buf()),
             new.level.to_string(),
@@ -2406,7 +2406,6 @@ async fn write_row(
             new.project.clone().unwrap_or_default(),
         )
         .await?;
-    let id = created.id;
     let held = match lock {
         Ok(lock) if new.roots.is_empty() => Ok(lock),
         Ok(lock) => store

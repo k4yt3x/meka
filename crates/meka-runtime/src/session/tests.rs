@@ -32,7 +32,7 @@ use meka_provider::{
     ResolvedProfile,
     mock::{MockEvent, MockProvider, MockStopReason, text_round},
 };
-use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep};
+use meka_store::{RecordedEvent, Store, TurnSweep};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -963,7 +963,7 @@ impl Journal for Trapped {
     async fn ensure_session(
         &self,
         row: NewSessionRow,
-    ) -> Result<(CreatedSession, std::result::Result<FileLock, MekaError>)> {
+    ) -> Result<(Uuid, std::result::Result<FileLock, MekaError>)> {
         if self.trap.sprung(Spot::SessionsRow) == Some(Act::Die) {
             die();
         }

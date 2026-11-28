@@ -538,7 +538,6 @@ async fn a_replayed_image_draws_the_picture_read_for_its_page_through_the_runtim
         .await
         .expect("the row");
     let hash = page
-        .rows
         .iter()
         .find_map(|row| match &row.event {
             Event::Append(message) => message.content.iter().find_map(|block| match block {
@@ -1484,7 +1483,6 @@ async fn a_replay_leaves_out_what_a_rewind_took_through_the_runtime() {
         .log_page_before(whole.session, None, usize::MAX)
         .await
         .expect("the log")
-        .rows
         .iter()
         .map(|row| row.id)
         .collect();
@@ -1594,7 +1592,7 @@ async fn a_kept_prompt_standing_alone_shows_the_level_it_was_said_under_through_
             .await
             .expect("the log");
         assert!(
-            log.rows.iter().any(|row| row.said_for_test().is_some()),
+            log.iter().any(|row| row.said_for_test().is_some()),
             "a kept copy stands alone"
         );
         let read = fixture.drawn_whole().await;
@@ -1616,7 +1614,7 @@ async fn a_kept_prompt_standing_alone_shows_the_level_it_was_said_under_through_
             "each turn that wrote rows closes once, a compaction's by its divider: {drawn:#?}"
         );
         if inside_a_turn {
-            for row in log.rows.iter().skip(1) {
+            for row in log.iter().skip(1) {
                 let split = [Read::Above(row.id), Read::Above(0)];
                 let split_read = fixture.drawing(transcript, |_| {}, &split).await;
                 assert_eq!(

@@ -11,7 +11,7 @@ use meka_base::{
     permission::Permission,
     turn::{TurnEnding, TurnSource},
 };
-use meka_store::{CreatedSession, RecordedEvent, Store, TurnSweep};
+use meka_store::{RecordedEvent, Store, TurnSweep};
 use uuid::Uuid;
 
 /// The session row the engine writes at its first turn: what the session opens with.
@@ -38,7 +38,7 @@ pub trait Journal: Send + Sync {
     async fn ensure_session(
         &self,
         row: NewSessionRow,
-    ) -> Result<(CreatedSession, std::result::Result<FileLock, MekaError>)>;
+    ) -> Result<(Uuid, std::result::Result<FileLock, MekaError>)>;
 
     /// Record that turn `turn_id` began, before it is announced.
     async fn open_turn(
@@ -130,7 +130,7 @@ impl Journal for StoreJournal {
     async fn ensure_session(
         &self,
         row: NewSessionRow,
-    ) -> Result<(CreatedSession, std::result::Result<FileLock, MekaError>)> {
+    ) -> Result<(Uuid, std::result::Result<FileLock, MekaError>)> {
         self.store
             .create_session_locked(
                 row.cwd,
