@@ -20068,7 +20068,10 @@ fn fork_refuses_a_source_another_process_holds() {
         "and no copy was left behind: {listing}"
     );
 
-    // Once the other process lets go, the same request copies.
+    // Once the other process lets go, the same request copies. Unlocked rather than closed: a
+    // child another test's thread is spawning holds a copy of the descriptor until it execs, and
+    // the lock with it.
+    held.unlock().expect("the test gives up the lock");
     drop(held);
     let forked = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/fork"))

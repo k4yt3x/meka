@@ -9689,6 +9689,9 @@ fn acp_session_fork_refuses_a_source_another_process_holds() {
         "and no copy was left behind: {listed}"
     );
 
+    // Unlocked rather than closed: a child another test's thread is spawning holds a copy of the
+    // descriptor until it execs, and the lock with it.
+    held.unlock().expect("the test gives up the lock");
     drop(held);
     let forked = harness.request(
         "session/fork",
@@ -9862,6 +9865,8 @@ fn acp_session_delete_refuses_a_session_another_process_holds() {
     );
     assert_eq!(sessions_listed(&mut harness), Some(1), "the session stays");
 
+    // Unlocked rather than closed, as the fork's test says.
+    held.unlock().expect("the test gives up the lock");
     drop(held);
     let deleted = harness.request(
         "session/delete",
