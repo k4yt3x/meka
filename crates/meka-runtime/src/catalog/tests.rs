@@ -4019,6 +4019,88 @@ async fn a_fork_s_copy_is_told_created_once_from_a_resident_source_and_a_dormant
     }
 }
 
+/// A fork's copy that its caller goes on in is open here by the time it is told created, so that
+/// a host reading the copy's record as it is told reads what a session held here shows, as the
+/// caller answers with it.
+#[tokio::test(start_paused = true)]
+async fn a_fork_s_copy_opened_for_its_caller_is_open_when_it_is_told_created() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    let forked = runtime
+        .catalog()
+        .fork_and_open(id, Fork::default(), OpenOptions::default());
+    let copy = loop {
+        let published = within(process.next()).await.expect("the process's events");
+        if let ProcessEvent::SessionCreated(record) = &*published.event {
+            break record.id().expect("the copy's row");
+        }
+    };
+    let opened_when_told = runtime
+        .lookup(copy)
+        .map(|(_, live)| live.settings.is_some());
+    assert_eq!(
+        opened_when_told,
+        Some(true),
+        "told created before it was open"
+    );
+    let (record, opened) = within(forked).await.expect("forked");
+    assert_eq!(record.id(), Some(copy));
+    opened.expect("the copy opened");
+}
+
+/// The change of a dormant session that its caller goes on in is told once the session is open
+/// here, as a fork's copy is; a change refused opens nothing.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_session_s_change_opened_for_its_caller_is_told_when_it_is_open() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let catalog = runtime.catalog();
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    let refused = within(catalog.set_all_and_open(
+        id,
+        vec![SettingChange::Level(Permission::Unrestricted)],
+        OpenOptions::default(),
+    ))
+    .await;
+    assert!(
+        matches!(refused, Err(MekaError::DisabledLevel { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        runtime.registered_for_test(),
+        0,
+        "a refused change opens nothing"
+    );
+
+    let changed = catalog.set_all_and_open(
+        id,
+        vec![SettingChange::Level(Permission::Workspace)],
+        OpenOptions::default(),
+    );
+    loop {
+        let published = within(process.next()).await.expect("the process's events");
+        if matches!(&*published.event, ProcessEvent::Session(record) if record.id() == Some(id)) {
+            break;
+        }
+    }
+    let opened_when_told = runtime.lookup(id).map(|(_, live)| live.settings.is_some());
+    assert_eq!(
+        opened_when_told,
+        Some(true),
+        "told changed before it was open"
+    );
+    let (record, opened) = within(changed).await.expect("changed");
+    assert_eq!(record.settings.level, Permission::Workspace);
+    opened.expect("the session opened");
+}
+
 // What a process made for a command asks of the catalog.
 
 /// An archive of one session on `profile`, with nothing said in it.

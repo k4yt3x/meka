@@ -22867,7 +22867,8 @@ fn announced_record(
 
 /// Every door that announces a session's record announces the record `GET /v1/sessions/{id}`
 /// answers at that moment, so a client that replaces its row with the event loses nothing: a
-/// create, a rewind, a `PATCH` and a fork, on a session this server holds.
+/// create, a rewind, a `PATCH` and a fork, on a session this server holds, and a `PATCH` that
+/// opens one it does not.
 #[test]
 fn an_announced_record_is_the_record_get_answers() {
     let harness = ServeTestHarness::spawn("", mock_turns(1));
@@ -22932,6 +22933,20 @@ fn an_announced_record_is_the_record_get_answers() {
         .to_string();
     let created = announced_record(feed, "session.created", &fork, |_| true);
     assert_eq!(created, get(&fork), "fork");
+
+    // An import is not held here; a change a turn reads opens it.
+    let dormant = imported_session(&harness, &exported_archive(&harness));
+    let feed = open_server_feed(&harness, None);
+    let patched = harness
+        .request(reqwest::Method::PATCH, &format!("/v1/sessions/{dormant}"))
+        .json(&serde_json::json!({"permission": "workspace"}))
+        .send()
+        .expect("send");
+    assert_eq!(patched.status(), 200);
+    let updated = announced_record(feed, "session.updated", &dormant, |record| {
+        record["permission"] == "workspace"
+    });
+    assert_eq!(updated, get(&dormant), "patch that opens");
 }
 
 /// A sub-agent is run by a tool, not by a request, so the registry that answers its

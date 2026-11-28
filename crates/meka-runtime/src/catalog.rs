@@ -46,7 +46,9 @@ use super::{
         answer_later, reply,
     },
     history::{HistoryEdge, HistoryPage, history, written_at},
-    process::{Claim, Route, Runtime, Tree, refuse_a_disabled_level, session_row, settings_of},
+    process::{
+        Claim, OpenOptions, Route, Runtime, Tree, refuse_a_disabled_level, session_row, settings_of,
+    },
     session::{Checked, Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
     stream::{ProcessEvent, Sharing},
     watcher::Waiting,
@@ -492,10 +494,52 @@ impl Catalog {
     /// written, and the row is written once and one record told. Dormant, the session's lock is
     /// taken once, and not at all when every change is a label.
     pub fn set_all(&self, id: Uuid, changes: Vec<SettingChange>) -> Pending<SessionRecord> {
+        let changed = self.change_settings(id, changes);
+        let runtime = self.runtime.clone();
+        answered(async move {
+            let (record, untold) = changed.await?;
+            if untold {
+                runtime.announce(ProcessEvent::Session(Box::new(record.clone())));
+            }
+            Ok(record)
+        })
+    }
+
+    /// [`Self::set_all`], the session then opened here as `options` asks, a dormant session's
+    /// change told once it is open, as [`Self::fork_and_open`] tells its copy. The change comes
+    /// first, so a change refused opens nothing. Answered with the record after the change and how
+    /// the opening went; the change of a session that cannot be opened is told all the same.
+    pub fn set_all_and_open(
+        &self,
+        id: Uuid,
+        changes: Vec<SettingChange>,
+        options: OpenOptions,
+    ) -> Pending<(SessionRecord, Result<()>)> {
+        let changed = self.change_settings(id, changes);
+        let runtime = self.runtime.clone();
+        answered(async move {
+            let (record, untold) = changed.await?;
+            let told = untold.then(|| ProcessEvent::Session(Box::new(record.clone())));
+            let opened = open_then_tell(&runtime, id, options, told).await;
+            Ok((record, opened))
+        })
+    }
+
+    /// The change [`Self::set_all`] makes, answered with the record after it and whether that
+    /// record is the caller's to tell: a dormant session's whose row changed. A session resident
+    /// here tells its own.
+    fn change_settings(
+        &self,
+        id: Uuid,
+        changes: Vec<SettingChange>,
+    ) -> Pending<(SessionRecord, bool)> {
         let sent = changes.clone();
         self.edit(
             id,
-            move |handle| handle.set_all(sent.clone()),
+            move |handle| {
+                let changed = handle.set_all(sent.clone());
+                answered(async move { Ok((changed.await?, false)) })
+            },
             move |catalog, claim| async move { catalog.set_dormant(claim, id, changes).await },
         )
     }
@@ -571,8 +615,44 @@ impl Catalog {
     /// session's own command when it is resident here; held still by its lock otherwise, a
     /// sub-agent's too, whose copy is one.
     pub fn fork(&self, id: Uuid, fork: Fork) -> Pending<SessionRecord> {
+        let forked = self.copy_session(id, fork);
+        let runtime = self.runtime.clone();
+        answered(async move {
+            let copy = forked.await?;
+            runtime.announce(ProcessEvent::SessionCreated(Box::new(copy.clone())));
+            Ok(copy)
+        })
+    }
+
+    /// [`Self::fork`], the copy then opened here as `options` asks: it is open here before it is
+    /// told created, since a host reads a session's record when it is told it and a held session's
+    /// record says more. Answered with the copy's record and how its opening went; a copy that
+    /// cannot be opened is told created all the same, dormant, for the caller to take back.
+    pub fn fork_and_open(
+        &self,
+        id: Uuid,
+        fork: Fork,
+        options: OpenOptions,
+    ) -> Pending<(SessionRecord, Result<()>)> {
+        let forked = self.copy_session(id, fork);
+        let runtime = self.runtime.clone();
+        answered(async move {
+            let copy = forked.await?;
+            let opened = match copy.id() {
+                Some(id) => {
+                    let told = ProcessEvent::SessionCreated(Box::new(copy.clone()));
+                    open_then_tell(&runtime, id, options, Some(told)).await
+                }
+                None => Ok(()),
+            };
+            Ok((copy, opened))
+        })
+    }
+
+    /// The copy [`Self::fork`] makes, told nothing.
+    fn copy_session(&self, id: Uuid, fork: Fork) -> Pending<SessionRecord> {
         let sent = fork.clone();
-        let forked = self.edit(
+        self.edit(
             id,
             move |handle| handle.fork(sent.clone()),
             move |catalog, mut claim| async move {
@@ -584,13 +664,7 @@ impl Catalog {
                 let settings = settings_of(&row, &catalog.assembly().config);
                 Ok(catalog.record(settings, Some(row)))
             },
-        );
-        let runtime = self.runtime.clone();
-        answered(async move {
-            let copy = forked.await?;
-            runtime.announce(ProcessEvent::SessionCreated(Box::new(copy.clone())));
-            Ok(copy)
-        })
+        )
     }
 
     /// Session `id`'s archive: made while the session stands still, by its own command when it
@@ -824,13 +898,14 @@ impl Catalog {
     /// The change of a dormant session's setting, under `claim`: checked before its lock is taken,
     /// so a sub-agent's is refused as that and a refused change touches nothing; then, for all but
     /// a label, its lock, held to the end, refused as [`MekaError::SessionLocked`] while another
-    /// process holds it; then the row, written unless it says so already.
+    /// process holds it; then the row, written unless it says so already. Answered with the record
+    /// after it and whether the row changed, which the caller tells once the claim is let go.
     async fn set_dormant(
         &self,
         mut claim: Claim,
         id: Uuid,
         changes: Vec<SettingChange>,
-    ) -> Result<SessionRecord> {
+    ) -> Result<(SessionRecord, bool)> {
         let store = self.store();
         let config = &self.assembly().config;
         self.require(id).await?;
@@ -860,12 +935,7 @@ impl Catalog {
                 .await?;
         }
         let row = session_row(store, id).await?;
-        let record = self.record(settings_of(&row, config), Some(row));
-        if changes {
-            self.runtime
-                .announce(ProcessEvent::Session(Box::new(record.clone())));
-        }
-        Ok(record)
+        Ok((self.record(settings_of(&row, config), Some(row)), changes))
     }
 
     /// An edit of session `id`, routed as it is called, in one step under the registry's lock:
@@ -1044,6 +1114,22 @@ fn answered<T: Send + 'static>(
     let (answer, pending) = answer_later();
     tokio::spawn(async move { reply(answer, work.await) });
     pending
+}
+
+/// Open session `id` here as `options` asks, then tell `told`, whether it opened or not: a host
+/// reads a session's record when it is told it, and a held session's record says more than a
+/// dormant one's. Answered with the opening's refusal, if any.
+async fn open_then_tell(
+    runtime: &Runtime,
+    id: Uuid,
+    options: OpenOptions,
+    told: Option<ProcessEvent>,
+) -> Result<()> {
+    let opened = runtime.session_with(id, options).status().await.map(|_| ());
+    if let Some(told) = told {
+        runtime.announce(told);
+    }
+    opened
 }
 
 /// Whose session `id` is, as its row records it: a sub-agent's when it was spawned, an imported

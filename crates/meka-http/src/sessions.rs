@@ -19,7 +19,7 @@ use meka_runtime::{
     catalog::{Listed, Page, SessionCursor, SessionFilter},
     edits::Fork,
     handle::SettingChange,
-    process::{NewSession, WriteRow},
+    process::{NewSession, OpenOptions, WriteRow},
     prompt::ClientAnswers,
     view::{SessionView, ToolView},
 };
@@ -299,25 +299,24 @@ pub(crate) async fn patch(
     .flatten()
     .collect();
     // Changed first, so a change refused opens nothing: a dormant session's is checked and written
-    // without its being opened.
-    state
-        .runtime
-        .catalog()
-        .set_all(id, changes)
-        .await
-        .map_err(|error| match error {
-            MekaError::TurnInFlight { .. } => turn_in_flight_conflict(id, CHANGE_WHEN_IDLE),
-            MekaError::SessionLocked(_) if !opens => repin_held_elsewhere(id),
-            error => agent_build_problem(id, "failed to change the session", error),
-        })?;
-    if opens {
-        state
-            .runtime
-            .session(id)
-            .status()
+    // without its being opened. A change a turn reads then opens it, before the change is told.
+    let catalog = state.runtime.catalog();
+    let changed = if opens {
+        catalog
+            .set_all_and_open(id, changes, OpenOptions::default())
             .await
-            .map_err(|error| agent_build_problem(id, "failed to open the session", error))?;
-    }
+    } else {
+        catalog
+            .set_all(id, changes)
+            .await
+            .map(|record| (record, Ok(())))
+    };
+    let (_, opened) = changed.map_err(|error| match error {
+        MekaError::TurnInFlight { .. } => turn_in_flight_conflict(id, CHANGE_WHEN_IDLE),
+        MekaError::SessionLocked(_) if !opens => repin_held_elsewhere(id),
+        error => agent_build_problem(id, "failed to change the session", error),
+    })?;
+    opened.map_err(|error| agent_build_problem(id, "failed to open the session", error))?;
     shown(&state, id).await.map(Json)
 }
 
@@ -413,8 +412,19 @@ pub(crate) async fn fork(
         roots: None,
         token_id: Some(principal.token_id.clone()),
     };
-    let copy = match catalog.fork(id, fork).await {
-        Ok(copy) => copy,
+    // A root's copy is opened before it is answered and told created, so that both carry a held
+    // session's record, its checklist among it. A sub-agent's copy is a sub-agent's, which only a
+    // parent opens.
+    let forked = match spawned {
+        None => {
+            catalog
+                .fork_and_open(id, fork, OpenOptions::default())
+                .await
+        }
+        Some(_) => catalog.fork(id, fork).await.map(|copy| (copy, Ok(()))),
+    };
+    let (copy, opened) = match forked {
+        Ok(forked) => forked,
         Err(error @ MekaError::TurnInFlight { .. }) => {
             return Err(busy_or_held(&state, id, error, || {
                 ProblemDetail::for_error(&MekaError::SessionLocked(id), false)
@@ -426,19 +436,10 @@ pub(crate) async fn fork(
     let copy = copy.id().ok_or_else(|| {
         ProblemDetail::internal_sanitized("failed to fork session", "the copy has no row")
     })?;
-    // A root's copy is opened before it is answered, so that its record is a held session's, its
-    // checklist among it. A sub-agent's copy is a sub-agent's, which only a parent opens.
     let answered = async {
-        if spawned.is_none() {
-            state
-                .runtime
-                .session(copy)
-                .status()
-                .await
-                .map_err(|error| {
-                    agent_build_problem(copy, "failed to open the forked session", error)
-                })?;
-        }
+        opened.map_err(|error| {
+            agent_build_problem(copy, "failed to open the forked session", error)
+        })?;
         shown(&state, copy).await
     }
     .await;
