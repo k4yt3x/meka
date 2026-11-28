@@ -29,8 +29,8 @@ use uuid::Uuid;
 use super::{
     edits::{Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
     event::{
-        Answer as PromptAnswer, ClosedBecause, ObserverId, PromptEvent, PromptId, RowPosition,
-        SessionRecord, SessionSettings, SessionState, TurnOpening,
+        Answer as PromptAnswer, ObserverId, PromptEvent, PromptId, RowPosition, SessionRecord,
+        SessionSettings, SessionState, TurnOpening,
     },
     observer::{Observer, Subscription},
     tree::RunsStopped,
@@ -195,12 +195,11 @@ pub(super) enum Command {
     },
 }
 
-/// Why a session is let go, and how: what its turn is stopped for, what its stream closes as, and
-/// how long a turn stopped for it is waited for before it is given up on.
+/// Why a session is let go, and how: what its turn is stopped for, and how long a turn stopped for
+/// it is waited for before it is given up on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Leave {
     pub(crate) reason: CancelReason,
-    pub(crate) closed: ClosedBecause,
     /// None: the turn is waited for to its end. Some: a turn still running this long after the
     /// release is aborted, settled as a dead one, and said to be abandoned.
     pub(crate) give_up_after: Option<Duration>,
@@ -211,7 +210,6 @@ impl Leave {
     /// opened again.
     pub(crate) const ASKED: Self = Self {
         reason: CancelReason::Client,
-        closed: ClosedBecause::Released,
         give_up_after: None,
     };
 
@@ -219,7 +217,6 @@ impl Leave {
     pub(crate) fn shutdown(grace: Duration) -> Self {
         Self {
             reason: CancelReason::ServerShutdown,
-            closed: ClosedBecause::ShutDown,
             give_up_after: Some(grace),
         }
     }
@@ -793,9 +790,8 @@ pub(crate) enum Undelivered {
 /// What a release stopped, and the outcomes it handed back.
 #[derive(Debug, Clone)]
 pub(crate) struct Released {
-    /// The turn that was running, which was stopped and seen to its end first.
-    pub(crate) stopped: Option<Uuid>,
-    /// The stopped turn did not end within the shutdown's grace, and was settled as a dead one.
+    /// The turn that was running was stopped, did not end within the shutdown's grace, and was
+    /// settled as a dead one.
     pub(crate) abandoned: bool,
     /// The outcomes that were ready, marked delivered, when the release asked for them. A run the
     /// release stopped is none of them: its outcome waits for the session's next opening.
@@ -810,7 +806,6 @@ impl Released {
     /// What a release of a session with nothing running answers.
     pub(super) fn nothing() -> Self {
         Self {
-            stopped: None,
             abandoned: false,
             outcomes: Vec::new(),
             runs_stopped: 0,
@@ -854,8 +849,6 @@ pub(crate) struct SessionStatus {
     /// Its settings, and its row as the store has it now.
     pub(crate) record: SessionRecord,
     pub(crate) state: SessionState,
-    /// How many prompts are open, waiting on an answer.
-    pub(crate) prompts_open: usize,
     /// How many of its background runs run here that no stop has reached.
     pub(crate) tasks_running: usize,
     /// How many of its children are at work.

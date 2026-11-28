@@ -375,7 +375,7 @@ async fn status(runtime: &Runtime, session: &SessionHandle) -> Vec<Posted> {
 /// itself, and one cut by leaving goes with the screen.
 pub(super) fn login_ended(server: &str, ended: LoginEnd) -> Vec<Posted> {
     let said = match ended {
-        LoginEnd::Committed(_) => return vec![note(format!("Authorized '{server}'"))],
+        LoginEnd::Committed => return vec![note(format!("Authorized '{server}'"))],
         LoginEnd::Failed(error) => error.to_string(),
         LoginEnd::Lapsed => format!(
             "Login to '{server}' was not completed in time; run `/mcp login {server}` again"

@@ -370,13 +370,12 @@ impl Runtime {
         }
     }
 
-    /// Run `queued` to its end, tell what it applied, then send the revocation it owes.
-    async fn run_and_tell(&self, queued: Queued) -> Result<Applied> {
+    /// Run `queued` to its end, then send the revocation it owes.
+    async fn run_queued(&self, queued: Queued) -> Result<Applied> {
         let (applied, revocation) = match queued {
             Queued::Edit(edit) => self.run_edit(*edit).await?,
             Queued::Login(commit) => (self.run_commit(commit).await?, None),
         };
-        self.announce(ProcessEvent::Applied(Box::new(applied.clone())));
         // Bounded by the revocation's own requests, ten seconds each, which the next edit waits
         // behind: the grant is cleared here already, and the request is the server's to answer.
         if let Some(revocation) = revocation {
@@ -703,8 +702,8 @@ impl Runtime {
     }
 }
 
-/// The edits' task: each edit in the order asked, run to its end, told on the process stream,
-/// then the revocation it owes sent, then answered. Ends once the queue is closed and empty.
+/// The edits' task: each edit in the order asked, run to its end, then the revocation it owes
+/// sent, then answered. Ends once the queue is closed and empty.
 async fn run_edits(runtime: WeakRuntime, mut asked: mpsc::UnboundedReceiver<Asked>) {
     while let Some(Asked { queued, answer }) = asked.recv().await {
         let Some(runtime) = runtime.upgrade() else {
@@ -718,7 +717,7 @@ async fn run_edits(runtime: WeakRuntime, mut asked: mpsc::UnboundedReceiver<Aske
         }
         // On a task of its own, waited for before the next starts: a panic in a door, in serving
         // or in what follows a rename ends that edit, which is answered so, and not the queue.
-        let ran = tokio::spawn(async move { runtime.run_and_tell(queued).await }).await;
+        let ran = tokio::spawn(async move { runtime.run_queued(queued).await }).await;
         reply(
             answer,
             ran.unwrap_or_else(|ended| {

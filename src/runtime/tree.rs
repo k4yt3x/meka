@@ -59,7 +59,7 @@ use super::{
         lock_worker, pinned_profile, record_follow_up, spawn_turn, unless_built,
         worker_conversation,
     },
-    event::{ClosedBecause, InboxChange, OpenedOn},
+    event::{InboxChange, OpenedOn},
     handle::{
         Answer, Leave, NewInboxItem, Pending, SessionHandle, Undelivered, answer_later, reply,
     },
@@ -606,13 +606,6 @@ impl Tasks {
         })
     }
 
-    /// The task `task`, by its whole id.
-    pub(crate) fn show(&self, task: &str) -> Pending<BackgroundTask> {
-        let store = self.store();
-        let task = task.to_string();
-        answered(async move { row(&store, &task).await })
-    }
-
     /// The task of session `session` whose id `prefix` begins, when it names one.
     pub(crate) fn resolve(&self, session: Uuid, prefix: &str) -> Pending<BackgroundTask> {
         let store = self.store();
@@ -822,9 +815,8 @@ pub(crate) struct Children {
     news: mpsc::UnboundedReceiver<ChildNews>,
     /// In the order they started.
     at_work: Vec<(Uuid, SessionHandle)>,
-    /// How the session closes, once it does: what a child at work, or one that starts from then
-    /// on, is released as.
-    releasing: Option<ClosedBecause>,
+    /// The session closes: a child that starts from now on is released at once.
+    releasing: bool,
     /// What holds the channel unread but at a flight's end, for a test.
     #[cfg(test)]
     held: Option<oneshot::Receiver<()>>,
@@ -836,7 +828,7 @@ impl Children {
         Self {
             news,
             at_work: Vec::new(),
-            releasing: None,
+            releasing: false,
             #[cfg(test)]
             held: None,
         }
@@ -867,8 +859,8 @@ impl Children {
 
     /// The child `child` started, reached by `handle`: released at once when the session closes.
     pub(crate) fn started(&mut self, child: Uuid, handle: SessionHandle) {
-        if let Some(closed) = self.releasing {
-            release_child(&handle, closed);
+        if self.releasing {
+            release_child(&handle);
         }
         self.at_work.push((child, handle));
     }
@@ -880,12 +872,11 @@ impl Children {
         self.at_work.len() != before
     }
 
-    /// Release every child at work, and each that starts from now on, as their parent closing as
-    /// `closed`: each closes so too.
-    pub(crate) fn release(&mut self, closed: ClosedBecause) {
-        self.releasing = Some(closed);
+    /// Release every child at work, and each that starts from now on, as their parent closing.
+    pub(crate) fn release(&mut self) {
+        self.releasing = true;
         for (_, handle) in &self.at_work {
-            release_child(handle, closed);
+            release_child(handle);
         }
     }
 
@@ -900,13 +891,12 @@ impl Children {
     }
 }
 
-/// Release the child `handle` reaches as its parent closing as `closed` does: its turn stopped as
-/// its parent's. Not waited for: its end is told on its parent's channel. No deadline is handed
-/// down: what gives the child up is the give-up of what holds its call, which drops the call.
-fn release_child(handle: &SessionHandle, closed: ClosedBecause) {
+/// Release the child `handle` reaches as its parent closing: its turn stopped as its parent's. Not
+/// waited for: its end is told on its parent's channel. No deadline is handed down: what gives the
+/// child up is the give-up of what holds its call, which drops the call.
+fn release_child(handle: &SessionHandle) {
     let leave = Leave {
         reason: CancelReason::Parent,
-        closed,
         give_up_after: None,
     };
     drop(handle.release_for(leave, Undelivered::Stay));

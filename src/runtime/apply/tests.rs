@@ -875,7 +875,7 @@ async fn what_startup_refuses_an_unservable_file_for_reads_in_the_process_s_word
 }
 
 /// A profile rename written and then not served, the file turned unservable between the two, is
-/// answered so and nothing applied is told, and it reaches the resident sessions all the same, an
+/// answered so and nothing of it is told, and it reaches the resident sessions all the same, an
 /// unwritten one included: the rows and the file hold the new name.
 #[tokio::test(start_paused = true)]
 async fn a_rename_written_and_not_served_reaches_the_resident_sessions_all_the_same() {
@@ -903,65 +903,60 @@ async fn a_rename_written_and_not_served_reaches_the_resident_sessions_all_the_s
     );
     assert_eq!(profile_held(&written).await, "renamed");
     assert_eq!(profile_held(&unwritten).await, "renamed");
-    assert!(
-        !held(&mut process)
-            .iter()
-            .any(|event| matches!(&**event, ProcessEvent::Applied(_))),
-        "nothing applied is told"
-    );
+    let told = held(&mut process);
+    assert!(told.is_empty(), "nothing of it is told: {told:?}");
 }
 
 // The queue.
 
 /// An edit runs to its end whoever stops waiting for it, and the edits run in the order asked:
-/// the second needs what the first wrote, and each is told in that order.
+/// the second needs what the first wrote.
 #[tokio::test(start_paused = true)]
 async fn an_edit_runs_to_its_end_unwaited_and_the_edits_run_in_the_order_asked() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(ReadFrom::Now);
     drop(runtime.apply(a_profile("third", false)));
     let second = runtime.apply(its_model("third", "edited-model"));
     within(second).await.expect("the profile the first added");
     assert!(file_of(&install).contains("edited-model"));
-    let told: Vec<Edited> = held(&mut process)
-        .iter()
-        .filter_map(|event| match &**event {
-            ProcessEvent::Applied(applied) => Some(applied.edit.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(told, [
-        Edited::ProfileAdded {
-            name: "third".to_string()
-        },
-        Edited::ProfileChanged {
-            name: "third".to_string()
-        }
-    ]);
 }
 
-/// The revocation an edit owes is sent once the edit is served and told, and the edit is answered
-/// after it: a logout's, held at the authorization server.
+/// The revocation an edit owes is sent once the edit is written and served, and the edit is
+/// answered after it: a logout's, held at the authorization server.
 #[tokio::test]
-async fn a_revocation_is_sent_once_the_edit_is_told_and_the_edit_answered_after_it() {
+async fn a_revocation_is_sent_once_the_edit_is_served_and_the_edit_answered_after_it() {
     let install = Install::new();
     let scripts = Scripts::new();
-    let runtime = soon(install.runtime(&scripts)).await;
+    let served = Arc::new(AtomicUsize::new(0));
+    let runtime = soon(install.runtime_started(
+        &scripts,
+        CliOverrides::default(),
+        Some(Box::new(CountsServings(Arc::clone(&served)))),
+    ))
+    .await;
     let issuer = soon(Issuer::start()).await;
     soon(issuer.grant(&runtime, "docs")).await;
-    let mut process = runtime.subscribe(ReadFrom::Now);
+    let before = served.load(Ordering::SeqCst);
     let mut logout = runtime.apply(InstallationEdit::LogoutServer {
         name: "docs".to_string(),
     });
 
     soon(issuer.reached.notified()).await;
     assert!(
-        held(&mut process)
-            .iter()
-            .any(|event| matches!(&**event, ProcessEvent::Applied(applied) if applied.edit == Edited::ServerLoggedOut { name: "docs".to_string() })),
-        "told before the revocation is sent"
+        served.load(Ordering::SeqCst) > before,
+        "the logout is served before its revocation is sent"
+    );
+    assert!(
+        !soon(
+            runtime
+                .store_for_test()
+                .token_store()
+                .has_mcp_credentials("docs")
+        )
+        .await
+        .expect("reads"),
+        "the grant is gone before the revocation is sent"
     );
     assert!(
         (&mut logout).now_or_never().is_none(),
@@ -1038,6 +1033,19 @@ async fn an_edit_that_panics_is_answered_failed_and_the_edits_behind_it_are_appl
     assert!(file_of(&install).contains("[profiles.fifth]"));
 }
 
+/// A host's part of serving that counts the files it serves.
+struct CountsServings(Arc<AtomicUsize>);
+
+impl HostServing for CountsServings {
+    fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
+        Ok(())
+    }
+
+    fn serve(&self, _file: &ConfigFile) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 /// A host's part of serving that says each time it is asked to hold the file.
 struct Says(Arc<Notify>);
 
@@ -1108,15 +1116,15 @@ async fn an_edit_asked_behind_another_is_neither_answered_nor_stored_until_that_
     assert_eq!(store.project_names().await.expect("reads"), ["alpha"]);
 }
 
-/// A shutdown waits for the edit running to end, and tells it before the stream ends: a server's
-/// removal, held where the client waits for the entry's state.
+/// A shutdown waits for the edit running to end, and goes on only once the edit is answered: a
+/// server's removal, held where the client waits for the entry's state.
 #[tokio::test(start_paused = true)]
-async fn a_shutdown_waits_for_the_edit_running_and_tells_it_before_the_stream_ends() {
+async fn a_shutdown_waits_for_the_edit_running() {
     let install = Install::with(DOCS);
     let scripts = Scripts::new();
     let (runtime, entry, checked) = a_server_to_hold(&install, &scripts).await;
-    let held = entry.state.read().await;
     let mut process = runtime.subscribe(ReadFrom::Now);
+    let held = entry.state.read().await;
     let running = runtime.apply(InstallationEdit::RemoveServer {
         name: "docs".to_string(),
     });
@@ -1131,27 +1139,40 @@ async fn a_shutdown_waits_for_the_edit_running_and_tells_it_before_the_stream_en
         edits.draining.notified().await;
     })
     .await;
-    drop(held);
-    within(running).await.expect("the edit running ends");
-    within(shutdown).await.expect("the shutdown ends");
-    let mut told = Vec::new();
-    while let Some(published) = within(process.next()).await {
-        told.push(published.event);
-    }
+    // The edit is held by the entry's lock, no socket, so on the paused clock this sleep returns
+    // only once nothing else can run: the shutdown has gone as far as it goes, and, waiting for
+    // the edit, has not closed the stream it closes after the drain.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     assert!(
-        matches!(told.last().map(|event| &**event), Some(ProcessEvent::Applied(applied)) if applied.edit == Edited::ServerRemoved { name: "docs".to_string() }),
-        "{told:?}"
+        process.next().now_or_never().is_none(),
+        "the stream is open while the edit runs"
+    );
+    drop(held);
+    within(shutdown).await.expect("the shutdown ends");
+    assert!(
+        matches!(running.now_or_never(), Some(Ok(_))),
+        "the edit was answered before the shutdown ended"
+    );
+    assert!(
+        !file_of(&install).contains("name = \"docs\""),
+        "and its write landed"
+    );
+    assert!(
+        process
+            .next()
+            .now_or_never()
+            .is_some_and(|told| told.is_none()),
+        "the stream is closed"
     );
 }
 
 // Renames.
 
 /// A renamed profile reaches every session resident here, its row written or not, through its own
-/// task, and the rows of the ones that are not; each row nobody here holds is told by its record
-/// ahead of the edit, and a resident session runs its next turn on the new name.
+/// task, and the rows of the ones that are not; each row nobody here holds is told by its record,
+/// and a resident session runs its next turn on the new name.
 #[tokio::test(start_paused = true)]
-async fn a_renamed_profile_reaches_the_resident_sessions_and_the_rows_and_dormant_rows_are_told_first()
- {
+async fn a_renamed_profile_reaches_the_resident_sessions_and_the_rows_and_dormant_rows_are_told() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
@@ -1171,16 +1192,7 @@ async fn a_renamed_profile_reaches_the_resident_sessions_and_the_rows_and_dorman
 
     applied(&runtime, renamed("other-profile", "renamed")).await;
     let told = held(&mut process);
-    let dormant_told = told.iter().position(|event| {
-        matches!(&**event, ProcessEvent::Session(record) if record.id() == Some(dormant) && record.settings.profile == "renamed")
-    });
-    let applied_told = told
-        .iter()
-        .position(|event| matches!(&**event, ProcessEvent::Applied(_)));
-    assert!(
-        matches!((dormant_told, applied_told), (Some(record), Some(edit)) if record < edit),
-        "{told:?}"
-    );
+    assert!(told_on(&told, dormant, "renamed"), "{told:?}");
     assert_eq!(profile_held(&written).await, "renamed");
     assert_eq!(profile_held(&unwritten).await, "renamed");
     let id = written.id().expect("its row");
@@ -1300,23 +1312,18 @@ async fn a_rename_tells_the_rows_it_moved_once_the_file_is_served_and_not_when_i
     assert!(!told_on(&after, dormant, "again"), "{after:?}");
 }
 
-/// The records `feed` holds now, read without waiting: each one's profile, and whether the process
-/// serves it.
-fn records_held(feed: &mut Subscription) -> Vec<(String, bool)> {
+/// The records `feed` holds now, read without waiting: each one's profile.
+fn records_held(feed: &mut Subscription) -> Vec<String> {
     std::iter::from_fn(|| feed.next().now_or_never().flatten())
         .filter_map(|published| match &*published.event {
-            Event::Session(record) => Some((
-                record.settings.profile.clone(),
-                record.profile.refused.is_none(),
-            )),
+            Event::Session(record) => Some(record.settings.profile.clone()),
             _ => None,
         })
         .collect()
 }
 
 /// A resident session takes a profile's rename as it is written, and tells its record once the
-/// file is served, naming a profile the process serves; with the serving refused, it tells none,
-/// and holds the new name all the same.
+/// file is served; with the serving refused, it tells none, and holds the new name all the same.
 #[tokio::test(start_paused = true)]
 async fn a_resident_session_tells_its_rename_once_the_file_is_served_and_not_when_it_is_not() {
     let install = Install::new();
@@ -1347,7 +1354,7 @@ async fn a_resident_session_tells_its_rename_once_the_file_is_served_and_not_whe
         "told before the file was served: {at_the_serving:?}"
     );
     assert_eq!(profile_held(&resident).await, "renamed");
-    assert_eq!(records_held(&mut feed), [("renamed".to_string(), true)]);
+    assert_eq!(records_held(&mut feed), ["renamed"]);
     let after = meka_base::sync::lock(&host.stream)
         .as_mut()
         .map(held)
@@ -1363,7 +1370,7 @@ async fn a_resident_session_tells_its_rename_once_the_file_is_served_and_not_whe
         "{refusal}"
     );
     assert_eq!(profile_held(&resident).await, "again", "taken all the same");
-    assert_eq!(records_held(&mut feed), [], "told nothing");
+    assert!(records_held(&mut feed).is_empty(), "told nothing");
     let after = meka_base::sync::lock(&host.stream)
         .as_mut()
         .map(held)
@@ -1491,16 +1498,13 @@ async fn a_moved_row_a_resident_session_took_is_told_by_its_own_record_alone() {
 
 /// What an edit that served the file applied says: when the file served was read, and the
 /// sections read at startup alone that it states otherwise than the file the process started on.
-/// An edit that failed is told nothing.
 #[tokio::test(start_paused = true)]
-async fn what_an_edit_applied_says_of_the_file_it_served_and_a_failed_one_is_not_told() {
+async fn what_an_edit_applied_says_of_the_file_it_served() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(ReadFrom::Now);
     let edited = file_of(&install).replace("default = \"read\"", "default = \"workspace\"");
     std::fs::write(install.config_file(), edited).expect("[permissions] edited by hand");
-    drop(runtime.apply(renamed("missing", "found")));
     let before = Utc::now();
     let reload = applied(&runtime, InstallationEdit::Reload).await;
     let after = Utc::now();
@@ -1511,24 +1515,15 @@ async fn what_an_edit_applied_says_of_the_file_it_served_and_a_failed_one_is_not
         "{reload:?}"
     );
     assert_eq!(reload.restart_required, ["permissions"]);
-    let told: Vec<Edited> = held(&mut process)
-        .iter()
-        .filter_map(|event| match &**event {
-            ProcessEvent::Applied(applied) => Some(applied.edit.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(told, [Edited::Reload]);
 }
 
 /// Nothing secret is in what an edit applied: not the key an account was added with, not a
-/// server's secret, as the event and the answer carry it.
+/// server's secret, as the answer carries it.
 #[tokio::test(start_paused = true)]
 async fn nothing_secret_is_in_what_an_edit_applied_tells() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(ReadFrom::Now);
     let mut answers = vec![applied(&runtime, an_api_key_account("added", "sk-secret-key")).await];
     applied(&runtime, InstallationEdit::AddServer {
         server: a_disabled_server("docs"),
@@ -1543,7 +1538,7 @@ async fn nothing_secret_is_in_what_an_edit_applied_tells() {
         })
         .await,
     );
-    let said = format!("{answers:?} {:?}", held(&mut process));
+    let said = format!("{answers:?}");
     for secret in ["sk-secret-key", "bearer-secret-value"] {
         assert!(!said.contains(secret), "{secret} in {said}");
     }

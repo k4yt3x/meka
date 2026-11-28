@@ -1174,7 +1174,7 @@ async fn a_prompt_open_at_a_release_is_closed_before_closed() {
     ));
     assert!(matches!(
         rest.last().map(|event| &**event),
-        Some(Event::Closed(_))
+        Some(Event::Closed)
     ));
     within(run).await.expect("the run ends");
     assert_eq!(within(heard.recv()).await.as_deref(), Some("Canceled"));
@@ -1375,15 +1375,14 @@ async fn an_answer_of_the_other_kind_is_refused() {
 }
 
 /// An observer that attaches while a prompt is open finds it in its snapshot, and can answer it;
-/// the session's status counts it while it is open.
+/// what the session shows counts it while it is open.
 #[tokio::test(start_paused = true)]
 async fn a_late_joiner_finds_the_open_prompt_in_its_snapshot_and_answers_it() {
     let session = gated(deploying(), ON_RETURN).await;
     let mut events = watch(&session.handle).await;
     start(&session, says("deploy")).await;
     let prompt = opened(&mut events).await;
-    let status = within(session.handle.status()).await.expect("a status");
-    assert_eq!(status.prompts_open, 1);
+    assert_eq!(session.handle.live().prompts_open, 1);
     let (late, snapshot): (Subscription, Snapshot) = attach(&session.handle, attending(None)).await;
     assert_eq!(
         snapshot
@@ -1398,8 +1397,7 @@ async fn a_late_joiner_finds_the_open_prompt_in_its_snapshot_and_answers_it() {
         .expect("answered");
     let (seen, _) = until_ended(&mut events).await;
     assert_eq!(result_of(&seen, "call-1").as_deref(), Some(RAN));
-    let status = within(session.handle.status()).await.expect("a status");
-    assert_eq!(status.prompts_open, 0);
+    assert_eq!(session.handle.live().prompts_open, 0);
 }
 
 // Elicitations.

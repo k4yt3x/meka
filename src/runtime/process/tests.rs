@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::runtime::{
-    event::{ClosedBecause, Event, TurnEvent},
+    event::{Event, TurnEvent},
     handle::{NewTurn, SettingChange, TurnInput, TurnOrigin, Undelivered},
 };
 
@@ -839,7 +839,6 @@ async fn commands_sent_during_an_opening_that_fails_are_each_answered_with_its_f
     let set = within(set).await.expect_err("refused");
     assert!(is_the_failure(&set), "{set:?}");
     let released = within(release).await.expect("a release is never refused");
-    assert_eq!(released.stopped, None, "nothing was stopped");
     assert!(released.outcomes.is_empty());
     assert_eq!(runtime.registered_for_test(), 0, "nothing is registered");
     assert!(
@@ -3237,7 +3236,7 @@ async fn what_the_runtime_reads_of_a_session_for_itself_is_not_activity() {
 }
 
 /// A session let go for idleness is deleted when the process says so and nothing in its tree is
-/// pinned or scheduled, and closed as deleted.
+/// pinned or scheduled, and closed.
 #[tokio::test(start_paused = true)]
 async fn a_session_let_go_for_idleness_is_deleted_when_the_process_says_so() {
     let install = Install::new();
@@ -3258,18 +3257,15 @@ async fn a_session_let_go_for_idleness_is_deleted_when_the_process_says_so() {
         .expect("attached");
     wait(61).await;
     assert!(
-        matches!(
-            *last_event(watching).await,
-            Event::Closed(ClosedBecause::Deleted)
-        ),
-        "closed as deleted"
+        matches!(*last_event(watching).await, Event::Closed),
+        "closed"
     );
     assert!(!store.session_exists(id).await.expect("reads"), "deleted");
 }
 
-/// A pinned session let go for idleness stays, and is closed as released.
+/// A pinned session let go for idleness stays, and is closed.
 #[tokio::test(start_paused = true)]
-async fn a_pinned_session_let_go_for_idleness_stays_and_is_closed_as_released() {
+async fn a_pinned_session_let_go_for_idleness_stays_and_is_closed() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install
@@ -3291,11 +3287,8 @@ async fn a_pinned_session_let_go_for_idleness_stays_and_is_closed_as_released() 
         .expect("attached");
     wait(61).await;
     assert!(
-        matches!(
-            *last_event(watching).await,
-            Event::Closed(ClosedBecause::Released)
-        ),
-        "closed as released"
+        matches!(*last_event(watching).await, Event::Closed),
+        "closed"
     );
     assert!(store.session_exists(id).await.expect("reads"), "kept");
 }
@@ -3317,7 +3310,7 @@ async fn a_session_its_holder_lets_go_is_not_deleted() {
 }
 
 /// A shutdown stops a turn, waits for it up to the grace, gives up on it then and reports it
-/// abandoned, closes the session as shut down, stops the hourly sweeper, and leaves the store
+/// abandoned, closes the session, stops the hourly sweeper, and leaves the store
 /// closed with every write before it landed.
 #[tokio::test(start_paused = true)]
 async fn shutdown_stops_a_turn_waits_up_to_the_grace_and_reports_what_it_abandoned() {
@@ -3343,15 +3336,10 @@ async fn shutdown_stops_a_turn_waits_up_to_the_grace_and_reports_what_it_abandon
     let [released] = report.released.as_slice() else {
         panic!("one session released: {report:?}");
     };
-    assert_eq!(released.id, Some(id));
-    assert_eq!(released.stopped, Some(turn));
     assert!(released.abandoned, "the turn outlived the grace");
     assert!(
-        matches!(
-            *last_event(watching).await,
-            Event::Closed(ClosedBecause::ShutDown)
-        ),
-        "closed as shut down"
+        matches!(*last_event(watching).await, Event::Closed),
+        "closed"
     );
     assert!(kept.is_leaving());
     let sweeper = kept
@@ -3375,6 +3363,11 @@ async fn shutdown_stops_a_turn_waits_up_to_the_grace_and_reports_what_it_abandon
         .expect("the turns read")
         .expect("the turn's row");
     assert!(record.ended_at.is_some(), "the turn's ending landed");
+    assert_eq!(
+        record.status,
+        Some(TurnStatus::Failed),
+        "the turn the shutdown stopped is settled as a dead one: {record:?}"
+    );
 }
 
 /// A turn a shutdown stops in time is not abandoned; the items it was opened on wait for whoever
@@ -3401,9 +3394,13 @@ async fn a_turn_a_shutdown_stops_in_time_is_not_abandoned_and_what_it_had_waits(
     let [released] = report.released.as_slice() else {
         panic!("one session released: {report:?}");
     };
-    assert!(released.stopped.is_some(), "{report:?}");
     assert!(!released.abandoned, "{report:?}");
     let again = install.store_again().await;
+    let turns = again.turn_store().load_turns(id).await.expect("read");
+    assert!(
+        matches!(&turns[..], [turn] if turn.status == Some(TurnStatus::Canceled) && turn.reason == Some(meka_base::turn::CancelReason::ServerShutdown)),
+        "the shutdown stopped the turn: {turns:?}"
+    );
     let after = again
         .inbox_store()
         .get(left.id)
@@ -3457,7 +3454,6 @@ async fn shutdown_releases_every_session_and_none_opens_after_it() {
     let kept = runtime.clone();
     let report = within(runtime.shutdown()).await;
     assert_eq!(report.released.len(), 2, "{report:?}");
-    assert!(report.released.iter().any(|released| released.id.is_none()));
     let refused = within(kept.session(id).status()).await;
     assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
     let refused = refusal_of(within(kept.create(install.session())).await);
@@ -3705,13 +3701,6 @@ async fn shutdown_releases_a_session_leaving_and_its_successor() {
     );
     assert!(report.aborted.is_empty(), "{report:?}");
     assert_eq!(report.released.len(), 2, "{report:?}");
-    assert!(
-        report
-            .released
-            .iter()
-            .all(|released| released.id == Some(id)),
-        "{report:?}"
-    );
     assert!(
         report.released.iter().any(|released| released.abandoned),
         "the one leaving gave up on its turn: {report:?}"

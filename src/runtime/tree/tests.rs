@@ -328,7 +328,7 @@ async fn until_closed(subscription: &mut Subscription) -> Vec<Arc<Event>> {
     let mut seen = Vec::new();
     loop {
         let event = next(subscription).await.event;
-        let closed = matches!(&*event, Event::Closed(_));
+        let closed = matches!(&*event, Event::Closed);
         seen.push(event);
         if closed {
             return seen;
@@ -646,7 +646,7 @@ async fn a_session_held_by_a_run_is_let_go_an_idle_time_after_the_run_ends() {
         .expect("not let go within an idle time of the run's end");
     tokio::time::sleep(Duration::from_secs(2)).await;
     loop {
-        if matches!(&*next(&mut events).await.event, Event::Closed(_)) {
+        if matches!(&*next(&mut events).await.event, Event::Closed) {
             break;
         }
     }
@@ -901,9 +901,7 @@ async fn a_release_records_its_runs_interrupted_and_stops_them() {
     within(run.stopped.notified()).await;
     let told = told_until(&mut events, &task.id, TaskStatus::Interrupted).await;
     assert!(
-        !told
-            .iter()
-            .any(|event| matches!(&**event, Event::Closed(_))),
+        !told.iter().any(|event| matches!(&**event, Event::Closed)),
         "told before the close: {told:?}"
     );
     assert_eq!(
@@ -2171,9 +2169,7 @@ async fn observing_a_sub_agent_sees_its_turn() {
     assert!(seen.iter().any(|event| is_turn_end(event)), "{seen:?}");
     assert!(matches!(
         seen.last().map(|event| &**event),
-        Some(Event::Closed(
-            crate::runtime::event::ClosedBecause::Released
-        ))
+        Some(Event::Closed)
     ));
     until_ended(&mut events).await;
 }
@@ -2316,7 +2312,7 @@ async fn observing_a_grandchild_sees_its_turn_name_the_sub_agent_that_spawned_it
     assert!(
         !on_the_child
             .iter()
-            .any(|event| matches!(&**event, Event::Closed(_))),
+            .any(|event| matches!(&**event, Event::Closed)),
         "the grandchild's session closed, and the sub-agent's stays: {on_the_child:?}"
     );
     ends.cancel();
@@ -2957,7 +2953,8 @@ async fn a_change_of_the_root_s_level_and_approvals_reaches_a_grandchild_s_next_
 }
 
 /// A shutdown leaves a sub-agent to its parent, whose release stops it as its parent's: the
-/// shutdown releases the root alone, and the sub-agent's turn is recorded stopped by its parent.
+/// shutdown releases the root alone, the root's turn recorded stopped by the shutdown and the
+/// sub-agent's by its parent.
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_stops_a_sub_agent_as_its_parent_s() {
     let install = Install::new();
@@ -2979,15 +2976,59 @@ async fn a_shutdown_stops_a_sub_agent_as_its_parent_s() {
 
     let report = runtime.clone().shutdown().await;
     assert!(report.aborted.is_empty(), "{:?}", report.aborted);
-    let released: Vec<_> = report.released.iter().map(|session| session.id).collect();
-    assert_eq!(released, vec![Some(root_id)]);
+    assert_eq!(report.released.len(), 1, "one session released: {report:?}");
     let store = install.store_again().await;
+    let (turns, _) = store
+        .turn_store()
+        .list_turns(root_id, 10, None)
+        .await
+        .expect("the root's turns");
+    assert_eq!(
+        turns[0].reason,
+        Some(CancelReason::ServerShutdown),
+        "the one released is the root"
+    );
     let (turns, _) = store
         .turn_store()
         .list_turns(child, 10, None)
         .await
         .expect("its turns");
     assert_eq!(turns[0].reason, Some(CancelReason::Parent));
+}
+
+/// A sub-agent a run drives, at work when its parent is let go, is recorded stopped by its parent:
+/// the parent's release reaches it ahead of the stop of the run that holds its call, so what it
+/// records is what the release hands it.
+#[tokio::test(start_paused = true)]
+async fn a_background_sub_agent_let_go_with_its_parent_is_recorded_stopped_by_its_parent() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let (turns, _) = runtime
+        .store_for_test()
+        .turn_store()
+        .list_turns(child, 10, None)
+        .await
+        .expect("its turns");
+    assert_eq!(turns[0].reason, Some(CancelReason::Parent), "{turns:?}");
 }
 
 /// An edit sent to a sub-agent that waits for its turn is not served until the turn is in, and
@@ -3085,7 +3126,7 @@ async fn a_sub_agent_waiting_for_its_turn_is_ended_by_a_shutdown_s_deadline() {
         turn: Some(Arc::clone(&turn)),
         ..ChildHolds::default()
     });
-    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
         tool_round(vec![spawning("s1", "look around", false)]),
         text_round("never"),
     ])
@@ -3103,9 +3144,9 @@ async fn a_sub_agent_waiting_for_its_turn_is_ended_by_a_shutdown_s_deadline() {
     let released: Vec<_> = report
         .released
         .iter()
-        .map(|session| (session.id, session.abandoned))
+        .map(|session| session.abandoned)
         .collect();
-    assert_eq!(released, vec![(Some(root_id), true)]);
+    assert_eq!(released, vec![true], "the root alone, abandoned");
     let seen = until_closed(&mut events).await;
     assert!(
         children_told(&seen).contains(&ChildEvent::Ended { child }),
@@ -3181,11 +3222,27 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
     let created = at(
         &|event| matches!(event, ProcessEvent::SessionCreated(record) if record.id() == Some(spawned)),
     );
-    let resident = |id: Uuid| move |event: &ProcessEvent| matches!(event, ProcessEvent::Resident { id: resident } if *resident == id);
+    // The root was resident before the subscription and is not let go meanwhile, so the two told
+    // resident are the sub-agents', in turn.
+    assert!(
+        !told
+            .iter()
+            .any(|event| matches!(&**event, ProcessEvent::Released { id } if *id == root_id)),
+        "{told:?}"
+    );
+    let residents: Vec<usize> = told
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(&***event, ProcessEvent::Resident))
+        .map(|(at, _)| at)
+        .collect();
+    let [spawned_resident, followed_resident] = residents[..] else {
+        panic!("two told resident: {told:?}");
+    };
     let released = |id: Uuid| move |event: &ProcessEvent| matches!(event, ProcessEvent::Released { id: released } if *released == id);
     let child_event = |started: bool, id: Uuid| {
         move |event: &ProcessEvent| match event {
-            ProcessEvent::Child { session, event } if *session == root_id => match event {
+            ProcessEvent::Child { event } => match event {
                 ChildEvent::Started { child, .. } => started && *child == id,
                 ChildEvent::Ended { child } => !started && *child == id,
             },
@@ -3193,9 +3250,9 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
         }
     };
     assert!(at(&turn_of(root_id, false)) < created);
-    assert!(created < at(&resident(spawned)));
-    assert!(at(&resident(spawned)) < at(&child_event(true, spawned)));
-    assert!(at(&resident(spawned)) < at(&turn_of(spawned, false)));
+    assert!(created < spawned_resident);
+    assert!(spawned_resident < at(&child_event(true, spawned)));
+    assert!(spawned_resident < at(&turn_of(spawned, false)));
     assert!(at(&turn_of(spawned, false)) < at(&turn_of(spawned, true)));
     assert!(at(&turn_of(spawned, true)) < at(&released(spawned)));
     assert!(at(&released(spawned)) < at(&child_event(false, spawned)));
@@ -3203,11 +3260,11 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
         !told.iter().any(|event| matches!(&**event, ProcessEvent::SessionCreated(record) if record.id() == Some(followed))),
         "a follow-up is no creation"
     );
-    assert!(at(&child_event(false, spawned)) < at(&resident(followed)));
-    assert!(at(&resident(followed)) < at(&child_event(true, followed)));
+    assert!(at(&child_event(false, spawned)) < followed_resident);
+    assert!(followed_resident < at(&child_event(true, followed)));
     assert!(at(&child_event(false, spawned)) < at(&child_event(true, followed)));
     assert!(at(&child_event(true, followed)) < at(&child_event(false, followed)));
-    assert!(at(&resident(followed)) < at(&turn_of(followed, false)));
+    assert!(followed_resident < at(&turn_of(followed, false)));
     assert!(at(&turn_of(followed, false)) < at(&turn_of(followed, true)));
     assert!(at(&turn_of(followed, true)) < at(&released(followed)));
     assert!(at(&released(followed)) < at(&child_event(false, followed)));
@@ -3337,7 +3394,7 @@ async fn a_sub_agent_that_ignores_its_stop_ends_inside_a_shutdown_after_its_pare
     let seen = until_closed(&mut events).await;
     assert!(matches!(
         seen.last().map(|event| &**event),
-        Some(Event::Closed(_))
+        Some(Event::Closed)
     ));
     within(released).await.expect("released");
     let (turns, _) = install
@@ -3612,12 +3669,7 @@ async fn a_sub_agent_s_stream_closes_as_its_parent_s_at_a_shutdown() {
     assert!(report.aborted.is_empty(), "{:?}", report.aborted);
     let seen = until_closed(&mut watching).await;
     assert!(
-        matches!(
-            seen.last().map(|event| &**event),
-            Some(Event::Closed(
-                crate::runtime::event::ClosedBecause::ShutDown
-            ))
-        ),
+        matches!(seen.last().map(|event| &**event), Some(Event::Closed)),
         "{:?}",
         seen.last()
     );
@@ -3659,12 +3711,7 @@ async fn a_sub_agent_that_starts_as_its_parent_closes_closes_as_its_parent_does(
     let seen = until_closed(&mut watching).await;
     within(released).await.expect("released");
     assert!(
-        matches!(
-            seen.last().map(|event| &**event),
-            Some(Event::Closed(
-                crate::runtime::event::ClosedBecause::ShutDown
-            ))
-        ),
+        matches!(seen.last().map(|event| &**event), Some(Event::Closed)),
         "{:?}",
         seen.last()
     );
@@ -4133,17 +4180,23 @@ async fn a_delete_under_a_sub_agent_at_work_ends_it_before_the_tree_s_rows_go() 
     );
     let first = deleted[0].0;
     let of_the_child = |event: &ProcessEvent| match event {
-        ProcessEvent::Released { id } | ProcessEvent::Resident { id } => *id == child,
+        ProcessEvent::Released { id } => *id == child,
         ProcessEvent::Turn { session, .. } => *session == child,
         ProcessEvent::Session(record) => record.id() == Some(child),
         _ => false,
     };
+    let released = told
+        .iter()
+        .position(|event| matches!(&**event, ProcessEvent::Released { id } if *id == child));
     assert!(
-        told[..first].iter().any(|event| of_the_child(event)),
+        released.is_some_and(|at| at < first),
         "the sub-agent's release comes first: {told:?}"
     );
+    // A residence names no session: none is told after the deletion, the sub-agent's least of all.
     assert!(
-        !told[first..].iter().any(|event| of_the_child(event)),
+        !told[first..]
+            .iter()
+            .any(|event| of_the_child(event) || matches!(&**event, ProcessEvent::Resident)),
         "{told:?}"
     );
     let store = runtime.store_for_test();
@@ -4230,7 +4283,7 @@ async fn a_sub_agent_whose_call_goes_closes_the_prompt_held_for_it_before_its_st
                 matches!(outcome, PromptOutcome::Canceled)
             )),
             Event::Prompt(other) => told.push(format!("{other:?}")),
-            Event::Closed(_) => break,
+            Event::Closed => break,
             _ => {}
         }
     }
@@ -6157,10 +6210,7 @@ fn tools_asked(provider: &MockProvider, request: usize) -> Vec<String> {
 /// A root whose first turn spawned a sub-agent, opened again for its next.
 struct AfterASpawn {
     root: SessionHandle,
-    id: Uuid,
     child: Uuid,
-    /// What the spawn was answered.
-    answer: String,
 }
 
 /// A root opened as `options` asks whose one turn spawned a sub-agent with `input`, the sub-agent
@@ -6185,12 +6235,7 @@ async fn a_root_after_a_spawn(
     let answer = the_one(&answers).to_string();
     let child = agent_named(&answer);
     let (root, _) = opened_again(scripts, runtime, root, id, options, then(child)).await;
-    AfterASpawn {
-        root,
-        id,
-        child,
-        answer,
-    }
+    AfterASpawn { root, child }
 }
 
 /// A root at `workspace` hands a sub-agent a working directory and a second workspace directory

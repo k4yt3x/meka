@@ -29,14 +29,14 @@ use super::{
     assembly::{Assembly, refuse_a_spawned_session},
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
     event::{
-        InboxChange, ProfileFit, Recorded, RowPosition, SessionRecord, SessionSettings,
-        SessionState, Withdrawal,
+        InboxChange, ProfileFit, RowPosition, SessionRecord, SessionSettings, SessionState,
+        Withdrawal,
     },
     handle::{
         ContextGauge, Enqueued, Live, NewInboxItem, Pending, SessionHandle, SettingChange, Stopped,
         answer_later, reply,
     },
-    history::{HistoryEdge, HistoryPage, history, recorded, written_at},
+    history::{HistoryEdge, HistoryPage, history, written_at},
     process::{Claim, Route, Runtime, Tree, refuse_a_disabled_level, session_row, settings_of},
     session::{Checked, Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
     stream::{ProcessEvent, Sharing},
@@ -98,14 +98,12 @@ pub(crate) struct Listed {
     pub(crate) inbox_pending: Option<u64>,
 }
 
-/// What an import wrote: its root's new id, how many sessions it wrote, and the record of each it
-/// read back, the root's first.
+/// What an import wrote: its root's new id, and how many sessions it wrote.
 #[derive(Debug, Clone)]
 pub(crate) struct Imported {
     pub(crate) root: Uuid,
     /// Every session written, the root and its sub-agents', whether or not it read back.
     pub(crate) written: usize,
-    pub(crate) records: Vec<SessionRecord>,
 }
 
 /// What a deletion of several sessions answered: each one's outcome, in the order they were named,
@@ -171,13 +169,6 @@ pub(crate) struct TurnsPage {
     pub(crate) next_before: Option<Uuid>,
 }
 
-/// One turn, and the rows it wrote.
-#[derive(Debug, Clone)]
-pub(crate) struct TurnWithRows {
-    pub(crate) turn: TurnRecord,
-    pub(crate) rows: Vec<Recorded>,
-}
-
 /// The bytes behind an image block of a session's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Blob {
@@ -194,18 +185,13 @@ pub(crate) struct ImportBinding {
     pub(crate) level: Option<Permission>,
 }
 
-/// Whether the profile `name` serves as `providers` configure it now, and reads images: the one
-/// answer every record gives, the session's own and the catalog's of a dormant one.
+/// Whether the profile `name` reads images as `providers` configure it now, false when it cannot
+/// serve: the one answer every record gives, the session's own and the catalog's of a dormant one.
 pub(super) fn profile_fit(providers: &meka_provider::ProviderRegistry, name: &str) -> ProfileFit {
-    match providers.reads_images(name) {
-        Ok(reads_images) => ProfileFit {
-            refused: None,
-            reads_images,
-        },
-        Err(refused) => ProfileFit {
-            refused: Some(refused),
-            reads_images: false,
-        },
+    ProfileFit {
+        // Why a profile cannot serve is the refusal of the turn that would run on it, which
+        // resolves the profile again; the record says only that it takes no image.
+        reads_images: providers.reads_images(name).unwrap_or(false),
     }
 }
 
@@ -353,26 +339,18 @@ impl Catalog {
         })
     }
 
-    /// Turn `turn` of session `id`, with the rows it wrote. A turn announced with no row, the
-    /// store having refused it, is the one in flight that the session's task shows.
-    pub(crate) fn turn(&self, id: Uuid, turn: Uuid) -> Pending<TurnWithRows> {
+    /// Turn `turn` of session `id`. A turn announced with no row, the store having refused it, is
+    /// the one in flight that the session's task shows.
+    pub(crate) fn turn(&self, id: Uuid, turn: Uuid) -> Pending<TurnRecord> {
         let catalog = self.clone();
         answered(async move {
             catalog.require(id).await?;
-            let store = catalog.store();
-            let record = match store.turn_store().get_turn(id, turn).await? {
-                Some(record) => record,
+            match catalog.store().turn_store().get_turn(id, turn).await? {
+                Some(record) => Ok(record),
                 None => catalog
                     .in_flight(id, turn)
-                    .ok_or(MekaError::TurnNotFound { turn })?,
-            };
-            let rows = store
-                .turn_entries(id, turn)
-                .await?
-                .into_iter()
-                .map(recorded)
-                .collect();
-            Ok(TurnWithRows { turn: record, rows })
+                    .ok_or(MekaError::TurnNotFound { turn }),
+            }
         })
     }
 
@@ -771,13 +749,13 @@ impl Catalog {
     }
 
     /// Recreate the sessions of `archive` under new ids, bound as `bind` says, answered with the
-    /// root's new id, how many sessions were written and each one's record, the root first, each
-    /// told created once. Every refusal comes before the write: settings that did not resolve,
-    /// whose level and profiles are a placeholder's, a level not enabled here, and what the store's
-    /// planner refuses (a format it cannot bring forward, no session, an id twice, a profile or a
-    /// project this installation lacks). A row that cannot be read back after the write is left
-    /// out of the records and logged, as the import that wrote it cannot be answered as one that
-    /// did not; the root and the count are what was written.
+    /// root's new id and how many sessions were written, each told created once, the root first.
+    /// Every refusal comes before the write: settings that did not resolve, whose level and
+    /// profiles are a placeholder's, a level not enabled here, and what the store's planner refuses
+    /// (a format it cannot bring forward, no session, an id twice, a profile or a project this
+    /// installation lacks). A row that cannot be read back after the write is not told and is
+    /// logged, as the import that wrote it cannot be answered as one that did not; the root and the
+    /// count are what was written.
     pub(crate) fn import(&self, archive: SessionExport, bind: ImportBinding) -> Pending<Imported> {
         let catalog = self.clone();
         answered(async move {
@@ -807,15 +785,13 @@ impl Catalog {
             let root = plan.root_new_id;
             let written = imported.len();
             store.import_sessions(plan.records, plan.blobs).await?;
-            let mut records = Vec::with_capacity(imported.len());
             for id in imported {
                 match session_row(store, id).await {
                     Ok(row) => {
                         let record = catalog.record(settings_of(&row, config), Some(row));
                         catalog
                             .runtime
-                            .announce(ProcessEvent::SessionCreated(Box::new(record.clone())));
-                        records.push(record);
+                            .announce(ProcessEvent::SessionCreated(Box::new(record)));
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -824,11 +800,7 @@ impl Catalog {
                     }
                 }
             }
-            Ok(Imported {
-                root,
-                written,
-                records,
-            })
+            Ok(Imported { root, written })
         })
     }
 

@@ -167,18 +167,8 @@ impl Profiles for Configured {
     }
 
     fn fit(&self, name: &str) -> ProfileFit {
-        if self.names.iter().any(|known| known == name) {
-            return ProfileFit {
-                refused: None,
-                reads_images: self.configured.vision,
-            };
-        }
         ProfileFit {
-            refused: Some(MekaError::ProfileNotConfigured {
-                name: name.to_string(),
-                known: self.names.clone(),
-            }),
-            reads_images: false,
+            reads_images: self.names.iter().any(|known| known == name) && self.configured.vision,
         }
     }
 }
@@ -794,6 +784,30 @@ impl meka_base::frontend::Frontend for HeldAfterTurnStarted {
         request: meka_base::frontend::PermissionRequest,
     ) -> meka_base::frontend::PermissionOutcome {
         meka_base::frontend::Frontend::request_permission(&*self.sink, request).await
+    }
+}
+
+/// Slots without a limit, for a process that sets none and never leaves.
+struct Unlimited;
+
+impl TurnSlots for Unlimited {
+    fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
+        Ok(TurnSlot::new(|| {}))
+    }
+}
+
+/// The residency of a session no process registers.
+struct Unregistered;
+
+impl Residency for Unregistered {
+    fn leaving(&self) {}
+
+    fn leave_if_idle(
+        &self,
+        _idle_for: Duration,
+        unasked: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), Stays> {
+        if unasked() { Ok(()) } else { Err(Stays::Asked) }
     }
 }
 
@@ -1686,7 +1700,6 @@ async fn a_status_called_while_the_engine_admits_a_turn_it_refuses_sees_the_sess
     let Event::Attached(snapshot) = &*first.event else {
         panic!("the snapshot first: {:?}", first.event);
     };
-    assert_eq!(snapshot.state, SessionState::Idle);
     assert!(snapshot.turn.is_none());
 }
 
@@ -1727,7 +1740,7 @@ async fn assert_framed(session: &Opened, events: &mut Subscription, turn: Uuid) 
         .expect("released");
     let last = next(events).await;
     assert!(
-        matches!(*last.event, Event::Closed(ClosedBecause::Released)),
+        matches!(*last.event, Event::Closed),
         "nothing of the turn follows its end: {:?}",
         last.event
     );
@@ -2234,7 +2247,6 @@ async fn the_settle_of_a_dead_turn_runs_with_the_channel_full() {
 async fn the_first_event_of_a_subscription_is_the_snapshot() {
     let session = Setup::new(vec![text_round("hello")]).open().await;
     let (mut early, snapshot) = attach(&session.handle, Observer::default()).await;
-    assert_eq!(snapshot.state, SessionState::Idle);
     assert_eq!(snapshot.session.id(), session.row);
     within(session.handle.start(says("hi")))
         .await
@@ -2456,8 +2468,7 @@ async fn the_snapshot_of_a_turn_that_compacted_ahead_of_its_opening_names_its_pr
 }
 
 /// A release while a turn runs stops it and sees it to its end: meanwhile the session is closing
-/// and starts nothing; `Closed` is the last event, after the turn's end; and the release says
-/// what it stopped.
+/// and starts nothing; `Closed` is the last event, after the end of the turn it stopped.
 #[tokio::test(start_paused = true)]
 async fn closed_is_the_last_event_of_a_subscription_on_a_release() {
     let gate = CancellationToken::new();
@@ -2477,28 +2488,23 @@ async fn closed_is_the_last_event_of_a_subscription_on_a_release() {
         "{refused:?}"
     );
     let again = session.handle.release(Undelivered::Stay);
-    let released = within(release).await.expect("released");
-    assert_eq!(released.stopped, Some(turn));
-    let again = within(again).await.expect("released again");
-    assert_eq!(
-        again.stopped,
-        Some(turn),
-        "a release while closing is answered too"
-    );
+    within(release).await.expect("released");
+    within(again)
+        .await
+        .expect("a release while closing is answered too");
     let (_, ended) = until_ended(&mut events).await;
-    assert_eq!(ended.ending.status, TurnStatus::Canceled);
-    let last = next(&mut events).await;
-    assert!(
-        matches!(*last.event, Event::Closed(ClosedBecause::Released)),
-        "{:?}",
-        last.event
+    assert_eq!(
+        (ended.turn_id, ended.ending.status),
+        (turn, TurnStatus::Canceled)
     );
+    let last = next(&mut events).await;
+    assert!(matches!(*last.event, Event::Closed), "{:?}", last.event);
     assert!(within(events.next()).await.is_none(), "nothing after it");
     let after = within(session.handle.status()).await;
     assert!(matches!(after, Err(MekaError::SessionClosed)), "{after:?}");
     let gone = within(session.handle.release(Undelivered::Stay)).await;
     assert!(
-        matches!(gone, Ok(Released { stopped: None, .. })),
+        matches!(gone, Ok(Released { .. })),
         "a release is never refused: {gone:?}"
     );
 }
@@ -2810,15 +2816,14 @@ async fn the_sessions_record_is_kept_once_its_row_is_announced() {
     assert_eq!(snapshot.session.id(), Some(id));
 }
 
-/// The snapshot holds the context and the checklist as last published.
+/// The snapshot holds the checklist as last published.
 #[tokio::test(start_paused = true)]
-async fn the_snapshot_holds_the_last_context_and_checklist_published() {
-    let mut adding = vec![MockEvent::Usage { input_tokens: 4321 }];
-    adding.extend(meka_agent::testing::checklist_call_round(
+async fn the_snapshot_holds_the_last_checklist_published() {
+    let adding = meka_agent::testing::checklist_call_round(
         "add-1",
         "checklist_add",
         serde_json::json!({"items": ["finish the report"]}),
-    ));
+    );
     let session = Setup::new(vec![adding, text_round("done")])
         .checklist()
         .open()
@@ -2828,14 +2833,6 @@ async fn the_snapshot_holds_the_last_context_and_checklist_published() {
         .await
         .expect("admitted");
     let (seen, _) = until_ended(&mut events).await;
-    let context = seen
-        .iter()
-        .rev()
-        .find_map(|event| match **event {
-            Event::Context { used, window } => Some((used, window)),
-            _ => None,
-        })
-        .expect("the context was published");
     let checklist = seen
         .iter()
         .rev()
@@ -2846,7 +2843,6 @@ async fn the_snapshot_holds_the_last_context_and_checklist_published() {
         .expect("the checklist was published");
     assert_eq!(checklist.len(), 1, "{checklist:?}");
     let (_, snapshot) = attach(&session.handle, Observer::default()).await;
-    assert_eq!(snapshot.context, Some(context));
     assert_eq!(snapshot.checklist, checklist);
 }
 
@@ -3695,11 +3691,11 @@ async fn a_held_turn_with_nobody_attached_just_short_of_the_grace_runs_on() {
             .is_err(),
         "nothing stopped it"
     );
-    let (mut events, snapshot) = attach(&session.handle, Observer::default()).await;
+    let (mut events, _) = attach(&session.handle, Observer::default()).await;
     assert!(
-        matches!(snapshot.state, SessionState::Busy(_)),
+        matches!(session.handle.live().state, SessionState::Busy(_)),
         "{:?}",
-        snapshot.state
+        session.handle.live().state
     );
     tokio::time::advance(GRACE * 2).await;
     within(session.handle.stop(None, CancelReason::Client))
@@ -3737,11 +3733,11 @@ async fn a_turn_that_is_not_held_runs_on_with_nobody_attached() {
             .is_err(),
         "nothing stopped it"
     );
-    let (mut events, snapshot) = attach(&session.handle, Observer::default()).await;
+    let (mut events, _) = attach(&session.handle, Observer::default()).await;
     assert!(
-        matches!(snapshot.state, SessionState::Busy(_)),
+        matches!(session.handle.live().state, SessionState::Busy(_)),
         "{:?}",
-        snapshot.state
+        session.handle.live().state
     );
     within(session.handle.stop(None, CancelReason::Client))
         .await
@@ -5233,7 +5229,7 @@ async fn until_closed(subscription: &mut Subscription) -> Vec<Arc<Event>> {
     let mut seen = Vec::new();
     loop {
         let event = next(subscription).await.event;
-        let closed = matches!(&*event, Event::Closed(_));
+        let closed = matches!(&*event, Event::Closed);
         seen.push(event);
         if closed {
             return seen;
@@ -6249,11 +6245,11 @@ async fn a_wake_turn_with_nobody_attached_runs_past_the_grace() {
             .is_err(),
         "nothing stopped it"
     );
-    let (mut events, snapshot) = attach(&session.handle, Observer::default()).await;
+    let (mut events, _) = attach(&session.handle, Observer::default()).await;
     assert!(
-        matches!(snapshot.state, SessionState::Busy(_)),
+        matches!(session.handle.live().state, SessionState::Busy(_)),
         "{:?}",
-        snapshot.state
+        session.handle.live().state
     );
     within(session.handle.stop(None, CancelReason::Client))
         .await
@@ -6797,7 +6793,7 @@ async fn a_session_idle_past_its_time_is_let_go_although_listings_kept_arriving(
         publish(&manager, "srv", &[step], &[]).await;
     }
     loop {
-        if matches!(*next(&mut events).await.event, Event::Closed(_)) {
+        if matches!(*next(&mut events).await.event, Event::Closed) {
             break;
         }
     }
@@ -6899,8 +6895,7 @@ async fn a_release_during_an_edit_answers_the_edit_before_the_session_closes() {
 
     let released = session.handle.release(Undelivered::Stay);
     drop(go_on);
-    let released = within(released).await.expect("released");
-    assert_eq!(released.stopped, None, "an edit is no turn to stop");
+    within(released).await.expect("released");
     let rewound = rewinding
         .now_or_never()
         .expect("answered before the session closed");
@@ -7267,7 +7262,7 @@ async fn a_rewind_is_activity_for_the_idle_clock_and_an_export_is_not() {
         .map(drop)
         .expect("exported");
     loop {
-        if matches!(*next(&mut events).await.event, Event::Closed(_)) {
+        if matches!(*next(&mut events).await.event, Event::Closed) {
             break;
         }
     }
@@ -7528,7 +7523,7 @@ async fn a_fork_and_a_compaction_are_activity_for_the_idle_clock() {
             );
         }
         loop {
-            if matches!(*next(&mut events).await.event, Event::Closed(_)) {
+            if matches!(*next(&mut events).await.event, Event::Closed) {
                 break;
             }
         }

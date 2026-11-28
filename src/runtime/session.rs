@@ -53,10 +53,10 @@ use super::{
     assembly::refuse_a_spawned_session,
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
     event::{
-        Answer as PromptAnswer, Asked, ChildEvent, ClosedBecause, CompactionEvent, Event, EventId,
-        HighWaterMark, InboxChange, Numbered, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef,
-        Preview, ProfileFit, Prompt, PromptEvent, PromptId, PromptOutcome, Publisher, Recorded,
-        Row, RowPosition, SessionRecord, SessionSettings, SessionState, Snapshot, TurnClosing,
+        Answer as PromptAnswer, Asked, ChildEvent, CompactionEvent, Event, EventId, HighWaterMark,
+        InboxChange, Numbered, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview,
+        ProfileFit, Prompt, PromptEvent, PromptId, PromptOutcome, Publisher, Recorded, Row,
+        RowPosition, SessionRecord, SessionSettings, SessionState, Snapshot, TurnClosing,
         TurnEvent, TurnInFlight, TurnOpening, Withdrawal, Work,
     },
     handle::{
@@ -94,11 +94,6 @@ impl TurnSlot {
     pub(crate) fn new(give_back: impl FnOnce() + Send + Sync + 'static) -> Self {
         Self(Some(Box::new(give_back)))
     }
-
-    /// A slot nothing counts.
-    pub(crate) fn uncounted() -> Self {
-        Self(None)
-    }
 }
 
 impl Drop for TurnSlot {
@@ -106,15 +101,6 @@ impl Drop for TurnSlot {
         if let Some(give_back) = self.0.take() {
             give_back();
         }
-    }
-}
-
-/// Slots without a limit, for a process that sets none and never leaves.
-pub(crate) struct Unlimited;
-
-impl TurnSlots for Unlimited {
-    fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
-        Ok(TurnSlot::uncounted())
     }
 }
 
@@ -128,8 +114,8 @@ pub(crate) trait Profiles: Send + Sync {
     /// configuration has none by that name, or why it cannot serve (a credential that is missing).
     async fn resolve(&self, name: &str) -> Result<ResolvedProfile>;
 
-    /// Whether the profile `name` serves as configured now, and reads images, said without
-    /// resolving it: what a session's record says of its profile.
+    /// Whether the profile `name` reads images as configured now, said without resolving it: what
+    /// a session's record says of its profile.
     fn fit(&self, name: &str) -> ProfileFit;
 }
 
@@ -171,21 +157,6 @@ pub(crate) enum Stays {
     HandedOut(Instant),
     /// A command waits in its mailbox: it is served first.
     Asked,
-}
-
-/// The residency of a session no process registers: its own tests'.
-pub(crate) struct Unregistered;
-
-impl Residency for Unregistered {
-    fn leaving(&self) {}
-
-    fn leave_if_idle(
-        &self,
-        _idle_for: Duration,
-        unasked: &dyn Fn() -> bool,
-    ) -> std::result::Result<(), Stays> {
-        if unasked() { Ok(()) } else { Err(Stays::Asked) }
-    }
 }
 
 // Opening.
@@ -338,7 +309,6 @@ async fn from_the_call(call: &mut Option<ParentCall>) -> FromTheCall {
 /// without sending it.
 const ITS_TURN_ENDED: Leave = Leave {
     reason: CancelReason::Parent,
-    closed: ClosedBecause::Released,
     give_up_after: None,
 };
 
@@ -468,17 +438,15 @@ enum State {
     },
 }
 
-/// The releases waiting for the session to close, what the first one asked, the turn it stopped,
-/// and what becomes of the outcomes not delivered yet.
+/// The releases waiting for the session to close, and what becomes of the outcomes not delivered
+/// yet.
 struct Release {
     answers: Vec<Answer<Released>>,
-    leave: Leave,
     /// The session let itself go for idleness, which may delete it.
     idle: bool,
     /// Where a delete is answered, once the session's rows are gone and it has closed.
     deletes: Option<Answer<()>>,
-    stopped: Option<Uuid>,
-    /// The stopped turn outlived the grace it was given, and was aborted.
+    /// The turn it stopped outlived the grace it was given, and was aborted.
     abandoned: bool,
     undelivered: Undelivered,
     /// How many runs the releases told to stop, and how many of them outlived their grace.
@@ -490,19 +458,12 @@ struct Release {
 }
 
 impl Release {
-    /// The first release, which stopped the turn `stopped`, when one ran.
-    fn new(
-        answers: Vec<Answer<Released>>,
-        leave: Leave,
-        stopped: Option<Uuid>,
-        undelivered: Undelivered,
-    ) -> Self {
+    /// The first release.
+    fn new(answers: Vec<Answer<Released>>, undelivered: Undelivered) -> Self {
         Self {
             answers,
-            leave,
             idle: false,
             deletes: None,
-            stopped,
             abandoned: false,
             undelivered,
             runs_stopped: 0,
@@ -750,7 +711,8 @@ struct Turn {
     cancellation: TurnCancellation,
     /// What the engine records of the turn as it goes, read however its task ends.
     ledger: TurnLedger,
-    slot: TurnSlot,
+    /// Given back to the process as the turn is dropped: held for that alone.
+    _slot: TurnSlot,
     /// Where `start` is answered, until the engine's admission has answered.
     admitted: Option<Answer<TurnAdmitted>>,
     /// Where a compaction between turns is answered, once it has ended.
@@ -840,7 +802,6 @@ struct Session {
     in_flight: Option<InFlight>,
     last_turn: Option<Numbered<TurnClosing>>,
     checklist: Vec<ChecklistItem>,
-    context: Option<(u64, Option<u64>)>,
     /// The prompts open and the answers kept for the session.
     prompts: Prompts,
     /// The process the session is resident in, dropped once it has closed.
@@ -925,7 +886,7 @@ impl Session {
             parent_call,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
-        let mut session = Self {
+        let session = Self {
             agent,
             store,
             intake,
@@ -957,7 +918,6 @@ impl Session {
             in_flight: None,
             last_turn: None,
             checklist: Vec::new(),
-            context: None,
             prompts: Prompts::new(answers, reattach_grace, desk),
             residency,
             idle_deadline: Instant::now() + idle_release.unwrap_or_default(),
@@ -987,11 +947,9 @@ impl Session {
         if let Some(id) = session.agent.session_id() {
             session.know_id(id);
         }
+        session.show();
         // As the engine's cells hold it, seeded from the row by the build: an observer of a
         // session opened again is told what its last round measured.
-        let gauge = session.gauge();
-        session.context = gauge.used.map(|used| (used, gauge.window));
-        session.show();
         session.show_gauge();
         session
     }
@@ -1279,7 +1237,7 @@ impl Session {
                     held,
                     cancellation,
                     ledger,
-                    slot,
+                    _slot: slot,
                     admitted: None,
                     compacted: None,
                     row: None,
@@ -1395,7 +1353,6 @@ impl Session {
         Ok(SessionStatus {
             record,
             state: self.state(),
-            prompts_open: self.prompts.count(),
             tasks_running: self.runs.unstopped(),
             children_at_work: self.children.count(),
             spend: self.agent.session_stats_snapshot(),
@@ -2514,9 +2471,8 @@ impl Session {
 
     /// Stop the turn in flight as `leave` says, and close once it has ended; at once when nothing
     /// runs. A turn a shutdown stopped is given up on once its grace has passed. A release while
-    /// closing is answered with the first, which says what the session closes as, and the outcomes
-    /// are handed back when any release asked for them. `answer` is none for the release the
-    /// session makes itself, for idleness.
+    /// closing is answered with the first, and the outcomes are handed back when any release asked
+    /// for them. `answer` is none for the release the session makes itself, for idleness.
     fn release(
         &mut self,
         leave: Leave,
@@ -2530,28 +2486,24 @@ impl Session {
                 Some(Instant::now() + leave.give_up_after.unwrap_or(self.run_grace));
             // Its children close as it does, one that starts from now on at once; what gives each
             // up is the give-up of what holds its call, the turn or the run, which drops it.
-            self.children.release(leave.closed);
+            self.children.release();
         }
         let answers: Vec<_> = answer.into_iter().collect();
         self.state = match std::mem::replace(&mut self.state, State::Idle { conversation: None }) {
             State::Idle { .. } => State::Closing {
                 flight: None,
-                release: Release::new(answers, leave, None, undelivered),
+                release: Release::new(answers, undelivered),
             },
             State::Busy { flight } => {
                 // An edit is store work, which no stop reaches: it runs to its end and is
                 // answered, and the session closes then.
-                let stopped = match &*flight {
-                    Flight::Turn(TurnFlight { turn, .. }) => {
-                        turn.cancellation.cancel(leave.reason);
-                        self.give_up_at = give_up;
-                        Some(turn.id)
-                    }
-                    Flight::Edit(_) => None,
-                };
+                if let Flight::Turn(TurnFlight { turn, .. }) = &*flight {
+                    turn.cancellation.cancel(leave.reason);
+                    self.give_up_at = give_up;
+                }
                 State::Closing {
                     flight: Some(flight),
-                    release: Release::new(answers, leave, stopped, undelivered),
+                    release: Release::new(answers, undelivered),
                 }
             }
             State::Closing {
@@ -3087,7 +3039,6 @@ impl Session {
             return;
         };
         let undelivered = release.undelivered;
-        let mut closed = release.leave.closed;
         let deletes = release.idle && self.delete_when_idle;
         let deleting = release.deletes.is_some();
         // What the session still asks is asked of nobody now: every prompt closes before `Closed`,
@@ -3128,11 +3079,8 @@ impl Session {
                 following.end(&manager).await;
             }
         }
-        if deletes
-            && let Some(id) = self.id.get().copied()
-            && delete_if_expirable(&self.store, id, &self.tee).await
-        {
-            closed = ClosedBecause::Deleted;
+        if deletes && let Some(id) = self.id.get().copied() {
+            delete_if_expirable(&self.store, id, &self.tee).await;
         }
         // Here, after the loop: what the session ran has ended, or was given up on, and so have
         // its children, so nothing of the tree reads or writes a row once its rows are gone.
@@ -3140,9 +3088,6 @@ impl Session {
             Some(id) if deleting => Some(delete_tree(&self.store, id, &self.tee).await),
             _ => None,
         };
-        if matches!(deleted, Some(Ok(()))) {
-            closed = ClosedBecause::Deleted;
-        }
         // Given up last, and taken out of the engine's own slot, where a session created at its
         // first turn keeps it too: whatever still holds the engine does not hold the session.
         drop(meka_base::sync::lock(&self.agent.cells().session_lock).take());
@@ -3157,7 +3102,7 @@ impl Session {
         let State::Closing { release, .. } = state else {
             return;
         };
-        publisher.close(closed);
+        drop(publisher);
         drop(tee);
         // Its parent is told before the call that ran it is answered, so an inline child's end
         // is in its parent's channel before the call's turn can end.
@@ -3175,7 +3120,6 @@ impl Session {
             reply(
                 answer,
                 Ok(Released {
-                    stopped: release.stopped,
                     abandoned: release.abandoned,
                     outcomes: outcomes.clone(),
                     runs_stopped: release.runs_stopped,
@@ -3277,11 +3221,11 @@ impl Session {
             // The ledger says whether the prompt was taken back and how the row was closed, for a
             // turn that ended and for one that died alike; what the turn spent is in its ending;
             // and the opening message is told by its row.
-            EngineFact::TurnOpened { .. }
-            | EngineFact::TokenUsage(_)
+            EngineFact::TurnOpened
+            | EngineFact::TokenUsage
             | EngineFact::PromptWithdrawn
             | EngineFact::TurnFinished
-            | EngineFact::TurnRowClosed { .. } => {}
+            | EngineFact::TurnRowClosed => {}
         }
     }
 
@@ -3694,10 +3638,7 @@ impl Session {
                     changed
                 });
             }
-            Event::Context { used, window } => {
-                self.context = Some((*used, *window));
-                self.show_gauge();
-            }
+            Event::Context { .. } => self.show_gauge(),
             Event::Prompt(_) => {
                 let open = self.prompts.count();
                 self.live.send_if_modified(|live| {
@@ -3744,7 +3685,6 @@ impl Session {
     fn snapshot(&self, session: SessionRecord, event: EventId) -> Snapshot {
         Snapshot {
             session,
-            state: self.state(),
             turn: self.in_flight.as_ref().map(InFlight::view),
             last_turn: self.last_turn.clone(),
             prompts: self
@@ -3758,7 +3698,6 @@ impl Session {
                 )
                 .collect(),
             checklist: self.checklist.clone(),
-            context: self.context,
             children_at_work: self.children.ids(),
             // The highest row published, not the log's end: a row written and not yet published
             // reaches the observer as an event, and so is not in the history it reads below here.
@@ -3963,23 +3902,20 @@ async fn put_off(
 }
 
 /// Delete the session `id` let go for idleness, when nothing in its tree is pinned or scheduled,
-/// told on `tee` row by row: whether it was.
-async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) -> bool {
+/// told on `tee` row by row.
+async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) {
     let removed = tree_ids(store, id).await;
     match store.delete_session_if_expirable(id).await {
-        Ok(deleted) => {
-            if deleted {
-                tee.deleted(&removed);
-                tracing::info!(
-                    "deleted session {id}, let go for idleness, with {count} row(s) of its tree",
-                    count = removed.len()
-                );
-            }
-            deleted
+        Ok(true) => {
+            tee.deleted(&removed);
+            tracing::info!(
+                "deleted session {id}, let go for idleness, with {count} row(s) of its tree",
+                count = removed.len()
+            );
         }
+        Ok(false) => {}
         Err(error) => {
             tracing::warn!("failed to delete session {id}, let go for idleness: {error}");
-            false
         }
     }
 }

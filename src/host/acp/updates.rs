@@ -306,7 +306,7 @@ impl Updates {
             | Event::Child(_)
             | Event::HistoryChanged { .. }
             | Event::Gap { .. }
-            | Event::Closed(_) => {}
+            | Event::Closed => {}
             Event::Turn(TurnEvent::Started(opening)) => {
                 // What is still open belongs to a turn that never delivered it: a view, a result's
                 // part, a reply whose stream failed.
@@ -324,7 +324,7 @@ impl Updates {
                     &mut said,
                 );
             }
-            Event::Compaction(CompactionEvent::Call { call, .. }) => {
+            Event::Compaction(CompactionEvent::Call { call }) => {
                 self.checkpoint_called(call, &mut said);
             }
             Event::Inbox(change) => self.inbox(change),
@@ -1416,7 +1416,7 @@ fn editor_notice(notice: &Notice) -> meka_base::frontend::Notice {
                 "the client does not support url elicitation",
             );
         }
-        NoticeKind::Advisory | NoticeKind::Redaction(_) | NoticeKind::NobodyToAsk { .. } => {
+        NoticeKind::Advisory | NoticeKind::Redaction | NoticeKind::NobodyToAsk { .. } => {
             meka_base::frontend::NoticeKind::Advisory
         }
     };

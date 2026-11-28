@@ -956,7 +956,7 @@ impl Reader {
     async fn taken(&mut self, published: &Published) {
         let event = &*published.event;
         #[cfg(test)]
-        if matches!(event, Event::Closed(_)) {
+        if matches!(event, Event::Closed) {
             let held = meka_base::sync::lock(&self.host.held_at_closed).clone();
             if let Some(held) = held {
                 held.reached.notify_one();

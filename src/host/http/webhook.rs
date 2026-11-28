@@ -388,7 +388,7 @@ async fn deliver(
         for delivery in webhooks.deliveries(&published) {
             send(&runtime.tasks(), &sender, delivery);
         }
-        if matches!(&*published.event, ProcessEvent::Resident { .. }) {
+        if matches!(&*published.event, ProcessEvent::Resident) {
             sweep(&runtime, &sender, &mut webhooks).await;
         }
     }

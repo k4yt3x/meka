@@ -36,14 +36,6 @@ use crate::runtime::{
     stream::ProcessSubscription,
 };
 
-/// Let every task that can run, run, without the clock moving: what is still unanswered after this
-/// waits for something.
-async fn settle() {
-    for _ in 0..200 {
-        tokio::task::yield_now().await;
-    }
-}
-
 /// Let the store answer `rounds` reads of the test's, one after the other: on the store's one
 /// connection, which serves in the order asked, each comes after what any task asked of it before,
 /// so a task that could go on has gone on that far by then.
@@ -340,8 +332,7 @@ async fn the_turn_in_flight_keeps_the_level_it_opened_at_when_the_sessions_level
     );
     let record = within(catalog.turn(id, turn))
         .await
-        .expect("the turn in flight")
-        .turn;
+        .expect("the turn in flight");
     assert_eq!(record.id, turn);
     assert_eq!(record.source, TurnSource::Client);
     assert_eq!(
@@ -819,34 +810,32 @@ async fn a_kept_turn_keeps_its_turn_and_time_in_the_context_once_retention_takes
         kept_turn.is_ok(),
         "the kept turn stays on record while its copy says it: {kept_turn:?}"
     );
-    let wrote: Vec<String> = within(catalog.turn(id, compacting))
-        .await
-        .expect("the compacting turn")
-        .rows
-        .iter()
-        .filter_map(|recorded| match &recorded.row {
-            crate::runtime::event::Row::Message { body, .. } => Some(body.text_content()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        wrote,
-        ["next", "Next."],
-        "the compacting turn's own messages are its own"
-    );
-    let history: Vec<Option<Uuid>> =
+    let messages: Vec<(Option<Uuid>, String)> =
         within(catalog.history(id, HistoryEdge::After(RowPosition(0)), 20))
             .await
             .expect("its history")
             .entries
             .iter()
-            .filter(|recorded| matches!(recorded.row, crate::runtime::event::Row::Message { .. }))
-            .map(|recorded| recorded.turn_id)
+            .filter_map(|recorded| match &recorded.row {
+                crate::runtime::event::Row::Message { body, .. } => {
+                    Some((recorded.turn_id, body.text_content()))
+                }
+                _ => None,
+            })
             .collect();
     assert_eq!(
-        history,
+        messages.iter().map(|(turn, _)| *turn).collect::<Vec<_>>(),
         [Some(said), Some(said), Some(compacting), Some(compacting)],
         "the history says each message under the turn that said it"
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|(turn, _)| *turn == Some(compacting))
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["next", "Next."],
+        "the compacting turn's own messages are its own"
     );
     let rewound = within(catalog.rewind(id, RewindTo::Turn(said), None))
         .await
@@ -1014,10 +1003,11 @@ async fn the_latest_session_is_the_one_updated_last_past_a_pinned_one() {
     );
 }
 
-/// The turns of a session are read from its rows, with the rows each wrote; a turn the session
-/// lacks, an image none of its messages holds and a session the store lacks are refused.
+/// The turns of a session are read from its rows, the history telling the rows each wrote under
+/// it; a turn the session lacks, an image none of its messages holds and a session the store
+/// lacks are refused.
 #[tokio::test(start_paused = true)]
-async fn the_turn_reads_answer_its_rows_and_refuse_what_the_session_lacks() {
+async fn the_turn_reads_answer_its_turns_and_refuse_what_the_session_lacks() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
@@ -1035,7 +1025,16 @@ async fn the_turn_reads_answer_its_rows_and_refuse_what_the_session_lacks() {
     let turn = within(catalog.turn(id, turns.turns[0].id))
         .await
         .expect("its turn");
-    assert_eq!(turn.rows.len(), 2, "the prompt and the reply: {turn:?}");
+    assert_eq!(turn.id, turns.turns[0].id, "{turn:?}");
+    let history = within(catalog.history(id, HistoryEdge::After(RowPosition(0)), 20))
+        .await
+        .expect("its history");
+    let under_it = history
+        .entries
+        .iter()
+        .filter(|recorded| recorded.turn_id == Some(turn.id))
+        .count();
+    assert_eq!(under_it, 2, "the prompt and the reply: {history:?}");
 
     let unknown = Uuid::new_v4();
     let refused = within(catalog.turn(id, unknown)).await;
@@ -1094,8 +1093,8 @@ async fn a_turn_in_flight_with_no_row_is_read_as_the_session_shows_it() {
     let read = within(runtime.catalog().turn(id, turn))
         .await
         .expect("the turn in flight");
-    assert_eq!(read.turn.id, turn);
-    assert_eq!(read.turn.ended_at, None);
+    assert_eq!(read.id, turn);
+    assert_eq!(read.ended_at, None);
     let other = Uuid::new_v4();
     let refused = within(runtime.catalog().turn(id, other)).await;
     assert!(
@@ -1106,10 +1105,10 @@ async fn a_turn_in_flight_with_no_row_is_read_as_the_session_shows_it() {
     next_end(&mut events).await;
 }
 
-/// What a record says of its profile, whether it serves and reads images, is one answer: a
-/// dormant session's record and a resident session's own say it alike.
+/// What a record says of its profile, whether it reads images, is one answer: a dormant session's
+/// record and a resident session's own say it alike, and one whose profile is gone reads none.
 #[tokio::test(start_paused = true)]
-async fn a_record_says_whether_its_profile_serves_and_reads_images_alike_everywhere() {
+async fn a_record_says_whether_its_profile_reads_images_alike_everywhere() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
@@ -1128,21 +1127,13 @@ async fn a_record_says_whether_its_profile_serves_and_reads_images_alike_everywh
     let catalog = runtime.catalog();
 
     let shown = within(catalog.show(dormant)).await.expect("shown");
-    assert!(shown.record.profile.refused.is_none(), "{shown:?}");
     assert!(!shown.record.profile.reads_images, "{shown:?}");
     let status = within(runtime.session(resident).status())
         .await
         .expect("opens");
-    assert!(status.record.profile.refused.is_none(), "{status:?}");
     assert!(!status.record.profile.reads_images, "{status:?}");
     let shown = within(catalog.show(lost)).await.expect("shown");
-    assert!(
-        matches!(
-            shown.record.profile.refused,
-            Some(MekaError::ProfileNotConfigured { .. })
-        ),
-        "{shown:?}"
-    );
+    assert!(!shown.record.profile.reads_images, "{shown:?}");
 }
 
 /// The catalog's reads are no activity for a session's idle clock, so a listing that polls does
@@ -2048,7 +2039,7 @@ async fn a_search_filters_by_the_canonical_directory() {
 }
 
 /// A stored session opened again shows what its last round measured before any turn of its own:
-/// what its task shows, the catalog's context, and an attaching observer's snapshot.
+/// what its task shows, and the catalog's context.
 #[tokio::test(start_paused = true)]
 async fn a_session_opened_again_shows_what_its_last_round_measured() {
     let install = Install::new();
@@ -2089,19 +2080,6 @@ async fn a_session_opened_again_shows_what_its_last_round_measured() {
     assert_eq!(live.gauge.used, Some(measured));
     let context = within(catalog.context(id)).await.expect("its context");
     assert_eq!(context.gauge.used, Some(measured));
-    let mut events = within(handle.attach(Observer::default()))
-        .await
-        .expect("attached");
-    let attached = within(events.next()).await.expect("the snapshot");
-    let Event::Attached(snapshot) = &*attached.event else {
-        panic!("not a snapshot: {:?}", attached.event);
-    };
-    assert_eq!(
-        snapshot.context.map(|(used, _)| used),
-        Some(measured),
-        "{:?}",
-        snapshot.context
-    );
 }
 
 /// A change of profile shows the window of the profile the session is on now, at once.
@@ -2297,7 +2275,6 @@ async fn the_record_a_change_answers_says_what_its_profile_serves() {
     )
     .await
     .expect("titled");
-    assert!(record.profile.refused.is_none(), "{record:?}");
     assert!(!record.profile.reads_images, "{record:?}");
     loop {
         let published = within(events.next()).await.expect("goes on");
@@ -2595,7 +2572,7 @@ async fn a_resident_rewind_tells_the_item_it_offers_again_ahead_of_its_row() {
             Event::Inbox(change) if change.item.id == left => {
                 format!("{:?} to {:?}", change.was, change.item.state())
             }
-            Event::Recorded(Recorded {
+            Event::Recorded(crate::runtime::event::Recorded {
                 row: crate::runtime::event::Row::Rewind { .. },
                 ..
             }) => "the rewind".to_string(),
@@ -3272,10 +3249,10 @@ async fn left_through_the_store(store: &meka_store::Store, id: Uuid) -> Uuid {
 }
 
 /// A resident session's delete is answered once it has closed: its rows are gone with its
-/// sub-agent's, each told deleted ahead of its release, it closes as deleted, the registry holds
-/// it no more, and its lock is given up.
+/// sub-agent's, each told deleted ahead of its release, it closes, the registry holds it no more,
+/// and its lock is given up.
 #[tokio::test(start_paused = true)]
-async fn a_resident_delete_closes_the_session_as_deleted_after_its_rows() {
+async fn a_resident_delete_closes_the_session_after_its_rows() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
@@ -3299,13 +3276,7 @@ async fn a_resident_delete_closes_the_session_as_deleted_after_its_rows() {
         assert!(!store.session_exists(gone).await.expect("reads"), "deleted");
     }
     let last = last_told(watching).await;
-    assert!(
-        matches!(
-            *last,
-            Event::Closed(crate::runtime::event::ClosedBecause::Deleted)
-        ),
-        "{last:?}"
-    );
+    assert!(matches!(*last, Event::Closed), "{last:?}");
 }
 
 /// A delete while a turn runs is refused, as an export is, and deletes nothing.
@@ -3336,7 +3307,7 @@ async fn a_delete_while_a_turn_runs_is_refused_and_deletes_nothing() {
 }
 
 /// A resident delete the store refuses is answered with the store's error once the session has
-/// closed: its rows stay, nothing is told deleted, and it closes as released.
+/// closed: its rows stay, nothing is told deleted, and it closes.
 #[tokio::test(start_paused = true)]
 async fn a_delete_the_store_refuses_is_answered_its_error_and_leaves_the_rows() {
     let install = Install::new();
@@ -3363,13 +3334,7 @@ async fn a_delete_the_store_refuses_is_answered_its_error_and_leaves_the_rows() 
     assert!(store.session_exists(id).await.expect("reads"), "kept");
     assert_eq!(deletions(&told(&mut process)), [format!("released {id}")]);
     let last = last_told(watching).await;
-    assert!(
-        matches!(
-            *last,
-            Event::Closed(crate::runtime::event::ClosedBecause::Released)
-        ),
-        "{last:?}"
-    );
+    assert!(matches!(*last, Event::Closed), "{last:?}");
 }
 
 /// A dormant session's delete takes its tree, tells each row deleted, and leaves no lock held.
@@ -3476,7 +3441,7 @@ async fn an_item_left_for_a_dormant_session_opens_its_turn_at_once() {
             } if *session == id && change.was.is_none() => {
                 order.push("told");
             }
-            ProcessEvent::Resident { id: resident } if *resident == id => order.push("resident"),
+            ProcessEvent::Resident => order.push("resident"),
             ProcessEvent::Turn {
                 session,
                 event: TurnEvent::Started(_),
@@ -3639,7 +3604,7 @@ async fn an_item_of_another_session_is_not_taken_back() {
 }
 
 /// An import binds every session it holds to the profile named and its root to the level named,
-/// answers each record root first, and tells each created once, in that order.
+/// and tells each created once, root first.
 #[tokio::test(start_paused = true)]
 async fn an_import_is_bound_to_a_profile_and_a_level_and_told_created_once() {
     let install = Install::new();
@@ -3659,10 +3624,12 @@ async fn an_import_is_bound_to_a_profile_and_a_level_and_told_created_once() {
     }))
     .await
     .expect("imported");
-    let rows: Vec<SessionSummary> = imported
-        .records
+    let rows: Vec<SessionSummary> = told(&mut process)
         .iter()
-        .map(|record| record.row.clone().expect("its row"))
+        .filter_map(|event| match &**event {
+            ProcessEvent::SessionCreated(record) => Some(record.row.clone().expect("its row")),
+            _ => None,
+        })
         .collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].parent_id, None, "the root first");
@@ -3673,14 +3640,6 @@ async fn an_import_is_bound_to_a_profile_and_a_level_and_told_created_once() {
         "{rows:?}"
     );
     assert_eq!(rows[0].permission, Some(Permission::Workspace));
-    let created: Vec<Uuid> = told(&mut process)
-        .iter()
-        .filter_map(|event| match &**event {
-            ProcessEvent::SessionCreated(record) => record.id(),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(created, rows.iter().map(|row| row.id).collect::<Vec<_>>());
 }
 
 /// An import at a level this installation has not enabled is refused, and writes nothing.
@@ -3736,7 +3695,6 @@ async fn an_archive_exported_and_imported_reads_back_the_same_conversation() {
         .await
         .expect("imported");
     let copy = imported.root;
-    assert_eq!(imported.records[0].id(), Some(copy));
     assert_ne!(copy, id);
     let read = |id| {
         let store = store.clone();
@@ -3947,7 +3905,7 @@ async fn a_replayed_key_opens_nothing_where_the_process_opens_turns() {
     assert!(again.replayed);
     loop {
         let event = within(process.next()).await.expect("the stream").event;
-        if matches!(&*event, ProcessEvent::Resident { id: resident } if *resident == id) {
+        if matches!(&*event, ProcessEvent::Resident) {
             break;
         }
     }
@@ -3980,10 +3938,12 @@ async fn an_import_answers_its_root_first_whatever_the_archive_s_order() {
     let imported = within(runtime.catalog().import(archive, ImportBinding::default()))
         .await
         .expect("imported");
-    let ids: Vec<Uuid> = imported
-        .records
+    let ids: Vec<Uuid> = told(&mut process)
         .iter()
-        .map(|record| record.id().expect("its row"))
+        .filter_map(|event| match &**event {
+            ProcessEvent::SessionCreated(record) => record.id(),
+            _ => None,
+        })
         .collect();
     assert_eq!(ids.len(), 2);
     assert_eq!(messages(&store, ids[0]).await, 2, "the root first");
@@ -3992,14 +3952,6 @@ async fn an_import_answers_its_root_first_whatever_the_archive_s_order() {
         (ids[0], 2),
         "the root the archive lists second, and both written"
     );
-    let created: Vec<Uuid> = told(&mut process)
-        .iter()
-        .filter_map(|event| match &**event {
-            ProcessEvent::SessionCreated(record) => record.id(),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(created, ids);
 }
 
 /// A dormant session's rewind tells the process the session's record after the items it offers

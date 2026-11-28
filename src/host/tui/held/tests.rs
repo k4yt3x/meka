@@ -360,7 +360,7 @@ fn event_name(event: &Event) -> String {
         Event::Attached(_) => "attached".to_string(),
         Event::Turn(TurnEvent::Started(_)) => "started".to_string(),
         Event::Turn(TurnEvent::Ended(closing)) => format!("ended {:?}", closing.ending.status),
-        Event::Closed(_) => "closed".to_string(),
+        Event::Closed => "closed".to_string(),
         _ => "event".to_string(),
     }
 }

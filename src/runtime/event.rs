@@ -27,7 +27,6 @@ use meka_base::{
     },
     inbox::{InboxItem, InboxState},
     permission::Permission,
-    stats::Redaction,
     task::BackgroundTask,
     turn::{TurnEnding, TurnSource, TurnUsage},
 };
@@ -105,7 +104,7 @@ pub(crate) enum Event {
         missed: Option<u64>,
     },
     /// Said to one observer, last: the session is no longer served here.
-    Closed(ClosedBecause),
+    Closed,
 }
 
 impl Event {
@@ -118,7 +117,7 @@ impl Event {
             self,
             Self::Attached(_)
                 | Self::Gap { .. }
-                | Self::Closed(_)
+                | Self::Closed
                 | Self::Part(PartEvent::Delta {
                     delta: PartDelta::Output(_),
                     ..
@@ -155,9 +154,9 @@ pub(crate) trait Vocabulary:
     /// What a reader is told when events it was owed are lost to it, this many when counted.
     fn gap(missed: Option<u64>) -> Self;
 
-    /// What a reader is told last, once its subscription ends `because`: none, and it ends with
-    /// nothing said.
-    fn closed(because: ClosedBecause) -> Option<Self>;
+    /// What a reader is told last, once its subscription ends: none, and it ends with nothing
+    /// said.
+    fn closed() -> Option<Self>;
 }
 
 impl Vocabulary for Event {
@@ -169,8 +168,8 @@ impl Vocabulary for Event {
         Event::Gap { missed }
     }
 
-    fn closed(because: ClosedBecause) -> Option<Self> {
-        Some(Event::Closed(because))
+    fn closed() -> Option<Self> {
+        Some(Event::Closed)
     }
 }
 
@@ -206,17 +205,6 @@ pub(crate) struct Publication {
     pub(crate) id: Option<EventId>,
     /// The readers whose queue was full, so that they lost events and are told their gap.
     pub(crate) behind: Vec<ObserverId>,
-}
-
-/// Why a subscription ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClosedBecause {
-    /// The session was let go, and may be opened again.
-    Released,
-    /// The session was deleted.
-    Deleted,
-    /// The process is shutting down.
-    ShutDown,
 }
 
 // Turns.
@@ -421,10 +409,7 @@ pub(crate) enum CompactionEvent {
         trigger: CompactionTrigger,
     },
     /// One checkpoint call, whole, as it finishes.
-    Call {
-        id: String,
-        call: Box<CheckpointCall>,
-    },
+    Call { call: Box<CheckpointCall> },
 }
 
 /// A call a compaction's checkpoint made, as it finished.
@@ -552,13 +537,11 @@ pub(crate) struct SessionRecord {
     pub(crate) profile: ProfileFit,
 }
 
-/// Whether a session's profile serves as the installation configures it now, and whether it reads
-/// images, so a host can refuse a picture as it is attached and not only when the turn starts.
-/// Told from the configuration alone: no credential is loaded to say it.
+/// Whether a session's profile reads images as the installation configures it now, so a host can
+/// refuse a picture as it is attached and not only when the turn starts. Told from the
+/// configuration alone: no credential is loaded to say it.
 #[derive(Debug, Clone)]
 pub(crate) struct ProfileFit {
-    /// Why the profile cannot serve; none when it can.
-    pub(crate) refused: Option<MekaError>,
     /// Whether it reads images: false for a profile that cannot serve.
     pub(crate) reads_images: bool,
 }
@@ -697,7 +680,7 @@ pub(crate) enum NoticeKind {
     /// A note on the transcript about the turn itself.
     StageDirection,
     /// Images were taken out of a request.
-    Redaction(Redaction),
+    Redaction,
     /// A prompt nobody could answer was not asked: the call was denied, or the elicitation
     /// declined.
     NobodyToAsk {
@@ -734,13 +717,11 @@ pub(crate) enum Unanswerable {
 pub(crate) struct Snapshot {
     /// Its settings, and its row as the store had it as the observer attached.
     pub(crate) session: SessionRecord,
-    pub(crate) state: SessionState,
     pub(crate) turn: Option<TurnInFlight>,
     /// The latest ending, however long ago, under the id its `Turn(Ended)` was published with.
     pub(crate) last_turn: Option<Numbered<TurnClosing>>,
     pub(crate) prompts: Vec<Prompt>,
     pub(crate) checklist: Vec<ChecklistItem>,
-    pub(crate) context: Option<(u64, Option<u64>)>,
     pub(crate) children_at_work: Vec<Uuid>,
     /// The last row published: history is read up to it, and every row above it arrives as an
     /// event. Not the log's end, which a turn's end names: a row written and not yet published is
@@ -963,8 +944,8 @@ struct Queue<E> {
     allowance: Option<usize>,
     /// A gap to be said at its next read, with the count when there is one.
     gap: Option<Option<u64>>,
-    /// The subscription's last event, said once everything ahead of it has been.
-    closed: Option<ClosedBecause>,
+    /// The subscription's last event is owed, said once everything ahead of it has been.
+    closed: bool,
     /// Whether it has been said.
     ended: bool,
 }
@@ -1011,9 +992,11 @@ impl<E: Vocabulary> Queue<E> {
             }
             return Some(published);
         }
-        let because = self.closed.take()?;
+        if !std::mem::take(&mut self.closed) {
+            return None;
+        }
         self.ended = true;
-        E::closed(because).map(Published::to_one)
+        E::closed().map(Published::to_one)
     }
 }
 
@@ -1033,8 +1016,8 @@ impl<E: Vocabulary> Outlet<E> {
         behind
     }
 
-    fn close(&self, because: ClosedBecause) {
-        meka_base::sync::lock(&self.queue).closed = Some(because);
+    fn close(&self) {
+        meka_base::sync::lock(&self.queue).closed = true;
         self.ready.notify_one();
     }
 
@@ -1102,9 +1085,6 @@ pub(crate) struct Publisher<E: Vocabulary = Event> {
     next_reader: u64,
     detaches: mpsc::UnboundedSender<ObserverId>,
     detached: mpsc::UnboundedReceiver<ObserverId>,
-    /// Why its readers' subscriptions end, once that is known; dropped without one, they end as
-    /// released.
-    closing: Option<ClosedBecause>,
 }
 
 impl<E: Vocabulary> Publisher<E> {
@@ -1119,23 +1099,17 @@ impl<E: Vocabulary> Publisher<E> {
             next_reader: 1,
             detaches,
             detached,
-            closing: None,
         }
     }
 
-    /// Number `event`, keep it, and hand it to every reader attached, answering with its id and
+    /// Number `event`, keep it, and hand it to every reader attached, said in `turn`, which its
+    /// readers and the ring are handed with it ([`Published::turn`]), answering with its id and
     /// the readers that fell behind for it, which are told their gap and nothing else: the owner,
     /// which called this, is told here. A running command's output is handed over and neither
     /// numbered nor kept. A caller never publishes `Attached`, `Gap` or `Closed`, which are said
     /// to one reader: `Attached` by the subscription that wraps the reader, `Gap` by the reader's
     /// queue when it attached after events it is no longer handed or fell behind, and `Closed` by
-    /// its queue once this publisher is closed or dropped.
-    pub(crate) fn publish(&mut self, event: E) -> Publication {
-        self.publish_in(event, None)
-    }
-
-    /// [`Self::publish`] `event`, said in `turn`, which its readers and the ring are handed with
-    /// it ([`Published::turn`]).
+    /// its queue once this publisher is dropped.
     pub(crate) fn publish_in(&mut self, event: E, turn: Option<Uuid>) -> Publication {
         let id = event.is_numbered().then(|| self.ids.issue());
         let published = Published {
@@ -1177,7 +1151,7 @@ impl<E: Vocabulary> Publisher<E> {
                 allowance: Some(OBSERVER_BUFFER_EVENTS.saturating_add(events.len())),
                 events,
                 gap,
-                closed: None,
+                closed: false,
                 ended: false,
             }),
             ready: Notify::new(),
@@ -1197,14 +1171,6 @@ impl<E: Vocabulary> Publisher<E> {
             .iter()
             .filter(|(_, outlet)| !outlet.is_detached())
             .map(|(reader, _)| *reader)
-    }
-
-    /// How many readers are attached.
-    pub(crate) fn attached(&self) -> usize {
-        self.readers
-            .iter()
-            .filter(|(_, outlet)| !outlet.is_detached())
-            .count()
     }
 
     /// Wait for a reader to detach, by being dropped, and say which. Safe to race against other
@@ -1234,18 +1200,12 @@ impl<E: Vocabulary> Publisher<E> {
     pub(crate) fn held_for_test(&self) -> (usize, usize) {
         (self.readers.len(), self.detached.len())
     }
-
-    /// End every reader's subscription with `because`, after what it has not read yet.
-    pub(crate) fn close(mut self, because: ClosedBecause) {
-        self.closing = Some(because);
-    }
 }
 
 impl<E: Vocabulary> Drop for Publisher<E> {
     fn drop(&mut self) {
-        let because = self.closing.unwrap_or(ClosedBecause::Released);
         for (_, outlet) in &self.readers {
-            outlet.close(because);
+            outlet.close();
         }
     }
 }

@@ -29,7 +29,7 @@ use crate::{
     },
     runtime::{
         catalog::Listed,
-        event::{ClosedBecause, Event, EventId, Published, ReadFrom},
+        event::{Event, EventId, Published, ReadFrom},
         handle::SessionHandle,
         observer::{ElicitationKinds, Observer, Subscription},
         process::Runtime,
@@ -145,7 +145,7 @@ pub(crate) fn frames(
                         tracing::debug!("a reader that fell behind could not attach again: {error}");
                         // A turn's own stream says what one whose session closed under it says.
                         if ends_with.is_some() {
-                            let closed = Published::to_one(Event::Closed(ClosedBecause::Released));
+                            let closed = Published::to_one(Event::Closed);
                             for out in reader.translate(&closed) {
                                 if let Some(frame) = framed(&state, out).await {
                                     yield frame;
@@ -157,7 +157,7 @@ pub(crate) fn frames(
                 }
                 continue;
             }
-            let mut ended = matches!(&*published.event, Event::Closed(_));
+            let mut ended = matches!(&*published.event, Event::Closed);
             for out in reader.translate(&published) {
                 let Some(frame) = framed(&state, out).await else {
                     continue;

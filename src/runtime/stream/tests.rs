@@ -73,7 +73,7 @@ fn said(event: &ProcessEvent) -> String {
         ProcessEvent::SessionCreated(record) => format!("created {}", row(record)),
         ProcessEvent::Session(record) => format!("session {}", row(record)),
         ProcessEvent::SessionDeleted { id } => format!("deleted {id}"),
-        ProcessEvent::Resident { id } => format!("resident {id}"),
+        ProcessEvent::Resident => "resident".to_string(),
         ProcessEvent::Released { id } => format!("released {id}"),
         ProcessEvent::Turn {
             event: TurnEvent::Started(opening),
@@ -98,10 +98,7 @@ fn said(event: &ProcessEvent) -> String {
             change.item.state()
         ),
         ProcessEvent::Task(task) => format!("task {} {:?}", task.id, task.status),
-        ProcessEvent::Child { event, .. } => format!("child {event:?}"),
-        ProcessEvent::McpServer { name, status } => format!("server {name} {status:?}"),
-        ProcessEvent::McpServerRemoved { name } => format!("removed {name}"),
-        ProcessEvent::Applied(applied) => format!("applied {:?}", applied.edit),
+        ProcessEvent::Child { event } => format!("child {event:?}"),
         ProcessEvent::Gap { missed } => format!("gap {missed:?}"),
     }
 }
@@ -126,7 +123,6 @@ fn shared(event: &Event) -> Option<String> {
         },
         Event::Task(task) => ProcessEvent::Task(task.clone()),
         Event::Child(event) => ProcessEvent::Child {
-            session,
             event: event.clone(),
         },
         Event::Session(record) if record.row.is_some() => ProcessEvent::Session(record.clone()),
@@ -135,42 +131,53 @@ fn shared(event: &Event) -> Option<String> {
     Some(said(&as_shared))
 }
 
-/// A server's removal, as one event a test publishes by the dozen.
-fn removed(number: usize) -> ProcessEvent {
-    ProcessEvent::McpServerRemoved {
-        name: number.to_string(),
+/// The deletion of the session numbered `number`, as one event a test publishes by the dozen.
+fn deleted(number: u128) -> ProcessEvent {
+    ProcessEvent::SessionDeleted {
+        id: Uuid::from_u128(number),
     }
+}
+
+/// [`deleted`]'s event in the words [`said`] gives it.
+fn deleted_said(number: u128) -> String {
+    format!("deleted {}", Uuid::from_u128(number))
 }
 
 // The stream.
 
 /// A subscriber that comes back after an id is handed what followed it while the ring holds all of
 /// it; once it does not, a `Gap` counting what it is not handed, and an uncounted one for an id
-/// this stream never issued, each followed by everything the ring holds. One that read nothing
-/// comes back after where it began and misses nothing, and one that asks for everything held is
-/// handed the ring and no gap.
+/// this stream never issued, each followed by everything the ring holds. One that comes back after
+/// where the stream began misses nothing, and one that asks for everything held is handed the ring
+/// and no gap.
 #[tokio::test(start_paused = true)]
 async fn a_subscriber_coming_back_past_the_ring_s_reach_is_told_its_gap_then_handed_the_ring() {
     let stream = ProcessStream::new(&clock(), 4);
-    let began = stream.subscribe(ReadFrom::Now).joined_after();
-    stream.publish(removed(0));
-    stream.publish(removed(1));
+    let began = stream.began_for_test();
+    stream.publish(deleted(0));
+    stream.publish(deleted(1));
     let mut again = stream.subscribe(ReadFrom::After(began));
-    assert_eq!(told(&mut again), ["removed 0", "removed 1"]);
+    assert_eq!(told(&mut again), [deleted_said(0), deleted_said(1)]);
 
     for number in 2..7 {
-        stream.publish(removed(number));
+        stream.publish(deleted(number));
     }
-    let ring = ["removed 3", "removed 4", "removed 5", "removed 6"];
+    let ring: Vec<String> = (3..7).map(deleted_said).collect();
     let mut behind = stream.subscribe(ReadFrom::After(began));
-    assert_eq!(told(&mut behind), [&["gap Some(3)"][..], &ring].concat());
-    let mut stranger = stream.subscribe(ReadFrom::After(EventId(1)));
-    assert_eq!(told(&mut stranger), [&["gap None"][..], &ring].concat());
+    assert_eq!(
+        told(&mut behind),
+        [vec!["gap Some(3)".to_string()], ring.clone()].concat()
+    );
+    let mut stranger = stream.subscribe(ReadFrom::After(crate::runtime::event::EventId(1)));
+    assert_eq!(
+        told(&mut stranger),
+        [vec!["gap None".to_string()], ring.clone()].concat()
+    );
     let mut joining = stream.subscribe(ReadFrom::Held);
     assert_eq!(told(&mut joining), ring);
-    stream.publish(removed(7));
+    stream.publish(deleted(7));
     for subscription in [&mut behind, &mut stranger, &mut joining] {
-        assert_eq!(told(subscription), ["removed 7"], "and goes on");
+        assert_eq!(told(subscription), [deleted_said(7)], "and goes on");
     }
 }
 
@@ -192,7 +199,7 @@ async fn a_sub_agent_s_tee_shares_no_prompt() {
     tee.share(&Event::Child(ChildEvent::Ended { child: id }), None);
     drop(tee);
     assert_eq!(told(&mut subscription), [
-        format!("resident {id}"),
+        "resident".to_string(),
         format!("child Ended {{ child: {id} }}"),
         format!("released {id}"),
     ]);
@@ -267,43 +274,20 @@ async fn a_subscriber_that_misses_nothing_is_handed_all_it_has_not_read() {
     let mut whole = runtime.subscribe_missing_nothing(ReadFrom::Now);
     let published = 300;
     for number in 0..published {
-        runtime.announce(removed(number));
+        runtime.announce(deleted(number));
     }
-    let all: Vec<String> = (0..published)
-        .map(|number| format!("removed {number}"))
-        .collect();
-    let removals: Vec<String> = told(&mut whole)
+    let all: Vec<String> = (0..published).map(deleted_said).collect();
+    let deletions: Vec<String> = told(&mut whole)
         .into_iter()
-        .filter(|said| said.starts_with("removed") || said.starts_with("gap"))
+        .filter(|said| said.starts_with("deleted") || said.starts_with("gap"))
         .collect();
-    assert_eq!(removals, all);
+    assert_eq!(deletions, all);
     let lagging = told(&mut behind);
     assert!(
         lagging
             .first()
             .is_some_and(|first| first.starts_with("gap")),
         "{lagging:?}"
-    );
-}
-
-/// The stream tells what the MCP client tells its observer as it was given: a status as the
-/// server's status, and a removal as a removal, never as a status.
-#[tokio::test(start_paused = true)]
-async fn the_stream_tells_a_server_s_status_as_given_and_its_removal_as_a_removal() {
-    let stream = ProcessStream::new(&clock(), 16);
-    let mut subscription = stream.subscribe(ReadFrom::Now);
-    let failed = ServerStatus::Failed {
-        error: "down".to_string(),
-        needs: None,
-    };
-    stream.server_status_changed("local", &failed);
-    stream.server_removed("local");
-    let held = held(&mut subscription);
-    assert!(
-        matches!(&held[..], [status, removal]
-            if matches!(&**status, ProcessEvent::McpServer { name, status } if name == "local" && *status == failed)
-                && matches!(&**removal, ProcessEvent::McpServerRemoved { name } if name == "local")),
-        "{held:?}"
     );
 }
 
@@ -314,7 +298,7 @@ async fn a_dropped_subscription_is_let_go_of_at_the_next_push_or_subscription() 
     let stream = ProcessStream::new(&clock(), 16);
     drop(stream.subscribe(ReadFrom::Now));
     assert_eq!(stream.held_for_test(), (1, 1));
-    stream.publish(removed(0));
+    stream.publish(deleted(0));
     assert_eq!(stream.held_for_test(), (0, 0), "let go of at the push");
     drop(stream.subscribe(ReadFrom::Now));
     let _kept = stream.subscribe(ReadFrom::Now);
@@ -355,7 +339,6 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
             settings: settings.clone(),
             row,
             profile: ProfileFit {
-                refused: None,
                 reads_images: false,
             },
         }))
@@ -470,7 +453,7 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
     let stream = Arc::new(ProcessStream::new(&clock(), 64));
     let mut subscription = stream.subscribe(ReadFrom::Now);
     let mut tee = Tee::new(&stream, Sharing::Root, Entering::Stored(id));
-    let mut expected = vec![format!("resident {id}")];
+    let mut expected = vec!["resident".to_string()];
     for (event, shared) in table {
         tee.share(&event, None);
         expected.extend(shared);
@@ -812,7 +795,7 @@ async fn a_session_created_with_its_row_is_told_created_then_resident_and_opened
     let id = handle.id().expect("its row is written");
     assert_eq!(told(&mut process), [
         format!("created {id}"),
-        format!("resident {id}")
+        "resident".to_string()
     ]);
     scripts.give(id, vec![text_round("hello")]);
     run_a_turn(&handle, "hi").await;
@@ -829,7 +812,7 @@ async fn a_session_created_with_its_row_is_told_created_then_resident_and_opened
     answered(runtime.session(id).status())
         .await
         .expect("opened again");
-    assert_eq!(told(&mut process), [format!("resident {id}")]);
+    assert_eq!(told(&mut process), ["resident".to_string()]);
 }
 
 /// A session whose row its first turn writes is told nothing before it: a setting changed meanwhile
@@ -856,7 +839,7 @@ async fn a_session_created_at_its_first_turn_is_told_created_then_resident_ahead
     let told = told(&mut process);
     assert_eq!(
         told.get(..2),
-        Some(&[format!("created {id}"), format!("resident {id}")][..]),
+        Some(&[format!("created {id}"), "resident".to_string()][..]),
         "{told:?}"
     );
     assert!(
@@ -884,25 +867,6 @@ async fn an_opening_that_fails_tells_nothing() {
     .await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(told(&mut process), Vec::<String>::new());
-}
-
-/// A runtime tells its process stream the status its MCP client gives a server: one whose connect
-/// fails is told failed, whether the failure came before the subscription or after it.
-#[tokio::test(start_paused = true)]
-async fn a_runtime_tells_its_process_stream_that_a_server_failed_to_connect() {
-    let install = Install::with(
-        "\n[[mcp.servers]]\nname = \"local\"\ntransport = \"stdio\"\ncommand = \
-         \"/nonexistent/meka-test-server\"\n",
-    );
-    let scripts = Scripts::new();
-    let runtime = install.runtime(&scripts).await;
-    let mut process = runtime.subscribe(ReadFrom::After(runtime.stream().began_for_test()));
-    let told = answered(process.next()).await.expect("the stream goes on");
-    assert!(
-        matches!(&*told.event, ProcessEvent::McpServer { name, status: ServerStatus::Failed { .. } } if name == "local"),
-        "{:?}",
-        told.event
-    );
 }
 
 /// A session deleted as it is let go for idleness is told deleted row by row, its sub-agents'

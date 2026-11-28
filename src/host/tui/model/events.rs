@@ -147,7 +147,7 @@ impl Transcript {
                 because: HistoryChange::Unread,
             } => self.handed(*position),
             // What a reload reads again is the screen's to decide, by the reason.
-            Event::HistoryChanged { .. } | Event::Gap { .. } | Event::Closed(_) => {}
+            Event::HistoryChanged { .. } | Event::Gap { .. } | Event::Closed => {}
             // The compaction's row shows its checkpoint once it lands, from the record.
             Event::Compaction(_) => {}
             // The gauge, the prompts and the sub-agents are drawn beside the transcript.

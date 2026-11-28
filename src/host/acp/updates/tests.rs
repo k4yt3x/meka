@@ -14,9 +14,7 @@ use meka_base::{
 };
 
 use super::{super::tests::lines, *};
-use crate::runtime::event::{
-    EventId, Numbered, ProfileFit, RowPosition, SessionState, TurnInFlight,
-};
+use crate::runtime::event::{EventId, Numbered, ProfileFit, RowPosition, TurnInFlight};
 
 fn session_id() -> Uuid {
     Uuid::from_u128(7)
@@ -54,17 +52,13 @@ fn record(level: Permission, title: &str) -> SessionRecord {
             turn_count: 0,
             usage: TurnUsage::default(),
         }),
-        profile: ProfileFit {
-            refused: None,
-            reads_images: true,
-        },
+        profile: ProfileFit { reads_images: true },
     }
 }
 
 fn snapshot(record: SessionRecord, turn: Option<TurnOpening>) -> Snapshot {
     Snapshot {
         session: record,
-        state: SessionState::Idle,
         turn: turn.map(|opening| TurnInFlight {
             opening,
             message: None,
@@ -73,7 +67,6 @@ fn snapshot(record: SessionRecord, turn: Option<TurnOpening>) -> Snapshot {
         last_turn: None::<Numbered<TurnClosing>>,
         prompts: Vec::new(),
         checklist: Vec::new(),
-        context: None,
         children_at_work: Vec::new(),
         position: RowPosition(0),
         event: EventId(0),
@@ -1005,7 +998,6 @@ fn a_prompted_checkpoint_call_is_completed_on_the_card_its_prompt_opened() {
     let said = lines(&updates.take(&Event::Prompt(PromptEvent::Opened(prompt))));
     assert!(said[0].starts_with("card c1-1 "), "{said:?}");
     let said = lines(&updates.take(&Event::Compaction(CompactionEvent::Call {
-        id: "c1".to_string(),
         call: Box::new(CheckpointCall {
             id: "c1-1".to_string(),
             name: "memory_write".to_string(),

@@ -34,7 +34,6 @@ use meka_base::{
     },
     fs::FileLock,
     permission::Permission,
-    stats::TokenUsage,
     task::BackgroundTask,
     turn::{TurnEnding, TurnSource},
 };
@@ -125,15 +124,13 @@ pub(crate) enum EngineFact {
     TurnStarted {
         turn_id: Uuid,
     },
-    TurnOpened {
-        permission: Permission,
-    },
+    TurnOpened,
     TurnFinished,
     TurnEnded {
         turn_id: Uuid,
         ending: TurnEnding,
     },
-    TokenUsage(TokenUsage),
+    TokenUsage,
     PromptWithdrawn,
     /// A turn's row was written, a compaction's run between turns included: what its start says.
     TurnRowOpened {
@@ -143,10 +140,7 @@ pub(crate) enum EngineFact {
         started_at: DateTime<Utc>,
     },
     /// A turn's row was closed.
-    TurnRowClosed {
-        turn_id: Uuid,
-        ending: TurnEnding,
-    },
+    TurnRowClosed,
 }
 
 /// One write of the conversation: its rows, in the order written, and the inbox items it changed
@@ -201,7 +195,8 @@ struct TurnSide {
 
 impl Sink {
     /// A sink writing onto `store`, and the end of its channel the session's side reads.
-    pub(crate) fn new(
+    #[cfg(test)]
+    pub(crate) fn for_test(
         store: Store,
         asks: Arc<dyn Asks>,
         shows_reasoning: Arc<AtomicBool>,
@@ -387,12 +382,11 @@ impl Journal for Sink {
 
     async fn close_turn(&self, turn_id: Uuid, ending: &TurnEnding) -> Result<()> {
         self.journal.close_turn(turn_id, ending).await?;
-        let ending = ending.clone();
         self.send(|drafts| {
             if drafts.turn == Some(turn_id) {
                 drafts.turn = None;
             }
-            vec![Report::Fact(EngineFact::TurnRowClosed { turn_id, ending })]
+            vec![Report::Fact(EngineFact::TurnRowClosed)]
         })
         .await;
         Ok(())
@@ -682,18 +676,14 @@ impl Drafts {
                 self.begin_turn(turn_id);
                 out.push(Report::Fact(EngineFact::TurnStarted { turn_id }));
             }
-            FrontendEvent::TurnOpened { permission } => {
-                out.push(Report::Fact(EngineFact::TurnOpened { permission }));
-            }
+            FrontendEvent::TurnOpened { .. } => out.push(Report::Fact(EngineFact::TurnOpened)),
             FrontendEvent::TurnEnded { turn_id, ending } => {
                 self.end_reply();
                 out.push(Report::Fact(EngineFact::TurnEnded { turn_id, ending }));
             }
             FrontendEvent::TurnFinished => out.push(Report::Fact(EngineFact::TurnFinished)),
             FrontendEvent::PromptWithdrawn => out.push(Report::Fact(EngineFact::PromptWithdrawn)),
-            FrontendEvent::TokenUsage(usage) => {
-                out.push(Report::Fact(EngineFact::TokenUsage(usage)));
-            }
+            FrontendEvent::TokenUsage(_) => out.push(Report::Fact(EngineFact::TokenUsage)),
             // A user-role message does not stream: its row is written as it enters the
             // conversation, and is what announces it, with the tasks it reports and the items it
             // carries ahead of it.
@@ -899,7 +889,7 @@ impl Drafts {
             }
             FrontendEvent::Notice(notice) => {
                 let kind = match notice.redaction {
-                    Some(redaction) => NoticeKind::Redaction(redaction),
+                    Some(_) => NoticeKind::Redaction,
                     None => match notice.kind {
                         meka_base::frontend::NoticeKind::Advisory => NoticeKind::Advisory,
                         meka_base::frontend::NoticeKind::StageDirection => {
@@ -928,9 +918,7 @@ impl Drafts {
                 is_error,
                 display,
             } => {
-                let compaction = self.compaction.clone().unwrap_or_else(|| id.clone());
                 out.push(Report::event(Event::Compaction(CompactionEvent::Call {
-                    id: compaction,
                     call: Box::new(CheckpointCall {
                         id,
                         name,

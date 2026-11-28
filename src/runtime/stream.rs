@@ -3,21 +3,19 @@
 //!
 //! A resident session shares its turns, prompts, inbox changes, tasks, children and record through
 //! its [`Tee`], in the one call that publishes them on its own stream, so the two agree on its
-//! order; what no resident session's task publishes (a change to a dormant session, an MCP
-//! server's status) is announced by whoever makes it. Nothing waits on the stream: a push is made
-//! under a lock held for that push alone, and a subscriber that falls behind is told `Gap`.
+//! order; what no resident session's task publishes (a change to a dormant session) is announced
+//! by whoever makes it. Nothing waits on the stream: a push is made under a lock held for that push
+//! alone, and a subscriber that falls behind is told `Gap`.
 
 use std::sync::{Arc, Mutex};
 
 use meka_base::{clock::Clock, task::BackgroundTask};
-use meka_mcp::{ServerStatus, ServerStatusObserver};
 use uuid::Uuid;
 
 use super::{
-    apply::Applied,
     event::{
-        ChildEvent, ClosedBecause, Event, EventId, HighWaterMark, InboxChange, PromptEvent,
-        Published, Publisher, ReadFrom, Reader, SessionRecord, TurnEvent, Vocabulary,
+        ChildEvent, Event, HighWaterMark, InboxChange, PromptEvent, Published, Publisher, ReadFrom,
+        Reader, SessionRecord, TurnEvent, Vocabulary,
     },
     process::Runtime,
 };
@@ -33,9 +31,7 @@ pub(crate) enum ProcessEvent {
         id: Uuid,
     },
     /// A session is resident here from now on.
-    Resident {
-        id: Uuid,
-    },
+    Resident,
     /// A session resident here was let go.
     Released {
         id: Uuid,
@@ -59,19 +55,7 @@ pub(crate) enum ProcessEvent {
     },
     Task(BackgroundTask),
     Child {
-        session: Uuid,
         event: ChildEvent,
-    },
-    /// An edit of the installation, applied to what runs here.
-    Applied(Box<Applied>),
-    /// An MCP server's state as it changed.
-    McpServer {
-        name: String,
-        status: ServerStatus,
-    },
-    /// An MCP server was taken out of the running client.
-    McpServerRemoved {
-        name: String,
     },
     /// Said to one subscriber: events it was owed are lost to it, this many when that can be
     /// counted.
@@ -90,7 +74,7 @@ impl Vocabulary for ProcessEvent {
     }
 
     /// None: a subscription ends with nothing said, once what it holds is read.
-    fn closed(_because: ClosedBecause) -> Option<Self> {
+    fn closed() -> Option<Self> {
         None
     }
 }
@@ -104,13 +88,13 @@ pub(crate) struct ProcessStream {
     /// The position before its first event, which a test subscribes after to be handed every
     /// event the ring still holds.
     #[cfg(test)]
-    began: EventId,
+    began: super::event::EventId,
 }
 
 enum Streaming {
     Open(Publisher<ProcessEvent>),
-    /// Closed by the process's shutdown, after this id, the last it issued.
-    Closed(EventId),
+    /// Closed by the process's shutdown.
+    Closed,
 }
 
 impl ProcessStream {
@@ -127,7 +111,7 @@ impl ProcessStream {
 
     /// The position before the stream's first event.
     #[cfg(test)]
-    pub(crate) fn began_for_test(&self) -> EventId {
+    pub(crate) fn began_for_test(&self) -> super::event::EventId {
         self.began
     }
 
@@ -137,7 +121,7 @@ impl ProcessStream {
     pub(crate) fn held_for_test(&self) -> (usize, usize) {
         match &*meka_base::sync::lock(&self.streaming) {
             Streaming::Open(publisher) => publisher.held_for_test(),
-            Streaming::Closed(_) => (0, 0),
+            Streaming::Closed => (0, 0),
         }
     }
 
@@ -173,7 +157,6 @@ impl ProcessStream {
                 publisher.forget_detached();
                 let reader = publisher.attach(from);
                 ProcessSubscription {
-                    joined_after: publisher.last_issued(),
                     reader: Some(if misses_nothing {
                         reader.missing_nothing()
                     } else {
@@ -181,42 +164,13 @@ impl ProcessStream {
                     }),
                 }
             }
-            Streaming::Closed(last) => ProcessSubscription {
-                joined_after: *last,
-                reader: None,
-            },
+            Streaming::Closed => ProcessSubscription { reader: None },
         }
     }
 
     /// End every subscription after what it holds, and take no event from now on.
     pub(crate) fn close(&self) {
-        let mut streaming = meka_base::sync::lock(&self.streaming);
-        let Streaming::Open(publisher) = &*streaming else {
-            return;
-        };
-        let last = publisher.last_issued();
-        if let Streaming::Open(publisher) =
-            std::mem::replace(&mut *streaming, Streaming::Closed(last))
-        {
-            publisher.close(ClosedBecause::ShutDown);
-        }
-    }
-}
-
-/// The MCP client tells on whatever task changes a server's state, under that server's state lock:
-/// each tell is one push, and nothing of the client is called back.
-impl ServerStatusObserver for ProcessStream {
-    fn server_status_changed(&self, server: &str, status: &ServerStatus) {
-        self.publish(ProcessEvent::McpServer {
-            name: server.to_string(),
-            status: status.clone(),
-        });
-    }
-
-    fn server_removed(&self, server: &str) {
-        self.publish(ProcessEvent::McpServerRemoved {
-            name: server.to_string(),
-        });
+        *meka_base::sync::lock(&self.streaming) = Streaming::Closed;
     }
 }
 
@@ -224,7 +178,6 @@ impl ServerStatusObserver for ProcessStream {
 pub(crate) struct ProcessSubscription {
     /// None for a subscription made once the stream was closed.
     reader: Option<Reader<ProcessEvent>>,
-    joined_after: EventId,
 }
 
 impl ProcessSubscription {
@@ -235,12 +188,6 @@ impl ProcessSubscription {
             Some(reader) => reader.next().await,
             None => None,
         }
-    }
-
-    /// The last id issued as it subscribed, which its live events follow: a subscriber that has
-    /// read nothing comes back after it and misses nothing.
-    pub(crate) fn joined_after(&self) -> EventId {
-        self.joined_after
     }
 }
 
@@ -302,7 +249,7 @@ impl Tee {
     }
 
     fn resident(&mut self, id: Uuid) {
-        self.stream.publish(ProcessEvent::Resident { id });
+        self.stream.publish(ProcessEvent::Resident);
         self.session = Some(id);
     }
 
@@ -336,7 +283,6 @@ impl Tee {
             },
             Event::Task(task) => ProcessEvent::Task(task.clone()),
             Event::Child(event) => ProcessEvent::Child {
-                session,
                 event: event.clone(),
             },
             Event::Session(record) if record.row.is_some() => ProcessEvent::Session(record.clone()),

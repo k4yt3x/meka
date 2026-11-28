@@ -221,7 +221,7 @@ impl Stand {
                     .expect("enqueued")
             });
         }
-        self.publisher.publish(event);
+        self.publisher.publish_in(event, None);
         while let Some(Some(published)) = self.reader.next().now_or_never() {
             self.published.push((*published.event).clone());
         }
@@ -521,19 +521,6 @@ fn completed_under(published: &[Event], message: MessageRef) -> Vec<ContentBlock
     blocks.into_values().collect()
 }
 
-/// A block's kind, as its wire tag names it.
-fn kind_of(block: &ContentBlock) -> String {
-    serde_json::to_value(block)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("type")
-                .and_then(|kind| kind.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_default()
-}
-
 /// One session's agent on a scripted provider, writing through a sink the stand-in reads.
 struct Harness {
     stand: Stand,
@@ -602,7 +589,7 @@ impl Harness {
             agent.cells().session_id.set(session);
         }
         let shows_reasoning = Arc::new(AtomicBool::new(false));
-        let (sink, reports) = Sink::new(
+        let (sink, reports) = Sink::for_test(
             store.clone(),
             Arc::new(AllowingAsks),
             Arc::clone(&shows_reasoning),
@@ -1403,7 +1390,7 @@ async fn a_reply_after_one_cut_and_left_out_stands_under_its_own_ref() {
     let mut intake = Intake::open(store.clone(), Some(session))
         .await
         .expect("the intake opens");
-    let (sink, mut reports) = Sink::new(
+    let (sink, mut reports) = Sink::for_test(
         store.clone(),
         Arc::new(AllowingAsks),
         Arc::new(AtomicBool::new(false)),
@@ -1485,7 +1472,7 @@ async fn results_an_interrupt_writes_again_joined_stand_under_the_ref_they_were_
         .await
         .expect("the intake opens");
     let mut published = Vec::new();
-    let (sink, mut reports) = Sink::new(
+    let (sink, mut reports) = Sink::for_test(
         store.clone(),
         Arc::new(AllowingAsks),
         Arc::new(AtomicBool::new(false)),
@@ -2100,7 +2087,7 @@ async fn a_turn_sweep_that_deleted_rows_says_history_changed_at_the_logs_end() {
     assert_eq!(said(&intake.take(Report::Swept { session }).await), vec![
         format!("history changed {end} Swept")
     ]);
-    let (sink, mut reports) = Sink::new(
+    let (sink, mut reports) = Sink::for_test(
         store.clone(),
         Arc::new(AllowingAsks),
         Arc::new(AtomicBool::new(false)),
@@ -2240,7 +2227,7 @@ async fn a_write_of_more_rows_than_one_read_holds_is_read_back_whole() {
 
 /// What a sink on a store of its own reports for `events`, emitted in order.
 async fn emitted(events: Vec<FrontendEvent>) -> Vec<Report> {
-    let (sink, mut reports) = Sink::new(
+    let (sink, mut reports) = Sink::for_test(
         store().await,
         Arc::new(AllowingAsks),
         Arc::new(AtomicBool::new(false)),
@@ -2277,8 +2264,8 @@ fn reported(reports: &[Report]) -> Vec<String> {
         .collect()
 }
 
-fn usage() -> TokenUsage {
-    TokenUsage::default()
+fn usage() -> meka_base::stats::TokenUsage {
+    meka_base::stats::TokenUsage::default()
 }
 
 #[tokio::test(start_paused = true)]
@@ -2590,7 +2577,7 @@ fn outputs(reports: &[Report]) -> Vec<(String, Option<String>)> {
 /// goes just ahead of the call's result. Each call is held apart.
 #[tokio::test(start_paused = true)]
 async fn a_command_s_output_is_coalesced_per_call_and_flushed_ahead_of_its_result() {
-    let (sink, mut reports) = Sink::new(
+    let (sink, mut reports) = Sink::for_test(
         store().await,
         Arc::new(AllowingAsks),
         Arc::new(AtomicBool::new(false)),
@@ -2717,7 +2704,7 @@ async fn output_of_a_call_never_started_publishes_nothing() {
 async fn a_user_role_message_announces_nothing_and_its_row_stands_under_no_preview() {
     let store = store().await;
     let (session, turn) = session_with_a_turn(&store).await;
-    let (sink, mut reports) = Sink::new(
+    let (sink, mut reports) = Sink::for_test(
         store.clone(),
         Arc::new(AllowingAsks),
         Arc::new(AtomicBool::new(false)),
@@ -2781,7 +2768,7 @@ async fn a_user_role_message_announces_nothing_and_its_row_stands_under_no_previ
 #[tokio::test(start_paused = true)]
 async fn the_sink_tells_the_engine_whether_reasoning_is_shown() {
     let shows_reasoning = Arc::new(AtomicBool::new(false));
-    let (sink, _reports) = Sink::new(
+    let (sink, _reports) = Sink::for_test(
         store().await,
         Arc::new(AllowingAsks),
         Arc::clone(&shows_reasoning),
@@ -2835,7 +2822,7 @@ async fn what_says_something_of_the_session_is_published_as_it_is() {
                 ..
             }),
             Event::Notice(Notice {
-                kind: NoticeKind::Redaction(_),
+                kind: NoticeKind::Redaction,
                 ..
             }),
         ]),
@@ -2875,8 +2862,8 @@ async fn a_compaction_is_its_start_and_its_calls_under_its_id() {
         reports.len() == 2
             && matches!(reports.iter().filter_map(event_of).collect::<Vec<_>>().as_slice(), [
         Event::Compaction(CompactionEvent::Started { id: started, .. }),
-        Event::Compaction(CompactionEvent::Call { id: under, call }),
-    ] if started == "c-1" && under == "c-1" && call.id == "c-1/0"),
+        Event::Compaction(CompactionEvent::Call { call }),
+    ] if started == "c-1" && call.id == "c-1/0"),
         "{reports:?}"
     );
 }

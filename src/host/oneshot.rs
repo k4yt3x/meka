@@ -244,7 +244,7 @@ impl Run {
                 Event::Turn(TurnEvent::Ended(closing)) if closing.turn_id == turn_id => {
                     break closing.clone();
                 }
-                Event::Closed(_) => anyhow::bail!("the session closed before its turn ended"),
+                Event::Closed => anyhow::bail!("the session closed before its turn ended"),
                 event => told.take(event),
             }
         };

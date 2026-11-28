@@ -2153,9 +2153,7 @@ fn a_reply_s_stop_is_not_said_in_the_next_turn() {
 /// What an observer is handed as it attaches to a session at `position`, whose list is `checklist`
 /// and which has no row and no turn in flight.
 fn snapshot(position: i64, checklist: Vec<meka_base::checklist::ChecklistItem>) -> Event {
-    use crate::runtime::event::{
-        EventId, ProfileFit, SessionRecord, SessionSettings, SessionState, Snapshot,
-    };
+    use crate::runtime::event::{EventId, ProfileFit, SessionRecord, SessionSettings, Snapshot};
     Event::Attached(Box::new(Snapshot {
         session: SessionRecord {
             settings: SessionSettings {
@@ -2170,16 +2168,13 @@ fn snapshot(position: i64, checklist: Vec<meka_base::checklist::ChecklistItem>) 
             },
             row: None,
             profile: ProfileFit {
-                refused: None,
                 reads_images: false,
             },
         },
-        state: SessionState::Idle,
         turn: None,
         last_turn: None,
         prompts: Vec::new(),
         checklist,
-        context: None,
         children_at_work: Vec::new(),
         position: RowPosition(position),
         event: EventId(0),

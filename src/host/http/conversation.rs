@@ -290,7 +290,7 @@ pub(crate) async fn turn(
     Path((id, turn_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<TurnView>, ProblemDetail> {
     match state.runtime.catalog().turn(id, turn_id).await {
-        Ok(found) => Ok(Json(TurnView::new(&found.turn, api_wording))),
+        Ok(found) => Ok(Json(TurnView::new(&found, api_wording))),
         Err(error @ MekaError::TurnNotFound { .. }) => {
             tracing::debug!("answered 404 for turn {turn_id} of session {id}: {error}");
             Err(turn_not_found(id, turn_id))

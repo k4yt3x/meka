@@ -495,7 +495,7 @@ impl Reader {
                     Gap { dropped: *missed }.event(Some(self.terms.session)),
                 ])
             }
-            Event::Closed(_) => self
+            Event::Closed => self
                 .turn
                 .take()
                 .map(|turn| Out::Frame(detached(turn.turn_id, self.terms.session)))
@@ -1095,7 +1095,7 @@ fn notice_view(notice: &Notice) -> NoticeView {
                 })
             }
         },
-        NoticeKind::Advisory | NoticeKind::StageDirection | NoticeKind::Redaction(_) => {
+        NoticeKind::Advisory | NoticeKind::StageDirection | NoticeKind::Redaction => {
             meka_base::frontend::Notice {
                 level: notice.level,
                 text: notice.text.clone(),
@@ -1385,11 +1385,9 @@ impl ServerFeed {
             ),
             ProcessEvent::Child {
                 event: ChildEvent::Started { child, .. },
-                ..
             } => due(*child, SseEventType::SessionUpdated, Some(true)),
             ProcessEvent::Child {
                 event: ChildEvent::Ended { child },
-                ..
             } => due(*child, SseEventType::SessionUpdated, Some(false)),
             ProcessEvent::Turn {
                 session,
@@ -1421,13 +1419,10 @@ impl ServerFeed {
                 vec![Out::Frame(Gap { dropped: *missed }.event(None))]
             }
             ProcessEvent::Turn { .. }
-            | ProcessEvent::Resident { .. }
+            | ProcessEvent::Resident
             | ProcessEvent::Released { .. }
             | ProcessEvent::Inbox { .. }
-            | ProcessEvent::Task(_)
-            | ProcessEvent::Applied(_)
-            | ProcessEvent::McpServer { .. }
-            | ProcessEvent::McpServerRemoved { .. } => Vec::new(),
+            | ProcessEvent::Task(_) => Vec::new(),
         }
     }
 }

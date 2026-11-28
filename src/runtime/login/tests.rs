@@ -24,7 +24,6 @@ use crate::runtime::{
     assembly::{HostServing, Unservable},
     event::ReadFrom,
     process::tests::{Install, Scripts, logged, text, within},
-    stream::{ProcessEvent, ProcessSubscription},
 };
 
 // Fixtures.
@@ -60,15 +59,6 @@ async fn still_waits(future: &mut (impl Future + Unpin)) -> bool {
     tokio::time::timeout(Duration::from_secs(1), future)
         .await
         .is_err()
-}
-
-/// What `subscription` holds now, without waiting.
-fn held(subscription: &mut ProcessSubscription) -> Vec<Arc<ProcessEvent>> {
-    let mut held = Vec::new();
-    while let Some(Some(published)) = subscription.next().now_or_never() {
-        held.push(published.event);
-    }
-    held
 }
 
 fn file_of(install: &Install) -> String {
@@ -456,7 +446,7 @@ async fn begin_is_answered_once_the_address_and_what_completes_the_login_are_out
     let login = within(begin).await.expect("begun");
     let lapses = began + chrono::Duration::from_std(ACCOUNT_LOGIN_LIFETIME).expect("a lifetime");
     assert!(
-        matches!(runtime.logins().status(login), Some(LoginState::Waiting { subject, committing: false, expires_at }) if subject == spare() && expires_at == lapses),
+        matches!(runtime.logins().status(login), Some(LoginState::Waiting { expires_at }) if expires_at == lapses),
         "{:?}",
         runtime.logins().status(login)
     );
@@ -555,10 +545,7 @@ async fn a_login_whose_commit_has_begun_is_left_to_it_and_a_second_runs_beside_i
     assert!(
         matches!(
             runtime.logins().status(first),
-            Some(LoginState::Waiting {
-                committing: true,
-                ..
-            })
+            Some(LoginState::Waiting { .. })
         ),
         "{:?}",
         runtime.logins().status(first)
@@ -567,7 +554,7 @@ async fn a_login_whose_commit_has_begun_is_left_to_it_and_a_second_runs_beside_i
     drop(hold);
     within(removal).await.expect("removed");
     assert!(
-        matches!(within(first_end).await, Ok(LoginEnd::Committed(_))),
+        matches!(within(first_end).await, Ok(LoginEnd::Committed)),
         "{:?}",
         runtime.logins().status(first)
     );
@@ -605,7 +592,7 @@ async fn a_login_past_its_lifetime_lapses_unless_it_is_committing() {
     drop(hold);
     within(removal).await.expect("removed");
     assert!(
-        matches!(within(ended).await, Ok(LoginEnd::Committed(_))),
+        matches!(within(ended).await, Ok(LoginEnd::Committed)),
         "{:?}",
         runtime.logins().status(committing)
     );
@@ -723,13 +710,12 @@ async fn a_line_the_host_holds_is_not_read_by_a_flow_whose_login_has_ended() {
 }
 
 /// A login that ends as its flow returns commits nothing of what it returned: nothing is stored,
-/// nothing is told, and it keeps the end it was given.
+/// and it keeps the end it was given.
 #[tokio::test(start_paused = true)]
 async fn a_login_ended_as_its_flow_returns_commits_nothing() {
     let install = Install::with(LOGINS);
     let (runtime, flows) = scripted(&install).await;
     flows.then(Act::CommitsWhenLetGo);
-    let mut process = runtime.subscribe(ReadFrom::Now);
     let first = begun(&runtime, spare()).await;
     within(flows.paused.notified()).await;
     // Let go and replaced at once: the flow's answer and the login's end meet in one poll.
@@ -738,13 +724,6 @@ async fn a_login_ended_as_its_flow_returns_commits_nothing() {
     within(second).await.expect("begun");
     assert!(matches!(end_of(&runtime, first).await, LoginEnd::Replaced));
     assert_eq!(stored_token(&runtime, "spare").await, None);
-    let told = held(&mut process);
-    assert!(
-        !told
-            .iter()
-            .any(|event| matches!(&**event, ProcessEvent::Applied(_))),
-        "{told:?}"
-    );
 }
 
 /// A write that leaves a file which does not parse ends no login: the check reads nothing of it.
@@ -911,10 +890,7 @@ async fn leaving_leaves_a_login_whose_commit_has_begun_to_its_commit() {
     assert!(
         matches!(
             runtime.logins().status(login),
-            Some(LoginState::Waiting {
-                committing: true,
-                ..
-            })
+            Some(LoginState::Waiting { .. })
         ),
         "{:?}",
         runtime.logins().status(login)
@@ -924,51 +900,19 @@ async fn leaving_leaves_a_login_whose_commit_has_begun_to_its_commit() {
     assert!(matches!(within(ended).await, Ok(LoginEnd::ShutDown)));
 }
 
-/// A login tells the process stream nothing but the `Applied` its commit tells: an account's as
-/// its credential stored; one that failed tells nothing.
+/// An MCP server's login commits its grant through the queue, stored as a secret of the OAuth
+/// kind.
 #[tokio::test(start_paused = true)]
-async fn a_login_tells_the_process_stream_its_commit_s_applied_alone() {
-    let install = Install::with(SPARE);
-    let (runtime, flows) = scripted(&install).await;
-    let mut process = runtime.subscribe(ReadFrom::Now);
-    flows.then(Act::Fails).then(Act::Commits);
-    let failed = begun(&runtime, spare()).await;
-    assert!(matches!(
-        end_of(&runtime, failed).await,
-        LoginEnd::Failed(_)
-    ));
-    let committed = begun(&runtime, spare()).await;
-    let LoginEnd::Committed(applied) = end_of(&runtime, committed).await else {
-        panic!("committed: {:?}", runtime.logins().status(committed));
-    };
-    assert_eq!(applied.edit, Edited::AccountCredentialStored {
-        name: "spare".to_string()
-    });
-    let told: Vec<String> = held(&mut process)
-        .iter()
-        .map(|event| format!("{event:?}"))
-        .collect();
-    assert!(
-        matches!(&told[..], [only] if only.starts_with("Applied(")),
-        "{told:?}"
-    );
-}
-
-/// An MCP server's login commits its grant through the queue, told as a secret stored of the
-/// OAuth kind.
-#[tokio::test(start_paused = true)]
-async fn a_server_s_login_commits_its_grant_told_as_its_oauth_secret_stored() {
+async fn a_server_s_login_commits_its_grant_as_its_oauth_secret() {
     let install = Install::with(LOGINS);
     let (runtime, flows) = scripted(&install).await;
     flows.then(Act::Commits);
     let login = begun(&runtime, docs()).await;
-    let LoginEnd::Committed(applied) = end_of(&runtime, login).await else {
-        panic!("committed: {:?}", runtime.logins().status(login));
-    };
-    assert_eq!(applied.edit, Edited::ServerSecretStored {
-        name: "docs".to_string(),
-        kind: McpCredentialKind::OAuth,
-    });
+    assert!(
+        matches!(end_of(&runtime, login).await, LoginEnd::Committed),
+        "committed: {:?}",
+        runtime.logins().status(login)
+    );
     let stored = runtime
         .store_for_test()
         .token_store()
@@ -1296,7 +1240,8 @@ fn paste_the_code(desk: &Desk) -> String {
 /// endpoint rejects ends failed in the endpoint's words, one it answers with what is not a token
 /// ends failed as unanswered, each logged once, and the next commits through the queue; nothing
 /// secret is in what the door answers or what is logged: not the state or the verifier, the code
-/// pasted, the endpoint's reply, or the tokens.
+/// pasted, the endpoint's reply, or the tokens; and nothing of the three is told on the process
+/// stream.
 #[tokio::test]
 async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_logged() {
     let endpoint = soon(TokenEndpoint::start()).await;
@@ -1305,6 +1250,7 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
         endpoint.url
     ));
     let runtime = soon(install.runtime(&Scripts::new())).await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
     let (logs, _guard) = logged();
     let subject = LoginSubject::Account("claude".to_string());
     let mut said = Vec::new();
@@ -1329,10 +1275,12 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
         matches!(&ends[..], [
             LoginEnd::Failed(MekaError::AccountLoginRejected { account, message }),
             LoginEnd::Failed(MekaError::AccountLoginUnanswered { account: unanswered }),
-            LoginEnd::Committed(_),
+            LoginEnd::Committed,
         ] if account == "claude" && message.contains("invalid_grant") && unanswered == "claude"),
         "{ends:?}"
     );
+    let told = process.next().now_or_never();
+    assert!(told.is_none(), "a login tells nothing: {told:?}");
     assert_eq!(
         soon(stored_token(&runtime, "claude")).await.as_deref(),
         Some("SECRET-ACCESS")

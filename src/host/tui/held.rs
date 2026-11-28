@@ -31,9 +31,7 @@ use crate::{
     },
     runtime::{
         edits::Fork,
-        event::{
-            Answer, ClosedBecause, Event, ObserverId, PromptId, SessionState, Snapshot, TurnEvent,
-        },
+        event::{Answer, Event, ObserverId, PromptId, SessionState, Snapshot, TurnEvent},
         handle::{
             Enqueued, Leave, NewInboxItem, NewTurn, SessionHandle, TurnInput, TurnOrigin,
             Undelivered,
@@ -558,7 +556,6 @@ impl Held {
                     // since leaves it waiting, and given up on if it ignores its stop.
                     let leave = Leave {
                         reason: CancelReason::ServerShutdown,
-                        closed: ClosedBecause::Released,
                         give_up_after: Some(BACKGROUND_EXIT_GRACE),
                     };
                     if let Err(error) = held.release_for(leave, Undelivered::Stay).await {

@@ -8,8 +8,7 @@
 //! connector's own bound. A login ends when it commits or fails, when its lifetime passes, when its
 //! address is not out within a minute, when another replaces it, when a write leaves the file
 //! without its subject, and at shutdown, each its own [`LoginEnd`]; once its commit has begun, only
-//! the commit's answer ends it. Nothing of a login is on the process stream but the `Applied` its
-//! commit tells.
+//! the commit's answer ends it.
 
 use std::{
     collections::HashMap,
@@ -98,11 +97,9 @@ impl std::fmt::Display for LoginId {
 /// Where a login stands.
 #[derive(Debug, Clone)]
 pub(crate) enum LoginState {
-    /// Waiting for the person, or, once `committing`, for its commit's answer.
+    /// Waiting for the person, or for its commit's answer.
     Waiting {
-        subject: LoginSubject,
         expires_at: DateTime<Utc>,
-        committing: bool,
     },
     Ended(LoginEnd),
 }
@@ -111,7 +108,7 @@ pub(crate) enum LoginState {
 #[derive(Debug, Clone)]
 pub(crate) enum LoginEnd {
     /// Its credential is stored and the file served.
-    Committed(Box<Applied>),
+    Committed,
     /// Its flow failed, or its commit was refused, or written and not served, or its task ended
     /// before the login did.
     Failed(MekaError),
@@ -306,8 +303,7 @@ impl Runtime {
 }
 
 /// The door for the browser logins: an account's or an MCP server's, each with the host's own
-/// prompt as the person's side of it. A host asks it where a login stands; nothing of a login is
-/// on the process stream but the `Applied` its commit tells.
+/// prompt as the person's side of it. A host asks it where a login stands.
 pub(crate) struct Logins {
     runtime: Runtime,
 }
@@ -344,10 +340,8 @@ impl Logins {
         held.sweep();
         let state = held.logins.get(&login).map(|entry| match &entry.phase {
             Phase::Ended(end) => LoginState::Ended(end.clone()),
-            phase => LoginState::Waiting {
-                subject: entry.subject.clone(),
+            Phase::Waiting | Phase::Committing => LoginState::Waiting {
                 expires_at: entry.expires_at,
-                committing: matches!(phase, Phase::Committing),
             },
         });
         drop(held);
@@ -772,13 +766,13 @@ async fn run_login(
     };
     drop(runtime);
     let end = match committed.await {
-        Ok(applied) => {
+        Ok(_) => {
             tracing::info!(
                 "logged in {noun} '{name}' through the browser",
                 noun = subject.noun(),
                 name = subject.name()
             );
-            LoginEnd::Committed(Box::new(applied))
+            LoginEnd::Committed
         }
         Err(MekaError::Leaving) => LoginEnd::ShutDown,
         Err(error) => LoginEnd::Failed(error),

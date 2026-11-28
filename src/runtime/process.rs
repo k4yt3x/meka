@@ -247,11 +247,8 @@ pub(crate) struct ShutdownReport {
 /// A session a shutdown released, as its release answered.
 #[derive(Debug)]
 pub(crate) struct ShutDownSession {
-    /// None for a session whose row was never written.
-    pub(crate) id: Option<Uuid>,
-    /// The turn that was running, which was stopped.
-    pub(crate) stopped: Option<Uuid>,
-    /// The stopped turn did not end within the grace, and was settled as a dead one.
+    /// The turn that was running, which was stopped, did not end within the grace, and was
+    /// settled as a dead one.
     pub(crate) abandoned: bool,
 }
 
@@ -408,9 +405,6 @@ impl Runtime {
         // which has to exist for that; without one, every reader takes it for none.
         let mcp = if mcp_without_servers || !config.mcp_servers.is_empty() {
             let mcp = prepare_mcp_client(&config, store.token_store()).await?;
-            // Before the connector starts, so every status it gives a server is told.
-            let observer: Weak<ProcessStream> = Arc::downgrade(&stream);
-            mcp.observe_statuses(observer);
             Some(mcp)
         } else {
             None
@@ -659,14 +653,9 @@ impl Runtime {
             };
             match tokio::time::timeout_at(until, ended).await {
                 Ok(released) => {
-                    let Released {
-                        stopped, abandoned, ..
-                    } = released.unwrap_or_else(|_| Released::nothing());
-                    report.released.push(ShutDownSession {
-                        id: handle.id(),
-                        stopped,
-                        abandoned,
-                    });
+                    let Released { abandoned, .. } =
+                        released.unwrap_or_else(|_| Released::nothing());
+                    report.released.push(ShutDownSession { abandoned });
                 }
                 Err(_) => {
                     task.abort();

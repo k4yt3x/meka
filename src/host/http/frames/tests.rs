@@ -292,10 +292,7 @@ fn record(parent: Option<Uuid>) -> SessionRecord {
             turn_count: 1,
             usage: TurnUsage::default(),
         }),
-        profile: ProfileFit {
-            refused: None,
-            reads_images: true,
-        },
+        profile: ProfileFit { reads_images: true },
     }
 }
 
@@ -304,12 +301,10 @@ fn snapshot(turn: Option<TurnInFlight>, last_turn: Option<Numbered<TurnClosing>>
     session.row = None;
     Snapshot {
         session,
-        state: SessionState::Idle,
         turn,
         last_turn,
         prompts: Vec::new(),
         checklist: Vec::new(),
-        context: None,
         children_at_work: Vec::new(),
         position: RowPosition(0),
         event: EventId(0),
@@ -1169,27 +1164,36 @@ fn session_events(ring: usize, ended: bool) -> SessionEvents {
         ring,
     );
     let first = publisher
-        .publish(Event::Turn(TurnEvent::Started(opening(
-            TurnSource::Client,
-            OpenedOn::Nothing,
-        ))))
+        .publish_in(
+            Event::Turn(TurnEvent::Started(opening(
+                TurnSource::Client,
+                OpenedOn::Nothing,
+            ))),
+            None,
+        )
         .id
         .expect("numbered");
     let opening = publisher
-        .publish(Event::Recorded(row(1, user(vec![words("hi")]), None)))
+        .publish_in(Event::Recorded(row(1, user(vec![words("hi")]), None)), None)
         .id
         .expect("numbered");
-    publisher.publish(Event::Part(PartEvent::Started {
-        part: part(1, 0),
-        kind: PartKind::Text,
-    }));
-    publisher.publish(Event::Part(PartEvent::Delta {
-        part: part(1, 0),
-        delta: PartDelta::Text("a".into()),
-    }));
+    publisher.publish_in(
+        Event::Part(PartEvent::Started {
+            part: part(1, 0),
+            kind: PartKind::Text,
+        }),
+        None,
+    );
+    publisher.publish_in(
+        Event::Part(PartEvent::Delta {
+            part: part(1, 0),
+            delta: PartDelta::Text("a".into()),
+        }),
+        None,
+    );
     let end = ended.then(|| {
         publisher
-            .publish(Event::Turn(TurnEvent::Ended(succeeded())))
+            .publish_in(Event::Turn(TurnEvent::Ended(succeeded())), None)
             .id
             .expect("numbered")
     });
@@ -1242,7 +1246,8 @@ impl SessionEvents {
             frames.extend(frames_of(reader.translate(&published)));
         }
         // What is published after the reader attached comes live.
-        self.publisher.publish(Event::Checklist(Vec::new()));
+        self.publisher
+            .publish_in(Event::Checklist(Vec::new()), None);
         while let Some(Some(published)) = queue.next().now_or_never() {
             frames.extend(frames_of(reader.translate(&published)));
         }
@@ -1381,8 +1386,10 @@ fn a_reader_joining_after_the_turn_ended_is_handed_its_end_only_when_behind_it()
         "behind the end, past the ring: the gap, then the end the ring of one holds, once"
     );
     let mut lost = session_events(2, true);
-    lost.publisher.publish(Event::Checklist(Vec::new()));
-    lost.publisher.publish(Event::Checklist(Vec::new()));
+    lost.publisher
+        .publish_in(Event::Checklist(Vec::new()), None);
+    lost.publisher
+        .publish_in(Event::Checklist(Vec::new()), None);
     let first = lost.first;
     assert_eq!(
         lost.joined(ReadFrom::After(first), false),
@@ -1408,8 +1415,12 @@ fn a_reader_joining_after_the_turn_ended_is_handed_its_end_only_when_behind_it()
 #[test]
 fn a_last_end_the_ring_let_go_is_handed_ahead_of_the_replay() {
     let mut events = session_events(2, true);
-    events.publisher.publish(Event::Checklist(Vec::new()));
-    events.publisher.publish(Event::Checklist(Vec::new()));
+    events
+        .publisher
+        .publish_in(Event::Checklist(Vec::new()), None);
+    events
+        .publisher
+        .publish_in(Event::Checklist(Vec::new()), None);
     assert_eq!(events.joined(ReadFrom::Held, false), vec![
         ("turn.finished", true),
         ("checklist.updated", true),
@@ -1469,13 +1480,16 @@ fn replay_drops_prompts_that_are_no_longer_open() {
     );
     let answered = approval(0x50, json!({}));
     let open = elicitation(0x51);
-    publisher.publish(Event::Prompt(PromptEvent::Opened(answered.clone())));
-    publisher.publish(Event::Prompt(PromptEvent::Closed {
-        id: answered.id,
-        outcome: PromptOutcome::Answered(Answer::Approval(ApprovalAnswer::Allow)),
-        asked: Asked::Approval,
-    }));
-    publisher.publish(Event::Prompt(PromptEvent::Opened(open.clone())));
+    publisher.publish_in(Event::Prompt(PromptEvent::Opened(answered.clone())), None);
+    publisher.publish_in(
+        Event::Prompt(PromptEvent::Closed {
+            id: answered.id,
+            outcome: PromptOutcome::Answered(Answer::Approval(ApprovalAnswer::Allow)),
+            asked: Asked::Approval,
+        }),
+        None,
+    );
+    publisher.publish_in(Event::Prompt(PromptEvent::Opened(open.clone())), None);
     let mut snapshot = snapshot(None, None);
     snapshot.prompts = vec![open];
     snapshot.event = publisher.last_issued();
@@ -1489,15 +1503,18 @@ fn replay_drops_prompts_that_are_no_longer_open() {
     while let Some(Some(published)) = queue.next().now_or_never() {
         frames.extend(frames_of(reader.translate(&published)));
     }
-    publisher.publish(Event::Prompt(PromptEvent::Opened(approval(
-        0x52,
-        json!({}),
-    ))));
-    publisher.publish(Event::Prompt(PromptEvent::Closed {
-        id: PromptId(Uuid::from_u128(0x51)),
-        outcome: PromptOutcome::Expired,
-        asked: Asked::Elicitation,
-    }));
+    publisher.publish_in(
+        Event::Prompt(PromptEvent::Opened(approval(0x52, json!({})))),
+        None,
+    );
+    publisher.publish_in(
+        Event::Prompt(PromptEvent::Closed {
+            id: PromptId(Uuid::from_u128(0x51)),
+            outcome: PromptOutcome::Expired,
+            asked: Asked::Elicitation,
+        }),
+        None,
+    );
     while let Some(Some(published)) = queue.next().now_or_never() {
         frames.extend(frames_of(reader.translate(&published)));
     }
@@ -1545,17 +1562,20 @@ fn replay_drops_an_elicitation_already_answered() {
         16,
     );
     let asked = elicitation(0x54);
-    publisher.publish(Event::Prompt(PromptEvent::Opened(asked.clone())));
+    publisher.publish_in(Event::Prompt(PromptEvent::Opened(asked.clone())), None);
     let parked = replayed_to_a_joiner(&mut publisher, vec![asked.clone()]);
     assert!(
         parked.contains(&"elicitation.requested"),
         "a parked elicitation is replayed: {parked:?}"
     );
-    publisher.publish(Event::Prompt(PromptEvent::Closed {
-        id: asked.id,
-        outcome: PromptOutcome::Answered(Answer::Elicitation(ElicitationResponse::Decline)),
-        asked: Asked::Elicitation,
-    }));
+    publisher.publish_in(
+        Event::Prompt(PromptEvent::Closed {
+            id: asked.id,
+            outcome: PromptOutcome::Answered(Answer::Elicitation(ElicitationResponse::Decline)),
+            asked: Asked::Elicitation,
+        }),
+        None,
+    );
     let after = replayed_to_a_joiner(&mut publisher, Vec::new());
     assert!(
         !after.contains(&"elicitation.requested"),
@@ -2091,7 +2111,6 @@ fn the_server_feed_tells_records_and_a_root_s_turns_and_prompts() {
         (ProcessEvent::SessionCreated(Box::new(worker_record)), None),
         (
             ProcessEvent::Child {
-                session: SESSION,
                 event: ChildEvent::Started {
                     child: worker,
                     call: "tu_1".to_string(),
@@ -2121,14 +2140,12 @@ fn the_server_feed_tells_records_and_a_root_s_turns_and_prompts() {
         ),
         (
             ProcessEvent::Child {
-                session: SESSION,
                 event: ChildEvent::Ended { child: worker },
             },
             Some(TURN),
         ),
         (
             ProcessEvent::Child {
-                session: SESSION,
                 event: ChildEvent::Started {
                     child: worker,
                     call: "tu_2".to_string(),
@@ -2476,11 +2493,7 @@ fn a_sub_agent_s_own_feed_names_the_sub_agent_on_its_prompts() {
 /// more.
 #[test]
 fn a_stream_that_closes_under_a_turn_it_holds_tells_it_detached() {
-    let closed = || {
-        Published::to_one(Event::Closed(
-            crate::runtime::event::ClosedBecause::ShutDown,
-        ))
-    };
+    let closed = || Published::to_one(Event::Closed);
     let detached = |turn: Uuid| {
         let kind = crate::host::http::errors::ErrorKind::StreamDetached;
         json!({

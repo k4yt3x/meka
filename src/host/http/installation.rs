@@ -184,7 +184,7 @@ async fn begin_login(state: &ServeState, subject: LoginSubject) -> Result<Begun,
         Some(LoginState::Ended(end)) => {
             state.logins.forget(&subject, mark);
             match end {
-                LoginEnd::Committed(_) => Ok(Begun::Committed),
+                LoginEnd::Committed => Ok(Begun::Committed),
                 LoginEnd::NoAddress => Err(no_address_in_time(account, name)),
                 LoginEnd::ShutDown => Err(ProblemDetail::for_error(&MekaError::Leaving, relay)),
                 end => Err(waited_end(relay, &subject, end)),
@@ -202,7 +202,7 @@ async fn begin_login(state: &ServeState, subject: LoginSubject) -> Result<Begun,
 fn waited_end(relay: bool, subject: &LoginSubject, end: LoginEnd) -> ProblemDetail {
     let (account, name) = named(subject);
     match end {
-        LoginEnd::Committed(_) => ProblemDetail::internal_sanitized(
+        LoginEnd::Committed => ProblemDetail::internal_sanitized(
             "failed to answer a login",
             "a committed login read as a failure",
         ),
@@ -246,7 +246,7 @@ fn login_status(
     let (login, _) = state.logins.find(subject, login_id).ok_or_else(gone)?;
     match state.runtime.logins().status(login) {
         Some(LoginState::Waiting { .. }) => Ok(login_standing(None)),
-        Some(LoginState::Ended(LoginEnd::Committed(_))) => Ok(login_standing(Some(Ok(())))),
+        Some(LoginState::Ended(LoginEnd::Committed)) => Ok(login_standing(Some(Ok(())))),
         Some(LoginState::Ended(LoginEnd::Failed(error))) => {
             let relay = state.config.relay_provider_errors;
             let failure = state
@@ -276,7 +276,7 @@ async fn complete_login(
     let logins = state.runtime.logins();
     match logins.status(login) {
         Some(LoginState::Waiting { .. }) => prompt.paste(code),
-        Some(LoginState::Ended(LoginEnd::Committed(_))) => return Ok(()),
+        Some(LoginState::Ended(LoginEnd::Committed)) => return Ok(()),
         Some(LoginState::Ended(LoginEnd::Failed(error))) => {
             return Err(state
                 .logins
@@ -293,7 +293,7 @@ async fn complete_login(
             biased;
             end = &mut ended => {
                 return match end {
-                    Ok(LoginEnd::Committed(_)) => Ok(()),
+                    Ok(LoginEnd::Committed) => Ok(()),
                     Ok(LoginEnd::Failed(error)) => Err(state
                         .logins
                         .failure(login, || failed(relay, subject, error))),

@@ -231,8 +231,7 @@ impl Turn<'_> {
             .map_err(|error| {
                 ProblemDetail::internal_sanitized("failed to read the admitted turn", error)
                     .with("session_id", session_id.to_string())
-            })?
-            .turn;
+            })?;
         commit_accepted(ticket, &record).await;
         Ok(accepted_response(session_id, &record))
     }
@@ -268,7 +267,7 @@ impl Turn<'_> {
         let turn = start(state, session_id, &handle, new).await?;
         if !held {
             match state.runtime.catalog().turn(session_id, turn).await {
-                Ok(admitted) => commit_accepted(ticket, &admitted.turn).await,
+                Ok(admitted) => commit_accepted(ticket, &admitted).await,
                 Err(error) => tracing::warn!(
                     "failed to read turn {turn}'s record, so its key is not committed: {error}"
                 ),
