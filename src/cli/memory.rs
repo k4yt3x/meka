@@ -63,14 +63,13 @@ pub(crate) struct AddArgs<'a> {
     pub(crate) project: Option<&'a str>,
 }
 
-/// `meka memory list` under a chosen format and stream: a table of the memories the filter
-/// selects, every one of them by default, in index order; or under `--format json`
-/// `{"memories": [...]}`, the shape `GET /v1/memories` answers with.
+/// `meka memory list` under a chosen format: a table of the memories the filter selects, every one
+/// of them by default, in index order; or under `--format json` `{"memories": [...]}`, the shape
+/// `GET /v1/memories` answers with.
 pub(crate) async fn list(
     memories: &Memories,
     filter: &MemoryFilter,
     format: crate::cli::OutputFormat,
-    stream: crate::render::Stream,
     with_project: bool,
 ) -> Result<()> {
     let index = memories.list(filter).await?;
@@ -112,7 +111,7 @@ pub(crate) async fn list(
         })
         .collect();
 
-    stream.write(meka_base::text::format_table(
+    crate::render::write_stdout(meka_base::text::format_table(
         &memory_columns(with_project),
         &rows,
     ))?;
@@ -215,7 +214,6 @@ pub(crate) async fn show(
     name: &str,
     view: &MemoryView,
     format: crate::cli::OutputFormat,
-    stream: crate::render::Stream,
 ) -> Result<()> {
     let entry = memories.show(name, view).await?.memory;
     if format == crate::cli::OutputFormat::Json {
@@ -224,9 +222,9 @@ pub(crate) async fn show(
         return Ok(());
     }
     let body = memory::render_for_model(&entry.body.unwrap_or_default());
-    stream.write(&body)?;
+    crate::render::write_stdout(&body)?;
     if !body.ends_with('\n') {
-        stream.write_line("")?;
+        crate::render::write_stdout_line("")?;
     }
     Ok(())
 }
@@ -937,14 +935,7 @@ pub(crate) async fn run_memory_subcommand(
                 expired: *expired,
             };
             let with_project = !runtime.installation().projects().await?.is_empty();
-            crate::cli::memory::list(
-                &memories,
-                &filter,
-                *format,
-                crate::render::Stream::Stdout,
-                with_project,
-            )
-            .await?
+            crate::cli::memory::list(&memories, &filter, *format, with_project).await?
         }
         crate::cli::MemoryAction::Get {
             name,
@@ -961,7 +952,6 @@ pub(crate) async fn run_memory_subcommand(
                 name,
                 &MemoryView::for_operator(project.as_deref()),
                 *format,
-                crate::render::Stream::Stdout,
             )
             .await?
         }

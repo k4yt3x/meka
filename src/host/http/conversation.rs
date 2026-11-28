@@ -27,7 +27,7 @@ use crate::{
         turn::at_the_cap,
     },
     runtime::{
-        catalog::ImportBinding,
+        catalog::{ImportBinding, MAX_IMPORT_SESSIONS, SessionExport, parse_session_export},
         edits::{Compact, RewindTo},
         event::RowPosition,
         history::HistoryEdge,
@@ -521,22 +521,18 @@ fn store_too_large(count: usize) -> ProblemDetail {
         ErrorKind::InvalidBody,
         StatusCode::UNPROCESSABLE_ENTITY,
         format!(
-            "session export contains {} sessions, more than the {} this server imports in one \
-             request; import it with `meka session import`",
-            count,
-            meka_store::export::MAX_IMPORT_SESSIONS
+            "session export contains {count} sessions, more than the {MAX_IMPORT_SESSIONS} this \
+             server imports in one request; import it with `meka session import`"
         ),
     )
 }
 
 /// The archive the body of `POST /v1/sessions/import` holds, refused as a 422 when it is none or
 /// holds more sessions than one request imports.
-pub(crate) fn import_archive(
-    raw_body: &[u8],
-) -> Result<meka_store::export::SessionExport, ProblemDetail> {
-    let export = meka_store::export::parse_session_export(raw_body)
+pub(crate) fn import_archive(raw_body: &[u8]) -> Result<SessionExport, ProblemDetail> {
+    let export = parse_session_export(raw_body)
         .map_err(|error| ProblemDetail::invalid_body("session import", error))?;
-    if export.sessions.len() > meka_store::export::MAX_IMPORT_SESSIONS {
+    if export.sessions.len() > MAX_IMPORT_SESSIONS {
         return Err(store_too_large(export.sessions.len()));
     }
     Ok(export)

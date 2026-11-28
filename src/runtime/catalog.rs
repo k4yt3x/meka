@@ -17,7 +17,10 @@ use meka_base::{
     permission::Permission,
     turn::{CancelReason, TurnRecord},
 };
-pub(crate) use meka_store::{SessionFilter, SessionSweep};
+pub(crate) use meka_store::{
+    SessionFilter, SessionSweep,
+    export::{MAX_IMPORT_SESSIONS, SessionExport, parse_session_export},
+};
 use meka_store::{SessionReach, SessionSummary, Store};
 use tokio::{sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
@@ -615,7 +618,7 @@ impl Catalog {
 
     /// Session `id`'s archive: made while the session stands still, by its own command when it
     /// is resident here, under its lock otherwise.
-    pub(crate) fn export(&self, id: Uuid) -> Pending<meka_store::export::SessionExport> {
+    pub(crate) fn export(&self, id: Uuid) -> Pending<SessionExport> {
         self.edit(
             id,
             SessionHandle::export,
@@ -775,11 +778,7 @@ impl Catalog {
     /// project this installation lacks). A row that cannot be read back after the write is left
     /// out of the records and logged, as the import that wrote it cannot be answered as one that
     /// did not; the root and the count are what was written.
-    pub(crate) fn import(
-        &self,
-        archive: meka_store::export::SessionExport,
-        bind: ImportBinding,
-    ) -> Pending<Imported> {
+    pub(crate) fn import(&self, archive: SessionExport, bind: ImportBinding) -> Pending<Imported> {
         let catalog = self.clone();
         answered(async move {
             let config = &catalog.assembly().config;

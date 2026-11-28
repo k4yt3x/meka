@@ -28,10 +28,8 @@ use crate::{
 /// `--format json` prints `{"servers": [...]}` and leaves the orphan report on stderr.
 pub(crate) async fn list_servers(
     servers: &[McpServerConfig],
-    manager: Option<&std::sync::Arc<meka_mcp::McpClientManager>>,
     token_store: &TokenStore,
     format: crate::cli::OutputFormat,
-    stream: crate::render::Stream,
 ) -> Result<()> {
     // Computed before the early return below: "every server is gone but the OAuth bundles are still
     // here" is precisely the state worth reporting, and it is the one that return would hide.
@@ -48,30 +46,6 @@ pub(crate) async fn list_servers(
         report_orphaned_credentials(&orphans)?;
         return Ok(());
     }
-
-    // Resolve state once up front so the table output stays consistent even if a server connects
-    // mid-print. The protocol column is a connected server's negotiated version, and empty for
-    // every other state.
-    let mut states: std::collections::HashMap<&str, (String, String)> =
-        std::collections::HashMap::new();
-    if let Some(manager) = manager {
-        for config in servers {
-            let columns = match manager.server_entry(&config.name) {
-                Some(entry) => (
-                    entry.state().await.label().to_string(),
-                    entry
-                        .protocol_version()
-                        .await
-                        .map(|version| version.to_string())
-                        .unwrap_or_default(),
-                ),
-                None => ("(unknown)".to_string(), String::new()),
-            };
-            states.insert(config.name.as_str(), columns);
-        }
-    }
-
-    let with_state = manager.is_some();
 
     let rows: Vec<Vec<String>> = servers
         .iter()
@@ -109,38 +83,26 @@ pub(crate) async fn list_servers(
                 (false, false) => "no",
             };
 
-            let mut row = vec![config.name.clone(), transport_label.to_string()];
-            if with_state {
-                let (state_label, protocol_version) = states
-                    .get(config.name.as_str())
-                    .cloned()
-                    .unwrap_or_else(|| ("(unknown)".to_string(), String::new()));
-                row.push(state_label);
-                row.push(protocol_version);
-            }
-            row.push(required_label.to_string());
-            row.push(perm_label.to_string());
-            row.push(target);
-            row
+            vec![
+                config.name.clone(),
+                transport_label.to_string(),
+                required_label.to_string(),
+                perm_label.to_string(),
+                target,
+            ]
         })
         .collect();
 
     // The name is what every `meka mcp` command takes, so it is shown in full; the target is a URL
     // or a command line shown for information, and `get` has the whole one.
-    let mut columns = vec![
+    let columns = [
         meka_base::text::Column::content("Name"),
         meka_base::text::Column::content("Transport"),
-    ];
-    if with_state {
-        columns.push(meka_base::text::Column::content("State"));
-        columns.push(meka_base::text::Column::content("Protocol"));
-    }
-    columns.extend([
         meka_base::text::Column::content("Required"),
         meka_base::text::Column::content("Permission"),
         meka_base::text::Column::remainder("Target"),
-    ]);
-    stream.write(meka_base::text::format_table(&columns, &rows))?;
+    ];
+    crate::render::write_stdout(meka_base::text::format_table(&columns, &rows))?;
     report_orphaned_credentials(&orphans)?;
     Ok(())
 }
@@ -1145,14 +1107,8 @@ pub(crate) async fn run_mcp_subcommand(
     match action {
         // Shown as the servers run: what an entry leaves unsaid, under the `[mcp]` defaults.
         crate::cli::McpAction::List { format } => {
-            crate::cli::mcp::list_servers(
-                &config.mcp_servers_as_served(),
-                None,
-                &token_store,
-                *format,
-                crate::render::Stream::Stdout,
-            )
-            .await?
+            crate::cli::mcp::list_servers(&config.mcp_servers_as_served(), &token_store, *format)
+                .await?
         }
         crate::cli::McpAction::Get { name, format } => {
             crate::cli::mcp::run_get(

@@ -639,9 +639,9 @@ pub(crate) struct MemoryListQuery {
 impl MemoryListQuery {
     /// The memories the query selects: the same filter the agent's tool and the CLI take, so the
     /// three doors select the same rows.
-    pub(crate) fn filter(&self) -> Result<meka_store::memory::MemoryFilter, ProblemDetail> {
-        Ok(meka_store::memory::MemoryFilter {
-            view: meka_store::memory::MemoryView::for_operator(self.project.as_deref()),
+    pub(crate) fn filter(&self) -> Result<crate::runtime::doors::MemoryFilter, ProblemDetail> {
+        Ok(crate::runtime::doors::MemoryFilter {
+            view: crate::runtime::doors::MemoryView::for_operator(self.project.as_deref()),
             referencing: self
                 .referencing
                 .clone()
@@ -682,8 +682,8 @@ pub(crate) struct MemoryLookupQuery {
 
 impl MemoryLookupQuery {
     /// The tiers the name is looked for in, as an operator sees them.
-    pub(crate) fn view(&self) -> meka_store::memory::MemoryView {
-        meka_store::memory::MemoryView::for_operator(self.project.as_deref())
+    pub(crate) fn view(&self) -> crate::runtime::doors::MemoryView {
+        crate::runtime::doors::MemoryView::for_operator(self.project.as_deref())
     }
 }
 
@@ -732,10 +732,10 @@ pub(crate) struct WriteMemoryRequest {
 impl WriteMemoryRequest {
     /// The write of memory `name` the body asks for, as the memory door takes it: every door's
     /// rules are the door's to ask, an existing memory updated or moved.
-    pub(crate) fn into_write(self, name: String) -> meka_store::memory::MemoryWrite {
-        meka_store::memory::MemoryWrite {
+    pub(crate) fn into_write(self, name: String) -> crate::runtime::doors::MemoryWrite {
+        crate::runtime::doors::MemoryWrite {
             name,
-            view: meka_store::memory::MemoryView::All,
+            view: crate::runtime::doors::MemoryView::All,
             project: self.project,
             description: Some(self.description),
             tags: self.tags,
@@ -746,7 +746,7 @@ impl WriteMemoryRequest {
             source: self.source,
             expires: self.expires,
             verified: self.verified.unwrap_or(false),
-            if_exists: meka_store::memory::IfExists::Replace,
+            if_exists: crate::runtime::doors::IfExists::Replace,
         }
     }
 }

@@ -139,7 +139,7 @@ pub(super) fn local_command(prompt_text: &str) -> Option<&'static str> {
 }
 /// The `/usage` output for an account's usage as it was `fetched`.
 pub(super) fn usage_text(
-    fetched: meka_base::error::Result<Option<meka_provider::AccountUsage>>,
+    fetched: meka_base::error::Result<Option<crate::runtime::doors::AccountUsage>>,
     relay_provider_errors: bool,
 ) -> String {
     match fetched {

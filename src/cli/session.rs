@@ -653,7 +653,7 @@ pub(crate) async fn import_session(
         std::fs::read_to_string(input)
             .map_err(|error| anyhow::anyhow!("failed to read '{input}': {error}"))?
     };
-    let export = meka_store::export::parse_session_export(raw.as_bytes())?;
+    let export = crate::runtime::catalog::parse_session_export(raw.as_bytes())?;
 
     // Version mismatch, an empty archive and a profile nothing here configures all surface here,
     // worded for the person who ran the command: the archive is theirs, so a refusal is about

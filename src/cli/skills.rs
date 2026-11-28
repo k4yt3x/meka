@@ -39,7 +39,6 @@ pub(crate) async fn list(
     skills: &Skills,
     paths: bool,
     format: crate::cli::OutputFormat,
-    stream: crate::render::Stream,
     directories: &meka_base::paths::Directories,
 ) -> Result<()> {
     let skills = skills.list().await;
@@ -53,7 +52,7 @@ pub(crate) async fn list(
         crate::cli::write_json_listing("skills", &views)?;
         return Ok(());
     }
-    print_list(&skills.skills, native_root.as_deref(), paths, stream)?;
+    print_list(&skills.skills, native_root.as_deref(), paths)?;
     Ok(())
 }
 
@@ -71,17 +70,12 @@ pub(crate) async fn list(
 /// Nothing else about a skill belongs here. `license`, `compatibility`, `allowed-tools`, `version`
 /// and arbitrary `metadata` keys are per-skill detail, which is what `meka skill get` is for; a
 /// column apiece would be mostly empty and would push `Description` off the screen.
-fn print_list(
-    skills: &[skills::Skill],
-    native_root: Option<&Path>,
-    paths: bool,
-    stream: crate::render::Stream,
-) -> Result<()> {
+fn print_list(skills: &[skills::Skill], native_root: Option<&Path>, paths: bool) -> Result<()> {
     if skills.is_empty() {
         meka_base::streams::write_stderr_line("No skills.");
         return Ok(());
     }
-    stream.write(render_list(skills, native_root, paths))?;
+    crate::render::write_stdout(render_list(skills, native_root, paths))?;
     Ok(())
 }
 
@@ -389,14 +383,7 @@ pub(crate) async fn run_skill_subcommand(
     let skills = runtime.skills();
     match action {
         crate::cli::SkillAction::List { paths, format } => {
-            crate::cli::skills::list(
-                &skills,
-                *paths,
-                *format,
-                crate::render::Stream::Stdout,
-                directories,
-            )
-            .await?
+            crate::cli::skills::list(&skills, *paths, *format, directories).await?
         }
         crate::cli::SkillAction::Get { name, format } => {
             crate::cli::skills::run_get(&skills, name, *format).await?

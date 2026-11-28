@@ -302,7 +302,14 @@ fn run_on_runtime(
                         .await
                 }
                 cli::Command::Tool { action } => {
-                    cli::tool::run_tool_subcommand(&store, action, cli_ref, environment, directories)
+                    with_commands_runtime(
+                        &store,
+                        cli_ref,
+                        environment,
+                        directories,
+                        async |runtime| cli::tool::run_tool_subcommand(runtime, action),
+                    )
+                    .await
                 }
                 cli::Command::Skill { action } => {
                     with_commands_runtime(

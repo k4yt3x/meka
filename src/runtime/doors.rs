@@ -1,12 +1,14 @@
 //! The doors a host reaches what a process serves through, so it names nothing below the runtime:
-//! the installation, the MCP client, memories, skills, accounts and the screen's recall. Each
-//! operation is the function below the runtime that today's doors call, called at each call so it
-//! follows an edit applied since, and a write is the one every door of its store converges on:
-//! [`MemoryStore::put`], [`SkillCache::write`] and [`SkillCache::delete`]. The doors are made once,
-//! as the process is opened, and handed out as clones.
+//! the installation, the MCP client, memories, skills, accounts, the screen's recall and the
+//! built-in tools a session would be offered. Each operation is the function below the runtime
+//! that today's doors call, called at each call so it follows an edit applied since, and a write is
+//! the one every door of its store converges on: [`MemoryStore::put`], [`SkillCache::write`] and
+//! [`SkillCache::delete`]. The doors are made once, as the process is opened, and handed out as
+//! clones; the built-in tools are built at each ask.
 
 use std::{path::PathBuf, sync::Arc};
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use meka_base::{
     config::ResolvedConfig,
@@ -408,6 +410,13 @@ impl super::process::Runtime {
     /// The lines typed on the screen, or why the process could not open them.
     pub(crate) fn recall(&self) -> Result<Recall> {
         self.doors().recall()
+    }
+
+    /// The built-in tools a session opened on this process's settings would be offered, built at
+    /// this call: the sandbox is probed for them, and what the probe finds is warned of as a
+    /// session start warns of it.
+    pub(crate) fn builtin_tools(&self) -> Result<BuiltinTools> {
+        BuiltinTools::build(self.assembly())
     }
 }
 
@@ -995,6 +1004,255 @@ impl Recall {
     /// Forget every entry; answers how many there were.
     pub(crate) fn clear(&self) -> Result<usize> {
         meka_base::sync::lock(&self.store).clear_all()
+    }
+}
+
+/// The built-in tools a session opened on this process's settings would be offered: every built-in
+/// registered whatever `[tools]` says, with the level it declares, beside what decides each one's
+/// standing: the filter, and the two conditions that remove a family whole.
+pub(crate) struct BuiltinTools {
+    registry: meka_tools::ToolRegistry,
+    filter: meka_base::config::BuiltinToolFilter,
+    agent_family_registered: bool,
+    web_fetch_registered: bool,
+}
+
+impl BuiltinTools {
+    /// The registry a session on `assembly`'s settings would build, by the builder a session of the
+    /// runtime is built by, over ports no listed tool calls.
+    fn build(assembly: &Assembly) -> Result<Self> {
+        let config = &assembly.config;
+        let filter = meka_base::config::BuiltinToolFilter::from_config(
+            config.builtin_allowed_tools.clone(),
+            config.builtin_disabled_tools.clone(),
+            config.builtin_tool_permissions.clone(),
+        );
+        meka_tools::warn_on_stale_builtin_tool_config(&filter);
+
+        // Built with no filter so the catalog carries every tool's hardcoded level; the real
+        // filter is overlaid for status and source.
+        let store = assembly.store.clone();
+        // Read for its profile names only: the listing shows the `profile` choices a session
+        // would offer, and nothing here resolves one.
+        let providers = Arc::clone(&assembly.providers);
+        let shared_permission = meka_base::permission::SharedPermission::new(
+            config.permission,
+            config.enabled_permissions,
+        );
+        // Probed, though nothing here runs a shell: `shell_execute` declares `read` only where the
+        // sandbox is on and usable, so a listing built with the sandbox off would print
+        // `unrestricted` on every machine whose sessions run the tool at `read`. The warning is
+        // the one a session start gives, and it explains an `unrestricted` row.
+        let sandbox = meka_base::sandbox::resolve_backend(config.sandbox_backend, config.sandbox);
+        meka_base::sandbox::warn_if_sandbox_issues(
+            &meka_base::sandbox::SandboxState::new(
+                config.sandbox,
+                config.confine_reads,
+                config.network,
+                &sandbox,
+            ),
+            meka_base::sandbox::WarnContext::ToolListing,
+        );
+        let materials = meka_tools::session::SessionMaterials {
+            core: meka_tools::session::CoreMaterials::from_config(
+                config,
+                meka_base::config::BuiltinToolFilter::default(),
+                &sandbox,
+            ),
+            // Only the catalog is read, so neither store's metadata is read and the filesystem
+            // walk is skipped. The switches still have to be honored: this listing exists to show
+            // what a real session would have.
+            skills: if config.skills_enabled {
+                SkillCache::for_root(None)
+            } else {
+                SkillCache::disabled()
+            },
+            skills_agent_managed: config.skills_agent_managed,
+            memories: if config.memory_enabled {
+                MemoryStore::detached()
+            } else {
+                MemoryStore::disabled()
+            },
+            store,
+            providers,
+            mcp_manager: None,
+            session_stats: Arc::new(meka_base::stats::SessionStats::default()),
+            schedule: config.schedule.clone(),
+            background: config.background.clone(),
+            // At least one, so the `agent_*` family is registered and can be listed; whether a
+            // real session would have it is asked below, against the configured depth.
+            subagents: meka_base::config::ResolvedSubagentsConfig {
+                max_depth: config.subagents.max_depth.max(1),
+                ..config.subagents.clone()
+            },
+        };
+        let cells = meka_tools::session::SessionCells::new(
+            shared_permission,
+            meka_base::workspace::SharedCwd::new(PathBuf::from(".")),
+            meka_base::workspace::SharedRoots::default(),
+            meka_provider::PublishedProfile::unbound(),
+            Arc::new(meka_base::frontend::SilentFrontend),
+            &config.directories,
+        );
+        let unopened = Arc::new(Unopened);
+        let registry = meka_tools::ToolRegistry::build_default_with(
+            &materials,
+            &cells,
+            &meka_tools::session::AgentOptions::from_config(config, false, None, None),
+            meka_tools::Ports {
+                children: Arc::clone(&unopened) as Arc<dyn meka_tools::subagent::ChildSessions>,
+                tasks: Arc::clone(&unopened) as Arc<dyn meka_tools::task_tools::Tasks>,
+                schedules: unopened,
+            },
+        )?;
+        // Both conditions that remove the whole family, asked the way the builder asks them. A
+        // per-name `[tools]` entry is a separate question, applied per tool.
+        let agent_family_registered =
+            meka_tools::subagent::agent_tools_registered(&filter, config.subagents.max_depth);
+        // Withheld from every session on `none`, asked the same way.
+        let web_fetch_registered = meka_tools::web::web_fetch_registered(config.network);
+        Ok(Self {
+            registry,
+            filter,
+            agent_family_registered,
+            web_fetch_registered,
+        })
+    }
+
+    /// Every built-in with its standing, sorted by name.
+    pub(crate) fn list(&self) -> Vec<crate::view::ConfiguredToolView> {
+        let mut catalog = self.registry.tool_catalog();
+        catalog.sort_by(|left, right| left.0.cmp(&right.0));
+        catalog
+            .into_iter()
+            .map(|entry| self.configured(entry))
+            .collect()
+    }
+
+    /// One catalog entry with what the config does to it.
+    fn configured(
+        &self,
+        (name, description, required, deferred): (
+            String,
+            String,
+            meka_base::permission::Permission,
+            bool,
+        ),
+    ) -> crate::view::ConfiguredToolView {
+        let override_entry = self.filter.permission_overrides.get(&name).copied();
+        let enabled = self.filter.admits(&name)
+            && (self.agent_family_registered
+                || !meka_tools::subagent::AGENT_TOOL_NAMES.contains(&name.as_str()))
+            && (self.web_fetch_registered || name != "web_fetch");
+        crate::view::ConfiguredToolView {
+            tool: crate::view::ToolView::new(
+                name,
+                description,
+                override_entry.unwrap_or(required),
+                deferred,
+            ),
+            permission_source: if override_entry.is_some() {
+                "override"
+            } else {
+                "builtin"
+            },
+            enabled,
+        }
+    }
+
+    /// The built-in `name` with its schema; none when no built-in has that name.
+    pub(crate) fn show(&self, name: &str) -> Option<crate::view::ToolDefinitionView> {
+        let entry = self
+            .registry
+            .tool_catalog()
+            .into_iter()
+            .find(|entry| entry.0 == name)?;
+        let definition = self.registry.get(name)?.definition();
+        Some(crate::view::ToolDefinitionView {
+            tool: self.configured(entry),
+            parameters: definition.parameters,
+        })
+    }
+
+    /// The built-ins nearest `name`, as the hint a refusal of it carries: empty when none is near.
+    pub(crate) fn nearest(&self, name: &str) -> String {
+        let catalog = self.registry.tool_catalog();
+        meka_tools::did_you_mean_hint(name, catalog.iter().map(|entry| entry.0.as_str()))
+    }
+}
+
+/// The ports a listing's registry is built over, each refusing as a process that opens no session
+/// refuses an opening. A listing may be built over ports that refuse because a tool is listed and
+/// never called, and no registration or definition reads a port: the builder hands each to the
+/// tools that call it when they run.
+struct Unopened;
+
+#[async_trait]
+impl meka_tools::subagent::ChildSessions for Unopened {
+    async fn start(
+        &self,
+        _parent: &meka_tools::subagent::ToolBuilderParams,
+        _parent_session: uuid::Uuid,
+        _terms: meka_tools::subagent::ChildTerms,
+        _task: ContentBlock,
+        _call: &meka_tools::ToolContext,
+    ) -> Result<meka_tools::subagent::StartedChild> {
+        Err(MekaError::OpensNoSession)
+    }
+
+    async fn follow_up(
+        &self,
+        _parent: &meka_tools::subagent::ToolBuilderParams,
+        _parent_session: uuid::Uuid,
+        _child: uuid::Uuid,
+        _terms: meka_tools::subagent::ChildTerms,
+        _prompt: String,
+        _call: &meka_tools::ToolContext,
+    ) -> Result<meka_tools::subagent::StartedChild> {
+        Err(MekaError::OpensNoSession)
+    }
+
+    async fn steer(
+        &self,
+        _parent: &meka_tools::subagent::ToolBuilderParams,
+        _child: uuid::Uuid,
+        _class: meka_base::conversation::InboxClass,
+        _body: String,
+    ) -> Result<Option<meka_base::inbox::InboxItem>> {
+        Err(MekaError::OpensNoSession)
+    }
+
+    async fn delete(
+        &self,
+        _parent: &meka_tools::subagent::ToolBuilderParams,
+        _child: uuid::Uuid,
+    ) -> Result<()> {
+        Err(MekaError::OpensNoSession)
+    }
+}
+
+#[async_trait]
+impl meka_tools::task_tools::Tasks for Unopened {
+    async fn cancel(
+        &self,
+        _task: &meka_base::task::BackgroundTask,
+    ) -> Result<meka_base::task::Canceled> {
+        Err(MekaError::OpensNoSession)
+    }
+
+    async fn cancel_every(&self, _session: uuid::Uuid) -> Result<usize> {
+        Err(MekaError::OpensNoSession)
+    }
+}
+
+#[async_trait]
+impl meka_tools::schedule::Schedules for Unopened {
+    async fn cancel(
+        &self,
+        _session: uuid::Uuid,
+        _prefix: &str,
+    ) -> Result<Option<meka_store::schedule::CanceledSchedule>> {
+        Err(MekaError::OpensNoSession)
     }
 }
 

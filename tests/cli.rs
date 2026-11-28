@@ -4448,6 +4448,65 @@ fn tool_list_prints_json_with_the_source_and_status_of_each_tool() {
     }
 }
 
+/// A tool `[tools].disabled_tools` names is listed as not enabled while its neighbors stay enabled,
+/// and a tool a switch takes from every session is not listed at all: with `[memory].enabled =
+/// false` the listing holds no memory tool.
+#[test]
+fn tool_list_marks_a_disabled_tool_and_leaves_out_what_a_switch_turns_off() {
+    let listing = |config: &str| -> serde_json::Value {
+        let install = Install::new();
+        install.write_config(config);
+        json_stdout(run_isolated(&install, &[
+            "tool", "list", "--format", "json",
+        ]))
+    };
+    let names = |listed: &serde_json::Value| -> Vec<String> {
+        listed["tools"]
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("a name").to_string())
+            .collect()
+    };
+    let enabled = |listed: &serde_json::Value, name: &str| -> bool {
+        listed["tools"]
+            .as_array()
+            .expect("an array")
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} must be listed: {listed}"))["enabled"]
+            .as_bool()
+            .expect("a boolean")
+    };
+
+    let plain = listing("");
+    assert!(
+        names(&plain).iter().any(|name| name == "memory_write"),
+        "the memory tools are listed by default: {plain}"
+    );
+    assert!(enabled(&plain, "file_write"));
+
+    let filtered = listing("[tools]\ndisabled_tools = [\"file_write\"]\n");
+    assert!(
+        !enabled(&filtered, "file_write"),
+        "a tool the filter names is listed as not enabled"
+    );
+    assert!(
+        enabled(&filtered, "file_read"),
+        "and the filter touches no other tool"
+    );
+
+    let without = listing("[memory]\nenabled = false\n");
+    let memory: Vec<String> = names(&without)
+        .into_iter()
+        .filter(|name| name.starts_with("memory_"))
+        .collect();
+    assert!(
+        memory.is_empty(),
+        "with memory off no memory tool is listed: {memory:?}"
+    );
+}
+
 /// The value of a `label:` line as `format_fields` writes it.
 fn field<'a>(stdout: &'a str, label: &str) -> &'a str {
     let prefix = format!("{label}:");
@@ -4536,6 +4595,77 @@ fn tool_show_refuses_a_name_that_matches_nothing() {
         stderr.contains("no tool named 'nothing_like_it'; list them with `meka tool list`"),
         "{stderr}"
     );
+}
+
+/// `meka tool` is refused over settings that did not resolve, ahead of any listing: a
+/// `config.toml` that does not load, which the levels and states would be read from, and a
+/// `--permission` the installation does not enable, which the listing would be built at.
+#[test]
+fn tool_list_and_show_refuse_settings_that_did_not_resolve() {
+    let unloadable = Install::new();
+    unloadable.write_config(&format!("stray_unknown_key = 1\n{LISTING_CONFIG}"));
+    let installed = Install::new();
+    installed.write_config(LISTING_CONFIG);
+    let cases: [(&Install, &[&str], &str); 2] = [
+        (&unloadable, &[], "unknown field `stray_unknown_key`"),
+        (
+            &installed,
+            &["--permission", "unrestricted"],
+            "`--permission`: permission level 'unrestricted' is not enabled",
+        ),
+    ];
+    for (install, flags, refusal) in cases {
+        for form in [&["tool", "list"][..], &[
+            "tool",
+            "show",
+            "file_read",
+            "--format",
+            "json",
+        ]] {
+            let args = [flags, form].concat();
+            let output = run_isolated(install, &args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{args:?}: {stderr}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            assert!(
+                stderr.contains("Error: configuration error: ") && stderr.contains(refusal),
+                "{args:?}: {stderr}"
+            );
+        }
+    }
+    // The control: a level the installation enables is listed at.
+    let output = run_isolated(&installed, &["--permission", "read", "tool", "list"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// `meka tool` reads `[tools]`, so it warns once of an entry there that matches no built-in, as a
+/// run does; it reads no `[subagents]` entry, and says nothing of one.
+#[test]
+fn the_tool_listing_warns_of_a_stale_tools_entry_and_of_no_sub_agent_entry() {
+    let install = Install::new();
+    install.write_config(&format!(
+        "{LISTING_CONFIG}\n[tools]\ndisabled_tools = [\"no_such_tool\"]\n\n[subagents]\n\
+         disabled_servers = [\"ghost\"]\ndisabled_tools = [\"no_such_tool\"]\n"
+    ));
+    for args in [&["tool", "list"][..], &["tool", "show", "file_read"]] {
+        let output = run_isolated(&install, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        let warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains(" WARN "))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{args:?}: {stderr}");
+        assert!(
+            warnings[0]
+                .contains("`[tools].disabled_tools` entry 'no_such_tool' matches no built-in tool"),
+            "{args:?}: {stderr}"
+        );
+    }
 }
 
 /// `meka confine` is the inside of the Bubblewrap sandbox: it enacts the Landlock ruleset and
@@ -6186,8 +6316,8 @@ fn run_scripted_in_work_dir(install: &Install, args: &[&str]) -> std::process::O
 }
 
 /// A configured MCP server is started by a run and by no listing: `session list`, `project list`,
-/// `recall list`, `schedule list`, `memory list` and `skill list` start nothing, and say what they
-/// say without the server.
+/// `recall list`, `schedule list`, `memory list`, `skill list`, and `tool list` and `tool show`
+/// in both formats start nothing, and say what they say without the server.
 #[cfg(unix)]
 #[test]
 fn the_listings_start_no_configured_mcp_server() {
@@ -6215,15 +6345,27 @@ fn the_listings_start_no_configured_mcp_server() {
     install.write_config(&config(&marker));
     let without = Install::new();
     without.write_config(LISTING_CONFIG);
-    for (command, _) in READ_ONLY_LISTINGS.into_iter().chain(STORE_LISTINGS) {
-        let listed = run_isolated(&install, &[command, "list"]);
+    let tool_forms: [&[&str]; 4] = [
+        &["tool", "list"],
+        &["tool", "list", "--format", "json"],
+        &["tool", "show", "file_read"],
+        &["tool", "show", "file_read", "--format", "json"],
+    ];
+    let forms = READ_ONLY_LISTINGS
+        .into_iter()
+        .chain(STORE_LISTINGS)
+        .map(|(command, _)| vec![command, "list"])
+        .chain(tool_forms.into_iter().map(<[&str]>::to_vec));
+    for args in forms {
+        let command = args.join(" ");
+        let listed = run_isolated(&install, &args);
         assert!(
             listed.status.success(),
             "{}",
             String::from_utf8_lossy(&listed.stderr)
         );
-        assert!(!marker.exists(), "`{command} list` started the server");
-        let plain = run_isolated(&without, &[command, "list"]);
+        assert!(!marker.exists(), "`{command}` started the server");
+        let plain = run_isolated(&without, &args);
         assert_eq!(
             (
                 String::from_utf8_lossy(&listed.stdout),
@@ -6233,7 +6375,7 @@ fn the_listings_start_no_configured_mcp_server() {
                 String::from_utf8_lossy(&plain.stdout),
                 String::from_utf8_lossy(&plain.stderr)
             ),
-            "`{command} list` says what it says without the server"
+            "`{command}` says what it says without the server"
         );
     }
 }

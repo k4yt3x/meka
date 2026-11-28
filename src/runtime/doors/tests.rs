@@ -12,7 +12,7 @@ use meka_store::memory::{IfExists, MemoryFilter, MemoryView, MemoryWrite};
 use super::{Doors, ExportedMemoryFile, Memories, Skills};
 use crate::runtime::{
     assembly::{Assembly, SharedDeps},
-    process::tests::{logged, text},
+    process::tests::{logged, text, within},
 };
 
 /// An installation in a temporary directory: `config.toml` with one profile and a read-only skills
@@ -2662,4 +2662,139 @@ async fn an_account_with_no_credential_is_refused_before_a_device_id_is_written(
         before,
         "no device id is written"
     );
+}
+
+/// The built-in tools are what a session the same process opens on the same settings is offered:
+/// every name, description, level and deferral. The session's registry is built over the
+/// runtime's ports and the listing's over [`super::Unopened`], so no registration or definition
+/// reads a port.
+#[tokio::test(start_paused = true)]
+async fn the_built_in_tools_are_what_a_session_on_the_same_settings_is_offered() {
+    let install = crate::runtime::process::tests::Install::new();
+    let scripts = crate::runtime::process::tests::Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let offered: Vec<_> = within(handle.tools())
+        .await
+        .expect("the session's tools")
+        .into_iter()
+        .map(|tool| (tool.name, tool.description, tool.permission, tool.deferred))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let listed: Vec<_> = runtime
+        .builtin_tools()
+        .expect("the built-in tools")
+        .list()
+        .into_iter()
+        .map(|view| {
+            (
+                view.tool.name,
+                view.tool.description,
+                view.tool.required_permission,
+                view.tool.deferred,
+            )
+        })
+        .collect();
+    assert!(
+        listed.iter().any(|tool| tool.0 == "agent_spawn"),
+        "{listed:?}"
+    );
+    assert_eq!(listed, offered);
+    within(runtime.shutdown()).await;
+}
+
+/// Each port a listing's registry is built over refuses as a process that opens no session
+/// refuses an opening: a listed tool is never called, and one that were would start, steer,
+/// delete or cancel nothing.
+#[tokio::test]
+async fn each_port_a_listing_is_built_over_refuses_as_no_session_opens() {
+    use meka_base::permission::{EnabledPermissions, Permission, SharedPermission};
+    use meka_tools::{schedule::Schedules, subagent::ChildSessions, task_tools::Tasks};
+
+    let cells = meka_tools::session::SessionCells::new(
+        SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
+        meka_base::workspace::cwd_for_test(),
+        meka_base::workspace::roots_for_test(),
+        meka_provider::PublishedProfile::unbound(),
+        Arc::new(meka_base::frontend::SilentFrontend),
+        &Directories::new(None, None),
+    );
+    let terms = || meka_tools::subagent::ChildTerms {
+        spec: meka_tools::subagent::testing::spec_for_test(Permission::Read),
+        workspace: meka_tools::subagent::WorkerWorkspace {
+            cwd: meka_base::workspace::cwd_for_test(),
+            roots: meka_base::workspace::roots_for_test(),
+            read_only_roots: meka_base::workspace::SharedRoots::default(),
+            read_boundary: meka_base::workspace::ReadBoundary::unconfined(&Directories::new(
+                None, None,
+            )),
+            network: meka_base::config::Network::Host,
+        },
+        permission: Permission::Read,
+    };
+    let parent = meka_tools::subagent::ToolBuilderParams {
+        materials: meka_tools::session::SessionMaterials::for_test(
+            meka_store::Store::for_test().await,
+        ),
+        root_session: cells.session_id.clone(),
+        cells,
+        memory_access: meka_base::config::MemoryAccess::Write,
+        config_scope: meka_tools::ToolScope::default(),
+        parent_options: meka_tools::session::AgentOptions::for_test(),
+        children: meka_tools::subagent::no_children_for_test(),
+    };
+    let call = meka_tools::ToolContext::for_test(tokio_util::sync::CancellationToken::new());
+    let task = |text: &str| meka_base::conversation::ContentBlock::Text {
+        text: text.to_string(),
+        provider_fields: None,
+    };
+    let (session, child) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let running = meka_base::task::BackgroundTask {
+        id: "7f3a1c22".to_string(),
+        session_id: session,
+        tool: "shell_execute".to_string(),
+        label: "sleep 60".to_string(),
+        status: meka_base::task::TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    let ports = super::Unopened;
+    let refused = |answer: Result<(), MekaError>| matches!(answer, Err(MekaError::OpensNoSession));
+    assert!(refused(
+        ports
+            .start(&parent, session, terms(), task("work"), &call)
+            .await
+            .map(drop)
+    ));
+    assert!(refused(
+        ports
+            .follow_up(&parent, session, child, terms(), "more".to_string(), &call)
+            .await
+            .map(drop)
+    ));
+    assert!(refused(
+        ports
+            .steer(
+                &parent,
+                child,
+                meka_base::conversation::InboxClass::Steer,
+                "stop".to_string()
+            )
+            .await
+            .map(drop)
+    ));
+    assert!(refused(ports.delete(&parent, child).await));
+    assert!(refused(Tasks::cancel(&ports, &running).await.map(drop)));
+    assert!(refused(ports.cancel_every(session).await.map(drop)));
+    assert!(refused(
+        Schedules::cancel(&ports, session, "7f3a").await.map(drop)
+    ));
 }

@@ -1384,14 +1384,15 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
     assert!(!starts_a_process("my_command::new()"));
 }
 
-/// The hosts that have moved onto the runtime, by path: a file is a moved host's when it is
-/// `<path>.rs` or under `<path>/`. Its production code names no crate below the runtime but as
-/// [`HOST_LEDGER`] allows. Phase 4 moves the hosts onto the runtime, one at a time.
+/// The hosts that have moved onto the runtime, and the shell's commands, by path: a file is a moved
+/// host's when it is `<path>.rs` or under `<path>/`. Its production code names no crate below the
+/// runtime but as [`HOST_LEDGER`] allows. Phase 4 moves the hosts onto the runtime, one at a time.
 const MOVED_HOSTS: &[&str] = &[
     "src/host/oneshot",
     "src/host/http",
     "src/host/acp",
     "src/host/tui",
+    "src/cli",
 ];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
@@ -1436,22 +1437,10 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
          name",
     ),
     (
-        "src/host/acp/prompt.rs",
-        "meka_provider",
-        "`/usage`'s account usage; until step 5.1 or 7.1 gives it a home a host may name",
-    ),
-    (
         "src/host/acp/updates.rs",
         "meka_tools",
         "a stored call's title, read off the call alone, as the live card's is; until step 5.1 \
          or 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/http/conversation.rs",
-        "meka_store",
-        "an import's archive: the `SessionExport` that `parse_session_export` reads off the body, \
-         a pure parse that reaches no store, held to `MAX_IMPORT_SESSIONS` ahead of the runtime's \
-         door; until step 5.1 or 7.1 gives it a home a host may name",
     ),
     (
         "src/host/http/feed.rs",
@@ -1490,12 +1479,6 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
          until step 5.1 or 7.1 gives it a home a host may name",
     ),
     (
-        "src/host/http/stores.rs",
-        "meka_store",
-        "the memories door's `MemoryFilter`, `MemoryView`, `MemoryWrite` and `IfExists`, built \
-         from a request's query and body; until step 5.1 or 7.1 gives it a home a host may name",
-    ),
-    (
         "src/host/tui/commands.rs",
         "meka_mcp",
         "the MCP door answers a server's state as the client's `ServerState`, whose variants `/mcp` \
@@ -1519,6 +1502,46 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
         "meka_tools",
         "the tools' tables of a call's parameters and a command's exit line, which drawing a call \
          reads, until step 7.1 makes the screen a crate and decides its dependencies",
+    ),
+    (
+        "src/cli/account.rs",
+        "meka_provider",
+        "`default_base_url`, the endpoint `add` prompts with, and `chatgpt_base_url_shape`, which \
+         refuses an endpoint `add` could not reach ahead of the login: the account's edits stay \
+         `installation`'s, on the store `main` opens",
+    ),
+    (
+        "src/cli/account.rs",
+        "meka_store",
+        "`AuthCredential`, which `add` and `login` acquire at the terminal, and the `Store` and \
+         `TokenStore` the four edits write credentials through: the account's edits stay \
+         `installation`'s, on the store `main` opens",
+    ),
+    (
+        "src/cli/background.rs",
+        "meka_tools",
+        "`format_elapsed`, a pure function wording how long a task ran, which `/task show` prints \
+         and no door answers; until step 5.1 or 7.1 gives it a home a host may name",
+    ),
+    (
+        "src/cli/mcp.rs",
+        "meka_mcp",
+        "`McpClientContext`, the client `tools` and `reconnect` connect for one command, the cap \
+         on a server's tools `tools` warns by, and `add`'s probe of a server's auth: `meka mcp` \
+         stays `installation`'s, with a client of its own",
+    ),
+    (
+        "src/cli/mcp.rs",
+        "meka_store",
+        "the `Store` and `TokenStore` `main` opens, which every `meka mcp` command reads \
+         credentials from and its edits write them through, and `McpCredentialKind`, the kind \
+         `login` stores a secret as: `meka mcp` stays `installation`'s",
+    ),
+    (
+        "src/cli/profile.rs",
+        "meka_store",
+        "the `Store` `main` opens, which `remove` counts the sessions it would strand in and \
+         `rename` moves the name through: the profile's edits stay `installation`'s",
     ),
 ];
 
