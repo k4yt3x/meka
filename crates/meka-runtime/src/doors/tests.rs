@@ -1617,7 +1617,7 @@ async fn a_credential_the_file_claims_is_no_orphan_though_it_is_not_served() {
     assert_eq!(listed.accounts[0].authenticated, "yes");
 }
 
-/// Each MCP entry is answered as today's views: the listing's as it runs, under the `[mcp]`
+/// Each MCP entry is answered in two views: the listing's as it runs, under the `[mcp]`
 /// defaults, and one entry's detail with the keys of its environment and headers, the kinds of
 /// credential stored for it and what it inherits, never a value of either. The file claims a
 /// credential as the client does, for the reason the accounts give.

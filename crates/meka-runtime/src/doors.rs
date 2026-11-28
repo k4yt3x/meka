@@ -1,7 +1,7 @@
 //! The doors a host reaches what a process serves through, so it names nothing below the runtime:
 //! the installation, the MCP client, memories, skills, accounts, the screen's recall and the
 //! built-in tools a session would be offered. Each operation is the function below the runtime
-//! that today's doors call, called at each call so it follows an edit applied since, and a write is
+//! that does it, called at each call so it follows an edit applied since, and a write is
 //! the one every door of its store converges on: [`MemoryStore::put`], [`SkillCache::write`] and
 //! [`SkillCache::delete`]. The doors are made once, as the process is opened, and handed out as
 //! clones; the built-in tools are built at each ask.

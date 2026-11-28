@@ -1097,7 +1097,7 @@ fn approval_limit(observers: &HashMap<ObserverId, Observer>) -> Option<Duration>
 }
 
 /// The notice that says a prompt nobody could answer was not asked, in the words every host says
-/// it in today.
+/// it in.
 fn nobody_to_ask(kind: PromptKind, because: Unanswerable) -> Notice {
     match kind {
         PromptKind::Approval { tool_name, .. } => Notice {

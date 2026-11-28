@@ -781,7 +781,7 @@ impl Reader {
         self.answered(answered);
     }
 
-    /// What the opening says before the reader reads on, in today's order against its response:
+    /// What the opening says before the reader reads on, in this order against its response:
     /// computed first, then sent with nothing awaited between, so a request the editor sends once
     /// it has the response is answered after all of it.
     async fn say_opening(&mut self, opening: Opening, snapshot: &Snapshot) {

@@ -1,7 +1,6 @@
 //! The edits of a session's rows that a session resident here makes on its own task and the
 //! catalog makes on a dormant one, each one function both paths call: a rewind, a fork, what a
-//! compaction's caller is answered, and the transcript a copy for a person is made from. Each
-//! stands for the hosts' own, which phase 4 deletes.
+//! compaction's caller is answered, and the transcript a copy for a person is made from.
 
 use std::{collections::HashMap, num::NonZeroUsize, path::PathBuf};
 

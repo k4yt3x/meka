@@ -11,7 +11,7 @@
 //! because it ships nowhere, and so may a fixture the `testing` feature opens to the tests of the
 //! crates above. Doc comments are ignored for the same reason.
 //!
-//! Edges that exist today and are scheduled to go are listed in [`TOLERATED`], so the test fails in
+//! Edges that exist and are scheduled to go are listed in [`TOLERATED`], so the test fails in
 //! both directions: a new upward or sideways edge fails, and removing a tolerated one without
 //! deleting its entry fails too, which keeps the list an honest ledger of what is left.
 
@@ -110,7 +110,7 @@ const RANKS: &[(&str, u32)] = &[
     ("paths", 19),
 ];
 
-/// Edges that exist today and are scheduled to go. Each is one file's use of a module at or above
+/// Edges that exist and are scheduled to go. Each is one file's use of a module at or above
 /// its own rank.
 const TOLERATED: &[(&str, &str)] = &[];
 
@@ -734,8 +734,8 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
         }
     }
     files.sort();
-    // Every ranked module is some file's: a ranked module that moved into a library crate beside
-    // its root and is missing from that crate's table reads as the root's, and is caught here.
+    // Every ranked module is some file's: a ranked module that sits in a library crate beside its
+    // root and is missing from that crate's table reads as the root's, and is caught here.
     let placed: BTreeSet<&str> = files.iter().map(|(_, module, _)| module.as_str()).collect();
     for (module, _) in RANKS {
         if !placed.contains(module) {
@@ -1642,11 +1642,11 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
     assert!(!starts_a_process("my_command::new()"));
 }
 
-/// The hosts, what they share, and the shell's commands, by path: a file is a moved host's when it
+/// The hosts, what they share, and the shell's commands, by path: a file is a host's when it
 /// is `<path>.rs` or under `<path>/`. Its production code names no crate below the runtime but as
 /// [`HOST_LEDGER`] allows; what a host presents of those layers, it names where the runtime
 /// re-exports it, beside the door that hands it out.
-const MOVED_HOSTS: &[&str] = &[
+const HOSTS: &[&str] = &[
     "src/oneshot",
     "src/cli",
     "crates/meka-host/src",
@@ -1655,7 +1655,7 @@ const MOVED_HOSTS: &[&str] = &[
     "crates/meka-tui/src",
 ];
 
-/// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
+/// The crates below the runtime, which a host reaches only through it. `meka_base` is not
 /// among them: its model is every layer's.
 const BELOW_THE_RUNTIME: &[&str] = &[
     "meka_store",
@@ -1666,10 +1666,10 @@ const BELOW_THE_RUNTIME: &[&str] = &[
 ];
 
 /// The skill store's writes, which `meka_base` holds and the runtime's skills door is the one way
-/// to: a moved host that called one would write around it.
+/// to: a host that called one would write around it.
 const SKILL_WRITERS: &[&str] = &["write_skill", "write_skill_body", "delete_skill"];
 
-/// What a moved host may still name below the runtime, and why: `(file, what it names, why)`. An
+/// What a host may name below the runtime, and why: `(file, what it names, why)`. An
 /// honest ledger like [`TOLERATED`]: an entry that stops being true fails the test too.
 const HOST_LEDGER: &[(&str, &str, &str)] = &[
     (
@@ -1718,7 +1718,7 @@ fn names_identifier(code: &str, name: &str) -> bool {
     })
 }
 
-/// What `source`, production code of a moved host, names below the runtime: each crate of
+/// What `source`, production code of a host, names below the runtime: each crate of
 /// [`BELOW_THE_RUNTIME`] it names, and `meka_base::skills::<writer>` for each of [`SKILL_WRITERS`]
 /// it names through the skills module, as a path or in a `use` group, an entry imported `as` an
 /// alias by its own name and a glob as naming every writer. Test code and comments are not read.
@@ -1767,23 +1767,23 @@ fn names_below_the_runtime(source: &str) -> BTreeSet<String> {
     named
 }
 
-/// The violations of the moved hosts' rule over `files`, `(path from the workspace's root, its
-/// source)`: what each moved host's file names below the runtime that `ledger` does not allow, and
+/// The violations of the hosts' rule over `files`, `(path from the workspace's root, its
+/// source)`: what each host's file names below the runtime that `ledger` does not allow, and
 /// each entry of `ledger` that no longer holds.
-fn moved_host_violations(
+fn host_violations(
     files: &[(String, String)],
-    moved: &[&str],
+    hosts: &[&str],
     ledger: &[(&str, &str, &str)],
 ) -> Vec<String> {
-    let is_moved = |relative: &str| {
-        moved.iter().any(|host| {
+    let is_a_host = |relative: &str| {
+        hosts.iter().any(|host| {
             relative == format!("{host}.rs") || relative.starts_with(&format!("{host}/"))
         })
     };
     let mut violations = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     for (relative, source) in files {
-        if !is_moved(relative) {
+        if !is_a_host(relative) {
             continue;
         }
         for named in names_below_the_runtime(source) {
@@ -1809,9 +1809,9 @@ fn moved_host_violations(
     violations
 }
 
-/// A moved host names nothing below the runtime but as the ledger allows.
+/// A host names nothing below the runtime but as the ledger allows.
 #[test]
-fn a_moved_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows() {
+fn a_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let files: Vec<(String, String)> = workspace_production_files(root)
         .into_iter()
@@ -1827,87 +1827,84 @@ fn a_moved_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows() {
             )
         })
         .collect();
-    let violations = moved_host_violations(&files, MOVED_HOSTS, HOST_LEDGER);
+    let violations = host_violations(&files, HOSTS, HOST_LEDGER);
     assert!(
         violations.is_empty(),
-        "a moved host reaches below the runtime:\n  {}",
+        "a host reaches below the runtime:\n  {}",
         violations.join("\n  ")
     );
 }
 
-/// The rule over a fixture: a moved host that names the store, or a skill writer through the base
+/// The rule over a fixture: a host that names the store, or a skill writer through the base
 /// by name, alias or glob, is refused, a ledger entry allows what it names, and one that no longer
 /// holds is refused. Not read: a file outside the list or whose path only begins as a listed one's,
 /// a comment, test code, and a name that only begins as a crate's below the runtime.
 #[test]
-fn a_moved_host_that_names_the_store_is_refused() {
+fn a_host_that_names_the_store_is_refused() {
     let file = |path: &str, source: &str| (path.to_string(), source.to_string());
     let files = vec![
+        file("src/host/held.rs", "use meka_store::Store;\nfn open() {}\n"),
         file(
-            "src/host/moved.rs",
-            "use meka_store::Store;\nfn open() {}\n",
-        ),
-        file(
-            "src/host/moved/write.rs",
+            "src/host/held/write.rs",
             "use meka_base::skills::{SkillIndex, write_skill};\nfn edit() { \
              meka_base::skills::delete_skill(root, name); }\n",
         ),
         file(
-            "src/host/moved/allowed.rs",
+            "src/host/held/allowed.rs",
             "fn usage() -> meka_provider::AccountUsage { todo!() }\n",
         ),
         file(
-            "src/host/moved/clean.rs",
+            "src/host/held/clean.rs",
             "// meka_store is named in a comment\nuse meka_base::skills::SkillIndex;\n\
              #[cfg(test)]\nmod tests {\n    use meka_store::Store;\n}\n",
         ),
         file(
-            "src/host/moved/alias.rs",
+            "src/host/held/alias.rs",
             "use meka_base::skills::{SkillIndex, write_skill_body as body};\n",
         ),
-        file("src/host/moved/glob.rs", "use meka_base::skills::*;\n"),
+        file("src/host/held/glob.rs", "use meka_base::skills::*;\n"),
         file(
-            "src/host/moved/near.rs",
+            "src/host/held/near.rs",
             "fn open() { meka_store_extra::open(); }\n",
         ),
         file("src/host/stays.rs", "use meka_store::Store;\n"),
-        file("src/host/moved_too.rs", "use meka_store::Store;\n"),
+        file("src/host/held_too.rs", "use meka_store::Store;\n"),
     ];
     let ledger: &[(&str, &str, &str)] = &[
         (
-            "src/host/moved/allowed.rs",
+            "src/host/held/allowed.rs",
             "meka_provider",
             "a fixture's allowance",
         ),
         (
-            "src/host/moved/gone.rs",
+            "src/host/held/gone.rs",
             "meka_mcp",
             "a fixture's stale entry",
         ),
     ];
-    let violations = moved_host_violations(&files, &["src/host/moved"], ledger);
+    let violations = host_violations(&files, &["src/host/held"], ledger);
     assert_eq!(violations, vec![
-        "src/host/moved.rs names meka_store, which is below the runtime; reach it through the \
+        "src/host/held.rs names meka_store, which is below the runtime; reach it through the \
          runtime"
             .to_string(),
-        "src/host/moved/write.rs names meka_base::skills::delete_skill, which is below the \
+        "src/host/held/write.rs names meka_base::skills::delete_skill, which is below the \
          runtime; reach it through the runtime"
             .to_string(),
-        "src/host/moved/write.rs names meka_base::skills::write_skill, which is below the runtime; \
+        "src/host/held/write.rs names meka_base::skills::write_skill, which is below the runtime; \
          reach it through the runtime"
             .to_string(),
-        "src/host/moved/alias.rs names meka_base::skills::write_skill_body, which is below the \
+        "src/host/held/alias.rs names meka_base::skills::write_skill_body, which is below the \
          runtime; reach it through the runtime"
             .to_string(),
-        "src/host/moved/glob.rs names meka_base::skills::delete_skill, which is below the \
+        "src/host/held/glob.rs names meka_base::skills::delete_skill, which is below the \
          runtime; reach it through the runtime"
             .to_string(),
-        "src/host/moved/glob.rs names meka_base::skills::write_skill, which is below the runtime; \
+        "src/host/held/glob.rs names meka_base::skills::write_skill, which is below the runtime; \
          reach it through the runtime"
             .to_string(),
-        "src/host/moved/glob.rs names meka_base::skills::write_skill_body, which is below the \
+        "src/host/held/glob.rs names meka_base::skills::write_skill_body, which is below the \
          runtime; reach it through the runtime"
             .to_string(),
-        "src/host/moved/gone.rs does not name meka_mcp; remove it from the host ledger".to_string(),
+        "src/host/held/gone.rs does not name meka_mcp; remove it from the host ledger".to_string(),
     ]);
 }

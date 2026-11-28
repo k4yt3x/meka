@@ -510,8 +510,8 @@ pub(super) fn build(go: bool) -> Arc<Build> {
 
 /// A reply's words reach the editor as they stream, and the title the session derives from the
 /// prompt meanwhile is held to the turn's end and said ahead of its answer, once, as
-/// `acp_first_turn_emits_session_info_update_title` holds today. A replay says the prompt the
-/// editor typed, which the live run left to the editor's own thread.
+/// `acp_first_turn_emits_session_info_update_title` holds against the binary. A replay says the
+/// prompt the editor typed, which the live run left to the editor's own thread.
 #[tokio::test(start_paused = true)]
 async fn a_reply_s_words_then_the_title_then_the_answer() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -543,8 +543,9 @@ async fn a_reply_s_words_then_the_title_then_the_answer() {
 }
 
 /// Thinking, a call and an answer: the thought whole as it completes, as
-/// `acp_session_prompt_emits_agent_thought_chunk_for_thinking_block` holds today, the call's card
-/// as its arguments are, its result closing it, then the answer; a replay draws the same.
+/// `acp_session_prompt_emits_agent_thought_chunk_for_thinking_block` holds against the binary, the
+/// call's card as its arguments are, its result closing it, then the answer; a replay draws the
+/// same.
 #[tokio::test(start_paused = true)]
 async fn thinking_a_call_and_an_answer_are_drawn_alike_live_and_stored() {
     let fixture = Fixture::new(vec![build(false) as Arc<dyn meka_tools::Tool>]).await;
@@ -672,7 +673,7 @@ async fn a_level_and_approvals_changed_by_another_hand_are_announced() {
 
 /// An inbox item taken while a round's call runs is shown as the user turn it is, behind the
 /// call's result, as `acp_a_fire_due_while_a_tool_call_holds_the_turn_is_read_behind_its_results`
-/// holds of a fire today; live as the replay shows it.
+/// holds of a fire against the binary; live as the replay shows it.
 #[tokio::test(start_paused = true)]
 async fn an_inbox_item_taken_mid_turn_is_echoed_live_and_said_on_a_replay() {
     let build = build(true);
@@ -766,7 +767,7 @@ async fn a_sub_agent_s_activity_is_shown_on_its_parent_s_card_live_alone() {
 }
 
 /// A checklist the model writes is the editor's plan, as `acp_checklist_tool_emits_plan_update`
-/// holds today, and a fork says it again.
+/// holds against the binary, and a fork says it again.
 #[tokio::test(start_paused = true)]
 async fn a_checklist_is_the_editor_s_plan() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -794,8 +795,8 @@ async fn a_checklist_is_the_editor_s_plan() {
 }
 
 /// A compaction between turns opens its card and closes it with the record's headline, as
-/// `a_client_without_the_compaction_entry_sees_a_compaction_as_a_card` holds today; a replay draws
-/// the compaction where it happened, as the card a record is, named by its generation.
+/// `a_client_without_the_compaction_entry_sees_a_compaction_as_a_card` holds against the binary; a
+/// replay draws the compaction where it happened, as the card a record is, named by its generation.
 #[tokio::test(start_paused = true)]
 async fn a_compaction_is_a_card_live_and_where_it_happened_on_a_replay() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -844,8 +845,8 @@ async fn a_compaction_is_a_card_live_and_where_it_happened_on_a_replay() {
 }
 
 /// A background task's report is a card of its own, from the task told ahead of the row that
-/// reports it, as `a_report_read_mid_turn_is_a_card_where_it_landed` holds today, live as on a
-/// replay, which reads the session's tasks.
+/// reports it, as `a_report_read_mid_turn_is_a_card_where_it_landed` holds against the binary, live
+/// as on a replay, which reads the session's tasks.
 #[tokio::test(start_paused = true)]
 async fn a_background_report_is_its_task_s_card_live_and_stored() {
     let build = build(false);
@@ -887,8 +888,8 @@ async fn a_background_report_is_its_task_s_card_live_and_stored() {
 
 /// A running command's output is its card's live view, in the text a client without terminal
 /// rendering replaces whole, and the card closes on the command's output, as
-/// `acp_client_without_terminal_capability_gets_console_text` holds today; a replay has the card
-/// and its result, and no view. Real time: the command is a process of its own.
+/// `acp_client_without_terminal_capability_gets_console_text` holds against the binary; a replay
+/// has the card and its result, and no view. Real time: the command is a process of its own.
 #[tokio::test]
 async fn a_running_command_s_output_is_its_card_s_live_view_and_not_replayed() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -938,8 +939,8 @@ async fn a_running_command_s_output_is_its_card_s_live_view_and_not_replayed() {
 }
 
 /// A schedule's fire opens a turn the editor did not prompt, shown as the user turn it is, so the
-/// reply has its question above it, as `acp_schedule_fires_without_a_prompt` holds today; a replay
-/// says the same.
+/// reply has its question above it, as `acp_schedule_fires_without_a_prompt` holds against the
+/// binary; a replay says the same.
 #[tokio::test(start_paused = true)]
 async fn a_schedule_s_fire_is_shown_as_the_user_turn_it_is() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -982,7 +983,8 @@ async fn a_schedule_s_fire_is_shown_as_the_user_turn_it_is() {
 
 /// A failed turn answers the prompt with the error as the host words it, the provider's own
 /// words relayed only where the operator asked, as `acp_session_prompt_plain_fail_is_not_retried`
-/// and `an_acp_turn_failure_relays_the_upstream_only_when_the_operator_asked` hold today.
+/// and `an_acp_turn_failure_relays_the_upstream_only_when_the_operator_asked` hold against the
+/// binary.
 #[tokio::test(start_paused = true)]
 async fn a_failed_turn_answers_its_error_relaying_the_provider_only_when_asked() {
     for relay in [false, true] {
@@ -1242,8 +1244,8 @@ async fn a_load_mid_turn_draws_the_history_then_the_turn_in_flight() {
 /// A client that renders terminals gets one for a running command, claimed as its card opens with
 /// the directory it runs in, the command's output appended to it, and the card closed on it with
 /// the command's exit code: Zed's path, as
-/// `acp_terminal_capable_client_gets_an_agent_owned_terminal` holds today. Real time: the command
-/// is a process of its own.
+/// `acp_terminal_capable_client_gets_an_agent_owned_terminal` holds against the binary. Real time:
+/// the command is a process of its own.
 #[tokio::test]
 async fn a_terminal_rendering_client_gets_the_command_s_terminal() {
     let fixture = Fixture::new(Vec::new()).await;

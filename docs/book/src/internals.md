@@ -46,7 +46,7 @@ A host translates requests into commands (on a `SessionHandle`, the `Catalog` an
 `Runtime` hands out), presents what it reads from a `Subscription` or the process stream, and relays
 answers to prompts (`SessionHandle::answer`) and, for ACP, the editor's files (`FileService`). A
 host crate declares `meka-runtime`, `meka-host` and `meka-base` alone, and `tests/layering.rs` holds
-every file in `MOVED_HOSTS`, the one-shot and the CLI among them, to the same rule but as
+every file in `HOSTS`, the one-shot and the CLI among them, to the same rule but as
 `HOST_LEDGER` allows. The CLI is a process of its own: its commands run on `Runtime::for_commands`,
 in which no session opens (`MekaError::OpensNoSession`), and act on the store, the installation and
 a dormant session under its lock. What lives in another process is out of its reach: a session held

@@ -15932,7 +15932,7 @@ fn a_canceled_task_rides_on_the_next_turn_instead_of_causing_one() {
 /// An outcome waiting to ride is carried by the turn its client left: a client that hangs up once
 /// its turn has started still has the outcome in that turn's prompt. No claim can be made on the
 /// request, since `crates/meka-http/src` names no store, which `tests/layering.rs` holds
-/// (`a_moved_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows`).
+/// (`a_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows`).
 #[test]
 fn an_outcome_rides_its_turn_after_the_client_hangs_up() {
     let script = serde_json::json!([

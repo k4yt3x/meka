@@ -2865,7 +2865,7 @@ async fn a_detached_sub_agent_s_approval_names_no_turn_and_outlives_the_turn_tha
 }
 
 /// A grandchild's activity shows on its parent's call, in the sub-agent's stream, and not on its
-/// root's: the root is shown its own sub-agent's activity alone, as today.
+/// root's: the root is shown its own sub-agent's activity alone.
 #[tokio::test(start_paused = true)]
 async fn a_grandchild_s_activity_is_not_shown_on_its_root() {
     let install = Install::new();

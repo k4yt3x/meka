@@ -979,7 +979,7 @@ async fn a_session_asked_for_while_it_leaves_opens_again_once_its_lock_is_given_
 }
 
 /// A session whose row its first turn writes is reached by the row's id once it is written, as
-/// the session created with it, and its row holds what such a row holds today: no capabilities.
+/// the session created with it, and its row holds no capabilities.
 #[tokio::test(start_paused = true)]
 async fn a_session_written_at_its_first_turn_is_reached_by_its_id_once_written() {
     let install = Install::new();

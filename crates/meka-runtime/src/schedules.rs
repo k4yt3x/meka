@@ -64,7 +64,7 @@ pub struct Schedules {
 }
 
 impl Schedules {
-    /// Plant `new` on its session, refused as `POST /v1/schedules` refuses it today but for its
+    /// Plant `new` on its session, refused as `POST /v1/schedules` refuses it but for its
     /// token's scope, which is HTTP's: nowhere it could fire, a blank prompt, no such session, a
     /// sub-agent's, a level at which no tool runs, a gate the level or this process's tools do
     /// not let run, no next occurrence, and a session at its limit. Tells nothing: the sweep finds
@@ -201,8 +201,8 @@ impl Schedules {
     /// with the fires it had waiting. Through its session's task when the session is resident
     /// here, so each fire is told after any change a turn's write made to it; under a claim on the
     /// session otherwise, never its lock, so a session another process holds has its schedule
-    /// canceled as today, each fire announced on this process's stream. A schedule gone by the time
-    /// of its delete is [`MekaError::ScheduleNotFound`], and nothing is told.
+    /// canceled all the same, each fire announced on this process's stream. A schedule gone by the
+    /// time of its delete is [`MekaError::ScheduleNotFound`], and nothing is told.
     pub fn cancel(&self, prefix: &str, within: Option<Uuid>) -> Pending<CanceledSchedule> {
         let runtime = self.runtime.clone();
         let prefix = prefix.to_string();

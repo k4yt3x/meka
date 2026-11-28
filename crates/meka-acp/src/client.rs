@@ -80,9 +80,8 @@ pub(super) struct ClientStateInner {
     pub(super) info: Option<Implementation>,
 }
 impl SharedClientState {
-    /// Record both halves of the client-side initialize payload in one write. Called exactly once
-    /// per process today (the `initialize` handler), but tolerant of re-initialization if a future
-    /// client ever resends.
+    /// Record both halves of the client-side initialize payload in one write. Called once per
+    /// process, by the `initialize` handler, and tolerant of a client that sends it again.
     pub(super) fn record_initialize(
         &self,
         capabilities: ClientCapabilities,

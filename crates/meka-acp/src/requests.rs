@@ -252,8 +252,8 @@ fn new_session(
 }
 
 /// `session/load` and `session/resume`: session `session_id` opened in the editor's directory and
-/// roots, `opening` saying what the editor is told of it. Refused in today's words for a session
-/// the editor has open.
+/// roots, `opening` saying what the editor is told of it. Refused for a session the editor has
+/// open.
 fn reopen<R>(
     host: &Arc<Host>,
     session_id: &agent_client_protocol::v1::schema::SessionId,
@@ -948,7 +948,7 @@ async fn mcp_shown(host: &Host) -> String {
     )
 }
 
-/// A start's refusal as `session/prompt` answers it: a turn in flight in today's words.
+/// A start's refusal as `session/prompt` answers it: a turn in flight in ACP's own words.
 pub(super) fn start_refused(
     error: &MekaError,
     relay_provider_errors: bool,
@@ -962,7 +962,7 @@ pub(super) fn start_refused(
 }
 
 /// A change's refusal as the editor's request answers it: a switch of the profile or the project
-/// under a turn in flight in today's words.
+/// under a turn in flight in ACP's own words.
 pub(super) fn change_refused(
     change: &SettingChange,
     error: &MekaError,

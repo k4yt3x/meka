@@ -585,8 +585,8 @@ async fn a_command_that_meets_a_turn_in_flight_is_refused_by_its_name() {
     assert_eq!(answered(posted), ["reply: No active session yet"]);
 }
 
-/// A switch is refused while a run of the held session's runs, in today's sentence, and the run
-/// goes on.
+/// A switch is refused while a run of the held session's runs, in the screen's sentence, and the
+/// run goes on.
 #[tokio::test(start_paused = true)]
 async fn a_switch_is_refused_while_a_background_task_runs() {
     let fixture = Fixture::new(building_then(text_round("Started.")), true).await;
@@ -1393,7 +1393,7 @@ async fn a_stopped_turn_says_what_it_left_running() {
 
 // The way out.
 
-/// The way out says what it says today, in its order, and leaves where it stands at the bound a
+/// The way out says its lines in their order, and leaves where it stands at the bound a
 /// signal set, past a turn that does not heed its stop.
 #[tokio::test(start_paused = true)]
 async fn the_way_out_says_its_lines_and_stays_within_its_bound() {

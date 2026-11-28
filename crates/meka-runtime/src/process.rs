@@ -666,7 +666,7 @@ impl Runtime {
             watcher.stop();
         }
         // So does every task the runtime holds from `spawn_task`, ahead of the release for the same
-        // reason; today that is one, the reads for the turns in flight.
+        // reason; there is one, the reads for the turns in flight.
         for task in meka_base::sync::lock(&self.process.tasks).drain(..) {
             task.abort();
         }
@@ -1346,7 +1346,7 @@ impl Runtime {
     /// A place for a child of `parent`, asked before any lock is taken: for the stored child
     /// `child` a follow-up runs again, or for a new one. Refused as [`MekaError::Leaving`] once a
     /// shutdown has released the sessions, and a stored child at work here as a follow-up is
-    /// refused today; a session of its id leaving, or opening only to be refused as a sub-agent's,
+    /// refused; a session of its id leaving, or opening only to be refused as a sub-agent's,
     /// or an edit's claim on it, is waited behind. Its session opens on the parts handed to the
     /// place; one never handed them closed without serving, so an edit routed into it meanwhile
     /// is routed again, to the rows.

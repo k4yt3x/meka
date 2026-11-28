@@ -454,7 +454,7 @@ async fn an_approval_allowed_once_asks_again_and_one_allowed_for_the_session_doe
 }
 
 /// An approval denied fails its call, and the turn goes on, as
-/// `acp_permission_reject_once_fails_tool_but_completes_turn` holds today.
+/// `acp_permission_reject_once_fails_tool_but_completes_turn` holds against the binary.
 #[tokio::test(start_paused = true)]
 async fn an_approval_denied_fails_its_call() {
     let fixture = Fixture::new(vec![Arc::new(Deploy) as Arc<dyn meka_tools::Tool>]).await;
@@ -533,8 +533,8 @@ async fn an_approval_nobody_answers_expires_and_its_call_is_denied() {
 }
 
 /// A stop while the editor holds an approval closes the prompt and ends the turn as cancelled, as
-/// `acp_session_request_permission_canceled_by_session_cancel` holds today; so does the editor
-/// answering it `cancelled` with no cancel sent, which says the turn is cancelled.
+/// `acp_session_request_permission_canceled_by_session_cancel` holds against the binary; so does
+/// the editor answering it `cancelled` with no cancel sent, which says the turn is cancelled.
 #[tokio::test(start_paused = true)]
 async fn a_stop_or_an_approval_answered_cancelled_ends_the_turn_as_cancelled() {
     let fixture = Fixture::new(vec![Arc::new(Deploy) as Arc<dyn meka_tools::Tool>]).await;
@@ -667,7 +667,7 @@ fn serving_files() -> agent_client_protocol::v1::schema::ClientCapabilities {
 /// A read the editor serves is the call's text, whatever the disk holds; a read it will not serve
 /// (`RESOURCE_NOT_FOUND`) is the disk's; a write it serves never reaches the disk: as
 /// `acp_fs_read_text_file_is_delegated_when_capability_offered` and
-/// `acp_fs_write_text_file_is_delegated_when_capability_offered` hold today.
+/// `acp_fs_write_text_file_is_delegated_when_capability_offered` hold against the binary.
 #[tokio::test(start_paused = true)]
 async fn reads_and_writes_go_to_the_editor_and_a_read_it_will_not_serve_to_the_disk() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -898,7 +898,7 @@ async fn the_file_service_is_attached_as_the_editor_and_the_configuration_say() 
 
 /// A send the connection refuses trips the latch once, which asks the runtime to stop every turn,
 /// and a turn that starts after it is stopped as abandoned, the runtime's form of what
-/// `acp_session_prompt_request_permission_failure_marks_disconnect` holds today.
+/// `acp_session_prompt_request_permission_failure_marks_disconnect` holds against the binary.
 #[tokio::test(start_paused = true)]
 async fn a_send_that_fails_trips_the_latch_and_a_later_turn_is_stopped() {
     let fixture = Fixture::new(Vec::new()).await;

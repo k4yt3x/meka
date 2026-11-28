@@ -325,8 +325,8 @@ async fn a_dormant_cancel_holds_its_session_s_claim_until_it_has_withdrawn() {
     within(canceled).await.expect("canceled");
 }
 
-/// A dormant cancel takes no lock: a schedule of a session another process holds is canceled as
-/// any host cancels it today, and its fire is told on this process's stream.
+/// A dormant cancel takes no lock: a schedule of a session another process holds is canceled all
+/// the same, and its fire is told on this process's stream.
 #[tokio::test(start_paused = true)]
 async fn a_dormant_cancel_of_a_session_another_process_holds_is_made_and_told() {
     let install = Install::new();
