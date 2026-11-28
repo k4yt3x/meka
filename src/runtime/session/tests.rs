@@ -1984,6 +1984,65 @@ async fn a_stop_naming_another_turn_is_refused_and_one_naming_a_turn_when_none_r
     );
 }
 
+/// A stop carries its reason to the turn, and the first reason given is the one kept: a running
+/// turn's row has none yet, and a second stop, which reaches the turn while a tool that waits out
+/// the stop holds it running, does not change why its end and its row say it was stopped. A stop
+/// sent as a turn is started is served once the engine has admitted the turn, since the session
+/// reads no command while it waits for that answer: it takes the same path as this one.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_carries_its_reason_to_the_turn() {
+    let (reached, open) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let session = Setup::new(vec![
+        tool_round(vec![call("call-1", "gate", serde_json::json!({}))]),
+        text_round("never asked"),
+    ])
+    .tools(vec![Arc::new(Gate {
+        reached: Arc::clone(&reached),
+        open: Arc::clone(&open),
+    })])
+    .open()
+    .await;
+    let mut events = watch(&session.handle).await;
+    let turn = within(session.handle.start(says("one")))
+        .await
+        .expect("admitted")
+        .turn_id;
+    within(reached.notified()).await;
+    let running = row_of(&session, turn).await.expect("the row");
+    assert_eq!(running.reason, None, "a running turn has no reason yet");
+    let first = within(session.handle.stop(None, CancelReason::ServerShutdown))
+        .await
+        .expect("stopped");
+    assert_eq!(first.turn, Some(turn));
+    let second = within(session.handle.stop(None, CancelReason::Client))
+        .await
+        .expect("stopped");
+    assert_eq!(
+        second.turn,
+        Some(turn),
+        "the second stop reaches the turn still running"
+    );
+    open.notify_one();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        (ended.turn_id, ended.ending.status, ended.ending.reason),
+        (
+            turn,
+            TurnStatus::Canceled,
+            Some(CancelReason::ServerShutdown)
+        ),
+        "a second stop does not rewrite why"
+    );
+    let row = row_of(&session, turn).await.expect("the row");
+    assert_eq!(
+        (row.status, row.reason),
+        (
+            Some(TurnStatus::Canceled),
+            Some(CancelReason::ServerShutdown)
+        )
+    );
+}
+
 // A turn whose task dies.
 
 /// A turn whose task is aborted mid-request, after a round that finished, has one end, as failed;
@@ -3385,6 +3444,60 @@ async fn settings_set_before_the_row_are_published_without_one_and_written_with_
         (Some(Permission::Workspace), "named", true)
     );
     assert_eq!(session.handle.id(), Some(row.id));
+}
+
+/// On a session whose row its first turn writes, a directory set before then is held and answered
+/// with a record that has no row, and no row is written for it: not one of its own, and not another
+/// session's on the same store, which a store shared with other processes has plenty of.
+#[tokio::test(start_paused = true)]
+async fn a_cd_before_the_first_turn_writes_nobody_elses_row() {
+    let session = Setup::new(Vec::new()).unwritten().open().await;
+    let bystander = session
+        .store
+        .create_session(
+            Some(std::path::PathBuf::from("/its/own/place")),
+            "p".to_string(),
+        )
+        .await
+        .expect("a bystander");
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = within(
+        session
+            .handle
+            .set(SettingChange::Directory(directory.path().to_path_buf())),
+    )
+    .await
+    .expect("the directory");
+    assert!(record.row.is_none(), "no row yet");
+    assert_eq!(
+        (session.agent.cells().cwd.get(), record.settings.directory),
+        (
+            directory.path().to_path_buf(),
+            directory.path().to_path_buf()
+        ),
+        "the change is held"
+    );
+    let (listed, _) = session
+        .store
+        .list_sessions(10, None, &meka_store::SessionFilter::default())
+        .await
+        .expect("listed");
+    assert_eq!(
+        listed.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [bystander],
+        "no row is written"
+    );
+    let untouched = session
+        .store
+        .session_info(bystander)
+        .await
+        .expect("read the row")
+        .and_then(|info| info.cwd);
+    assert_eq!(
+        untouched,
+        Some(std::path::PathBuf::from("/its/own/place")),
+        "a directory set with no row of its own leaves every other row alone",
+    );
 }
 
 /// A status and a snapshot hold the row as the store has it when they are answered, a change
@@ -7654,6 +7767,58 @@ async fn a_put_off_fire_is_told_when_an_occurrence_joins_it() {
         told,
         [(Some(InboxState::Pending), InboxState::Pending, 1)],
         "put off, its attempt counted"
+    );
+}
+
+/// A fire an occurrence joins while its turn opens, after the session read it and before the
+/// opening takes it, has another id by the time the turn fails, and the session deals with it under
+/// that one: it is given up or put off, not left due to open the same turn again at once. The
+/// session's task wakes on what waits as it publishes a turn's end, before it reads a command
+/// again, so a status asked after the end is answered after that wake.
+#[tokio::test(start_paused = true)]
+async fn a_fire_joined_while_its_turn_starts_is_dealt_with_under_the_id_it_has_then() {
+    let trap = Trap::at(Spot::TurnsRow, Act::Hold);
+    let session = Setup::new(vec![vec![MockEvent::Fail {
+        message: "the provider fell over".to_string(),
+    }]])
+    .trapped(Arc::clone(&trap))
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let first = fire_next(&session.store, row).await.item_id;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    within(trap.reached.notified()).await;
+    let joined = fire_next(&session.store, row).await;
+    assert_eq!(
+        joined.replaces,
+        Some(first),
+        "an occurrence joined the fire"
+    );
+    assert_ne!(joined.item_id, first, "the joined fire has another id");
+    trap.open.notify_one();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        ended.ending.status,
+        TurnStatus::Failed,
+        "the turn opened on the fire and failed: {ended:?}"
+    );
+    let fire = item(&session.store, joined.item_id).await;
+    assert!(
+        fire.state() == InboxState::Withdrawn
+            || fire
+                .not_before
+                .is_some_and(|at| at > session.store.clock().now()),
+        "the fire is given up or put off, under the id it has now: {fire:?}"
+    );
+    // Answered after the wake that follows the end: a turn opened on the fire again is running
+    // then, or has been announced.
+    let status = within(session.handle.status()).await.expect("status");
+    let since = waiting(&mut events);
+    assert!(
+        status.state == SessionState::Idle && !since.iter().any(|event| is_started(event)),
+        "no turn opens on the fire again at once: {:?}, {since:?}",
+        status.state
     );
 }
 

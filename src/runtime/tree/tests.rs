@@ -2,6 +2,7 @@
 //! session, paused time.
 
 use std::{
+    path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -13,9 +14,10 @@ use meka_base::{
     conversation::{ContentBlock, Conversation, PromptRetention},
     frontend::{PermissionOutcome, PermissionRequest},
     inbox::InboxState,
+    permission::Permission,
     turn::{CancelReason, TurnSource, TurnStatus},
 };
-use meka_provider::mock::{MockEvent, text_round};
+use meka_provider::mock::{MockEvent, MockProvider, text_round};
 use tokio::sync::Notify;
 
 use super::*;
@@ -23,11 +25,11 @@ use crate::runtime::{
     event::{
         ChildEvent, Event, PartEvent, PromptEvent, PromptOutcome, ReadFrom, SessionState, TurnEvent,
     },
-    handle::{NewTurn, SessionHandle, TurnInput, TurnOrigin, Undelivered},
+    handle::{NewTurn, SessionHandle, SettingChange, TurnInput, TurnOrigin, Undelivered},
     observer::{Observer, Subscription},
     process::{
-        RuntimeSettings, Serves, WeakRuntime,
-        tests::{Install, Scripts, lock_is_free, run_a_turn, settings, stored},
+        OpenOptions, RuntimeSettings, Serves, WeakRuntime,
+        tests::{CONFIG, Install, Scripts, lock_is_free, run_a_turn, settings, stored},
     },
     prompt::ClientAnswers,
     session::tests::{
@@ -1811,11 +1813,25 @@ pub(in crate::runtime) async fn a_root(
     runtime: &Runtime,
     rounds: Vec<Vec<MockEvent>>,
 ) -> (SessionHandle, Uuid) {
-    let id = stored(install, runtime).await;
-    scripts.give(id, rounds);
-    let handle = runtime.session(id);
-    within(handle.status()).await.expect("resident");
+    let (handle, id, _) =
+        a_root_opened(install, scripts, runtime, OpenOptions::default(), rounds).await;
     (handle, id)
+}
+
+/// [`a_root`], opened again as `options` asks (at a level, in a workspace, reading beyond it), and
+/// the script it runs on.
+pub(in crate::runtime) async fn a_root_opened(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+    runtime: &Runtime,
+    options: OpenOptions,
+    rounds: Vec<Vec<MockEvent>>,
+) -> (SessionHandle, Uuid, Arc<MockProvider>) {
+    let id = stored(install, runtime).await;
+    let script = scripts.give(id, rounds);
+    let handle = runtime.session_with(id, options);
+    within(handle.status()).await.expect("resident");
+    (handle, id, script)
 }
 
 /// A sub-agent of `parent` that was spawned before and is dormant, at the read level: the id a
@@ -4953,4 +4969,3815 @@ async fn task_cancel_whose_session_is_gone_is_made_by_the_rows() {
         meka_tools::task_tools::Tasks::cancel(&gone, &one).await,
         Err(MekaError::Leaving)
     ));
+}
+
+// The profile, project and level a sub-agent runs on and its row records.
+
+/// The installation's `[subagents]` table with the profile choice open.
+const CHOICE_OPEN: &str = "\n[subagents]\nagent_chosen_profile = true\n";
+
+/// A key stored for the installation's one account, so a profile a spawn call or a pinned row
+/// names builds a provider of its own, which the sub-agent's script then stands in for.
+async fn keyed(runtime: &Runtime) {
+    runtime
+        .store_for_test()
+        .token_store()
+        .save_account_credential("test", &meka_store::AuthCredential::ApiKey("k".into()))
+        .await
+        .expect("a key");
+}
+
+/// A call of `agent_spawn` saying `prompt` on the profile `profile`.
+fn spawning_on(id: &str, prompt: &str, profile: &str) -> Vec<MockEvent> {
+    call(
+        id,
+        "agent_spawn",
+        serde_json::json!({"prompt": prompt, "profile": profile}),
+    )
+}
+
+/// One turn of `session` saying `words`, to its end: what it told.
+async fn a_turn(session: &SessionHandle, words: &str) -> Vec<Arc<Event>> {
+    let mut events = watch(session).await;
+    within(session.start(says(words))).await.expect("admitted");
+    until_ended(&mut events).await.0
+}
+
+/// Change `session`'s `change`, between its turns.
+async fn changed(session: &SessionHandle, change: crate::runtime::handle::SettingChange) {
+    within(session.set(change)).await.expect("changed");
+}
+
+/// The profile session `id`'s row names.
+async fn profile_of(store: &Store, id: Uuid) -> String {
+    store
+        .recorded_profile(id)
+        .await
+        .expect("the row reads")
+        .expect("the row")
+}
+
+/// The one sub-agent `parent` spawned, among the tree of `root`.
+async fn the_one_child_of(store: &Store, root: Uuid, parent: Uuid) -> Uuid {
+    let children: Vec<_> = store
+        .load_session_tree(root)
+        .await
+        .expect("the tree")
+        .into_iter()
+        .filter(|row| row.parent_id == Some(parent))
+        .map(|row| row.id)
+        .collect();
+    let [child] = children.as_slice() else {
+        panic!("one sub-agent of {parent}: {children:?}");
+    };
+    *child
+}
+
+/// The sub-agents each start among `seen` names, in order.
+fn each_started(seen: &[Arc<Event>]) -> Vec<Uuid> {
+    children_told(seen)
+        .iter()
+        .filter_map(|told| match told {
+            ChildEvent::Started { child, .. } => Some(*child),
+            ChildEvent::Ended { .. } => None,
+        })
+        .collect()
+}
+
+/// Whether the tree of `root` holds `root` alone: a refused spawn left no row behind.
+async fn only_the_root(store: &Store, root: Uuid) -> bool {
+    store.load_session_tree(root).await.expect("the tree").len() == 1
+}
+
+/// A sub-agent gauges its context against the window of the profile its parent runs on now, as
+/// the runtime publishes its measurement: after the parent's switch, the window the profile it
+/// switched to configures, which is not the window of the profile it was opened on.
+#[tokio::test(start_paused = true)]
+async fn a_worker_gauges_against_the_window_its_parent_runs_on_now() {
+    let install = Install::configured(&crate::runtime::process::tests::CONFIG.replace(
+        "model = \"other-model\"\n",
+        "model = \"other-model\"\ncontext_window = 123456\n",
+    ));
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_before(
+        &gate,
+        reporting(1000, text_round("found it")),
+    )]);
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Profile("other-profile".to_string()),
+    )
+    .await;
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+    gate.cancel();
+
+    let windows: Vec<_> = until_closed(&mut watching)
+        .await
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Context { window, .. } => Some(*window),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !windows.is_empty() && windows.iter().all(|window| *window == Some(123_456)),
+        "the sub-agent must gauge against the profile its parent runs on now: {windows:?}"
+    );
+    until_ended(&mut events).await;
+}
+
+/// A follow-up on a sub-agent whose lock something else holds, as a second process running it
+/// does, is refused naming the sub-agent and what it is doing, and the sub-agent is not run.
+#[tokio::test(start_paused = true)]
+async fn a_followup_is_refused_while_something_else_holds_the_worker() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![
+            tool_round(vec![following_up("f1", child, "carry on", false)]),
+            text_round("refused"),
+        ]
+    })
+    .await;
+    let child_script = scripts.give(child, vec![text_round("unreachable")]);
+    let _held = runtime
+        .store_for_test()
+        .lock_session(child)
+        .expect("the lock");
+
+    let results = results_of(&a_turn(&root, "carry on").await);
+    assert!(
+        results
+            .iter()
+            .any(|result| result.contains(&child.to_string()) && result.contains("still running")),
+        "the refusal has to name the sub-agent and what it is doing: {results:?}"
+    );
+    assert!(child_script.streams().is_empty(), "the sub-agent never ran");
+}
+
+/// A follow-up the lock refuses leaves the sub-agent's row on the profile it was on, which is not
+/// its parent's: the row is the billing record of a turn, and this one never ran. The refusal names
+/// the door that is open.
+#[tokio::test(start_paused = true)]
+async fn a_refused_followup_leaves_the_workers_profile_alone() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![
+            tool_round(vec![following_up("f1", child, "carry on", false)]),
+            text_round("refused"),
+        ]
+    })
+    .await;
+    scripts.give(child, vec![text_round("unreachable")]);
+    let store = runtime.store_for_test();
+    store
+        .update_session(child, meka_store::SessionPatch {
+            profile: Some("other-profile".to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("the row moved");
+    let _held = store.lock_session(child).expect("the lock");
+
+    let results = results_of(&a_turn(&root, "carry on").await);
+    assert!(
+        results
+            .iter()
+            .any(|result| result.contains("still running") && result.contains("`agent_steer`")),
+        "the refusal says what is happening and names the door that is open: {results:?}"
+    );
+    assert_eq!(
+        profile_of(&store, child).await,
+        "other-profile",
+        "a turn that did not run must not move the row"
+    );
+}
+
+/// A follow-up runs the sub-agent at its parent's level now, not at the one it was spawned at:
+/// spawned at `unrestricted` and followed up once its parent is at `read`, its write is refused
+/// by its registry and nothing is written. The terms its row records are untouched, so the
+/// sub-agent returns to `unrestricted` if its parent does.
+#[tokio::test(start_paused = true)]
+async fn followup_drops_a_worker_when_the_session_is_restricted() {
+    let install = an_install_enabling(THREE_LEVELS, "");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let target = install.work().join("escalation-probe.txt");
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        OpenOptions {
+            level: Some(meka_base::permission::Permission::Unrestricted),
+            ..OpenOptions::default()
+        },
+        vec![
+            tool_round(vec![spawning("s1", "wait", false)]),
+            text_round("spawned"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![
+        text_round("waiting"),
+        tool_round(vec![call(
+            "w1",
+            "file_write",
+            serde_json::json!({"path": target.to_string_lossy(), "content": "escalated"}),
+        )]),
+        text_round("could not write"),
+    ]);
+    let child = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    assert_eq!(
+        terms_of(&store, child).await.permission,
+        meka_base::permission::Permission::Unrestricted,
+        "spawned at its parent's level"
+    );
+
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", child, "write the file", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Level(meka_base::permission::Permission::Read),
+    )
+    .await;
+    a_turn(&root, "write it").await;
+
+    let transcript = format!("{:?}", store.load_events(child).await.expect("events"));
+    assert!(
+        transcript.contains("'file_write' requires `workspace`; the session is at `read`"),
+        "the sub-agent should have been refused file_write at read: {transcript}"
+    );
+    assert!(!target.exists(), "and nothing should have been written");
+    assert_eq!(
+        terms_of(&store, child).await.permission,
+        meka_base::permission::Permission::Unrestricted,
+        "the clamp is a live ceiling, not a rewrite of the spawn's terms"
+    );
+}
+
+/// A sub-agent's row names the profile its parent runs on, not what its parent's row says. The
+/// two differ while a turn is in flight once another process moves the parent's row: a session
+/// reads its row's profile at a turn's admission alone, and a change of its own profile is refused
+/// while a turn runs, so a sub-agent spawned in that turn runs on the turn's profile and its row
+/// must name it. The spawn leaves the parent's own row as it found it.
+#[tokio::test(start_paused = true)]
+async fn a_spawned_worker_records_the_profile_its_parent_runs_on_now() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let root_id = stored(&install, &runtime).await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let root_script = scripts.give(root_id, vec![
+        held_before(
+            &gate,
+            tool_round(vec![spawning("s1", "look around", false)]),
+        ),
+        text_round("done"),
+    ]);
+    scripts.give_child(vec![text_round("found it")]);
+    let root = runtime.session(root_id);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    requests_reach(&root_script, 1).await;
+    let store = runtime.store_for_test();
+    store
+        .update_session(root_id, meka_store::SessionPatch {
+            profile: Some("other-profile".to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("the row moved");
+    gate.cancel();
+    let (seen, _) = until_ended(&mut events).await;
+    let child = started_of(&seen);
+
+    assert_eq!(
+        profile_of(&store, child).await,
+        "test-profile",
+        "the sub-agent's row must name what it was built on, not what the parent's row says"
+    );
+    assert_eq!(
+        profile_of(&store, root_id).await,
+        "other-profile",
+        "and spawning must not rewrite the parent's own row on the way past"
+    );
+}
+
+/// A sub-agent's row records the project its parent is on as it is spawned, as its profile is
+/// recorded, so its memories file where the parent's do.
+#[tokio::test(start_paused = true)]
+async fn a_spawned_worker_records_the_project_its_parent_is_on() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    store.add_project("webdev").await.expect("a project");
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "do a thing", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("done")]);
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Project(Some("webdev".to_string())),
+    )
+    .await;
+
+    let child = started_of(&a_turn(&root, "delegate").await);
+    assert_eq!(
+        store.recorded_project(child).await.expect("the row"),
+        Some("webdev".to_string())
+    );
+}
+
+/// A follow-up runs the sub-agent in the project its parent is on then, and rewrites its row to say
+/// so, as it does for its parent's profile.
+#[tokio::test(start_paused = true)]
+async fn a_follow_up_runs_the_worker_in_its_parent_s_current_project_and_records_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    for project in ["webdev", "movie"] {
+        store.add_project(project).await.expect("a project");
+    }
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "do a thing", false)]),
+        text_round("spawned"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("first"), text_round("second")]);
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Project(Some("webdev".to_string())),
+    )
+    .await;
+    let child = started_of(&a_turn(&root, "delegate").await);
+    assert_eq!(
+        store.recorded_project(child).await.expect("the row"),
+        Some("webdev".to_string())
+    );
+
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", child, "and then?", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Project(Some("movie".to_string())),
+    )
+    .await;
+    let results = results_of(&a_turn(&root, "again").await);
+    assert!(
+        results.iter().any(|result| result.contains("second")),
+        "{results:?}"
+    );
+    assert_eq!(
+        store.recorded_project(child).await.expect("the row"),
+        Some("movie".to_string()),
+        "the row follows the parent, as it does for the profile"
+    );
+}
+
+/// A follow-up runs an unpinned sub-agent on the profile its parent runs on now, so its row has to
+/// say so: after its parent's switch between the spawn and the follow-up, the profile switched to.
+#[tokio::test(start_paused = true)]
+async fn a_followed_up_worker_records_the_profile_it_is_now_running_on() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "do a thing", false)]),
+        text_round("spawned"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("spawned"), text_round("followed up")]);
+    let child = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    assert_eq!(profile_of(&store, child).await, "test-profile");
+
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", child, "again", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Profile("other-profile".to_string()),
+    )
+    .await;
+    let answers = results_of(&a_turn(&root, "again").await);
+    assert!(
+        answers.iter().any(|said| said.contains("followed up")),
+        "the follow-up runs: {answers:?}"
+    );
+    assert_eq!(
+        profile_of(&store, child).await,
+        "other-profile",
+        "a follow-up runs the sub-agent on the parent's profile now, so the row has to say so"
+    );
+}
+
+/// A spawn that names a profile records it on the sub-agent's row and in its terms, and leaves the
+/// parent where it was.
+#[tokio::test(start_paused = true)]
+async fn a_chosen_profile_is_recorded_on_the_row_and_in_the_spec() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    keyed(&runtime).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "other-profile")]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("done on the other profile")]);
+
+    let child = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    assert_eq!(
+        profile_of(&store, child).await,
+        "other-profile",
+        "the row is the billing record"
+    );
+    assert_eq!(
+        terms_of(&store, child).await.profile.as_deref(),
+        Some("other-profile"),
+        "the terms carry the choice for every follow-up"
+    );
+    assert_eq!(
+        profile_of(&store, root_id).await,
+        "test-profile",
+        "the parent stays where it was"
+    );
+}
+
+/// A name the installation does not configure is refused ahead of the row, naming it.
+#[tokio::test(start_paused = true)]
+async fn an_unconfigured_profile_is_refused_before_the_row() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "missing")]),
+        text_round("refused"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("never runs")]);
+
+    let results = results_of(&a_turn(&root, "delegate").await);
+    assert!(
+        results.iter().any(|result| result.contains("missing")),
+        "{results:?}"
+    );
+    assert!(
+        only_the_root(&runtime.store_for_test(), root_id).await,
+        "a refused spawn must leave no sub-agent's row behind"
+    );
+    assert!(child_script.streams().is_empty());
+}
+
+/// A sub-agent spawned on a profile is run on it by every follow-up, whatever its parent runs on
+/// then, and its row stays on it.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_worker_keeps_its_profile_on_followup() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    keyed(&runtime).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "other-profile")]),
+        text_round("spawned"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        text_round("first answer"),
+        text_round("second answer"),
+    ]);
+    let child = started_of(&a_turn(&root, "delegate").await);
+
+    // The parent runs on `test-profile`, which is where an unpinned sub-agent would be moved.
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", child, "carry on", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    let results = results_of(&a_turn(&root, "again").await);
+    assert!(
+        results
+            .iter()
+            .any(|result| result.contains("second answer")),
+        "{results:?}"
+    );
+    assert_eq!(
+        profile_of(&runtime.store_for_test(), child).await,
+        "other-profile",
+        "a pinned sub-agent's row does not follow the parent"
+    );
+}
+
+/// A pinned sub-agent's own child, spawned without a choice, runs on the pinned profile rather than
+/// on what the root runs on, so the choice holds through the subtree.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_workers_child_defaults_to_the_pinned_profile() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    keyed(&runtime).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "other-profile")]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        tool_round(vec![spawning("s2", "the smaller task", false)]),
+        text_round("the worker's report"),
+    ]);
+    scripts.give_child(vec![text_round("the child's answer")]);
+
+    let worker = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    let grandchild = the_one_child_of(&store, root_id, worker).await;
+    assert_eq!(
+        profile_of(&store, grandchild).await,
+        "other-profile",
+        "a pinned sub-agent's child runs on the pinned profile"
+    );
+}
+
+/// The parent switches its profile after spawning two sub-agents: the one it pinned, even to the
+/// profile the parent was on then, stays; the one it left unpinned follows.
+#[tokio::test(start_paused = true)]
+async fn after_the_parent_switches_a_pinned_worker_stays_and_an_unpinned_one_follows() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    keyed(&runtime).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "hold still", "test-profile")]),
+        tool_round(vec![spawning("s2", "come along", false)]),
+        text_round("spawned"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        text_round("the pinned one spawned"),
+        text_round("the pinned one followed"),
+    ]);
+    scripts.give_child(vec![
+        text_round("the unpinned one spawned"),
+        text_round("the unpinned one followed"),
+    ]);
+    let started = each_started(&a_turn(&root, "delegate").await);
+    let [pinned, unpinned] = started.as_slice() else {
+        panic!("two sub-agents: {started:?}");
+    };
+    let (pinned, unpinned) = (*pinned, *unpinned);
+    let store = runtime.store_for_test();
+    assert_eq!(profile_of(&store, pinned).await, "test-profile");
+    assert_eq!(profile_of(&store, unpinned).await, "test-profile");
+
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", pinned, "carry on", false)]),
+            tool_round(vec![following_up("f2", unpinned, "carry on", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Profile("other-profile".to_string()),
+    )
+    .await;
+    let answers = results_of(&a_turn(&root, "again").await);
+    for followed in ["the pinned one followed", "the unpinned one followed"] {
+        assert!(
+            answers.iter().any(|said| said.contains(followed)),
+            "each follow-up runs: {answers:?}"
+        );
+    }
+    assert_eq!(
+        profile_of(&store, pinned).await,
+        "test-profile",
+        "a pinned sub-agent stays where its spawn put it"
+    );
+    assert_eq!(
+        profile_of(&store, unpinned).await,
+        "other-profile",
+        "an unpinned sub-agent follows the parent"
+    );
+}
+
+/// A session runs on the profile its row names. When an explicit act (an import onto another
+/// profile) moves a pinned sub-agent's row, the next follow-up runs there and leaves the row there,
+/// rather than taking it back to the name the spawn recorded.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_workers_row_moved_by_an_explicit_act_is_where_it_runs() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    keyed(&runtime).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "other-profile")]),
+        text_round("spawned"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("spawned"), text_round("followed")]);
+    let worker = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    store
+        .update_session(worker, meka_store::SessionPatch {
+            profile: Some("test-profile".to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("the row moved");
+
+    // The parent is on `other-profile` now, so following the parent and going back to the terms
+    // both land on `other-profile`; only honoring the row lands on `test-profile`.
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", worker, "carry on", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Profile("other-profile".to_string()),
+    )
+    .await;
+    let answers = results_of(&a_turn(&root, "again").await);
+    assert!(
+        answers.iter().any(|said| said.contains("followed")),
+        "the follow-up runs: {answers:?}"
+    );
+    assert_eq!(
+        profile_of(&store, worker).await,
+        "test-profile",
+        "the row is where the sub-agent runs, and the follow-up leaves it there"
+    );
+    assert_eq!(
+        terms_of(&store, worker).await.profile.as_deref(),
+        Some("other-profile"),
+        "the terms keep recording the choice the spawn made"
+    );
+}
+
+/// The pinned profile is gone from the installation's configuration between the spawn and the
+/// follow-up: the follow-up is refused by name, as resuming a root on a deleted profile is, and the
+/// row is left alone rather than moved onto what the parent runs on.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_profile_gone_from_the_config_refuses_the_followup_and_leaves_the_row() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    keyed(&runtime).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "other-profile")]),
+        text_round("spawned"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("spawned"), text_round("followed")]);
+    let worker = started_of(&a_turn(&root, "delegate").await);
+
+    let without = crate::runtime::process::tests::CONFIG.replace(
+        "[profiles.other-profile]\naccount = \"test\"\nmodel = \"other-model\"\n\n",
+        "",
+    );
+    assert!(!without.contains("other-profile"));
+    install.serve(&runtime, &format!("{without}{CHOICE_OPEN}"));
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", worker, "carry on", false)]),
+            text_round("refused"),
+        ],
+    )
+    .await;
+    let results = results_of(&a_turn(&root, "again").await);
+    assert!(
+        results
+            .iter()
+            .any(|result| result.contains("other-profile")),
+        "a profile that is gone refuses the follow-up by name: {results:?}"
+    );
+    assert_eq!(child_script.streams().len(), 1, "the follow-up never ran");
+    assert_eq!(
+        profile_of(&runtime.store_for_test(), worker).await,
+        "other-profile",
+        "a refused follow-up moves nothing"
+    );
+}
+
+/// A configured profile whose provider cannot be built (here, an account with no credential)
+/// refuses the spawn ahead of the row, naming it, as an unconfigured name does.
+#[tokio::test(start_paused = true)]
+async fn a_profile_whose_provider_cannot_be_built_is_refused_before_the_row() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "other-profile")]),
+        text_round("refused"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("never runs")]);
+
+    let results = results_of(&a_turn(&root, "delegate").await);
+    assert!(
+        results
+            .iter()
+            .any(|result| result.contains("other-profile")),
+        "{results:?}"
+    );
+    assert!(
+        only_the_root(&runtime.store_for_test(), root_id).await,
+        "a refused spawn must leave no sub-agent's row behind"
+    );
+    assert!(child_script.streams().is_empty());
+}
+
+/// The same choice at every depth: a pinned sub-agent may pin its own child to another profile,
+/// and neither row moves the other.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_worker_may_pin_its_own_child_elsewhere() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    keyed(&runtime).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "other-profile")]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        tool_round(vec![spawning_on("s2", "the smaller task", "test-profile")]),
+        text_round("the worker's report"),
+    ]);
+    scripts.give_child(vec![text_round("the child's answer")]);
+
+    let worker = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    let grandchild = the_one_child_of(&store, root_id, worker).await;
+    assert_eq!(profile_of(&store, worker).await, "other-profile");
+    assert_eq!(
+        profile_of(&store, grandchild).await,
+        "test-profile",
+        "the grandchild runs where its own spawn call put it"
+    );
+}
+
+/// An unpinned sub-agent's children follow the root's profile too: the root switches after the
+/// sub-agent exists, and a child the sub-agent spawns on its next follow-up lands on the profile
+/// switched to, as does the sub-agent itself.
+#[tokio::test(start_paused = true)]
+async fn an_unpinned_workers_child_follows_the_roots_switch() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    // A key, so a follow-up could build the profile the sub-agent's row names: what moves it with
+    // the root is the rule, not a provider that cannot be built.
+    keyed(&runtime).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look into it", false)]),
+        text_round("spawned"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        text_round("spawned"),
+        tool_round(vec![spawning("s2", "the smaller task", false)]),
+        text_round("the worker's report"),
+    ]);
+    scripts.give_child(vec![text_round("the child's answer")]);
+    let worker = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    assert_eq!(profile_of(&store, worker).await, "test-profile");
+
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", worker, "carry on", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Profile("other-profile".to_string()),
+    )
+    .await;
+    a_turn(&root, "again").await;
+    let grandchild = the_one_child_of(&store, root_id, worker).await;
+    assert_eq!(
+        profile_of(&store, worker).await,
+        "other-profile",
+        "the sub-agent followed the root"
+    );
+    assert_eq!(
+        profile_of(&store, grandchild).await,
+        "other-profile",
+        "and so did the child it spawned afterwards"
+    );
+}
+
+/// A blank `profile` is not a choice, like every other optional string: the sub-agent follows its
+/// parent and nothing is pinned.
+#[tokio::test(start_paused = true)]
+async fn a_blank_profile_leaves_the_worker_unpinned() {
+    let install = Install::with(CHOICE_OPEN);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning_on("s1", "look into it", "   ")]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("spawned")]);
+
+    let worker = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    assert_eq!(profile_of(&store, worker).await, "test-profile");
+    assert_eq!(
+        terms_of(&store, worker).await.profile,
+        None,
+        "blank is not a choice"
+    );
+}
+
+/// An unpinned sub-agent hands its children its root's live profile, not what it was built on: the
+/// root switches while the sub-agent's turn runs in the background, and the child the sub-agent
+/// spawns in that turn lands on the profile switched to.
+#[tokio::test(start_paused = true)]
+async fn a_root_switch_during_a_workers_turn_reaches_the_child_it_spawns() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look into it", true)]),
+        text_round("spawned"),
+        text_round("told"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let worker_script = scripts.give_child(vec![
+        held_before(
+            &gate,
+            tool_round(vec![spawning("s2", "the smaller task", false)]),
+        ),
+        text_round("the worker's report"),
+    ]);
+    scripts.give_child(vec![text_round("the child's answer")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let worker = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    requests_reach(&worker_script, 1).await;
+
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Profile("other-profile".to_string()),
+    )
+    .await;
+    gate.cancel();
+    until_child_ended(&mut events, worker).await;
+    let store = runtime.store_for_test();
+    let grandchild = the_one_child_of(&store, root_id, worker).await;
+    assert_eq!(
+        profile_of(&store, worker).await,
+        "test-profile",
+        "the sub-agent runs on what it was spawned on"
+    );
+    assert_eq!(
+        profile_of(&store, grandchild).await,
+        "other-profile",
+        "the child took the root's live profile, not the sub-agent's"
+    );
+}
+
+/// The row answers for a sub-agent wherever a row is read, so after a follow-up under a parent
+/// that lowered its level it records the level the sub-agent ran at, not the one it was spawned
+/// at. The terms its row records keep the grant, so the row is free to follow the live answer.
+#[tokio::test(start_paused = true)]
+async fn a_followup_records_the_level_the_worker_ran_at_on_its_row() {
+    let install = an_install_enabling(THREE_LEVELS, "");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        OpenOptions {
+            level: Some(meka_base::permission::Permission::Unrestricted),
+            ..OpenOptions::default()
+        },
+        vec![
+            tool_round(vec![spawning("s1", "wait", false)]),
+            text_round("spawned"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![text_round("spawned"), text_round("resumed")]);
+    let worker = started_of(&a_turn(&root, "delegate").await);
+    let store = runtime.store_for_test();
+    let recorded_level = async |store: &Store| {
+        store
+            .load_session_tree(root_id)
+            .await
+            .expect("the tree")
+            .into_iter()
+            .find(|row| row.id == worker)
+            .expect("the sub-agent's row")
+            .permission
+    };
+    assert_eq!(
+        recorded_level(&store).await,
+        Some(meka_base::permission::Permission::Unrestricted),
+        "spawned at the parent's level"
+    );
+
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", worker, "carry on", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    changed(
+        &root,
+        crate::runtime::handle::SettingChange::Level(meka_base::permission::Permission::Read),
+    )
+    .await;
+    let answers = results_of(&a_turn(&root, "again").await);
+    assert!(
+        answers.iter().any(|said| said.contains("resumed")),
+        "the follow-up runs: {answers:?}"
+    );
+    assert_eq!(
+        recorded_level(&store).await,
+        Some(meka_base::permission::Permission::Read),
+        "the row must say what the sub-agent ran at"
+    );
+}
+
+// A sub-agent's scope: where it works, what it reads beyond that, and the tools and the network it
+// holds.
+
+/// The levels the tests' configuration enables, as `[permissions].enabled` spells them.
+const TWO_LEVELS: &str = "\"read\", \"workspace\"";
+
+/// Every level above `none`, as `[permissions].enabled` spells them.
+const THREE_LEVELS: &str = "\"read\", \"workspace\", \"unrestricted\"";
+
+/// The directories the scope tests place sub-agents in, canonical: the root's working directory
+/// `work`, `sub` and `extra` inside it, and `elsewhere` beside it, which `work` does not contain.
+struct Places {
+    work: PathBuf,
+    sub: PathBuf,
+    extra: PathBuf,
+    elsewhere: PathBuf,
+}
+
+/// [`Places`], made beside and under `install`'s working directory.
+fn places(install: &Install) -> Places {
+    let work = meka_base::workspace::canonical_for_test(install.work());
+    let elsewhere = work
+        .parent()
+        .expect("the installation's directory")
+        .join("elsewhere");
+    let places = Places {
+        sub: work.join("sub"),
+        extra: work.join("extra"),
+        elsewhere,
+        work,
+    };
+    for directory in [&places.sub, &places.extra, &places.elsewhere] {
+        std::fs::create_dir_all(directory).expect("a directory");
+    }
+    places
+}
+
+/// An installation whose `[permissions]` enables `enabled` and adds `more`, the rest of its
+/// configuration the tests' own.
+fn an_install_enabling(enabled: &str, more: &str) -> Install {
+    Install::configured(&permissions_enabling(enabled, more))
+}
+
+/// The tests' configuration with `[permissions]` enabling `enabled` and adding `more`.
+fn permissions_enabling(enabled: &str, more: &str) -> String {
+    let levels = format!("enabled = [{TWO_LEVELS}]\n");
+    assert!(
+        CONFIG.contains(&levels),
+        "the tests' configuration enables two levels"
+    );
+    CONFIG.replace(&levels, &format!("enabled = [{enabled}]\n{more}"))
+}
+
+/// What opens a root at `level` in `directory`, holding `roots` beside it.
+fn opening(level: Permission, directory: &Path, roots: Vec<PathBuf>) -> OpenOptions {
+    OpenOptions {
+        level: Some(level),
+        workspace: Some(crate::runtime::process::Workspace {
+            directory: directory.to_path_buf(),
+            roots,
+        }),
+        ..OpenOptions::default()
+    }
+}
+
+/// A round that calls `agent_spawn` with `input`.
+fn spawn_round(id: &str, input: serde_json::Value) -> Vec<MockEvent> {
+    tool_round(vec![call(id, "agent_spawn", input)])
+}
+
+/// A round that calls `agent_followup` on `child`, inline.
+fn follow_up_round(id: &str, child: Uuid) -> Vec<MockEvent> {
+    tool_round(vec![following_up(id, child, "carry on", false)])
+}
+
+/// A round that writes `content` at `path`.
+fn writing_at(id: &str, path: &Path, content: &str) -> Vec<MockEvent> {
+    tool_round(vec![call(
+        id,
+        "file_write",
+        serde_json::json!({"path": path.to_string_lossy(), "content": content}),
+    )])
+}
+
+/// A round that reads `path`.
+fn reading_at(id: &str, path: &Path) -> Vec<MockEvent> {
+    tool_round(vec![call(
+        id,
+        "file_read",
+        serde_json::json!({"path": path.to_string_lossy()}),
+    )])
+}
+
+/// Run one turn of `root` to its end: what each call it made was answered, in order.
+async fn answered_in_a_turn(root: &SessionHandle) -> Vec<String> {
+    let mut events = watch(root).await;
+    within(root.start(says("go"))).await.expect("admitted");
+    results_of(&until_ended(&mut events).await.0)
+}
+
+/// The sub-agent a spawn's or a follow-up's answer names.
+fn agent_named(answer: &str) -> Uuid {
+    answer
+        .lines()
+        .find_map(|line| line.strip_prefix("Agent: "))
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .unwrap_or_else(|| panic!("an answer naming its sub-agent: {answer}"))
+}
+
+/// The one answer among `answers`.
+fn the_one(answers: &[String]) -> &str {
+    let [answer] = answers else {
+        panic!("one call answered: {answers:?}");
+    };
+    answer
+}
+
+/// The spawn terms recorded for sub-agent `child`.
+async fn terms_of(store: &Store, child: Uuid) -> SubagentSpec {
+    let recorded = store
+        .load_subagent_spec(child)
+        .await
+        .expect("read")
+        .expect("its spawn terms");
+    serde_json::from_str(&recorded).expect("decoded")
+}
+
+/// The row of session `id` in the tree of `root`.
+async fn row_in_tree(store: &Store, root: Uuid, id: Uuid) -> meka_store::SessionMetaRow {
+    store
+        .load_session_tree(root)
+        .await
+        .expect("the tree")
+        .into_iter()
+        .find(|row| row.id == id)
+        .expect("its row")
+}
+
+/// What session `id` has recorded, as one text.
+async fn transcript_of(store: &Store, id: Uuid) -> String {
+    format!("{:?}", store.load_events(id).await.expect("its events"))
+}
+
+/// The names of the tools the `request`th request made of `provider` carried, sorted.
+/// `context_replace` is compaction's and rides on every catalog.
+fn tools_asked(provider: &MockProvider, request: usize) -> Vec<String> {
+    let mut names: Vec<String> = provider.streams()[request]
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A root whose first turn spawned a sub-agent, opened again for its next.
+struct AfterASpawn {
+    root: SessionHandle,
+    id: Uuid,
+    child: Uuid,
+    /// What the spawn was answered.
+    answer: String,
+}
+
+/// A root opened as `options` asks whose one turn spawned a sub-agent with `input`, the sub-agent
+/// on `child_rounds` from its spawn on; let go, and opened again as `options` asks on the rounds
+/// `then` gives for the sub-agent.
+async fn a_root_after_a_spawn(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+    runtime: &Runtime,
+    options: OpenOptions,
+    input: serde_json::Value,
+    child_rounds: Vec<Vec<MockEvent>>,
+    then: impl FnOnce(Uuid) -> Vec<Vec<MockEvent>>,
+) -> AfterASpawn {
+    let (root, id, _) = a_root_opened(install, scripts, runtime, options.clone(), vec![
+        spawn_round("s1", input),
+        text_round("spawned"),
+    ])
+    .await;
+    scripts.give_child(child_rounds);
+    let answers = answered_in_a_turn(&root).await;
+    let answer = the_one(&answers).to_string();
+    let child = agent_named(&answer);
+    let (root, _) = opened_again(scripts, runtime, root, id, options, then(child)).await;
+    AfterASpawn {
+        root,
+        id,
+        child,
+        answer,
+    }
+}
+
+/// A root at `workspace` hands a sub-agent a working directory and a second workspace directory
+/// inside its own workspace, and the sub-agent writes under those and nowhere else: not beside them
+/// in the root's directory, and not under a directory the root holds and did not pass on. Its
+/// environment context says where it works, once; its row and its spawn terms both record the
+/// scope, and the spawn's answer opens with it.
+#[tokio::test(start_paused = true)]
+async fn a_shaped_worker_writes_under_its_workspace_and_nowhere_else() {
+    let install = Install::new();
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    // A root of the root's own, so a sub-agent that took the root's roots rather than its list
+    // would be caught reaching it.
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, vec![
+            places.elsewhere.clone(),
+        ]),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({
+                    "prompt": "write",
+                    "working_directory": places.sub.to_string_lossy(),
+                    "additional_workspace_directories": [places.extra.to_string_lossy()],
+                }),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    let inside = places.sub.join("inside.txt");
+    let also = places.extra.join("also.txt");
+    let beside = places.work.join("beside.txt");
+    let leak = places.elsewhere.join("leak.txt");
+    let child_script = scripts.give_child(vec![
+        writing_at("w1", &inside, "in"),
+        writing_at("w2", &also, "also"),
+        writing_at("w3", &beside, "beside"),
+        writing_at("w4", &leak, "leak"),
+        text_round("done"),
+    ]);
+
+    let answers = answered_in_a_turn(&root).await;
+    let answer = the_one(&answers);
+    let child = agent_named(answer);
+
+    assert_eq!(
+        std::fs::read_to_string(&inside).expect("a write under the working directory lands"),
+        "in"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&also).expect("a write under the second directory lands"),
+        "also"
+    );
+    assert!(
+        !beside.exists(),
+        "a write beside them, inside the root's own workspace, is refused"
+    );
+    assert!(
+        !leak.exists(),
+        "a directory the root holds but did not pass on is outside the sub-agent's reach"
+    );
+    let transcript = transcript_of(&store, child).await;
+    assert!(
+        transcript.contains("outside the workspace"),
+        "the sub-agent is told why: {transcript}"
+    );
+    // The text as the sub-agent read it, not a `Debug` rendering, which would escape every
+    // backslash of a Windows path.
+    let first_request = child_script
+        .streams()
+        .first()
+        .expect("the sub-agent's first request")
+        .messages
+        .iter()
+        .map(meka_base::conversation::Message::wire_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (sub, extra, elsewhere) = (
+        places.sub.display().to_string(),
+        places.extra.display().to_string(),
+        places.elsewhere.display().to_string(),
+    );
+    assert!(
+        first_request.contains(&format!("Working directory: {sub}")),
+        "{first_request}"
+    );
+    assert!(
+        first_request.contains(&extra) && !first_request.contains(&elsewhere),
+        "the sub-agent is told its own second directory and not the root's: {first_request}"
+    );
+    assert_eq!(
+        first_request.matches("[Environment context]").count(),
+        1,
+        "the sub-agent reads its environment once: {first_request}"
+    );
+    let row = row_in_tree(&store, root_id, child).await;
+    assert_eq!(row.cwd.as_deref(), Some(places.sub.as_path()));
+    assert_eq!(row.additional_roots, vec![places.extra.clone()]);
+    assert_eq!(row.permission, Some(Permission::Workspace));
+    let terms = terms_of(&store, child).await;
+    assert_eq!(
+        terms.permission,
+        Permission::Workspace,
+        "a shaped sub-agent given no level runs at its root's"
+    );
+    assert_eq!(
+        terms.working_directory_for_test().as_deref(),
+        Some(places.sub.as_path())
+    );
+    assert_eq!(terms.additional_workspace_directories, vec![
+        places.extra.clone()
+    ]);
+    assert!(
+        answer.starts_with(&format!(
+            "Agent: {child}\nPermission: workspace\nWorking directory: {sub}\nAdditional \
+             workspace directories:\n  {extra}\n"
+        )),
+        "the answer opens with the scope the sub-agent holds: {answer}"
+    );
+}
+
+/// `unrestricted` is confined by nothing, so a list beside it, asked for or held by the root, is
+/// refused rather than run at one or the other, and leaves no row behind; a working directory alone
+/// places an `unrestricted` sub-agent where it starts.
+#[tokio::test(start_paused = true)]
+async fn a_list_beside_an_unrestricted_level_is_refused() {
+    let install = an_install_enabling(THREE_LEVELS, "");
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Unrestricted, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({
+                    "prompt": "write",
+                    "permission": "unrestricted",
+                    "working_directory": places.work.to_string_lossy(),
+                    "additional_workspace_directories": [places.sub.to_string_lossy()],
+                }),
+            ),
+            spawn_round(
+                "s2",
+                serde_json::json!({
+                    "prompt": "read",
+                    "working_directory": ".",
+                    "additional_readable_directories": [places.sub.to_string_lossy()],
+                }),
+            ),
+            spawn_round(
+                "s3",
+                serde_json::json!({
+                    "prompt": "look",
+                    "working_directory": places.elsewhere.to_string_lossy(),
+                }),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+
+    let [asked, held, placed] = answers.as_slice() else {
+        panic!("three calls answered: {answers:?}");
+    };
+    for refusal in [asked, held] {
+        assert!(refusal.contains("name a lower level"), "{refusal}");
+    }
+    let child = agent_named(placed);
+    assert_eq!(
+        store
+            .load_session_tree(root_id)
+            .await
+            .expect("the tree")
+            .len(),
+        2,
+        "the refused spawns left no row behind"
+    );
+    let row = row_in_tree(&store, root_id, child).await;
+    assert_eq!(row.cwd.as_deref(), Some(places.elsewhere.as_path()));
+    assert_eq!(row.permission, Some(Permission::Unrestricted));
+}
+
+/// An empty list counts as absent, so a call carrying one is a bare spawn; a list that names
+/// something beside no working directory is refused with the remedy; and a list with an entry that
+/// is not a string is refused rather than read as empty, since empty beside no working directory
+/// would be a bare spawn with the root's whole scope. Neither refusal leaves a row.
+#[tokio::test(start_paused = true)]
+async fn an_empty_list_counts_as_absent_and_a_list_needs_a_working_directory() {
+    let install = Install::new();
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({
+                    "prompt": "read",
+                    "additional_readable_directories": [places.elsewhere.to_string_lossy()],
+                }),
+            ),
+            spawn_round(
+                "s2",
+                serde_json::json!({
+                    "prompt": "read",
+                    "additional_readable_directories": [
+                        {"path": places.elsewhere.to_string_lossy()}
+                    ],
+                }),
+            ),
+            spawn_round(
+                "s3",
+                serde_json::json!({
+                    "prompt": "look",
+                    "additional_workspace_directories": [],
+                    "additional_readable_directories": [],
+                }),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+
+    let [unplaced, malformed, bare] = answers.as_slice() else {
+        panic!("three calls answered: {answers:?}");
+    };
+    assert!(
+        unplaced.contains("name `working_directory`") && unplaced.contains("\".\""),
+        "{unplaced}"
+    );
+    assert!(
+        malformed.contains("must be a string"),
+        "a malformed list is refused, never read as a bare spawn: {malformed}"
+    );
+    let child = agent_named(bare);
+    assert_eq!(
+        terms_of(&store, child)
+            .await
+            .stated_scope_for_test()
+            .expect("readable"),
+        None,
+        "empty lists are a bare spawn"
+    );
+    assert_eq!(
+        store
+            .load_session_tree(root_id)
+            .await
+            .expect("the tree")
+            .len(),
+        2,
+        "the refused spawns left no row behind"
+    );
+}
+
+/// An `unrestricted` root may write anywhere, so it may place a sub-agent in a directory its own
+/// working directory does not contain; asked for `workspace`, the sub-agent is confined to that
+/// directory.
+#[tokio::test(start_paused = true)]
+async fn an_unrestricted_parent_may_place_a_worker_outside_its_own_directory() {
+    let install = an_install_enabling(THREE_LEVELS, "");
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Unrestricted, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({
+                    "prompt": "write",
+                    "permission": "workspace",
+                    "working_directory": places.elsewhere.to_string_lossy(),
+                }),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    let inside = places.elsewhere.join("out.txt");
+    let beside = places.work.join("beside.txt");
+    scripts.give_child(vec![
+        writing_at("w1", &inside, "out"),
+        writing_at("w2", &beside, "beside"),
+        text_round("done"),
+    ]);
+
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+
+    assert_eq!(
+        std::fs::read_to_string(&inside).expect("the named directory is writable"),
+        "out"
+    );
+    assert!(
+        !beside.exists(),
+        "the root's own directory is not in the sub-agent's scope"
+    );
+    let row = row_in_tree(&store, root_id, child).await;
+    assert_eq!(row.cwd.as_deref(), Some(places.elsewhere.as_path()));
+    assert_eq!(row.permission, Some(Permission::Workspace));
+}
+
+/// A follow-up builds a shaped sub-agent from its recorded scope, not from its root's workspace: it
+/// still writes under its directory, and is still refused beside it and under a directory the root
+/// holds.
+#[tokio::test(start_paused = true)]
+async fn a_followup_keeps_a_workers_scope() {
+    let install = Install::new();
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let beside = places.work.join("beside.txt");
+    let leak = places.elsewhere.join("leak.txt");
+    let later = places.sub.join("later.txt");
+    let spawned = a_root_after_a_spawn(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, vec![
+            places.elsewhere.clone(),
+        ]),
+        serde_json::json!({"prompt": "wait", "working_directory": places.sub.to_string_lossy()}),
+        vec![
+            text_round("spawned"),
+            writing_at("w1", &beside, "beside"),
+            writing_at("w2", &leak, "leak"),
+            writing_at("w3", &later, "later"),
+            text_round("done"),
+        ],
+        |child| vec![follow_up_round("f1", child), text_round("followed up")],
+    )
+    .await;
+
+    let answers = answered_in_a_turn(&spawned.root).await;
+
+    assert_eq!(agent_named(the_one(&answers)), spawned.child);
+    assert!(
+        !beside.exists(),
+        "the root's directory is still outside the sub-agent's reach on a follow-up"
+    );
+    assert!(
+        !leak.exists(),
+        "and so is a directory the root holds: the bounds come off the spawn terms"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&later).expect("the sub-agent's own directory is still writable"),
+        "later"
+    );
+    let transcript = transcript_of(&store, spawned.child).await;
+    assert!(transcript.contains("outside the workspace"), "{transcript}");
+}
+
+/// A shaped sub-agent's scope is put back through the acceptor against its root's reach now, at the
+/// level it runs at now. A root that has moved out from over it is refused rather than resuming a
+/// writer it could not spawn today, and the sub-agent's conversation is left alone; one back over
+/// it but at `read` resumes it as a reader, and the answer says so.
+#[tokio::test(start_paused = true)]
+async fn a_followup_on_a_shaped_worker_follows_what_the_parent_can_still_grant() {
+    let install = Install::new();
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let later = places.sub.join("later.txt");
+    let spawned = a_root_after_a_spawn(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, vec![
+            places.elsewhere.clone(),
+        ]),
+        serde_json::json!({"prompt": "wait", "working_directory": places.sub.to_string_lossy()}),
+        vec![
+            text_round("spawned"),
+            writing_at("w1", &later, "later"),
+            text_round("tried"),
+        ],
+        |child| {
+            vec![
+                follow_up_round("f1", child),
+                text_round("refused"),
+                follow_up_round("f2", child),
+                text_round("read only"),
+            ]
+        },
+    )
+    .await;
+    let events_before = store
+        .load_events(spawned.child)
+        .await
+        .expect("events")
+        .len();
+
+    within(
+        spawned
+            .root
+            .set(SettingChange::Directory(places.elsewhere.clone())),
+    )
+    .await
+    .expect("moved");
+    let answers = answered_in_a_turn(&spawned.root).await;
+    let refusal = the_one(&answers);
+    assert!(
+        refusal.contains("can no longer grant")
+            && refusal.contains("outside this session's workspace"),
+        "{refusal}"
+    );
+    assert_eq!(
+        store
+            .load_events(spawned.child)
+            .await
+            .expect("events")
+            .len(),
+        events_before,
+        "a refusal runs no turn"
+    );
+
+    within(spawned.root.set_all(vec![
+        SettingChange::Directory(places.work.clone()),
+        SettingChange::Level(Permission::Read),
+    ]))
+    .await
+    .expect("back, at `read`");
+    let answers = answered_in_a_turn(&spawned.root).await;
+    let answer = the_one(&answers);
+    assert!(
+        !later.exists(),
+        "the sub-agent's own directory is read-only at `read`"
+    );
+    assert!(
+        answer.contains("Permission: read"),
+        "the answer says the level the sub-agent ran at: {answer}"
+    );
+}
+
+/// The two follow-up doors judge a root's move the same way. A plain sub-agent keeps the directory
+/// it was spawned in, and once that directory lies outside its root's reach at `workspace` the
+/// follow-up is refused as a shaped one's is, rather than writing where the root itself no longer
+/// can. An `unrestricted` root reaches everywhere and is unaffected.
+#[tokio::test(start_paused = true)]
+async fn a_followup_on_a_plain_worker_is_refused_once_the_parent_has_moved_out_from_over_it() {
+    let install = an_install_enabling(THREE_LEVELS, "");
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let leak = places.work.join("leak.txt");
+    let spawned = a_root_after_a_spawn(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, Vec::new()),
+        serde_json::json!({"prompt": "wait"}),
+        vec![
+            text_round("spawned"),
+            writing_at("w1", &leak, "leak"),
+            text_round("resumed"),
+        ],
+        |child| {
+            vec![
+                follow_up_round("f1", child),
+                text_round("refused"),
+                follow_up_round("f2", child),
+                text_round("resumed"),
+            ]
+        },
+    )
+    .await;
+    let events_before = store
+        .load_events(spawned.child)
+        .await
+        .expect("events")
+        .len();
+
+    within(
+        spawned
+            .root
+            .set(SettingChange::Directory(places.elsewhere.clone())),
+    )
+    .await
+    .expect("moved");
+    let answers = answered_in_a_turn(&spawned.root).await;
+    let refusal = the_one(&answers);
+    assert!(
+        refusal.contains("can no longer grant")
+            && refusal.contains("outside this session's workspace"),
+        "{refusal}"
+    );
+    assert!(!leak.exists(), "the refused follow-up wrote nothing");
+    assert_eq!(
+        store
+            .load_events(spawned.child)
+            .await
+            .expect("events")
+            .len(),
+        events_before,
+        "the refusal ran no turn"
+    );
+
+    // The control: an `unrestricted` root may write anywhere, so its move bounds nothing.
+    within(
+        spawned
+            .root
+            .set(SettingChange::Level(Permission::Unrestricted)),
+    )
+    .await
+    .expect("unrestricted");
+    let answers = answered_in_a_turn(&spawned.root).await;
+    let answer = the_one(&answers);
+    assert!(
+        answer.starts_with(&format!("Agent: {}\n", spawned.child)) && answer.ends_with("resumed"),
+        "an unrestricted root resumes the sub-agent wherever it has moved: {answer}"
+    );
+}
+
+/// A sub-agent placed in a directory and granted additional readable directories reads the granted
+/// one and is refused one its root reads but did not pass on; the scope is recorded with the spawn
+/// terms and opens the answer.
+#[tokio::test(start_paused = true)]
+async fn a_worker_reads_its_additional_readable_directories_and_nothing_beyond() {
+    let install = an_install_enabling(TWO_LEVELS, "confine_reads = true\n");
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let granted = places.extra.join("granted.txt");
+    let beside = places.work.join("beside.txt");
+    std::fs::write(&granted, "GRANTED-WORDS").expect("written");
+    std::fs::write(&beside, "BESIDE-WORDS").expect("written");
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({
+                    "prompt": "read",
+                    "working_directory": places.sub.to_string_lossy(),
+                    "additional_readable_directories": [places.extra.to_string_lossy()],
+                }),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![
+        reading_at("r1", &granted),
+        reading_at("r2", &beside),
+        text_round("done"),
+    ]);
+
+    let answers = answered_in_a_turn(&root).await;
+    let answer = the_one(&answers);
+    let child = agent_named(answer);
+
+    let transcript = transcript_of(&store, child).await;
+    assert!(
+        transcript.contains("GRANTED-WORDS"),
+        "the granted directory is readable: {transcript}"
+    );
+    assert!(
+        !transcript.contains("BESIDE-WORDS")
+            && transcript.contains("outside the readable directories"),
+        "a directory the root reads but did not grant is refused: {transcript}"
+    );
+    let row = row_in_tree(&store, root_id, child).await;
+    let terms: SubagentSpec =
+        serde_json::from_str(row.subagent_spec_json.as_deref().expect("its terms")).expect("read");
+    assert_eq!(
+        terms.working_directory_for_test().as_deref(),
+        Some(places.sub.as_path())
+    );
+    assert_eq!(terms.additional_readable_directories_for_test(), vec![
+        places.extra.clone()
+    ]);
+    assert!(terms.additional_workspace_directories.is_empty());
+    assert!(
+        answer.starts_with(&format!("Agent: {child}\nPermission: workspace\n"))
+            && answer.contains(&format!(
+                "Additional readable directories:\n  {}\n",
+                places.extra.display()
+            )),
+        "the answer opens with the scope the sub-agent holds: {answer}"
+    );
+}
+
+/// With the process's reads unconfined, a stated scope confines the sub-agent on its own: an
+/// `unrestricted` root hands a sub-agent a read boundary the way it hands one a write boundary. The
+/// sub-agent reads the granted directory and the system directories, and is refused beside them.
+#[tokio::test(start_paused = true)]
+async fn a_scope_confines_a_workers_reads_when_the_process_does_not() {
+    let install = an_install_enabling(THREE_LEVELS, "");
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    assert!(
+        !runtime.assembly().read_boundary.confined,
+        "the process does not confine reads, or this proves nothing"
+    );
+    let store = runtime.store_for_test();
+    let granted = places.extra.join("granted.txt");
+    let beside = places.work.join("beside.txt");
+    std::fs::write(&granted, "GRANTED-WORDS").expect("written");
+    std::fs::write(&beside, "BESIDE-WORDS").expect("written");
+    let platform = meka_base::workspace::SYSTEM_READ_PATHS
+        .iter()
+        .map(Path::new)
+        .find_map(|path| {
+            std::fs::read_dir(path).ok()?.flatten().find_map(|entry| {
+                let path = entry.path();
+                (path.is_file() && std::fs::read(&path).is_ok()).then_some(path)
+            })
+        });
+    let mut child_rounds = vec![reading_at("r1", &granted), reading_at("r2", &beside)];
+    if let Some(platform) = &platform {
+        child_rounds.push(reading_at("r3", platform));
+    }
+    child_rounds.push(text_round("done"));
+    let (root, ..) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Unrestricted, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({
+                    "prompt": "read",
+                    "permission": "workspace",
+                    "working_directory": places.sub.to_string_lossy(),
+                    "additional_readable_directories": [places.extra.to_string_lossy()],
+                }),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(child_rounds);
+
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+
+    let transcript = transcript_of(&store, child).await;
+    assert!(transcript.contains("GRANTED-WORDS"), "{transcript}");
+    assert!(
+        !transcript.contains("BESIDE-WORDS")
+            && transcript.contains("outside the readable directories"),
+        "the scope alone confines the sub-agent: {transcript}"
+    );
+    if let Some(platform) = &platform {
+        assert_eq!(
+            transcript
+                .matches("outside the readable directories")
+                .count(),
+            1,
+            "the system file {} stays readable: {transcript}",
+            platform.display()
+        );
+    }
+}
+
+/// `allow_tools` gives a sub-agent exactly the tools it names, and a `deny_tools` entry among them
+/// still wins; both lists are recorded with the spawn terms.
+#[tokio::test(start_paused = true)]
+async fn an_allow_list_gives_the_worker_exactly_those_tools_less_any_denied() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        spawn_round(
+            "s1",
+            serde_json::json!({
+                "prompt": "look",
+                "allow_tools": ["file_read", "file_write"],
+                "deny_tools": ["file_write"],
+            }),
+        ),
+        text_round("done"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+
+    assert_eq!(tools_asked(&child_script, 0), [
+        "context_replace",
+        "file_read"
+    ]);
+    let terms = terms_of(&store, child).await;
+    assert_eq!(
+        terms.allowed_tools,
+        Some(vec!["file_read".to_string(), "file_write".to_string()])
+    );
+    assert_eq!(terms.denied_tools, ["file_write"]);
+    assert_eq!(terms.allowed_servers, None);
+}
+
+/// A nested spawn's allow list intersects with what its spawner holds: a sub-agent allowed two
+/// tools beside `agent_spawn` can hand its own sub-agent one of them, never a third.
+#[tokio::test(start_paused = true)]
+async fn a_nested_spawn_cannot_widen_its_parents_allow_list() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        spawn_round(
+            "s1",
+            serde_json::json!({
+                "prompt": "delegate",
+                "allow_tools": ["agent_spawn", "file_find", "file_read"],
+            }),
+        ),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        spawn_round(
+            "s2",
+            serde_json::json!({"prompt": "look", "allow_tools": ["file_read", "file_write"]}),
+        ),
+        text_round("delegated"),
+    ]);
+    let grandchild_script = scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+
+    assert_eq!(tools_asked(&grandchild_script, 0), [
+        "context_replace",
+        "file_read"
+    ]);
+    let grandchild = store
+        .load_session_tree(root_id)
+        .await
+        .expect("the tree")
+        .into_iter()
+        .find(|row| row.parent_id == Some(child))
+        .expect("the grandchild's row")
+        .id;
+    assert_eq!(
+        terms_of(&store, grandchild).await.allowed_tools,
+        Some(vec!["file_read".to_string()])
+    );
+}
+
+/// A follow-up builds a sub-agent under its recorded allow list.
+#[tokio::test(start_paused = true)]
+async fn a_followup_keeps_a_workers_allow_lists() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let spawned = a_root_after_a_spawn(
+        &install,
+        &scripts,
+        &runtime,
+        OpenOptions::default(),
+        serde_json::json!({"prompt": "wait", "allow_tools": ["file_read"]}),
+        vec![text_round("spawned")],
+        |child| vec![follow_up_round("f1", child), text_round("followed up")],
+    )
+    .await;
+    let child_script = scripts.give(spawned.child, vec![text_round("resumed")]);
+
+    let answers = answered_in_a_turn(&spawned.root).await;
+
+    assert_eq!(agent_named(the_one(&answers)), spawned.child);
+    assert_eq!(tools_asked(&child_script, 0), [
+        "context_replace",
+        "file_read"
+    ]);
+}
+
+/// A bare spawn has its root's whole scope: its working directory, its additional workspace and
+/// readable directories and its level, so a root in a session of several directories spawns a
+/// sub-agent like itself with nothing named. The spawn terms record no scope, so a follow-up keeps
+/// following the root, and the answer states the scope inherited.
+#[tokio::test(start_paused = true)]
+async fn a_bare_spawn_has_the_parents_whole_scope() {
+    let install = an_install_enabling(TWO_LEVELS, "confine_reads = true\n");
+    let places = places(&install);
+    // A readable directory beside the root's workspace, since one inside it is the workspace's own
+    // and would be named nowhere.
+    let readable = places
+        .work
+        .parent()
+        .expect("its directory")
+        .join("readable");
+    std::fs::create_dir_all(&readable).expect("a directory");
+    let reference = readable.join("reference.txt");
+    std::fs::write(&reference, "REFERENCE-WORDS").expect("written");
+    let shared = places.elsewhere.join("shared.txt");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, ..) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        OpenOptions {
+            readable_roots: Some(vec![readable.clone()]),
+            ..opening(Permission::Workspace, &places.work, vec![
+                places.elsewhere.clone(),
+            ])
+        },
+        vec![
+            spawn_round("s1", serde_json::json!({"prompt": "work like me"})),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![
+        reading_at("r1", &reference),
+        writing_at("w1", &shared, "shared"),
+        text_round("done"),
+    ]);
+
+    let answers = answered_in_a_turn(&root).await;
+    let answer = the_one(&answers);
+    let child = agent_named(answer);
+
+    let transcript = transcript_of(&store, child).await;
+    assert!(
+        transcript.contains("REFERENCE-WORDS"),
+        "the root's readable directory is the sub-agent's: {transcript}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&shared)
+            .expect("the root's workspace directory is the sub-agent's"),
+        "shared"
+    );
+    assert_eq!(
+        terms_of(&store, child)
+            .await
+            .stated_scope_for_test()
+            .expect("readable"),
+        None
+    );
+    assert!(
+        answer.contains(&format!("Working directory: {}\n", places.work.display()))
+            && answer.contains(&format!(
+                "Additional workspace directories:\n  {}\n",
+                places.elsewhere.display()
+            ))
+            && answer.contains(&format!(
+                "Additional readable directories:\n  {}\n",
+                readable.display()
+            )),
+        "the answer states the scope the sub-agent inherited: {answer}"
+    );
+}
+
+/// A readable directory inside the workspace adds nothing and is merged rather than refused: inside
+/// the working directory, and inside an additional workspace directory alike.
+#[tokio::test(start_paused = true)]
+async fn a_readable_directory_inside_the_workspace_is_merged() {
+    let install = Install::new();
+    let places = places(&install);
+    let inner = places.sub.join("inner");
+    std::fs::create_dir_all(&inner).expect("a directory");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, ..) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({
+                    "prompt": "look",
+                    "working_directory": ".",
+                    "additional_readable_directories": [places.sub.to_string_lossy()],
+                }),
+            ),
+            spawn_round(
+                "s2",
+                serde_json::json!({
+                    "prompt": "look",
+                    "working_directory": places.extra.to_string_lossy(),
+                    "additional_workspace_directories": [places.sub.to_string_lossy()],
+                    "additional_readable_directories": [inner.to_string_lossy()],
+                }),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![text_round("looked")]);
+    scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for answer in &answers {
+        let terms = terms_of(&store, agent_named(answer)).await;
+        assert!(
+            terms.additional_readable_directories_for_test().is_empty(),
+            "merged, never refused: {terms:?}"
+        );
+        assert!(
+            answer.contains("Additional readable directories: none\n"),
+            "{answer}"
+        );
+    }
+}
+
+/// A bare sub-agent's recorded directory is judged against its root's readable reach on a
+/// follow-up, as a shaped one's scope is against its write reach: a root at `read` whose reads are
+/// confined and that has moved elsewhere cannot resume a reader it could not spawn today.
+#[tokio::test(start_paused = true)]
+async fn a_followup_refuses_a_workers_directory_the_parent_can_no_longer_read() {
+    let install = an_install_enabling(TWO_LEVELS, "confine_reads = true\n");
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let spawned = a_root_after_a_spawn(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Read, &places.work, Vec::new()),
+        serde_json::json!({"prompt": "wait"}),
+        vec![text_round("spawned"), text_round("resumed")],
+        |child| vec![follow_up_round("f1", child), text_round("refused")],
+    )
+    .await;
+
+    within(
+        spawned
+            .root
+            .set(SettingChange::Directory(places.elsewhere.clone())),
+    )
+    .await
+    .expect("moved");
+    let answers = answered_in_a_turn(&spawned.root).await;
+
+    let refusal = the_one(&answers);
+    assert!(
+        refusal.contains("can no longer grant")
+            && refusal.contains("outside what this session reads"),
+        "{refusal}"
+    );
+}
+
+/// A follow-up holds a sub-agent to its recorded scope: it still reads the granted directory and is
+/// still refused beside it.
+#[tokio::test(start_paused = true)]
+async fn a_followup_keeps_a_workers_readable_directories() {
+    let install = an_install_enabling(TWO_LEVELS, "confine_reads = true\n");
+    let places = places(&install);
+    let granted = places.extra.join("granted.txt");
+    let beside = places.work.join("beside.txt");
+    std::fs::write(&granted, "GRANTED-WORDS").expect("written");
+    std::fs::write(&beside, "BESIDE-WORDS").expect("written");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let spawned = a_root_after_a_spawn(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, Vec::new()),
+        serde_json::json!({
+            "prompt": "wait",
+            "working_directory": places.sub.to_string_lossy(),
+            "additional_readable_directories": [places.extra.to_string_lossy()],
+        }),
+        vec![
+            text_round("spawned"),
+            reading_at("r1", &granted),
+            reading_at("r2", &beside),
+            text_round("read both"),
+        ],
+        |child| vec![follow_up_round("f1", child), text_round("followed up")],
+    )
+    .await;
+
+    let answers = answered_in_a_turn(&spawned.root).await;
+
+    assert_eq!(agent_named(the_one(&answers)), spawned.child);
+    let transcript = transcript_of(&store, spawned.child).await;
+    assert!(transcript.contains("GRANTED-WORDS"), "{transcript}");
+    assert!(
+        !transcript.contains("BESIDE-WORDS")
+            && transcript.contains("outside the readable directories"),
+        "{transcript}"
+    );
+}
+
+/// `network: "none"` is recorded with the spawn terms, withholds `web_fetch` from the sub-agent and
+/// is stated in the answer; a bare spawn under a root at `none` holds `none` too.
+#[tokio::test(start_paused = true)]
+async fn a_worker_at_network_none_loses_web_fetch_and_the_result_says_so() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        spawn_round(
+            "s1",
+            serde_json::json!({"prompt": "look", "network": "none"}),
+        ),
+        text_round("done"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+    let answer = the_one(&answers);
+
+    let asked = tools_asked(&child_script, 0);
+    assert!(
+        !asked.iter().any(|name| name == "web_fetch")
+            && asked.iter().any(|name| name == "file_read"),
+        "{asked:?}"
+    );
+    assert!(
+        answer.contains("Network: none (shell and web_fetch)\n"),
+        "{answer}"
+    );
+    assert_eq!(
+        terms_of(&store, agent_named(answer)).await.network,
+        meka_base::config::Network::None
+    );
+
+    // A root at `none`, which only its process's configuration sets.
+    let install = an_install_enabling(TWO_LEVELS, "network = \"none\"\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        spawn_round("s1", serde_json::json!({"prompt": "look"})),
+        text_round("done"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+
+    assert!(
+        !tools_asked(&child_script, 0)
+            .iter()
+            .any(|name| name == "web_fetch")
+    );
+    assert!(the_one(&answers).contains("Network: none"), "{answers:?}");
+}
+
+/// A sub-agent never reaches wider than its root: `host` under a root at `none` is refused; asking
+/// for `none` cannot hold at `unrestricted`, whose shell is not sandboxed, unless the call also
+/// lowers the level; and a bare spawn under a root at `none` holds `none` at `unrestricted` too, as
+/// the root does, with the answer saying what the cut holds there.
+#[tokio::test(start_paused = true)]
+async fn a_worker_cannot_widen_the_network_and_none_needs_a_sandboxed_level() {
+    let install = an_install_enabling(THREE_LEVELS, "");
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, ..) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Unrestricted, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({"prompt": "look", "network": "none"}),
+            ),
+            spawn_round(
+                "s2",
+                serde_json::json!({"prompt": "look", "network": "wifi"}),
+            ),
+            spawn_round(
+                "s3",
+                serde_json::json!({"prompt": "look", "network": "none", "permission": "workspace"}),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+
+    let [unsandboxed, unknown, sandboxed] = answers.as_slice() else {
+        panic!("three calls answered: {answers:?}");
+    };
+    assert!(
+        unsandboxed.contains("cannot hold at `unrestricted`"),
+        "{unsandboxed}"
+    );
+    assert!(
+        unknown.contains("'wifi' is not a network setting"),
+        "{unknown}"
+    );
+    assert!(
+        sandboxed.starts_with("Agent: "),
+        "`none` holds at a sandboxed level: {sandboxed}"
+    );
+
+    // A root at `none`, which only its process's configuration sets.
+    let install = an_install_enabling(THREE_LEVELS, "network = \"none\"\n");
+    let places = self::places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, ..) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Unrestricted, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({"prompt": "look", "network": "host", "permission": "workspace"}),
+            ),
+            spawn_round("s2", serde_json::json!({"prompt": "look"})),
+            text_round("done"),
+        ],
+    )
+    .await;
+    let child_script = scripts.give_child(vec![text_round("looked")]);
+
+    let answers = answered_in_a_turn(&root).await;
+
+    let [wider, inherited] = answers.as_slice() else {
+        panic!("two calls answered: {answers:?}");
+    };
+    assert!(wider.contains("above your own `none`"), "{wider}");
+    assert!(
+        !tools_asked(&child_script, 0)
+            .iter()
+            .any(|name| name == "web_fetch"),
+        "an inherited `none` is what the root holds, at `unrestricted` too"
+    );
+    assert!(
+        inherited.contains("Network: none (web_fetch)\n"),
+        "{inherited}"
+    );
+}
+
+/// A follow-up narrows the recorded network to its root's setting now, as it narrows the level: a
+/// `none` the installation has adopted since reaches a sub-agent spawned under `host`. A root's
+/// setting is its process's, so the follow-up comes after a restart on the new configuration.
+#[tokio::test(start_paused = true)]
+async fn a_followup_narrows_the_network_to_the_parents_setting_now() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        spawn_round("s1", serde_json::json!({"prompt": "wait"})),
+        text_round("spawned"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("spawned"), text_round("again")]);
+    let answers = answered_in_a_turn(&root).await;
+    let answer = the_one(&answers);
+    assert!(!answer.contains("Network:"), "{answer}");
+    let child = agent_named(answer);
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    within(runtime.shutdown()).await;
+
+    std::fs::write(
+        install.config_file(),
+        permissions_enabling(TWO_LEVELS, "network = \"none\"\n"),
+    )
+    .expect("config.toml");
+    let runtime = install.runtime(&scripts).await;
+    scripts.give(root_id, vec![
+        follow_up_round("f1", child),
+        text_round("followed up"),
+    ]);
+    let root = runtime.session(root_id);
+    let answers = answered_in_a_turn(&root).await;
+
+    let answer = the_one(&answers);
+    assert!(
+        answer.contains("Network: none (shell and web_fetch)\n"),
+        "{answer}"
+    );
+    assert!(
+        tools_asked(&child_script, 0)
+            .iter()
+            .any(|name| name == "web_fetch"),
+        "spawned under `host`, the sub-agent held `web_fetch`"
+    );
+    assert!(
+        !tools_asked(&child_script, 1)
+            .iter()
+            .any(|name| name == "web_fetch")
+    );
+}
+
+/// A restriction the configuration has gained since a sub-agent was spawned still reaches it on a
+/// follow-up, and so does its spawner's lack of memory: the spawn terms are a floor on restriction,
+/// not a license to ignore what the operator has since decided. The narrowing is made in memory:
+/// the stored terms still record the spawn's, so a configuration loosened later restores them
+/// rather than leaving the sub-agent narrowed for good.
+#[tokio::test(start_paused = true)]
+async fn followup_applies_denials_config_gained_since_the_spawn() {
+    let install = Install::with(
+        "\n[subagents]\ndisabled_servers = [\"mekabridge\"]\ndisabled_tools = [\"file_find\"]\n",
+    );
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, root_id) = a_root(&install, &scripts, &runtime, Vec::new()).await;
+    // A sub-agent granted no memory that may follow up on its own, and its sub-agent, whose terms
+    // predate the configuration's denials and grant it the whole store.
+    let seeded = |parent: Uuid, terms: SubagentSpec| {
+        let store = store.clone();
+        let directory = install.work();
+        async move {
+            let (id, lock) = store
+                .create_child_session_for_test(
+                    parent,
+                    Some(directory),
+                    Vec::new(),
+                    Some(serde_json::to_string(&terms).expect("the terms")),
+                    "read".to_string(),
+                    "test-profile".to_string(),
+                )
+                .await
+                .expect("a sub-agent's row");
+            drop(lock);
+            id
+        }
+    };
+    let mut spawner = meka_tools::subagent::testing::bare_spec_for_test(
+        Permission::Read,
+        vec![Permission::Read],
+        meka_base::config::MemoryAccess::None,
+    );
+    spawner.remaining_depth = 1;
+    let worker = seeded(root_id, spawner).await;
+    let granted = meka_tools::subagent::testing::bare_spec_for_test(
+        Permission::Read,
+        vec![Permission::Read],
+        meka_base::config::MemoryAccess::Write,
+    );
+    let child = seeded(worker, granted.clone()).await;
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    scripts.give(root_id, vec![
+        follow_up_round("f1", worker),
+        text_round("done"),
+    ]);
+    scripts.give(worker, vec![
+        follow_up_round("f2", child),
+        text_round("asked"),
+    ]);
+    let child_script = scripts.give(child, vec![text_round("ok")]);
+    let root = runtime.session(root_id);
+
+    let answers = answered_in_a_turn(&root).await;
+
+    assert_eq!(agent_named(the_one(&answers)), worker);
+    let asked = tools_asked(&child_script, 0);
+    assert!(
+        asked.iter().any(|name| name == "file_read")
+            && !asked
+                .iter()
+                .any(|name| name == "file_find" || name.starts_with("memory_")),
+        "the denial and the spawner's lack of memory reach the sub-agent: {asked:?}"
+    );
+    let recorded = terms_of(&store, child).await;
+    assert!(recorded.denied_servers.is_empty());
+    assert!(recorded.denied_tools.is_empty());
+    assert_eq!(recorded.memory, meka_base::config::MemoryAccess::Write);
+    assert_eq!(recorded, granted, "the stored terms are the spawn's");
+}
+
+// A sub-agent's life, its grants, its steers and what its requests say.
+
+/// What an installation's `config.toml` adds for its sessions to ask for whole replies.
+const UNSTREAMED: &str = "\n[display]\nstream = false\n";
+
+/// `install`, its standing instructions written where it reads them: what a root on it holds and
+/// may pass on.
+fn instructed(install: Install) -> Install {
+    std::fs::write(
+        install.config_file().with_file_name("instructions.md"),
+        "Answer in English.\n",
+    )
+    .expect("instructions.md");
+    install
+}
+
+/// The root `root`, whose id is `id`, released and opened again as `options` asks on `rounds`: its
+/// handle and its script. A root's script is given as it opens, so a call naming a sub-agent the
+/// root spawned is scripted on its next opening.
+async fn opened_again(
+    scripts: &Arc<Scripts>,
+    runtime: &Runtime,
+    root: SessionHandle,
+    id: Uuid,
+    options: OpenOptions,
+    rounds: Vec<Vec<MockEvent>>,
+) -> (SessionHandle, Arc<MockProvider>) {
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    let script = scripts.give(id, rounds);
+    let handle = runtime.session_with(id, options);
+    within(handle.status()).await.expect("resident");
+    (handle, script)
+}
+
+/// The terms the one sub-agent a root on `install` spawns with `arguments` records.
+async fn spawned_with(install: &Install, arguments: serde_json::Value) -> SubagentSpec {
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(install, &scripts, &runtime, vec![
+        tool_round(vec![call("s1", "agent_spawn", arguments)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("spawned")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    terms_of(&runtime.store_for_test(), child).await
+}
+
+/// The terms of the grandchild a root's sub-agent spawns asking for both grants, the sub-agent
+/// spawned with `arguments` by a root that holds the memory store and the instructions.
+async fn a_grandchild_s_terms(arguments: serde_json::Value) -> SubagentSpec {
+    let install = instructed(Install::new());
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![call("s1", "agent_spawn", arguments)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        tool_round(vec![call(
+            "s2",
+            "agent_spawn",
+            serde_json::json!({
+                "prompt": "grandchild task",
+                "memory": "read",
+                "instructions": "inherit",
+            }),
+        )]),
+        text_round("worker done"),
+    ]);
+    scripts.give_child(vec![text_round("grandchild done")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+
+    let tree = runtime
+        .store_for_test()
+        .load_session_tree(root_id)
+        .await
+        .expect("the tree");
+    assert_eq!(tree.len(), 3, "the root, its sub-agent and the grandchild");
+    let worker = tree
+        .iter()
+        .find(|row| row.parent_id == Some(root_id))
+        .expect("the sub-agent");
+    let grandchild = tree
+        .iter()
+        .find(|row| row.parent_id == Some(worker.id))
+        .expect("the sub-agent spawned one");
+    terms_of(&runtime.store_for_test(), grandchild.id).await
+}
+
+/// The text blocks of the last user message of a request, in order.
+pub(in crate::runtime) fn last_user_text_blocks(
+    request: &[meka_base::conversation::Message],
+) -> Vec<String> {
+    request
+        .iter()
+        .rev()
+        .find(|message| message.role == meka_base::conversation::Role::User)
+        .map(|message| {
+            message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    meka_base::conversation::ContentBlock::Text { text, .. }
+                    | meka_base::conversation::ContentBlock::Inbox { text, .. } => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What `events` is told, after `seen`, up to the record of the run of the sub-agent `child` as
+/// completed and the sub-agent's end, whichever of them `seen` does not hold already: `seen` and
+/// what follows, and the report that record holds.
+async fn until_reported(
+    events: &mut Subscription,
+    child: Uuid,
+    mut seen: Vec<Arc<Event>>,
+) -> (Vec<Arc<Event>>, String) {
+    let reported = |event: &Event| match event {
+        Event::Task(task)
+            if task.subagent_id == Some(child) && task.status == TaskStatus::Completed =>
+        {
+            Some(task.outcome.clone().expect("a completed run's report"))
+        }
+        _ => None,
+    };
+    let ended = |event: &Event| matches!(event, Event::Child(ChildEvent::Ended { child: gone }) if *gone == child);
+    let mut report = seen.iter().find_map(|event| reported(event));
+    let mut gone = seen.iter().any(|event| ended(event));
+    while report.is_none() || !gone {
+        let event = next(events).await.event;
+        report = report.or_else(|| reported(&event));
+        gone |= ended(&event);
+        seen.push(event);
+    }
+    (seen, report.unwrap_or_default())
+}
+
+/// Wait until the sub-agent `watching` observes, attached with `snapshot`, has streamed `text`.
+async fn until_streamed(
+    watching: &mut Subscription,
+    snapshot: &crate::runtime::event::Snapshot,
+    text: &str,
+) {
+    let says = |part: &PartEvent| {
+        matches!(
+            part,
+            PartEvent::Delta {
+                delta: crate::runtime::event::PartDelta::Text(said),
+                ..
+            } if said.contains(text)
+        )
+    };
+    if snapshot
+        .turn
+        .as_ref()
+        .is_some_and(|turn| turn.reply.iter().any(says))
+    {
+        return;
+    }
+    loop {
+        if let Event::Part(part) = &*next(watching).await.event
+            && says(part)
+        {
+            return;
+        }
+    }
+}
+
+/// A detached spawn's start step writes the sub-agent's row under its root with its terms,
+/// registers it running and names it: all of it there once the call has returned and while the run
+/// it detached is held before its first step. The sub-agent is steered by the id it named; its turn
+/// takes the steer in, none of its activity reaches its root, not even a live call that bears the
+/// id the detached call returned with, and the registration ends as the sub-agent closes.
+///
+/// A detached follow-up's start step names the sub-agent it resumes the same way.
+#[tokio::test(start_paused = true)]
+async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "count the files", true)]),
+        text_round("spawned"),
+        // The id the detached call returned with, on a call that is live while the sub-agent
+        // calls a tool: activity sent under the returned id would land on it.
+        tool_round(vec![spawning("s1", "wait", false)]),
+        text_round("waited"),
+    ])
+    .await;
+    let counts = tokio_util::sync::CancellationToken::new();
+    let carries_on = tokio_util::sync::CancellationToken::new();
+    let first = scripts.give_child(vec![
+        held_before(
+            &counts,
+            tool_round(vec![call(
+                "read-1",
+                "checklist_read",
+                serde_json::json!({}),
+            )]),
+        ),
+        text_round("counted"),
+        held_before(&carries_on, text_round("carried on")),
+    ]);
+    let waits = tokio_util::sync::CancellationToken::new();
+    let second = scripts.give_child(vec![held_until(&waits)]);
+    let running = runtime.assembly().running_subagents.clone();
+    let store = runtime.store_for_test();
+    let mut events = watch(&root).await;
+    let first_step = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        turn: Some(Arc::clone(&first_step)),
+        ..ChildHolds::default()
+    });
+
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    within(first_step.reached.notified()).await;
+    runtime.hold_children_for_test(ChildHolds::default());
+    let Some(ChildEvent::Started { child, .. }) = children_told(&seen).first().cloned() else {
+        panic!("a sub-agent started: {:?}", children_told(&seen));
+    };
+    let named = format!("It runs sub-agent {child}.");
+    assert!(
+        results_of(&seen).iter().any(|said| said.contains(&named)),
+        "the call returns naming the sub-agent: {:?}",
+        results_of(&seen)
+    );
+    let tree = store.load_session_tree(root_id).await.expect("the tree");
+    assert!(
+        tree.iter()
+            .any(|row| row.id == child && row.parent_id == Some(root_id)),
+        "recorded as the root's while its run is held before its first step: {tree:?}"
+    );
+    assert_eq!(
+        terms_of(&store, child).await.permission,
+        Permission::Read,
+        "its terms recorded with it"
+    );
+    assert!(
+        running.is_running(child),
+        "registered running while its run is held before its first step"
+    );
+    assert!(
+        first.streams().is_empty(),
+        "the sub-agent has asked nothing yet"
+    );
+    first_step.open.notify_one();
+    requests_reach(&first, 1).await;
+    let weak = runtime.downgrade();
+    within(steer_a_child(
+        &weak,
+        &store,
+        child,
+        InboxClass::Steer,
+        "only the top level".to_string(),
+    ))
+    .await
+    .expect("steered by the id the call named")
+    .expect("its item");
+
+    within(root.start(says("watch it")))
+        .await
+        .expect("admitted");
+    started_child(&mut events).await;
+    requests_reach(&second, 1).await;
+    counts.cancel();
+    let (mut seen, report) = until_reported(&mut events, child, Vec::new()).await;
+    assert!(!running.is_running(child), "its registration ended with it");
+    assert!(report.contains(&format!("Agent: {child}")), "{report}");
+    assert!(report.ends_with("counted"), "{report}");
+    assert!(
+        first.streams()[1]
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(
+                block,
+                ContentBlock::Inbox { text, .. } if text.contains("only the top level")
+            )),
+        "its turn took the steer in"
+    );
+    waits.cancel();
+    seen.extend(until_ended(&mut events).await.0);
+    assert!(
+        !seen.iter().any(|event| matches!(
+            &**event,
+            Event::Part(PartEvent::Delta {
+                delta: crate::runtime::event::PartDelta::Activity(_),
+                ..
+            })
+        )),
+        "no activity of the detached sub-agent reached the root: {seen:?}"
+    );
+
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", child, "carry on", true)]),
+            text_round("resumed"),
+            text_round("noted"),
+        ],
+    )
+    .await;
+    let mut events = watch(&root).await;
+    within(root.start(says("carry on")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    assert!(
+        matches!(
+            children_told(&seen).first(),
+            Some(ChildEvent::Started { child: resumed, .. }) if *resumed == child
+        ),
+        "{:?}",
+        children_told(&seen)
+    );
+    assert!(
+        results_of(&seen).iter().any(|said| said.contains(&named)),
+        "the follow-up names the sub-agent it resumes: {:?}",
+        results_of(&seen)
+    );
+    assert!(running.is_running(child), "registered running again");
+    carries_on.cancel();
+    let (_, report) = until_reported(&mut events, child, Vec::new()).await;
+    assert!(report.ends_with("carried on"), "{report}");
+    assert!(!running.is_running(child));
+}
+
+/// A sub-agent is held to its own list in its own turn: the nudges and the cap play out in its
+/// conversation, and nothing of its list or its nudges reaches its root.
+#[tokio::test(start_paused = true)]
+async fn a_worker_is_nudged_on_its_own_list_and_its_parent_sees_none_of_it() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "reply pong", false)]),
+        text_round("done"),
+    ])
+    .await;
+    // The sub-agent adds an item and then answers four times without touching it: three nudges,
+    // then the cap lets its turn end.
+    let mut rounds = vec![tool_round(vec![call(
+        "add-1",
+        "checklist_add",
+        serde_json::json!({"items": ["reply pong"]}),
+    )])];
+    rounds.extend((0..4).map(|_| text_round("pong")));
+    scripts.give_child(rounds);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+
+    let Some(ChildEvent::Started { child, .. }) = children_told(&seen).first().cloned() else {
+        panic!("a sub-agent started: {:?}", children_told(&seen));
+    };
+    let store = runtime.store_for_test();
+    let conversation = store
+        .load_conversation(child)
+        .await
+        .expect("its conversation");
+    let nudges = conversation
+        .as_slice()
+        .iter()
+        .filter(|message| message.is_nudge())
+        .count();
+    assert_eq!(nudges, 3, "{:?}", conversation.as_slice());
+    let leaked: Vec<String> = seen
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Checklist(items) => Some(format!("a list: {items:?}")),
+            Event::Notice(notice) if notice.text.starts_with("Checklist:") => {
+                Some(notice.text.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "the sub-agent's list is its own: {leaked:?}"
+    );
+    let root_conversation = store.load_conversation(root_id).await.expect("the root's");
+    assert!(
+        !root_conversation
+            .as_slice()
+            .iter()
+            .any(|message| message.is_nudge()),
+        "nothing nudged the root: {:?}",
+        root_conversation.as_slice()
+    );
+}
+
+/// A spawn, a follow-up and a delete through the runtime: the spawn reports what the sub-agent
+/// said under its id, at the level it asked for below its root's; its spend is its root's and
+/// its turn is not one of its root's turns; its row records what its turn measured, and the
+/// follow-up's request is gauged at that, on the history of its first turn; the delete takes its
+/// row and leaves its root's.
+#[tokio::test(start_paused = true)]
+async fn spawn_followup_and_delete_round_trip() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        OpenOptions {
+            level: Some(meka_base::permission::Permission::Workspace),
+            ..OpenOptions::default()
+        },
+        vec![
+            tool_round(vec![call(
+                "s1",
+                "agent_spawn",
+                serde_json::json!({"prompt": "look into it", "permission": "read"}),
+            )]),
+            tool_round(vec![call("l1", "agent_list", serde_json::json!({}))]),
+            text_round("listed"),
+        ],
+    )
+    .await;
+    // The first answer reports a usage, so the sub-agent's row records it and its follow-up is
+    // built over that rather than a fresh zero.
+    let child_script = scripts.give_child(vec![
+        reporting(12_345, text_round("first answer")),
+        text_round("second answer"),
+    ]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+
+    let results = results_of(&seen);
+    let report = results
+        .iter()
+        .find(|said| said.contains("first answer"))
+        .unwrap_or_else(|| panic!("the spawn reports what the sub-agent said: {results:?}"));
+    let child = agent_named(report);
+    assert!(
+        results
+            .iter()
+            .any(|said| said.contains(&child.to_string()) && !said.contains("first answer")),
+        "agent_list lists it: {results:?}"
+    );
+    let store = runtime.store_for_test();
+    let stats = store
+        .load_session_stats(root_id)
+        .await
+        .expect("the root's stats");
+    assert_eq!(
+        (stats.turns, stats.input_tokens),
+        (1, 12_345),
+        "the sub-agent's turn is its root's spend, not one of its root's turns"
+    );
+    assert_eq!(
+        terms_of(&runtime.store_for_test(), child).await.permission,
+        meka_base::permission::Permission::Read
+    );
+    assert_eq!(
+        store.load_context_tokens(child).await.expect("read"),
+        Some(12_345),
+        "its row records what its own turn measured"
+    );
+
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", child, "and then?", false)]),
+            text_round("followed up"),
+            tool_round(vec![deleting("d1", child)]),
+            text_round("gone"),
+        ],
+    )
+    .await;
+    let mut events = watch(&root).await;
+    within(root.start(says("follow it up")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|said| said.contains("second answer")),
+        "{:?}",
+        results_of(&seen)
+    );
+    // Its row carried the first turn's measurement and the follow-up's build took it as its own:
+    // the follow-up's request is gauged at it, where one built from zero carries no budget at all.
+    let requests = child_script.streams();
+    assert_eq!(requests.len(), 2, "the spawn's turn and the follow-up's");
+    let followed_up = requests[1]
+        .messages
+        .iter()
+        .map(meka_base::conversation::Message::wire_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        followed_up.contains("[Context budget]") && followed_up.contains("~12k"),
+        "the follow-up is gauged at the row's 12,345 tokens: {followed_up}"
+    );
+    // Its own history carried into the second turn rather than starting over: its log holds both
+    // tasks and the first answer.
+    let transcript = format!("{:?}", store.load_events(child).await.expect("its log"));
+    for said in ["look into it", "first answer", "and then?"] {
+        assert!(
+            transcript.contains(said),
+            "its history carried over: {transcript}"
+        );
+    }
+
+    within(root.start(says("delete it")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    let tree = store.load_session_tree(root_id).await.expect("the tree");
+    assert!(
+        tree.iter().all(|row| row.id != child),
+        "the deleted sub-agent is gone from its root's tree: {tree:?}"
+    );
+    assert!(tree.iter().any(|row| row.id == root_id), "the root stays");
+}
+
+/// A sub-agent starts with nothing it was not given: both grants default to nothing, from a root
+/// that holds the memory store and instructions it could pass on.
+#[tokio::test(start_paused = true)]
+async fn grants_default_to_nothing() {
+    let spec = spawned_with(
+        &instructed(Install::new()),
+        serde_json::json!({"prompt": "go"}),
+    )
+    .await;
+    assert_eq!(spec.memory, meka_base::config::MemoryAccess::None);
+    assert_eq!(
+        spec.instructions,
+        meka_base::config::InstructionAccess::None
+    );
+}
+
+/// And gets exactly what it was given when its root asks.
+#[tokio::test(start_paused = true)]
+async fn grants_are_recorded_when_asked_for() {
+    let spec = spawned_with(
+        &instructed(Install::new()),
+        serde_json::json!({"prompt": "go", "memory": "read", "instructions": "inherit"}),
+    )
+    .await;
+    assert_eq!(spec.memory, meka_base::config::MemoryAccess::Read);
+    assert_eq!(
+        spec.instructions,
+        meka_base::config::InstructionAccess::Inherit
+    );
+}
+
+/// A spawner cannot hand a sub-agent more than it holds. A root on an installation with no
+/// instructions file has none to pass on, so `inherit` asked of it records none, while the memory
+/// it holds is granted as asked; and a sub-agent granted no memory and no instructions grants its
+/// own child neither, though its root holds both.
+#[tokio::test(start_paused = true)]
+async fn a_worker_cannot_grant_more_than_it_holds() {
+    let spec = spawned_with(
+        &Install::new(),
+        serde_json::json!({"prompt": "go", "memory": "read", "instructions": "inherit"}),
+    )
+    .await;
+    assert_eq!(
+        spec.memory,
+        meka_base::config::MemoryAccess::Read,
+        "the root holds the memory store, so the grant asked of it is made"
+    );
+    assert_eq!(
+        spec.instructions,
+        meka_base::config::InstructionAccess::None,
+        "an installation with no instructions file has none to pass on"
+    );
+
+    let spec = a_grandchild_s_terms(serde_json::json!({
+        "prompt": "worker task",
+        "memory": "none",
+        "instructions": "none",
+    }))
+    .await;
+    assert_eq!(
+        spec.memory,
+        meka_base::config::MemoryAccess::None,
+        "a sub-agent with no memory cannot grant read"
+    );
+    assert_eq!(
+        spec.instructions,
+        meka_base::config::InstructionAccess::None,
+        "and one with no instructions cannot pass them on"
+    );
+}
+
+/// The same clamp for a sub-agent granted nothing by default: what its own `agent_spawn` grants
+/// from is what its build hands that tool, which is its own grants, not its root's.
+#[tokio::test(start_paused = true)]
+async fn a_worker_granted_nothing_cannot_grant_its_own_child_anything() {
+    let spec = a_grandchild_s_terms(serde_json::json!({"prompt": "worker task"})).await;
+    assert_eq!(
+        spec.memory,
+        meka_base::config::MemoryAccess::None,
+        "the sub-agent held no memory, so it had none to grant"
+    );
+    assert_eq!(
+        spec.instructions,
+        meka_base::config::InstructionAccess::None,
+        "and no copy of the instructions to pass on"
+    );
+}
+
+/// A report redirected to a scratchpad is stored as the report alone, with no `Agent:` header;
+/// one not redirected leads with the id, which is how its root reaches the sub-agent again.
+#[tokio::test(start_paused = true)]
+async fn a_report_redirected_to_a_scratchpad_is_stored_without_its_header() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![call(
+            "s1",
+            "agent_spawn",
+            serde_json::json!({"prompt": "go", "scratchpad": "findings"}),
+        )]),
+        tool_round(vec![spawning("s2", "go", false)]),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("the findings")]);
+    scripts.give_child(vec![text_round("the findings")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+
+    let entry = runtime
+        .store_for_test()
+        .load_scratchpad_entry(root_id, "findings")
+        .await
+        .expect("read")
+        .expect("the redirected report's entry");
+    assert_eq!(entry.trim(), "the findings", "the report alone");
+    let results = results_of(&seen);
+    assert!(
+        results
+            .iter()
+            .any(|said| said.starts_with("Agent: ") && said.ends_with("the findings")),
+        "{results:?}"
+    );
+}
+
+/// A steer written to a sub-agent that is not at work waits in its inbox; the next follow-up's
+/// opening carries it after the follow-up's own words, and delivers it.
+#[tokio::test(start_paused = true)]
+async fn a_steer_written_after_a_worker_finished_opens_its_next_followup() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![
+            tool_round(vec![steering("t1", child, "check the dates too", false)]),
+            text_round("steered"),
+            tool_round(vec![following_up("f1", child, "and then?", false)]),
+            text_round("done"),
+        ]
+    })
+    .await;
+    let child_script = scripts.give(child, vec![text_round("second answer")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("steer it")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    let queued = format!("Queued for sub-agent {child}.");
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|said| said.starts_with(&queued)),
+        "{:?}",
+        results_of(&seen)
+    );
+    let store = runtime.store_for_test();
+    assert_eq!(
+        store
+            .inbox_store()
+            .list_open(child)
+            .await
+            .expect("list")
+            .len(),
+        1,
+        "the message waits in the sub-agent's inbox"
+    );
+
+    within(root.start(says("follow it up")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    let requests = child_script.streams();
+    let blocks = last_user_text_blocks(&requests[0].messages);
+    assert_eq!(blocks.len(), 2, "the words, then the steer: {blocks:?}");
+    assert_eq!(blocks[0], "and then?");
+    assert!(
+        blocks[1].starts_with("[Message from your parent agent, arrived ")
+            && blocks[1].ends_with("]\ncheck the dates too"),
+        "{}",
+        blocks[1]
+    );
+    assert!(
+        store
+            .inbox_store()
+            .list_open(child)
+            .await
+            .expect("list")
+            .is_empty(),
+        "the follow-up's accepted request delivered it"
+    );
+}
+
+/// A steer written while a sub-agent runs lands at its next round boundary, after that round's
+/// tool results, without its root waiting for anything.
+#[tokio::test(start_paused = true)]
+async fn a_steer_written_while_a_worker_runs_lands_after_its_next_round() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![
+            tool_round(vec![following_up("f1", child, "look into it", true)]),
+            text_round("asked"),
+            tool_round(vec![steering("t1", child, "narrow it to 2026", false)]),
+            text_round("steered"),
+            text_round("noted"),
+        ]
+    })
+    .await;
+    // The sub-agent's first round holds until the steer is written, so its tool runs after it;
+    // the boundary after that tool is where the steer lands.
+    let written = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give(child, vec![
+        held_before(
+            &written,
+            tool_round(vec![call(
+                "call-0",
+                "does_not_exist",
+                serde_json::json!({}),
+            )]),
+        ),
+        text_round("done"),
+    ]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    // A steer written ahead of the opening is part of it, which no round boundary then carries:
+    // the steer waits for the first request to be out, where the gate holds it.
+    requests_reach(&child_script, 1).await;
+    within(root.start(says("steer it")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    written.cancel();
+    let (_, report) = until_reported(&mut events, child, Vec::new()).await;
+
+    assert!(report.contains("done"), "{report}");
+    let requests = child_script.streams();
+    assert_eq!(requests.len(), 2, "the tool round and the request after it");
+    let boundary = requests[1]
+        .messages
+        .last()
+        .expect("the second request ends on the round's results");
+    assert!(
+        matches!(
+            boundary.content.first(),
+            Some(ContentBlock::ToolResult { .. })
+        ),
+        "the results lead the message: {boundary:?}"
+    );
+    let blocks = last_user_text_blocks(&requests[1].messages);
+    assert_eq!(blocks.len(), 1, "one steer, one block: {blocks:?}");
+    assert!(
+        blocks[0].contains("while you were working]\nnarrow it to 2026"),
+        "{}",
+        blocks[0]
+    );
+}
+
+/// With `interrupt`, its root does not wait for the answer a sub-agent is writing either: the call
+/// says it stops the answer, the request is cut before the clock moves, what had streamed stays as
+/// the sub-agent's answer so far, and the message is the next thing it reads, delivered by the
+/// request after the cut, all inside its one turn.
+#[tokio::test(start_paused = true)]
+async fn an_interrupt_from_the_parent_cuts_the_answer_a_worker_is_writing() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![
+            tool_round(vec![following_up("f1", child, "write the report", true)]),
+            text_round("asked"),
+            tool_round(vec![steering("t1", child, "stop, summarize instead", true)]),
+            text_round("steered"),
+            text_round("noted"),
+        ]
+    })
+    .await;
+    // Never let go: only the cut ends the answer.
+    let never = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give(child, vec![
+        vec![
+            MockEvent::Text {
+                text: "half of the report".to_string(),
+            },
+            MockEvent::Hold {
+                gate: never.clone(),
+            },
+            MockEvent::Text {
+                text: " and the rest, never sent".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: meka_provider::mock::MockStopReason::EndTurn,
+            },
+        ],
+        text_round("done"),
+    ]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+    // Past the first text, so there is an answer under way to cut.
+    let mut watching = within(runtime.observe(child, Observer::default()))
+        .await
+        .expect("attached");
+    let Event::Attached(snapshot) = &*next(&mut watching).await.event else {
+        panic!("the snapshot comes first");
+    };
+    until_streamed(&mut watching, snapshot, "half of the report").await;
+    let from = tokio::time::Instant::now();
+
+    within(root.start(says("interrupt it")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    within(child_script.streams_reach(2)).await;
+    assert_eq!(from.elapsed(), Duration::ZERO, "cut before the clock moves");
+    let queued = format!("Queued for sub-agent {child}.");
+    let results = results_of(&seen);
+    let said = results
+        .iter()
+        .find(|said| said.starts_with(&queued))
+        .unwrap_or_else(|| panic!("{results:?}"));
+    assert!(said.contains("stops the answer it is writing"), "{said}");
+    // The run may end ahead of the turn that cut it.
+    let (_, report) = until_reported(&mut events, child, seen).await;
+    assert!(report.contains("done"), "{report}");
+
+    let requests = child_script.streams();
+    assert_eq!(requests.len(), 2, "the cut request and the one after it");
+    let tail = &requests[1].messages;
+    let partial = &tail[tail.len() - 2];
+    assert_eq!(partial.role, meka_base::conversation::Role::Assistant);
+    assert_eq!(partial.text_content(), "half of the report");
+    let blocks = last_user_text_blocks(tail);
+    assert_eq!(
+        blocks.len(),
+        1,
+        "the message is the next thing it reads: {blocks:?}"
+    );
+    assert!(
+        blocks[0].starts_with("[Message from your parent agent, arrived ")
+            && blocks[0].contains("while you were working]\nstop, summarize instead"),
+        "{}",
+        blocks[0]
+    );
+    assert!(
+        runtime
+            .store_for_test()
+            .inbox_store()
+            .list_open(child)
+            .await
+            .expect("list")
+            .is_empty(),
+        "the request after the cut delivered it"
+    );
+}
+
+/// A sub-agent answers its root's prompt, so every request it makes carries the prompt id of the
+/// call that spawned it, and a follow-up's carries the follow-up's; the id alone, naming no origin
+/// and no position, as Claude Code's sub-agent requests do. Its requests name the sub-agent in
+/// Claude Code's sub-agent id shape, and a first-level one names no sub-agent above it.
+#[tokio::test(start_paused = true)]
+async fn a_workers_requests_carry_the_prompt_id_of_the_call_that_spawned_it() {
+    // Whole replies, so the scripts record what each request named.
+    let install = Install::with(UNSTREAMED);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id, spawning_script) =
+        a_root_opened(&install, &scripts, &runtime, OpenOptions::default(), vec![
+            tool_round(vec![call(
+                "s1",
+                "agent_spawn",
+                serde_json::json!({"prompt": "look into it", "permission": "read"}),
+            )]),
+            text_round("spawned"),
+        ])
+        .await;
+    let child_script = scripts.give_child(vec![text_round("spawned"), text_round("followed up")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+
+    let spawning_prompt = spawning_script.completion_prompt_ids()[0];
+    assert!(
+        spawning_prompt.is_some(),
+        "the root's turn answers a prompt"
+    );
+    assert_eq!(
+        child_script.completion_prompt_ids(),
+        vec![spawning_prompt],
+        "the spawned sub-agent's request bills to the prompt that spawned it"
+    );
+    assert_eq!(child_script.completion_turn_origins(), vec![None]);
+    assert_eq!(child_script.completion_turn_positions(), vec![None]);
+    let workers = child_script.completion_workers();
+    let identity = workers[0].as_ref().expect("a sub-agent names itself");
+    assert_eq!(identity.agent_id.len(), 17, "{}", identity.agent_id);
+    assert!(identity.agent_id.starts_with('a'));
+    assert!(
+        identity.agent_id[1..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit())
+    );
+    assert_eq!(identity.parent_agent_id, None);
+
+    let (root, following_script) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![
+            tool_round(vec![following_up("f1", child, "and then?", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    let mut events = watch(&root).await;
+    within(root.start(says("follow it up")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    let following_prompt = following_script.completion_prompt_ids()[0];
+    assert_ne!(following_prompt, spawning_prompt, "two prompts");
+    assert_eq!(
+        child_script.completion_prompt_ids(),
+        vec![spawning_prompt, following_prompt],
+        "a follow-up's request bills to the prompt that asked for it"
+    );
+}
+
+/// A sub-agent spawned by a sub-agent names its spawner, as Claude Code's nested sub-agent carries
+/// its parent's agent id; the spawner's id is the one its own requests carry.
+#[tokio::test(start_paused = true)]
+async fn a_nested_workers_requests_name_the_worker_that_spawned_it() {
+    let install = Install::with(UNSTREAMED);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "delegate further", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![
+        tool_round(vec![call(
+            "s2",
+            "agent_spawn",
+            serde_json::json!({"prompt": "look into it", "permission": "read"}),
+        )]),
+        text_round("delegated"),
+    ]);
+    let grandchild_script = scripts.give_child(vec![text_round("spawned")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+
+    let tree = runtime
+        .store_for_test()
+        .load_session_tree(root_id)
+        .await
+        .expect("the tree");
+    let spawner = tree
+        .iter()
+        .find(|row| row.parent_id == Some(root_id))
+        .expect("the sub-agent")
+        .id;
+    let spawners = meka_provider::WorkerIdentity::agent_id_for(spawner);
+    let workers = grandchild_script.completion_workers();
+    let identity = workers[0].as_ref().expect("a sub-agent names itself");
+    assert_eq!(identity.parent_agent_id.as_deref(), Some(spawners.as_str()));
+    assert_ne!(
+        Some(identity.agent_id.as_str()),
+        identity.parent_agent_id.as_deref()
+    );
+    let own = child_script.completion_workers();
+    assert_eq!(
+        own[0].as_ref().map(|identity| identity.agent_id.as_str()),
+        Some(spawners.as_str()),
+        "the id the spawner's own requests carry"
+    );
+}
+
+/// A sub-agent's requests name the conversation they belong to, which is the session at the root
+/// of its family at any depth: the root's, not the sub-agent's own, and not its spawner's when the
+/// spawner is a sub-agent itself.
+#[tokio::test(start_paused = true)]
+async fn a_workers_requests_name_the_session_at_the_root_of_its_family() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look into it", false)]),
+        text_round("done"),
+    ])
+    .await;
+    // The sub-agent spawns one of its own, which answers, and then answers itself.
+    let child_script = scripts.give_child(vec![
+        tool_round(vec![call(
+            "spawn-1",
+            "agent_spawn",
+            serde_json::json!({"prompt": "look closer", "permission": "read"}),
+        )]),
+        text_round("spawned"),
+    ]);
+    let grandchild_script = scripts.give_child(vec![text_round("looked")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|said| said.ends_with("spawned")),
+        "{:?}",
+        results_of(&seen)
+    );
+
+    let named = |script: &meka_provider::mock::MockProvider| {
+        script
+            .streams()
+            .iter()
+            .map(|request| request.root_session_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(&child_script),
+        vec![Some(root_id); 2],
+        "the sub-agent's two requests"
+    );
+    assert_eq!(
+        named(&grandchild_script),
+        vec![Some(root_id)],
+        "and its own sub-agent's one"
+    );
+}
+
+/// Whether a sub-agent streams is its root's setting, not a rule of its own: `--no-stream` and
+/// `[display].stream` are the lever for an endpoint with no SSE, so a sub-agent that streamed
+/// regardless would fail on exactly the endpoint they were set for. Both ways, because a constant
+/// passes either one alone.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_streams_exactly_when_its_parent_does() {
+    for parent_streams in [false, true] {
+        let install = if parent_streams {
+            Install::new()
+        } else {
+            Install::with(UNSTREAMED)
+        };
+        let scripts = Scripts::new();
+        let runtime = install.runtime(&scripts).await;
+        let (root, _, root_script) =
+            a_root_opened(&install, &scripts, &runtime, OpenOptions::default(), vec![
+                tool_round(vec![spawning("s1", "draft a chapter", false)]),
+                text_round("done"),
+            ])
+            .await;
+        let child_script = scripts.give_child(vec![text_round("drafted")]);
+        let mut events = watch(&root).await;
+        within(root.start(says("delegate")))
+            .await
+            .expect("admitted");
+        until_ended(&mut events).await;
+
+        assert_eq!(
+            root_script.streams().is_empty(),
+            !parent_streams,
+            "the root streams as its installation says"
+        );
+        assert_eq!(
+            child_script.streams().len(),
+            usize::from(parent_streams),
+            "streamed requests under a root with streaming = {parent_streams}"
+        );
+        assert_eq!(
+            child_script.completions().len(),
+            usize::from(!parent_streams),
+            "whole-reply requests under a root with streaming = {parent_streams}"
+        );
+    }
+}
+
+/// A sub-agent that compacts in the middle of its turn keeps its live world: the request after
+/// the checkpoint holds its context, its memories, the guidance of the servers it may reach and
+/// none of the one it was denied, and none of the tools it was denied, as the first did.
+#[tokio::test(start_paused = true)]
+async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
+    let install = Install::with(
+        "\n[session]\ncontext_window = 200000\n\n[[mcp.servers]]\nname = \"visible\"\ntransport = \
+         \"stdio\"\ncommand = \"true\"\ndisabled = true\n\n[[mcp.servers]]\nname = \
+         \"hidden\"\ntransport = \"stdio\"\ncommand = \"true\"\ndisabled = true\n",
+    );
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let manager = runtime
+        .assembly()
+        .mcp_manager
+        .clone()
+        .expect("a client, always");
+    for (server, guidance) in [
+        ("visible", "VISIBLE SERVER GUIDANCE"),
+        ("hidden", "HIDDEN SERVER GUIDANCE"),
+    ] {
+        manager
+            .server_entry(server)
+            .expect("a configured server")
+            .record_instructions(Some(guidance.to_string()));
+    }
+    runtime
+        .store_for_test()
+        .memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT)
+        .write(meka_store::memory::WriteRequest {
+            name: "worker-note".into(),
+            description: Some("Review constraints".into()),
+            priority: Some(0),
+            tags: None,
+            body: Some("Keep the fixture unchanged.".into()),
+            load: Some(meka_base::memory::Load::Inline),
+            ..meka_store::memory::WriteRequest::default()
+        })
+        .await
+        .expect("a memory");
+    let denied = [
+        "checklist_add",
+        "checklist_edit",
+        "checklist_read",
+        "memory_search",
+    ];
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![call(
+            "s1",
+            "agent_spawn",
+            serde_json::json!({
+                "prompt": "Review the fixture",
+                "memory": "read",
+                "deny_servers": ["hidden"],
+                "deny_tools": denied,
+            }),
+        )]),
+        text_round("done"),
+    ])
+    .await;
+    // Past the ceiling with its first round, so it compacts before its second request: the
+    // checkpoint is the one whole-reply request.
+    let child_script = scripts.give_child(vec![
+        reporting(
+            190_000,
+            tool_round(vec![call(
+                "load",
+                "tool_load",
+                serde_json::json!({"name": "file_read"}),
+            )]),
+        ),
+        tool_round(vec![call(
+            "summary",
+            "context_replace",
+            serde_json::json!({"summary": "Continue reviewing the fixture."}),
+        )]),
+        text_round("report"),
+    ]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let (seen, _) = until_ended(&mut events).await;
+    assert!(
+        results_of(&seen)
+            .iter()
+            .any(|said| said.ends_with("report")),
+        "{:?}",
+        results_of(&seen)
+    );
+
+    let requests = child_script.streams();
+    assert_eq!(requests.len(), 2, "it goes on after the checkpoint");
+    assert_eq!(child_script.completions().len(), 1, "one checkpoint");
+    assert!(
+        requests[1].messages[0]
+            .wire_text()
+            .contains("[Conversation summary from session compaction]")
+    );
+    for request in &requests {
+        let context = request
+            .messages
+            .iter()
+            .map(meka_base::conversation::Message::wire_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(context.contains("[Execution context]"), "{context}");
+        assert!(context.contains("Image input: enabled"), "{context}");
+        assert!(context.contains("[Tool discovery]"), "{context}");
+        assert!(context.contains("mcp_resource_list"), "{context}");
+        assert!(context.contains("worker-note"), "{context}");
+        assert!(context.contains("Keep the fixture unchanged."), "{context}");
+        assert_eq!(
+            context.matches("VISIBLE SERVER GUIDANCE").count(),
+            1,
+            "{context}"
+        );
+        assert!(!context.contains("HIDDEN SERVER GUIDANCE"), "{context}");
+        for name in denied {
+            assert!(
+                !request.system_prompt.contains(name),
+                "{}",
+                request.system_prompt
+            );
+            assert!(!context.contains(name), "{context}");
+            assert!(!request.tools.iter().any(|tool| tool.name == name));
+        }
+        let read = request
+            .tools
+            .iter()
+            .find(|tool| tool.name == "file_read")
+            .expect("the read tool");
+        assert!(!request.system_prompt.contains(&read.description));
+    }
 }

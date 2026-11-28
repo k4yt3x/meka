@@ -745,6 +745,69 @@ async fn what_a_runtime_dropped_without_shutting_down_left_open_is_retired_by_th
     held.cancel();
 }
 
+/// A session left without a release, its runtime dropped without shutting down, lets go of its
+/// lock in this process though the MCP client it followed outlives it: the next open takes it
+/// rather than being refused as locked until the process restarts. A process that serves always
+/// holds an MCP client, which the session's registry follows: with no server configured, and with
+/// one whose tools the registry carries. The server cannot change the answer: its tools point from
+/// the session to the client, and the client reaches a session only through the registry it
+/// follows, which a session has with no server too; the case with one shows its tools hold nothing.
+#[tokio::test(start_paused = true)]
+async fn a_session_dropped_unreleased_lets_go_of_its_lock() {
+    // The server is disabled, so no process is started for it: its tools are listed by hand.
+    let a_server = "\n[[mcp.servers]]\nname = \"srv\"\ntransport = \"stdio\"\n\
+                    command = \"true\"\ndisabled = true\n";
+    let mut freed = Vec::new();
+    for (servers, named) in [("", "no server"), (a_server, "a server")] {
+        let install = Install::with(servers);
+        let scripts = Scripts::new();
+        let first = install.runtime(&scripts).await;
+        let manager = first
+            .process
+            .assembly
+            .mcp_manager
+            .clone()
+            .expect("a client, always");
+        if !servers.is_empty() {
+            crate::runtime::session::tests::publish(&manager, "srv", &["mcp__srv__a"], &[]).await;
+        }
+        let handle = within(first.create(install.session()))
+            .await
+            .expect("created");
+        let id = handle.id().expect("its row is written");
+        let store = install.store_again().await;
+        assert!(
+            store.lock_session(id).is_err(),
+            "with {named}, the open session holds its lock"
+        );
+        assert_eq!(
+            manager.observers_for_test().await,
+            1,
+            "with {named}, the session follows the client, or this proves nothing"
+        );
+        let tools = within(handle.tools()).await.expect("the tools");
+        assert!(
+            tools.iter().any(|tool| tool.name == "agent_spawn"),
+            "with {named}, the tool holding the session's cells is registered, or this proves \
+             nothing"
+        );
+        assert_eq!(
+            tools.iter().any(|tool| tool.name == "mcp__srv__a"),
+            !servers.is_empty(),
+            "with {named}, the server's tools are the session's, or this proves nothing"
+        );
+        drop(handle);
+        drop(first);
+        freed.push((named, lock_is_free(&store, id).await));
+        drop(manager);
+    }
+    assert_eq!(
+        freed,
+        [("no server", true), ("a server", true)],
+        "each session let go of its lock"
+    );
+}
+
 /// An opening that fails answers every command sent while it ran with its own failure, and lets
 /// go of the lock it took: here the row names a profile the configuration no longer has, which is
 /// refused after the lock is taken.

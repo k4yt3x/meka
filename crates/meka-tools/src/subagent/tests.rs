@@ -682,6 +682,33 @@ fn a_worker_s_report_names_it_however_its_turn_ended() {
     ));
 }
 
+/// A report redirected to a scratchpad is the report alone, with no `Agent:` header: the redirect
+/// stores the whole result text, so a header would be written into the entry another worker is
+/// later handed, and the model, which sees only a reference, would not read the id anyway.
+///
+/// Not redirected, the id leads, which is how a parent reaches the worker again.
+#[test]
+fn a_redirected_report_carries_no_agent_header() {
+    let id = Uuid::new_v4();
+    let ending = || ChildEnding {
+        outcome: Ok(meka_base::conversation::StopReason::EndTurn),
+        last_text: Some("the findings".to_string()),
+    };
+    let redirected = worker_report(id, "Permission: read", ending(), true)
+        .expect("report")
+        .text_content();
+    assert_eq!(
+        redirected, "the findings",
+        "a redirected result is the report alone"
+    );
+
+    let inline = worker_report(id, "Permission: read", ending(), false)
+        .expect("report")
+        .text_content();
+    assert!(inline.starts_with(&format!("Agent: {id}\n")), "{inline}");
+    assert!(inline.ends_with("the findings"), "{inline}");
+}
+
 /// Config denials narrow a recorded grant on every axis, not just the ones a test happened to
 /// look at.
 ///

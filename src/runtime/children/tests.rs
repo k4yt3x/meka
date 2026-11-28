@@ -18,6 +18,7 @@ use meka_tools::{
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::runtime::tree::tests::last_user_text_blocks;
 
 /// The window has to come off the same live profile as the provider.
 ///
@@ -2143,30 +2144,6 @@ async fn spawning_a_broken_skill_names_the_file_rather_than_offering_alternative
         1,
         "the refusal happens before any child session exists"
     );
-}
-
-/// A session may only drive its own workers. This also covers a forked parent, whose copied
-/// conversation names children that are still linked to the original session.
-/// The text blocks of the last user message of a request, in order.
-fn last_user_text_blocks(request: &[meka_base::conversation::Message]) -> Vec<String> {
-    request
-        .iter()
-        .rev()
-        .find(|message| message.role == meka_base::conversation::Role::User)
-        .map(|message| {
-            message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    meka_base::conversation::ContentBlock::Text { text, .. }
-                    | meka_base::conversation::ContentBlock::Inbox { text, .. } => {
-                        Some(text.clone())
-                    }
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// A steer written to a worker that has finished waits in its inbox; the next follow-up's
