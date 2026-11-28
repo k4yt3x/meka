@@ -2232,8 +2232,8 @@ fn unplaced() -> MekaError {
     MekaError::Internal("the session's opening was not handed its place".to_string())
 }
 
-/// What a level the configuration does not enable is refused as, by the rule the level cell holds
-/// every setter to.
+/// What a level the configuration does not enable is refused as, by the rule
+/// `session::check_change` holds a session's own change of level to.
 pub(super) fn refuse_a_disabled_level(config: &ResolvedConfig, level: Permission) -> Result<()> {
     let enabled = config.enabled_permissions;
     if enabled.is_enabled(level) {

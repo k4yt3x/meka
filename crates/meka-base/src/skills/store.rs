@@ -64,7 +64,7 @@ pub fn refuse_foreign_delete(
 /// nothing else may re-derive it.
 pub struct ForeignSkill {
     name: String,
-    pub source_dir: PathBuf,
+    pub(crate) source_dir: PathBuf,
     /// What to do about it, which differs between writing and deleting.
     remedy: &'static str,
 }

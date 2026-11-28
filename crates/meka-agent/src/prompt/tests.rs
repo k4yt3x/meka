@@ -4605,7 +4605,7 @@ async fn list_sessions_title_is_first_user_turn_not_later() {
 #[tokio::test]
 async fn list_sessions_title_collapses_a_multiline_prompt_to_one_line() {
     // Multi-line user prompts become one line in the list view, keeping every word: the same
-    // `Conversation::title` every other surface shows.
+    // `Conversation::title_within` every other surface shows.
     let store = Store::for_test().await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -4640,8 +4640,8 @@ async fn list_sessions_title_collapses_a_multiline_prompt_to_one_line() {
 #[tokio::test]
 async fn list_sessions_title_skips_a_first_turn_that_carried_no_words() {
     // An image sent alone is a `user_blocks` row with no `text` block. The title is the first
-    // user *words*, as `Conversation::title` defines it, so the next turn's prompt labels the
-    // session rather than leaving it blank forever.
+    // user *words*, as `Conversation::title_within` defines it, so the next turn's prompt labels
+    // the session rather than leaving it blank forever.
     let store = Store::for_test().await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -4693,8 +4693,8 @@ async fn list_sessions_title_skips_a_first_turn_that_carried_no_words() {
     );
 }
 
-/// The SQL twin of `Conversation::title` skips what it skips: a turn whose only other block is
-/// a note Meka wrote, and a compaction summary, so the title is the first words a user said
+/// The SQL twin of `Conversation::title_within` skips what it skips: a turn whose only other block
+/// is a note Meka wrote, and a compaction summary, so the title is the first words a user said
 /// even when the store replays a redacted, compacted session.
 #[tokio::test]
 async fn list_sessions_title_skips_a_note_and_a_compaction_summary() {

@@ -236,11 +236,6 @@ impl StickyApprovals {
             .never_allowed
             .insert(tool_name.to_string());
     }
-
-    /// Forget every answer, for a frontend that outlives the session its answers were given in.
-    pub fn clear(&self) {
-        *crate::sync::lock(&self.remembered) = StickySets::default();
-    }
 }
 
 /// Why a delegated operation failed, in the only distinction the routing rule turns on.
@@ -868,9 +863,9 @@ pub enum PermissionOutcome {
 ///   against the parent's `agent_spawn` call so a long delegated task shows its progress instead of
 ///   an opaque spinner.
 ///
-/// Constructed in `meka_tools::subagent::AgentSpawnTool` with the parent agent's frontend as
-/// the delegate.
-pub struct PermissionForwardingFrontend {
+/// Constructed by [`Frontend::for_subagent`]'s default, with the parent agent's frontend as the
+/// delegate.
+pub(crate) struct PermissionForwardingFrontend {
     delegate: Arc<dyn Frontend>,
     /// The `agent_spawn` call this sub-agent is running under, by the id the parent's frontend
     /// shows it under (the provider's id, or the one an ACP frontend sent the call as), while a
@@ -890,7 +885,7 @@ impl PermissionForwardingFrontend {
     /// update (ACP replaces content), so this bounds per-update payload as well as height.
     const MAX_ACTIVITY_LINES: usize = 20;
 
-    pub fn new(
+    pub(crate) fn new(
         delegate: Arc<dyn Frontend>,
         tool_call_id: Option<String>,
         subagent_id: Option<uuid::Uuid>,

@@ -338,7 +338,7 @@ fn a_shared_permission_reads_back_what_was_set() {
     let shared = SharedPermission::new(Permission::Read, EnabledPermissions::ALL);
     assert_eq!(shared.get(), Permission::Read);
 
-    shared.try_set(Permission::Unrestricted).unwrap();
+    shared.set_unchecked(Permission::Unrestricted);
     assert_eq!(shared.get(), Permission::Unrestricted);
 }
 
@@ -347,27 +347,10 @@ fn a_clone_shares_the_level_and_the_approvals_switch() {
     let shared = SharedPermission::new(Permission::Read, EnabledPermissions::ALL);
     let cloned = shared.clone();
 
-    shared.try_set(Permission::Unrestricted).unwrap();
+    shared.set_unchecked(Permission::Unrestricted);
     assert_eq!(cloned.get(), Permission::Unrestricted);
     cloned.set_approvals(true);
     assert!(shared.approvals(), "the switch is shared with the level");
-}
-
-#[test]
-fn shared_permission_try_set_disabled() {
-    let only_read = EnabledPermissions::from_levels([Permission::Read]).unwrap();
-    let shared = SharedPermission::new(Permission::Read, only_read);
-    let error = shared.try_set(Permission::Unrestricted).unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            MekaError::DisabledLevel { level, enabled }
-                if level == "unrestricted" && enabled == &["read".to_string()]
-        ),
-        "the refusal names the level and the set that excludes it: {error}"
-    );
-    // Current level unchanged.
-    assert_eq!(shared.get(), Permission::Read);
 }
 
 /// A recorded level the enabled set excludes is read as no level at all, and said so once.

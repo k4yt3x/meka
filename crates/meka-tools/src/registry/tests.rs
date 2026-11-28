@@ -190,9 +190,7 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
     );
 
     // The same registry, the same tool object, one cell mutation later.
-    permission
-        .try_set(meka_base::permission::Permission::Unrestricted)
-        .expect("unrestricted is enabled in this fixture");
+    permission.set_unchecked(meka_base::permission::Permission::Unrestricted);
     let allowed = write_outside().await.expect("write");
     assert!(
         !allowed.is_error,
@@ -991,9 +989,7 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
         meka_base::permission::Permission::Workspace,
         meka_base::permission::Permission::Unrestricted,
     ] {
-        permission
-            .try_set(level)
-            .expect("every level is enabled here");
+        permission.set_unchecked(level);
         let rendered = render(&registry);
         assert!(
             !rendered.is_empty() && rendered != "[]",

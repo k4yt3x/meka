@@ -727,9 +727,11 @@ impl Conversation {
         Self::from_events(events)
     }
 
-    /// The session's title, the same on every surface that labels one: the first words a user
-    /// said, their whitespace collapsed to single spaces, cut to [`TITLE_CHARS`] characters, an
-    /// ellipsis the last of them. Empty until a user has said something.
+    /// The session's title, the same on every surface that labels one: the first words a user said,
+    /// their whitespace collapsed to single spaces, cut to `chars` characters, an ellipsis the last
+    /// of them. Empty until a user has said something. A wire carries [`TITLE_CHARS`]; a surface
+    /// that lays the title out itself and has more room asks for more, as the screen's session
+    /// picker does on a wide terminal.
     ///
     /// Read from the log rather than the view, because a compaction replaces the view's first user
     /// message with its summary and a label that changed when the session was reopened would name
@@ -739,13 +741,6 @@ impl Conversation {
     /// store's `title_of_first_user_row` selects the same row in SQL. A log pruned by
     /// [`Self::prune_compacted_events`] starts at its last boundary and no longer holds the first
     /// turn; every surface that labels a stored session reads the store's rows, which do.
-    pub fn title(&self) -> String {
-        self.title_within(TITLE_CHARS)
-    }
-
-    /// [`Self::title`] cut to `chars` rather than [`TITLE_CHARS`], for a surface that lays the
-    /// title out itself and has more room than the wire carries, as the screen's session picker
-    /// does on a wide terminal.
     pub fn title_within(&self, chars: usize) -> String {
         self.events
             .iter()

@@ -1406,7 +1406,10 @@ async fn the_way_out_says_its_lines_and_stays_within_its_bound() {
     let signaled = Instant::now();
     within(held.hear(Interruption::Signal)).await;
     let (_send, mut interruptions) = Interruptions::for_test();
-    let (left, printed) = within(meka_base::streams::capture(held.leave(&mut interruptions))).await;
+    let (left, printed) = within(meka_base::streams::capture_for_test(
+        held.leave(&mut interruptions),
+    ))
+    .await;
     assert_eq!(signaled.elapsed(), SIGNALED_EXIT_BOUND);
     assert!(left.now);
     assert!(interrupted(&left), "{:?}", left.result);

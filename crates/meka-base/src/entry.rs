@@ -284,7 +284,7 @@ pub(crate) fn reject_windows_reserved(name: &str, noun: &str, kind: &str) -> Res
 /// overwrites it there and creates a second entry on Linux. The same store then means different
 /// things on different machines, and on the case-insensitive one an entry is silently gone.
 /// `existing` is the names already discovered; `name` has already passed [`validate_entry_name`].
-pub fn check_case_collision<'a>(
+pub(crate) fn check_case_collision<'a>(
     name: &str,
     mut existing: impl Iterator<Item = &'a str>,
     noun: &str,

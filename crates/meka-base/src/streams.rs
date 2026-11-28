@@ -6,20 +6,18 @@
 
 use std::io::{self, Write};
 
+#[cfg(any(test, feature = "testing"))]
 tokio::task_local! {
-    /// Where a line goes instead of the terminal while a host that owns the screen runs a command
-    /// written for the CLI.
-    ///
-    /// The slash commands reuse the `cli` handlers, which print their tables and confirmations
-    /// through the writers here. A host drawing on the alternate screen has no stream a line can
-    /// land on without corrupting the display, so it captures what the handler printed and shows it
-    /// as one block. Task-local rather than global because the handler runs on the host's own task,
-    /// and nothing another task prints meanwhile is the command's.
+    /// Where a line goes instead of the terminal while a test reads what the code under test
+    /// printed. Task-local rather than global because the code runs on the test's own task, and
+    /// nothing another task prints meanwhile is its.
     static CAPTURE: std::cell::RefCell<String>;
 }
 
-/// Run `future` with every line it prints collected rather than written, and return both.
-pub async fn capture<F: std::future::Future>(future: F) -> (F::Output, String) {
+/// Run `future` with every line it writes to stderr through this module collected rather than
+/// written, and return both.
+#[cfg(any(test, feature = "testing"))]
+pub async fn capture_for_test<F: std::future::Future>(future: F) -> (F::Output, String) {
     let buffer = std::cell::RefCell::new(String::new());
     CAPTURE
         .scope(buffer, async move {
@@ -31,7 +29,8 @@ pub async fn capture<F: std::future::Future>(future: F) -> (F::Output, String) {
 }
 
 /// Append `text` to the capture, if one is active on this task.
-pub fn captured(text: &str) -> bool {
+#[cfg(any(test, feature = "testing"))]
+fn captured(text: &str) -> bool {
     CAPTURE
         .try_with(|buffer| buffer.borrow_mut().push_str(text))
         .is_ok()
@@ -44,6 +43,7 @@ pub fn captured(text: &str) -> bool {
 /// a caller could only try to say so down the pipe that just refused it. The exit code still
 /// carries whatever the run concluded, which is the part a script reads.
 pub fn write_stderr(text: impl std::fmt::Display) {
+    #[cfg(any(test, feature = "testing"))]
     if captured(&text.to_string()) {
         return;
     }
@@ -54,6 +54,7 @@ pub fn write_stderr(text: impl std::fmt::Display) {
 }
 /// [`write_stderr`] plus the newline.
 pub fn write_stderr_line(line: impl std::fmt::Display) {
+    #[cfg(any(test, feature = "testing"))]
     if captured(&format!("{line}\n")) {
         return;
     }

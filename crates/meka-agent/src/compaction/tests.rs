@@ -3533,9 +3533,7 @@ async fn the_checkpoint_reads_the_permission_at_each_call() {
         ),
         async {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            permission
-                .try_set(meka_base::permission::Permission::None)
-                .expect("none is enabled");
+            permission.set_unchecked(meka_base::permission::Permission::None);
         }
     );
 

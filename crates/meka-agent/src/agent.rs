@@ -569,7 +569,7 @@ impl Agent {
     /// dynamically.
     ///
     /// `frontend` decides where the sub-agent's output and permission requests go. The standard
-    /// caller (the `agent_spawn` tool) uses [`meka_base::frontend::PermissionForwardingFrontend`]
+    /// caller (the `agent_spawn` tool) uses `meka_base::frontend::PermissionForwardingFrontend`
     /// wrapping the parent's frontend. That wrapper drops emits (the sub-agent's report flows back
     /// via the tool result) but forwards approval prompts so the user is asked in their original
     /// UI. Tests can pass [`meka_base::frontend::SilentFrontend`] for fully-isolated sub-agent

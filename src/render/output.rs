@@ -13,9 +13,6 @@ use super::*;
 /// which is what makes the `io::Result` the truth about what reached the terminal rather than a
 /// formality.
 pub(crate) fn write_stdout(text: impl std::fmt::Display) -> io::Result<()> {
-    if meka_base::streams::captured(&text.to_string()) {
-        return Ok(());
-    }
     let mut out = io::stdout().lock();
     write!(out, "{text}")
         .and_then(|()| out.flush())
@@ -23,9 +20,6 @@ pub(crate) fn write_stdout(text: impl std::fmt::Display) -> io::Result<()> {
 }
 /// [`write_stdout`] plus the newline, without building a second string to hold it.
 pub(crate) fn write_stdout_line(line: impl std::fmt::Display) -> io::Result<()> {
-    if meka_base::streams::captured(&format!("{line}\n")) {
-        return Ok(());
-    }
     let mut out = io::stdout().lock();
     writeln!(out, "{line}")
         .and_then(|()| out.flush())

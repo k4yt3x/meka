@@ -4112,7 +4112,9 @@ async fn a_session_opened_on_a_compacted_conversation_tells_no_title_at_its_next
         .await
         .expect("the conversation");
     assert!(
-        conversation.title().is_empty(),
+        conversation
+            .title_within(meka_base::conversation::TITLE_CHARS)
+            .is_empty(),
         "the conversation holds no words of a person's"
     );
     assert_eq!(stored_row(&session).await.title, "earlier words");

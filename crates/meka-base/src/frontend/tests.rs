@@ -59,9 +59,9 @@ async fn the_default_elicitation_decline_is_announced_as_a_warn_notice() {
     );
 }
 
-/// A sticky answer covers the tool, not the call, and a session starting over forgets it.
+/// A sticky answer covers the tool, not the call.
 #[test]
-fn a_sticky_answer_covers_every_later_call_to_the_tool_until_cleared() {
+fn a_sticky_answer_covers_every_later_call_to_the_tool() {
     let sticky = StickyApprovals::default();
     assert_eq!(sticky.remembered("file_write"), None);
     sticky.remember_allow("file_write");
@@ -75,9 +75,6 @@ fn a_sticky_answer_covers_every_later_call_to_the_tool_until_cleared() {
         Some(PermissionOutcome::Deny)
     );
     assert_eq!(sticky.remembered("file_read"), None);
-    sticky.clear();
-    assert_eq!(sticky.remembered("file_write"), None);
-    assert_eq!(sticky.remembered("shell_execute"), None);
 }
 
 /// The activity record is a display aid; a panic that poisoned its lock elsewhere must not

@@ -312,7 +312,7 @@ impl EnabledPermissions {
 
     /// The refusal for a level this set does not admit, rendered once for every door that sets a
     /// session's level: `/permission`, `POST` and `PATCH /v1/sessions`, ACP's `session/set_mode`
-    /// and its permission config option, and [`SharedPermission::try_set`] behind them all.
+    /// and its permission config option.
     pub fn disabled_level(self, level: Permission) -> MekaError {
         MekaError::DisabledLevel {
             level: level.to_string(),
@@ -469,18 +469,8 @@ impl SharedPermission {
         }
     }
 
-    /// Switch to `permission`. Refuses with [`MekaError::DisabledLevel`] when the level is not in
-    /// [`Self::enabled`], leaving the current level unchanged.
-    pub fn try_set(&self, permission: Permission) -> Result<(), MekaError> {
-        if !self.enabled.is_enabled(permission) {
-            return Err(self.enabled.disabled_level(permission));
-        }
-        self.set_unchecked(permission);
-        Ok(())
-    }
-
-    /// Low-level setter that bypasses the enabled-set check. Used by `try_set` / `cycle` and by
-    /// tests that need to construct edge cases.
+    /// Low-level setter that bypasses the enabled-set check. Used by `cycle`, by the runtime once
+    /// it has checked a session's change of level, and by tests.
     pub fn set_unchecked(&self, permission: Permission) {
         self.inner.store(permission as u8, Ordering::Relaxed);
     }

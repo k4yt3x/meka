@@ -700,9 +700,9 @@ pub struct SessionSummary {
     /// `Utc::now()` on every reconstruction.
     pub created_at: String,
     pub updated_at: String,
-    /// The title a user set, else [`meka_base::conversation::Conversation::title`], the first user
-    /// message's words. One string, because every surface labels a session with it and none of
-    /// them asks which it was.
+    /// The title a user set, else [`meka_base::conversation::Conversation::title_within`], the
+    /// first user message's words. One string, because every surface labels a session with it and
+    /// none of them asks which it was.
     pub title: String,
     /// Whether `title` is one a person set, not the first words'.
     pub title_set: bool,
@@ -1042,11 +1042,11 @@ pub(super) const COMPACTION_FAILED_KIND: &str = "compaction_failed";
 /// sent alone does not leave the session unlabeled once words follow. Blank text is not words; a
 /// note Meka wrote is a block of its own type and never selected. A compaction summary
 /// is under its own kind and is never selected either. This is
-/// [`meka_base::conversation::Conversation::title`]'s rule over the log, and
+/// [`meka_base::conversation::Conversation::title_within`]'s rule over the log, and
 /// [`title_of_first_user_row`] then applies that function to the row it selects, so the two cannot
 /// pick different rows.
 static TITLE_ROW_WHERE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    // What `Conversation::title` takes as words, over one SQL expression holding the text.
+    // What `Conversation::title_within` takes as words, over one SQL expression holding the text.
     let is_words = |text: &str| format!("trim({text}, ' ' || char(9, 10, 11, 12, 13)) <> ''");
     format!(
         "session_id = s.id

@@ -177,10 +177,13 @@ fn a_title_is_the_first_user_words_collapsed_and_cut() {
     ));
     conversation.append(Message::assistant_text("ok"));
     conversation.append(Message::user("a later prompt"));
-    assert_eq!(conversation.title(), "find all rust files");
+    assert_eq!(
+        conversation.title_within(TITLE_CHARS),
+        "find all rust files"
+    );
 
     let long = Conversation::from_vec(vec![Message::user("x".repeat(TITLE_CHARS + 20))]);
-    let title = long.title();
+    let title = long.title_within(TITLE_CHARS);
     assert_eq!(title.chars().count(), TITLE_CHARS, "{title:?}");
     assert!(title.ends_with('…'), "{title:?}");
 }
@@ -189,7 +192,7 @@ fn a_title_is_the_first_user_words_collapsed_and_cut() {
 /// text, until a later turn brings words.
 #[test]
 fn a_title_is_empty_until_a_user_message_carries_words() {
-    assert_eq!(Conversation::new().title(), "");
+    assert_eq!(Conversation::new().title_within(TITLE_CHARS), "");
     let mut conversation = Conversation::from_vec(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::TurnContext {
@@ -197,11 +200,15 @@ fn a_title_is_empty_until_a_user_message_carries_words() {
         }],
         provider_fields: None,
     }]);
-    assert_eq!(conversation.title(), "");
+    assert_eq!(conversation.title_within(TITLE_CHARS), "");
     conversation.append(Message::user("   "));
-    assert_eq!(conversation.title(), "", "whitespace is not words");
+    assert_eq!(
+        conversation.title_within(TITLE_CHARS),
+        "",
+        "whitespace is not words"
+    );
     conversation.append(Message::user("now with words"));
-    assert_eq!(conversation.title(), "now with words");
+    assert_eq!(conversation.title_within(TITLE_CHARS), "now with words");
 }
 
 /// A compaction summary is not what the user said. The title is read from the log, where the
@@ -229,7 +236,7 @@ fn a_title_after_a_compaction_is_still_the_first_users_words() {
             Vec::new(),
         )),
     ]);
-    assert_eq!(conversation.title(), "find rust files");
+    assert_eq!(conversation.title_within(TITLE_CHARS), "find rust files");
 }
 
 /// A session opened on an invocation is named by the words typed with it, or by what it
@@ -254,8 +261,11 @@ fn a_title_reads_an_invocation_and_not_its_body() {
             provider_fields: None,
         }])
     };
-    assert_eq!(invoked("the parser").title(), "the parser");
-    assert_eq!(invoked(" ").title(), "review");
+    assert_eq!(
+        invoked("the parser").title_within(TITLE_CHARS),
+        "the parser"
+    );
+    assert_eq!(invoked(" ").title_within(TITLE_CHARS), "review");
     let attached = Conversation::from_vec(vec![Message {
         role: Role::User,
         content: vec![
@@ -271,7 +281,7 @@ fn a_title_reads_an_invocation_and_not_its_body() {
         ],
         provider_fields: None,
     }]);
-    assert_eq!(attached.title(), "explain it");
+    assert_eq!(attached.title_within(TITLE_CHARS), "explain it");
 }
 
 /// A boundary writes the tools loaded at it in one order, by name, however they were
@@ -420,10 +430,10 @@ fn a_title_skips_the_header_above_an_inbox_item() {
     };
     let mut log = Conversation::new();
     log.append(item(Some("telegram"), "What is 5+5?"));
-    assert_eq!(log.title(), "What is 5+5?");
+    assert_eq!(log.title_within(TITLE_CHARS), "What is 5+5?");
     let mut unnamed = Conversation::new();
     unnamed.append(item(None, "What is 6+6?"));
-    assert_eq!(unnamed.title(), "What is 6+6?");
+    assert_eq!(unnamed.title_within(TITLE_CHARS), "What is 6+6?");
 }
 
 /// What Meka put in place of an attachment is a note, not words, and is not a title: a first
@@ -445,7 +455,11 @@ fn a_title_skips_what_meka_put_in_place_of_an_attachment() {
             }],
         },
     ]);
-    assert_eq!(conversation.title(), "", "a redacted image is not words");
+    assert_eq!(
+        conversation.title_within(TITLE_CHARS),
+        "",
+        "a redacted image is not words"
+    );
     // The shapes a compaction re-appends verbatim from a view that carried the stand-ins.
     conversation.append(Message {
         role: Role::User,
@@ -466,9 +480,12 @@ fn a_title_skips_what_meka_put_in_place_of_an_attachment() {
         }],
         provider_fields: None,
     });
-    assert_eq!(conversation.title(), "", "nor is a note");
+    assert_eq!(conversation.title_within(TITLE_CHARS), "", "nor is a note");
     conversation.append(Message::user("what is in the picture?"));
-    assert_eq!(conversation.title(), "what is in the picture?");
+    assert_eq!(
+        conversation.title_within(TITLE_CHARS),
+        "what is in the picture?"
+    );
 }
 
 /// Words a person typed are words, whatever they look like: a prompt that opens with Meka's
@@ -480,12 +497,12 @@ fn a_prompt_that_looks_like_a_note_is_a_title() {
         "what does this label mean?",
     )));
     assert_eq!(
-        conversation.title(),
+        conversation.title_within(TITLE_CHARS),
         "[Meka harness] what does this label mean?"
     );
     let mut placeholder = Conversation::new();
     placeholder.append(Message::user(BUDGET_REDACTION_NOTE));
-    assert_eq!(placeholder.title(), BUDGET_REDACTION_NOTE);
+    assert_eq!(placeholder.title_within(TITLE_CHARS), BUDGET_REDACTION_NOTE);
 }
 
 /// A note recorded beside the user's words is its own paragraph on a single-string wire, behind

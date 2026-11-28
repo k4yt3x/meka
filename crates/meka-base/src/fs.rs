@@ -426,7 +426,7 @@ pub(crate) const STORE_LOCK_FILE: &str = ".meka-store.lock";
 /// Unique temp names in [`crate::fs::write_file_atomic`] stop the *splice*, where the published
 /// file is a mixture of two documents. They cannot stop a lost update, because both writers are
 /// behaving correctly at the file level and simply disagree about what was there.
-pub struct StoreLock {
+pub(crate) struct StoreLock {
     _lock: crate::fs::PathLock,
 }
 /// Take [`StoreLock`] on `root`. Blocks until any other holder releases it.
@@ -437,7 +437,7 @@ pub struct StoreLock {
 ///
 /// Must not nest. No path takes this twice, so there is no ordering to get wrong; a future caller
 /// that wants to nest needs the depth counting [`crate::config::ConfigFileLock`] does.
-pub fn lock_store(root: &std::path::Path) -> std::io::Result<StoreLock> {
+pub(crate) fn lock_store(root: &std::path::Path) -> std::io::Result<StoreLock> {
     // 0700 straight from `mkdir(2)`, matching [`crate::fs::write_file_atomic`]. A plain
     // `create_dir_all` takes the umask, and this runs *before* that function on every write path
     // (and is the only thing that runs at all on a delete-only one, such as `skill_delete` or
@@ -486,7 +486,7 @@ pub fn lock_store(root: &std::path::Path) -> std::io::Result<StoreLock> {
 /// whose whole contract is that nothing outside Meka's own directory changes. Following a symlink
 /// out of the store breaks exactly that. Checked with `symlink_metadata`, which does not follow the
 /// link.
-pub fn reject_symlinked_path(path: &Path, noun: &str) -> std::result::Result<(), String> {
+pub(crate) fn reject_symlinked_path(path: &Path, noun: &str) -> std::result::Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             // Warned as well as returned. The error reaches the model, which will recover by

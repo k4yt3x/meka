@@ -59,7 +59,7 @@ pub struct ConfigFile {
     pub(crate) subagents: Option<SubagentsConfig>,
     pub instructions: Option<InstructionsConfig>,
     pub(crate) skills: Option<SkillsConfig>,
-    pub memory: Option<MemoryConfig>,
+    pub(crate) memory: Option<MemoryConfig>,
     pub(crate) schedule: Option<ScheduleConfig>,
     pub(crate) background: Option<BackgroundConfig>,
     pub session: Option<SessionConfig>,
@@ -282,7 +282,7 @@ impl Default for ResolvedBackgroundConfig {
 /// schemas out of every request, which is the point for someone running lean coding sessions.
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-pub struct MemoryConfig {
+pub(crate) struct MemoryConfig {
     pub(crate) enabled: Option<bool>,
     /// Ceiling on the bytes the bodies of the in-force inline memories may total. A write that
     /// would take the tier past it is refused at every door, so what the ceiling admits is what
@@ -304,7 +304,7 @@ impl MemoryConfig {
     /// Answered from the table rather than only through [`ResolvedConfig`] because the CLI
     /// subcommands open the store without resolving one, and `meka memory add` writes through the
     /// same door the hosts do.
-    pub fn inline_max_bytes(memory: Option<&Self>) -> usize {
+    pub(crate) fn inline_max_bytes(memory: Option<&Self>) -> usize {
         memory
             .and_then(|memory| memory.inline_max_bytes)
             .unwrap_or(MEMORY_INLINE_MAX_BYTES_DEFAULT)
@@ -2201,9 +2201,9 @@ pub struct RunRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileSummary {
     pub name: String,
-    pub account: String,
+    pub(crate) account: String,
     pub(crate) backend: Option<String>,
-    pub model: Option<String>,
+    pub(crate) model: Option<String>,
     /// See [`ProfileConfig::fallbacks`].
     pub(crate) fallbacks: Vec<String>,
     /// Whether a session on this profile accepts image attachments: `[profiles.<name>].vision`,
@@ -2222,16 +2222,6 @@ pub struct ResolvedConfig {
     /// out of [`Self::profiles`] instead, which is why the maps below are retained rather than
     /// dropped once this name is picked.
     pub default_profile: Option<String>,
-    /// The profile `default_profile` picks, ignoring `--profile`.
-    ///
-    /// The migration ledger wants this. It stamps a profile onto sessions that predate Meka
-    /// recording one, which is a guess it makes once and cannot revisit, so the answer must not
-    /// depend on a flag the first invocation after an upgrade happened to carry: `meka --profile
-    /// side -p "..."` would otherwise move a whole history onto `side` because of one run. An
-    /// import wants it for the sessions an archive names no profile for, and reads `--profile` on
-    /// its own, since the flag there moves every session. Everything else wants
-    /// [`Self::default_profile`], where the flag is the point.
-    pub configured_default_profile: Option<String>,
     /// The accounts, the profiles and the default as one selection, which the hosts hand to the
     /// provider registry and replace there after a write of their own; [`Self::accounts`] and
     /// [`Self::profiles`] are the same maps for a reader that holds the config alone.
@@ -3188,14 +3178,6 @@ impl ResolvedConfig {
         };
         let accounts = config_file.accounts;
         let profiles = config_file.profiles;
-        // Resolved a second time without the flag, for the ledger. Its error is discarded: a
-        // default nothing can pick is already reported by the resolution above, and the migration's
-        // own fallbacks handle having no answer.
-        let (configured_default_profile, _) = select_profile(
-            config_file.default_profile.clone(),
-            ProfileRequest::DefaultProfile,
-            &profiles,
-        );
         let active = default_profile.as_ref().and_then(|name| profiles.get(name));
         let file_display = config_file.display.unwrap_or_default();
         let file_web = config_file.web.unwrap_or_default();
@@ -3400,7 +3382,6 @@ impl ResolvedConfig {
 
         Self {
             default_profile,
-            configured_default_profile,
             catalog,
             accounts,
             profiles,

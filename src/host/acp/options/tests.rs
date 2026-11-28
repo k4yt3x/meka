@@ -53,9 +53,7 @@ fn build_mode_state_lists_only_enabled_modes() {
 fn build_mode_state_reflects_current_after_set() {
     use meka_base::permission::{EnabledPermissions, SharedPermission};
     let permission = SharedPermission::new(Permission::Read, EnabledPermissions::ALL);
-    permission
-        .try_set(Permission::Unrestricted)
-        .expect("unrestricted enabled");
+    permission.set_unchecked(Permission::Unrestricted);
     assert_eq!(
         build_mode_state(&permission).current_mode_id.0.as_ref(),
         "unrestricted"

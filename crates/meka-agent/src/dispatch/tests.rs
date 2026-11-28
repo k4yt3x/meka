@@ -290,8 +290,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
     agent
         .cells
         .permission
-        .try_set(meka_base::permission::Permission::Workspace)
-        .expect("workspace is enabled in this fixture");
+        .set_unchecked(meka_base::permission::Permission::Workspace);
 
     for (name, refused) in [
         ("mcp__x__unrestricted", true),

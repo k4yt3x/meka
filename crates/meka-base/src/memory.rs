@@ -35,7 +35,7 @@ pub(crate) use crate::entry::DEFAULT_PRIORITY;
 // Re-exported rather than referenced through `crate::entry` at each use site: priority is part
 // of the memory store's public vocabulary (`meka memory add --priority`, the `memory_write`
 // schema), and its default lives there only so `skills` can share the same scale.
-pub use crate::entry::normalize_description;
+pub(crate) use crate::entry::normalize_description;
 use crate::entry::validate_entry_name;
 
 /// A single durable note, as one row of the `memories` table.

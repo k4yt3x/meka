@@ -4708,7 +4708,7 @@ enabled = ["read"]
     assert_invalid_params(&unknown, "set_mode with unknown mode id");
 
     // `unrestricted` is a valid mode id (parse_mode_id succeeds) but it's not in the configured
-    // `enabled` list, so try_set rejects it.
+    // `enabled` list, so the change of level is refused.
     let disabled = harness.request(
         "session/set_mode",
         serde_json::json!({

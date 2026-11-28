@@ -849,7 +849,7 @@ fn load_skill_definition(
 
 /// Parse a `SKILL.md`'s text into a [`Skill`]. Split out from [`load_skill_definition`] so callers
 /// can validate content in memory before it touches an on-disk file.
-pub fn parse_skill_definition(
+pub(crate) fn parse_skill_definition(
     name: &str,
     root: &Path,
     source_dir: &Path,
