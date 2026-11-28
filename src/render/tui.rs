@@ -62,6 +62,8 @@ pub(crate) const DIM_ON_SHADE: Color = Color::Indexed(245);
 pub(crate) const FOLDED_GLYPH: &str = "▸";
 /// The gutter glyph of a run of steps opened under its row, or an open compaction.
 pub(crate) const OPENED_GLYPH: &str = "▾";
+/// What the gap row says while the view is scrolled up from the bottom.
+pub(crate) const BACK_TO_BOTTOM: &str = "↓ back to bottom";
 /// Lines of a command a collapsed call shows after its first, which its row holds; a single line
 /// past these is shown rather than counted, since the count would take its row.
 pub(crate) const COMMAND_PREVIEW_ROWS: usize = 2;

@@ -2919,7 +2919,7 @@ impl<'held> Screen<'held> {
             SlashCommand::ScheduleList => match session_id {
                 Some(id) => match self.held.runtime().schedules().list(Some(id)).await {
                     Ok(schedules) if schedules.is_empty() => {
-                        self.reply(crate::cli::schedule::no_schedules());
+                        self.reply(crate::render::schedule::no_schedules());
                     }
                     Ok(schedules) => {
                         let shown = meka_base::text::unique_prefix_len(
@@ -2964,9 +2964,9 @@ impl<'held> Screen<'held> {
                     .await
                 {
                     Ok(listed) => self.listing_panel(
-                        crate::cli::schedule::show_lines(
+                        crate::render::schedule::show_lines(
                             &listed.schedule,
-                            crate::cli::schedule::withheld_words(&listed.withheld, listed.level),
+                            crate::render::schedule::withheld_words(&listed.withheld, listed.level),
                         ),
                         Ok::<(), String>(()),
                     ),
@@ -2987,7 +2987,7 @@ impl<'held> Screen<'held> {
                         .await
                     {
                         Ok(canceled) => {
-                            self.push(Item::note(crate::cli::schedule::canceled(&canceled.id)));
+                            self.push(Item::note(crate::render::schedule::canceled(&canceled.id)));
                         }
                         Err(error) => {
                             if let Some(sentence) = super::held::refusal(&error, "") {
@@ -3010,7 +3010,7 @@ impl<'held> Screen<'held> {
                     .await
                 {
                     Ok(tasks) if tasks.is_empty() => {
-                        self.reply(crate::cli::background::no_tasks());
+                        self.reply(crate::render::task::no_tasks());
                     }
                     Ok(tasks) => {
                         let shown = meka_base::text::unique_prefix_len(
@@ -3053,7 +3053,7 @@ impl<'held> Screen<'held> {
                     .await
                 {
                     Ok(task) => self.listing_panel(
-                        crate::cli::background::show_lines(&task, chrono::Utc::now()),
+                        crate::render::task::show_lines(&task, chrono::Utc::now()),
                         Ok::<(), String>(()),
                     ),
                     Err(error) => self.listing_panel(
@@ -3112,8 +3112,8 @@ impl<'held> Screen<'held> {
         let tasks = self.held.runtime().tasks();
         let Some(prefix) = prefix else {
             match tasks.cancel_every(session).await {
-                Ok(0) => self.reply(crate::cli::background::none_running()),
-                Ok(canceled) => self.push(Item::note(crate::cli::background::canceling(canceled))),
+                Ok(0) => self.reply(crate::render::task::none_running()),
+                Ok(canceled) => self.push(Item::note(crate::render::task::canceling(canceled))),
                 Err(error) => self.reply(error.to_string()),
             }
             return;
@@ -3124,9 +3124,9 @@ impl<'held> Screen<'held> {
         };
         match canceled {
             Ok(meka_base::task::Canceled::Finished(task)) => {
-                self.push(Item::note(crate::cli::background::already_finished(&task)));
+                self.push(Item::note(crate::render::task::already_finished(&task)));
             }
-            Ok(_) => self.push(Item::note(crate::cli::background::canceling(1))),
+            Ok(_) => self.push(Item::note(crate::render::task::canceling(1))),
             Err(error) => {
                 if let Some(sentence) = super::held::refusal(&error, "") {
                     self.reply(sentence);

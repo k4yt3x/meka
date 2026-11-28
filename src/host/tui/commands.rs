@@ -118,11 +118,11 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Ok(transcript) => transcript,
                 Err(error) => return refused(&error, "/export"),
             };
-            match crate::cli::session::write_session_export(
+            match crate::render::export::write_session_export(
                 id,
                 None,
-                crate::cli::SessionExportFormat::Markdown,
-                &crate::cli::session::transcript_markdown(id, &transcript),
+                crate::render::export::SessionExportFormat::Markdown,
+                &crate::render::export::transcript_markdown(id, &transcript),
             ) {
                 // Shown absolute: `/cd` moves the session's directory while the export lands in
                 // the process's, so a bare filename would point at the wrong one.
@@ -142,7 +142,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Ok(path) => path,
                 Err(message) => return vec![Posted::Reply(message)],
             };
-            let raw = match crate::cli::session::read_archive(&path) {
+            let raw = match crate::render::export::read_archive(&path) {
                 Ok(raw) => raw,
                 Err(error) => return vec![Posted::Reply(error.to_string())],
             };
@@ -155,7 +155,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 .import(archive, crate::runtime::catalog::ImportBinding::default())
                 .await
             {
-                Ok(imported) => vec![note(crate::cli::session::imported_sentence(
+                Ok(imported) => vec![note(crate::render::export::imported_sentence(
                     &imported, "/resume",
                 ))],
                 Err(error) => refused(&error, "/import"),

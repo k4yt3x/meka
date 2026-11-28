@@ -795,13 +795,13 @@ and its session's task reports it, on the next turn or on one it opens while idl
 
 ## Layering
 
-The tree reads top-down. `src/main.rs` dispatches to `host/` and `cli/`; the screen and ACP draw a
-schedule, a background task and a session's export with `cli`'s functions, so `host` sits above
-`cli`. Both edit the installation (`config.toml`'s accounts, profiles and MCP servers, and the
-credential rows) through `installation`, below them and above `mcp`: a prompt belongs to `cli`, a
-request body to `host`, the door to neither. On a host that serves the file, every write of the
-installation runs through `SharedDeps::write_installation`, the door deciding on the parse it hands
-over, and a browser login commits through it.
+The tree reads top-down. `src/main.rs` dispatches to `host/` and `cli/`, which sit side by side and
+never name each other: what a slash command and its subcommand both draw (a schedule, a background
+task, a session's export) is `render`'s. Both edit the installation (`config.toml`'s accounts,
+profiles and MCP servers, and the credential rows) through `installation`, below them and above
+`mcp`: a prompt belongs to `cli`, a request body to `host`, the door to neither. On a host that
+serves the file, every write of the installation runs through `SharedDeps::write_installation`, the
+door deciding on the parse it hands over, and a browser login commits through it.
 
 Each host under `host/` and every `cli` command calls `runtime`, the layer that owns sessions, and
 names no crate below it but `meka-base` and what `HOST_LEDGER` in `tests/layering.rs` lists;

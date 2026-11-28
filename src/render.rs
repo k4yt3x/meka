@@ -1,6 +1,7 @@
 //! Rendering the hosts share: the code theme the screen draws with, built on the terminal's own
 //! palette, the thinking row's preview, the stage directions a replay stands for, the status
-//! lines, and the helpers for one-off CLI messages.
+//! lines, how a background task, a schedule and a session's export are shown, and the helpers for
+//! one-off CLI messages.
 
 use std::{
     io::{self, Write},
@@ -16,9 +17,12 @@ use syntect::{
     parsing::{SyntaxReference, SyntaxSet},
 };
 
+pub(crate) mod export;
 mod history;
 mod output;
+pub(crate) mod schedule;
 mod status;
+pub(crate) mod task;
 mod tool_params;
 pub(crate) mod tui;
 

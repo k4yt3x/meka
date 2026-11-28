@@ -762,7 +762,7 @@ fn no_gutter_glyph_is_an_emoji() {
         ERROR_GLYPH,
         FOLDED_GLYPH,
         OPENED_GLYPH,
-        crate::host::tui::view::BACK_TO_BOTTOM,
+        BACK_TO_BOTTOM,
     ] {
         assert!(
             !glyph.chars().any(is_emoji_range),

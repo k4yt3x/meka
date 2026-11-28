@@ -26,7 +26,9 @@ use super::{
     input::COMPOSER_BACKGROUND,
     model::{Entry, Item, RanUnder, ToolState, Transcript},
 };
-use crate::render::tui::{self as draw, ACT_GLYPH, ERROR_GLYPH, TEXT_EDGE, WARNING_GLYPH, gray};
+use crate::render::tui::{
+    self as draw, ACT_GLYPH, BACK_TO_BOTTOM, ERROR_GLYPH, TEXT_EDGE, WARNING_GLYPH, gray,
+};
 
 /// Rows left between two items.
 const ITEM_GAP: usize = 1;
@@ -34,8 +36,6 @@ const ITEM_GAP: usize = 1;
 const COMPACTION_ICON: &str = "→←";
 /// The words on a compaction's boundary row.
 const COMPACTION_LABEL: &str = "Context compacted";
-/// What the gap row says while the view is scrolled up from the bottom.
-pub(crate) const BACK_TO_BOTTOM: &str = "↓ back to bottom";
 /// Meka's mark, the slanted `M` of its icon in quadrant-block pixels with a shadow one pixel to
 /// its right: three rows of runs, one beside each of the banner's lines.
 const BANNER_MARK: [&[(&str, MarkTone)]; 3] = [

@@ -35,19 +35,20 @@ use std::{
 const RANKS: &[(&str, u32)] = &[
     // The binary.
     ("main", 0),
-    // The hosts, then the clap handlers: the screen's slash commands are the interactive twins of
-    // the subcommands and run their handlers, so `host` sits above `cli`.
+    // The hosts and the clap handlers, side by side: a slash command and its subcommand each run
+    // their own handler and draw with the same functions of `render`, so neither names the other.
     ("host", 1),
-    ("cli", 2),
+    ("cli", 1),
     // The layer that owns sessions, between the hosts and the agent.
     ("runtime", 4),
     // The installation's editor: the doors both surfaces write `config.toml` and the credential
     // rows through, below them so neither prompts nor bodies reach it, and below the runtime,
     // which serves the file after each write.
     ("installation", 5),
-    // Presentation, reached only from the layers that own a terminal.
+    // Presentation, reached only from the layers that own a terminal; `render` draws what the
+    // runtime answers them, so it sits above the runtime.
     ("relay", 2),
-    ("render", 4),
+    ("render", 3),
     // The JSON shapes both hosts print, converted from the domain types below them.
     ("view", 6),
     // The scheduler runs schedules; `schedule`, in the base, is what a schedule is.
@@ -808,7 +809,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: ages and expiries in a listing",
     ),
     (
-        "src/cli/schedule.rs",
+        "src/render/schedule.rs",
         "display: how far off a schedule's next fire is",
     ),
     ("crates/meka-base/src/clock.rs", "the system clock itself"),
@@ -1523,12 +1524,6 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
         "`AuthCredential`, which `add` and `login` acquire at the terminal, and the `Store` and \
          `TokenStore` the four edits write credentials through: the account's edits stay \
          `installation`'s, on the store `main` opens",
-    ),
-    (
-        "src/cli/background.rs",
-        "meka_tools",
-        "`format_elapsed`, a pure function wording how long a task ran, which `/task show` prints \
-         and no door answers; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/cli/mcp.rs",

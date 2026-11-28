@@ -1,3 +1,4 @@
+use meka_base::conversation;
 use meka_store::Store;
 
 use super::*;

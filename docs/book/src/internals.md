@@ -27,11 +27,11 @@ implements.
 crate          rank  module          holds
 meka            0    main            argument parsing; picks a host or a cli handler
                 1    host            the layer between a host and the agent, and the four hosts under it
-                2    cli             clap definitions and one handler file per subcommand group
+                1    cli             clap definitions and one handler file per subcommand group
                 2    relay           tracing output routed to the screen, or to stderr
+                3    render          the screen's rows and markdown layout, the approval block, status lines, the one-shot's answer, how a background task, a schedule and a session's export are shown
                 3    installation    the doors that edit config.toml and the credential rows: accounts, profiles, MCP servers
                 4    runtime         the layer that owns sessions: a session's task, its handle and its observers, its events and their publisher, history read back as events, the child sessions agent_spawn and agent_followup ask for, the prompts a session's work asks and the files an editor serves it
-                4    render          the screen's rows and markdown layout, the approval block, status lines, the one-shot's answer
                 5    view            the JSON record shapes --format json and the HTTP API share
                 9    scheduler       the sweep that claims due schedules, runs their gates and queues their fires
 meka-agent      5    agent           the turn loop, tool dispatch, compaction, recovery

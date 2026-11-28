@@ -47,8 +47,8 @@ use super::{
     updates::{AskedBy, HostStop},
 };
 use crate::{
-    cli::{background, schedule},
     host::{CommandWords, RewindWords, ScheduleWords, TaskWords},
+    render::{schedule, task},
     runtime::{
         catalog::{ContextView, Page, SessionCursor, SessionFilter},
         edits::{Compact, Fork, RewindTo},
@@ -770,11 +770,11 @@ async fn exported(
             "the session's directory is not valid Unicode",
         ));
     };
-    crate::cli::session::write_session_export(
+    crate::render::export::write_session_export(
         id,
         Some(written),
-        crate::cli::SessionExportFormat::Markdown,
-        &crate::cli::session::transcript_markdown(id, &transcript),
+        crate::render::export::SessionExportFormat::Markdown,
+        &crate::render::export::transcript_markdown(id, &transcript),
     )
     .map_err(|error| internal_error(error.to_string()))?;
     Ok(LocalAnswer::Line(crate::host::exported_note(&path)))
@@ -798,10 +798,10 @@ async fn tasks_shown(
             };
             let listed = tasks.list(filter).await?;
             if listed.is_empty() {
-                LocalAnswer::Line(background::no_tasks().to_string())
+                LocalAnswer::Line(task::no_tasks().to_string())
             } else {
-                let resolvable = background::Resolvable::of(&listed);
-                LocalAnswer::fenced(&background::table(
+                let resolvable = task::Resolvable::of(&listed);
+                LocalAnswer::fenced(&task::table(
                     &listed,
                     &resolvable,
                     false,
@@ -811,18 +811,18 @@ async fn tasks_shown(
         }
         TaskWords::Show(prefix) => {
             let task = tasks.resolve(&prefix, Some(session)).await?;
-            LocalAnswer::fenced(&background::show_lines(&task, chrono::Utc::now()))
+            LocalAnswer::fenced(&task::show_lines(&task, chrono::Utc::now()))
         }
         TaskWords::Cancel(Some(prefix)) => {
             let task = tasks.resolve(&prefix, Some(session)).await?;
             LocalAnswer::Line(match tasks.cancel(&task.id).await? {
-                Canceled::Finished(task) => background::already_finished(&task),
-                Canceled::Stopping(_) | Canceled::Recorded(_) => background::canceling(1),
+                Canceled::Finished(task) => task::already_finished(&task),
+                Canceled::Stopping(_) | Canceled::Recorded(_) => task::canceling(1),
             })
         }
         TaskWords::Cancel(None) => LocalAnswer::Line(match tasks.cancel_every(session).await? {
-            0 => background::none_running().to_string(),
-            canceled => background::canceling(canceled),
+            0 => task::none_running().to_string(),
+            canceled => task::canceling(canceled),
         }),
     })
 }

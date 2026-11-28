@@ -9,13 +9,17 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use meka_base::{conversation, error::MekaError, text::Precision};
+use meka_base::{error::MekaError, text::Precision};
 
 use crate::{
     cli,
+    render::export::{
+        SessionExportFormat, imported_sentence, read_archive, transcript_markdown,
+        write_session_export,
+    },
     runtime::{
-        catalog::{ImportBinding, Imported, Listed, Page, SessionFilter, SessionHit, SessionSweep},
-        edits::{Fork, RewindTo, Transcript},
+        catalog::{ImportBinding, Listed, Page, SessionFilter, SessionHit, SessionSweep},
+        edits::{Fork, RewindTo},
         handle::SettingChange,
         process::Runtime,
     },
@@ -546,18 +550,18 @@ async fn export_session(
     runtime: &Runtime,
     session_id: uuid::Uuid,
     output: Option<&str>,
-    format: cli::SessionExportFormat,
+    format: SessionExportFormat,
 ) -> anyhow::Result<()> {
     let catalog = runtime.catalog();
     let body = match format {
-        cli::SessionExportFormat::Markdown => {
+        SessionExportFormat::Markdown => {
             let transcript = catalog
                 .transcript(session_id)
                 .await
                 .map_err(cannot_copy_while_written)?;
             transcript_markdown(session_id, &transcript)
         }
-        cli::SessionExportFormat::Json => {
+        SessionExportFormat::Json => {
             let export = catalog
                 .export(session_id)
                 .await
@@ -569,70 +573,6 @@ async fn export_session(
     // user typed) already knows where it went.
     write_session_export(session_id, output, format, &body)?;
     Ok(())
-}
-
-/// A session's transcript as the Markdown `meka session export` and the screen's `/export` write.
-///
-/// Rendered from the history so pre-compaction turns are included. Compaction only hides older
-/// turns from the model (it appends a boundary, never deletes), so the export walks the log and
-/// renders every turn once plus a marker at each compaction point.
-pub(crate) fn transcript_markdown(session_id: uuid::Uuid, transcript: &Transcript) -> String {
-    conversation::format_session_as_markdown(
-        session_id,
-        transcript
-            .history
-            .iter()
-            .map(|recorded| (&recorded.event, recorded.reply.as_ref())),
-        &transcript.scratchpad_entries,
-    )
-}
-
-/// Write `body`, session `session_id`'s export in `format`, to `output` (`-` for stdout), or to
-/// `session-<id>.<ext>` in the working directory when no path was given, answered with the path
-/// written.
-pub(crate) fn write_session_export(
-    session_id: uuid::Uuid,
-    output: Option<&str>,
-    format: cli::SessionExportFormat,
-    body: &str,
-) -> anyhow::Result<Option<std::path::PathBuf>> {
-    match output {
-        Some("-") => {
-            crate::render::write_stdout(body)?;
-            Ok(None)
-        }
-        Some(path) => {
-            write_export(std::path::Path::new(path), body)?;
-            tracing::info!("exported session to {path}");
-            Ok(Some(std::path::PathBuf::from(path)))
-        }
-        None => {
-            let extension = match format {
-                cli::SessionExportFormat::Markdown => "md",
-                cli::SessionExportFormat::Json => "json",
-            };
-            let path = std::path::PathBuf::from(format!("session-{session_id}.{extension}"));
-            write_export(&path, body)?;
-            tracing::info!("exported session to {path}", path = path.display());
-            Ok(Some(path))
-        }
-    }
-}
-
-/// Write an export to the destination the user named.
-///
-/// A regular file, or a path with nothing at it yet, is written atomically and owner-only, as
-/// `memory export` writes: a transcript carries tool output, file contents and whatever was pasted,
-/// and `std::fs::write` left it at the umask's mode. Anything else, a FIFO or a device, is what the
-/// user chose to stream into and is written as given; replacing it with a file would not be the
-/// export they asked for, and a reader that hangs up on it has to fail the command.
-fn write_export(path: &std::path::Path, body: &str) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() && !metadata.file_type().is_symlink() => {
-            std::fs::write(path, body)
-        }
-        _ => meka_base::fs::write_file_atomic(path, body),
-    }
 }
 
 /// Recreate a session tree from a JSON export, read from `input` (`-` for stdin), under fresh ids,
@@ -675,23 +615,6 @@ pub(crate) async fn import_session(
     // The one line a script reads: the id it can resume.
     crate::render::write_stdout_line(imported.root)?;
     Ok(())
-}
-
-/// The text of the archive file at `path`, or why it could not be read, as every surface that
-/// imports a file says it.
-pub(crate) fn read_archive(path: &std::path::Path) -> anyhow::Result<String> {
-    std::fs::read_to_string(path)
-        .map_err(|error| anyhow::anyhow!("failed to read '{}': {error}", path.display()))
-}
-
-/// What an import says it did: how many sessions it wrote, and the command that resumes its root,
-/// `resume` followed by the root's id, each surface giving its own.
-pub(crate) fn imported_sentence(imported: &Imported, resume: &str) -> String {
-    format!(
-        "Imported {count} session(s); resume the root with `{resume} {root}`",
-        count = imported.written,
-        root = imported.root
-    )
 }
 
 /// Remove the named sessions, every session, or those not updated for `older_than_days`.

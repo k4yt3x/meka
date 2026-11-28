@@ -4,6 +4,8 @@
 use clap::Parser;
 use meka_base::permission::Permission;
 
+use crate::render::export::SessionExportFormat;
+
 pub(crate) mod account;
 pub(crate) mod background;
 pub(crate) mod inbox;
@@ -939,61 +941,6 @@ pub(crate) enum MemoryAction {
 }
 
 pub(crate) use meka_base::config::OutputFormat;
-
-/// Output format for `meka session export`. One spelling, [`Self::name`], on `--format`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionExportFormat {
-    /// Rendered Markdown (single session).
-    Markdown,
-    /// Structured JSON (round-trippable; includes sub-agent children).
-    Json,
-}
-
-impl SessionExportFormat {
-    /// Every format, in the order the names sort.
-    pub(crate) const ALL: [SessionExportFormat; 2] = [Self::Json, Self::Markdown];
-
-    /// The one spelling `--format` takes.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Markdown => "markdown",
-            Self::Json => "json",
-        }
-    }
-
-    /// The names, joined for a refusal that lists what would have been accepted.
-    pub(crate) fn supported() -> String {
-        Self::ALL
-            .iter()
-            .map(|format| format.name())
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-}
-
-impl std::fmt::Display for SessionExportFormat {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.name())
-    }
-}
-
-impl std::str::FromStr for SessionExportFormat {
-    type Err = String;
-
-    /// Refuses with the names that would have been accepted.
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|format| format.name() == value)
-            .ok_or_else(|| {
-                format!(
-                    "'{value}' is not an export format. Supported: {}",
-                    Self::supported()
-                )
-            })
-    }
-}
 
 #[allow(
     clippy::large_enum_variant,
