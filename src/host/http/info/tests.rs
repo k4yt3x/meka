@@ -74,7 +74,7 @@ fn a_required_server_still_pending_leaves_the_instance_ready() {
 /// required one still connecting it is ready.
 #[test]
 fn any_required_server_that_failed_among_others_makes_the_instance_unready() {
-    let server = |name: &str, required: bool| crate::view::McpServerView {
+    let server = |name: &str, required: bool| meka_runtime::view::McpServerView {
         name: name.to_string(),
         transport: "stdio",
         required,
@@ -84,7 +84,7 @@ fn any_required_server_that_failed_among_others_makes_the_instance_unready() {
         args: None,
         url: None,
     };
-    let connection = |name: &str, state: ServerState| crate::runtime::doors::McpServer {
+    let connection = |name: &str, state: ServerState| meka_runtime::doors::McpServer {
         name: name.to_string(),
         state: Some(state),
         protocol_version: None,

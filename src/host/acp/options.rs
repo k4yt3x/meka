@@ -7,9 +7,9 @@ use agent_client_protocol::v1::schema::{
     SessionUpdate,
 };
 use meka_base::permission::{Permission, SharedPermission};
+use meka_runtime::{doors::Levels, event::SessionSettings};
 
 use super::errors::invalid_params_error;
-use crate::runtime::{doors::Levels, event::SessionSettings};
 
 /// Map a Meka [`Permission`] to its ACP [`SessionModeId`] string: the same lowercase word
 /// `Permission::Display` produces, so the id a client reads back is the one it sees in

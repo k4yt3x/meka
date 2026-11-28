@@ -12,21 +12,19 @@
 use std::{num::NonZeroUsize, path::PathBuf, sync::Arc};
 
 use meka_base::error::MekaError;
+use meka_runtime::{
+    edits::{Compact, RewindTo},
+    handle::{SessionHandle, SettingChange, TurnInput},
+    login::{LoginEnd, LoginSubject},
+    process::Runtime,
+};
 
 use super::{
     frontend::{McpServerRow, UiEvent, UiSender},
     held::{Posted, refusal},
     model::Item,
 };
-use crate::{
-    host::{RewindWords, ScheduleWords, TaskWords},
-    runtime::{
-        edits::{Compact, RewindTo},
-        handle::{SessionHandle, SettingChange, TurnInput},
-        login::{LoginEnd, LoginSubject},
-        process::Runtime,
-    },
-};
+use crate::host::{RewindWords, ScheduleWords, TaskWords};
 
 /// What a command the holder answers is asked with: the process, the session held, where the
 /// screen's own events go, and what a `/cd` resolves against.
@@ -146,13 +144,13 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Ok(raw) => raw,
                 Err(error) => return vec![Posted::Reply(error.to_string())],
             };
-            let archive = match crate::runtime::catalog::parse_session_export(raw.as_bytes()) {
+            let archive = match meka_runtime::catalog::parse_session_export(raw.as_bytes()) {
                 Ok(archive) => archive,
                 Err(error) => return refused(&error, "/import"),
             };
             match runtime
                 .catalog()
-                .import(archive, crate::runtime::catalog::ImportBinding::default())
+                .import(archive, meka_runtime::catalog::ImportBinding::default())
                 .await
             {
                 Ok(imported) => vec![note(crate::render::export::imported_sentence(
@@ -258,17 +256,17 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 .into_iter()
                 .map(|server| McpServerRow {
                     state: match server.state {
-                        Some(crate::runtime::doors::ServerState::Failed {
+                        Some(meka_runtime::doors::ServerState::Failed {
                             needs: Some(need),
                             ..
                         }) => {
                             format!("failed: {}", screen_sentence(&need.refusal(&server.name)))
                         }
-                        Some(crate::runtime::doors::ServerState::Failed { error, .. }) => format!(
+                        Some(meka_runtime::doors::ServerState::Failed { error, .. }) => format!(
                             "failed: {}",
                             meka_base::text::sanitize_to_line(&error, usize::MAX)
                         ),
-                        Some(state @ crate::runtime::doors::ServerState::Connected { .. }) => {
+                        Some(state @ meka_runtime::doors::ServerState::Connected { .. }) => {
                             match server.protocol_version {
                                 Some(version) => format!("{}, MCP {version}", state.label()),
                                 None => state.label().to_string(),
@@ -286,7 +284,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
         // The CLI says these at `info!` and prints nothing; here silence would be
         // indistinguishable from the command never having run.
         SlashCommand::McpReconnect { server } => match runtime.mcp().reconnect(&server).await {
-            Ok(crate::runtime::doors::ServerState::Connected { .. }) => {
+            Ok(meka_runtime::doors::ServerState::Connected { .. }) => {
                 vec![note(format!("Connected to '{server}'"))]
             }
             Ok(state) => vec![Posted::Reply(format!(
@@ -320,7 +318,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
         SlashCommand::McpLogout { server } => {
             // Served after, so the server restarts without the credentials it held.
             match runtime
-                .apply(crate::runtime::apply::InstallationEdit::LogoutServer {
+                .apply(meka_runtime::apply::InstallationEdit::LogoutServer {
                     name: server.clone(),
                 })
                 .await

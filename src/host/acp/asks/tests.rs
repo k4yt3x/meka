@@ -19,6 +19,12 @@ use agent_client_protocol::{
 use meka_agent::testing::{call, tool_round};
 use meka_base::{error::Result, permission::Permission, turn::CancelReason};
 use meka_provider::mock::text_round;
+use meka_runtime::{
+    event::{Event, Row},
+    history::HistoryEdge,
+    observer::Observer,
+    process::Runtime,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{
@@ -29,15 +35,7 @@ use super::{
     },
     *,
 };
-use crate::{
-    host::acp::client::SharedClientState,
-    runtime::{
-        event::{Event, Row},
-        history::HistoryEdge,
-        observer::Observer,
-        process::Runtime,
-    },
-};
+use crate::host::acp::client::SharedClientState;
 
 /// A request the editor was sent, held until the test answers it.
 type Held<Q, A> = (Q, Responder<A>);
@@ -929,7 +927,7 @@ async fn a_send_that_fails_trips_the_latch_and_a_later_turn_is_stopped() {
     within(session.start(says("go"))).await.expect("admitted");
     let opening = loop {
         let event = reader.read().await.expect("the session goes on");
-        if let Event::Turn(crate::runtime::event::TurnEvent::Started(opening)) = &*event {
+        if let Event::Turn(meka_runtime::event::TurnEvent::Started(opening)) = &*event {
             break opening.clone();
         }
     };
@@ -1110,7 +1108,7 @@ async fn a_background_run_s_approval_answered_cancelled_is_denied_and_stops_no_t
             fixture
                 .runtime
                 .tasks()
-                .list(crate::runtime::tree::TaskFilter {
+                .list(meka_runtime::tree::TaskFilter {
                     session: session.id(),
                     status: None,
                 }),
@@ -1160,11 +1158,11 @@ async fn a_refused_request_answers_nothing_and_the_latch_s_stop_ends_the_turn() 
         assert_eq!(driven.relayed, [Relayed::Tripped]);
         assert_eq!(provider.streams().len(), 1, "no round after the refusal");
         // Closed by the stop, not by an answer the relay gave ahead of it.
-        let closed: Vec<&crate::runtime::event::PromptOutcome> = driven
+        let closed: Vec<&meka_runtime::event::PromptOutcome> = driven
             .events
             .iter()
             .filter_map(|event| match &**event {
-                Event::Prompt(crate::runtime::event::PromptEvent::Closed { outcome, .. }) => {
+                Event::Prompt(meka_runtime::event::PromptEvent::Closed { outcome, .. }) => {
                     Some(outcome)
                 }
                 _ => None,
@@ -1172,7 +1170,7 @@ async fn a_refused_request_answers_nothing_and_the_latch_s_stop_ends_the_turn() 
             .collect();
         assert!(
             matches!(closed.as_slice(), [
-                crate::runtime::event::PromptOutcome::Canceled
+                meka_runtime::event::PromptOutcome::Canceled
             ]),
             "{closed:?}"
         );

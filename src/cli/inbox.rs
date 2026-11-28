@@ -9,15 +9,13 @@ use meka_base::{
     inbox::{InboxItem, InboxOrigin},
     text::Column,
 };
+use meka_runtime::{
+    handle::{NewInboxItem, retry_deadline},
+    process::Runtime,
+};
 use uuid::Uuid;
 
-use crate::{
-    cli::{InboxAction, OutputFormat},
-    runtime::{
-        handle::{NewInboxItem, retry_deadline},
-        process::Runtime,
-    },
-};
+use crate::cli::{InboxAction, OutputFormat};
 
 /// `meka inbox`, on a process that opens no session: a session another process holds is read and
 /// has an item withdrawn as any other, and is refused an item left.
@@ -50,10 +48,10 @@ async fn list(runtime: &Runtime, session: &str, format: OutputFormat) -> Result<
             .into_iter()
             .map(|item| {
                 let until = retry_deadline(&item, ceiling);
-                crate::view::InboxItemView::until(item, until)
+                meka_runtime::view::InboxItemView::until(item, until)
             })
             .collect();
-        crate::cli::write_json(&crate::view::InboxListResponse {
+        crate::cli::write_json(&meka_runtime::view::InboxListResponse {
             session_id: id,
             items,
         })?;

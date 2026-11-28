@@ -31,19 +31,17 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 use meka_base::{config::ResolvedConfig, error::MekaError, turn::CancelReason};
+use meka_runtime::process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves};
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 
-use crate::{
-    host::http::{
-        auth::AuthRegistry,
-        config::{CorsOrigins, ResolvedServeConfig},
-        errors::{ErrorKind, ProblemDetail, api_wording},
-        idempotency::IdempotencyCache,
-        sessions::default_working_directory,
-        state::Writes,
-        webhook::WebhookDispatcher,
-    },
-    runtime::process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
+use crate::host::http::{
+    auth::AuthRegistry,
+    config::{CorsOrigins, ResolvedServeConfig},
+    errors::{ErrorKind, ProblemDetail, api_wording},
+    idempotency::IdempotencyCache,
+    sessions::default_working_directory,
+    state::Writes,
+    webhook::WebhookDispatcher,
 };
 
 /// What `meka serve` keeps of its startup for the runtime it opens: `[serve]` as it serves it,
@@ -415,16 +413,16 @@ pub(crate) struct ServeSection {
     pub(crate) auth: AuthRegistry,
 }
 
-impl crate::runtime::assembly::HostServing for ServeSection {
+impl meka_runtime::assembly::HostServing for ServeSection {
     fn check(
         &self,
         resolved: &ResolvedConfig,
-    ) -> std::result::Result<(), crate::runtime::assembly::Unservable> {
+    ) -> std::result::Result<(), meka_runtime::assembly::Unservable> {
         resolve_serve(resolved.serve.clone())
             .map(drop)
             .map_err(|refusal| {
                 tracing::warn!("config.toml's `[serve]` cannot be started on: {refusal}");
-                crate::runtime::assembly::Unservable::Startup(meka_base::error::MekaError::Config(
+                meka_runtime::assembly::Unservable::Startup(meka_base::error::MekaError::Config(
                     "the `[serve]` settings cannot be started on; the server log says why"
                         .to_string(),
                 ))

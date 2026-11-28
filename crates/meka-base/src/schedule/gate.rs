@@ -321,8 +321,8 @@ pub struct Gate {
     /// Creation checks the level, but creation is a moment and the row outlives it: the session
     /// drops to `read`, or `meka serve --permission read` restarts and inherits the schedule, and
     /// without this field nothing downstream can tell that the authority behind the gate is
-    /// gone. Carrying the level on the row is what lets `scheduler::prepare` re-check it
-    /// at fire time instead of trusting a decision made days ago.
+    /// gone. Carrying the level on the row is what lets `meka_runtime::scheduler::prepare`
+    /// re-check it at fire time instead of trusting a decision made days ago.
     pub permission: crate::permission::Permission,
 }
 /// The parts of a gate that round-trip through `schedules.gate_spec_json` as one JSON value.
@@ -419,10 +419,11 @@ impl ProbeOutcome {
     /// Assemble a result, parsing before truncating.
     ///
     /// The order is the point: `text` is capped at [`GATE_OUTPUT_BYTES`] and gains a truncation
-    /// marker, and `scheduler::pointed_at` falls back to parsing that text whenever there
-    /// is no structured value, which is the path every shell probe and most MCP servers take, so a
-    /// document over the cap would never parse again. Parsing `raw` keeps the cap bounding what a
-    /// runaway probe can push into the turn's context without deciding what the gate may judge.
+    /// marker, and `meka_runtime::scheduler::pointed_at` falls back to parsing that text whenever
+    /// there is no structured value, which is the path every shell probe and most MCP servers take,
+    /// so a document over the cap would never parse again. Parsing `raw` keeps the cap bounding
+    /// what a runaway probe can push into the turn's context without deciding what the gate may
+    /// judge.
     pub fn new(raw: &str, structured: Option<serde_json::Value>, succeeded: bool) -> Self {
         // Applied to a value the caller already parsed, not only to the fallback below: an MCP
         // server's `structuredContent` arrives as a `Value`. Serializing to measure happens once,
@@ -452,7 +453,8 @@ impl ProbeOutcome {
 /// Why a gate may not run at a given level.
 ///
 /// One type so the doors that ask (`schedule_create`, `POST /v1/schedules`, and the
-/// fire-time re-check in `scheduler::prepare`) give the same answer for the same state.
+/// fire-time re-check in `meka_runtime::scheduler::prepare`) give the same answer for the same
+/// state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateRefusal {
     /// A shell gate is a bare `sh -c` on a timer with nobody watching.
@@ -534,7 +536,7 @@ pub fn gate_probe_is_authorized(
 }
 /// Why `gate` will not fire right now, and the level that answer was reached at.
 ///
-/// One function for three readers: the fire door in `scheduler::prepare`, the
+/// One function for three readers: the fire door in `meka_runtime::scheduler::prepare`, the
 /// `[Scheduled]` index the model sees every turn, and `schedule_list`, so a held-back schedule
 /// reaches the model, which can cancel a schedule it cannot fire, and not only the operator's log.
 ///

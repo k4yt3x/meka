@@ -7,8 +7,8 @@
 //! lets a test ask what two `meka` processes do to each other's sessions. A second variable,
 //! `MEKA_MOCK_PROVIDER_SCRIPT`, names the file holding the JSON-encoded script (see
 //! [`crate::mock::load_script`]). Both are read by `ResolvedConfig::resolve`, like
-//! every other `MEKA_*` variable, and acted on by `runtime::assembly::Assembly::build`. Nothing
-//! here is reachable without them, and the whole module is compiled out of a release build.
+//! every other `MEKA_*` variable, and acted on by `meka_runtime::assembly::Assembly::build`.
+//! Nothing here is reachable without them, and the whole module is compiled out of a release build.
 //!
 //! The mock is intentionally minimal: text deltas, thinking deltas, tool-use lifecycle,
 //! `MessageEnd`, plus a synthetic `Fail` event that returns an error from [`Provider::stream`] so

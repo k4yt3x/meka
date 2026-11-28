@@ -108,8 +108,18 @@ private_intra_doc_links = "allow"
 
 [features]
 default = ["serve"]
-mock-provider = ["meka-base/mock-provider", "meka-provider/mock-provider"]
-serve = ["dep:axum", "dep:tower-http", "dep:utoipa", "meka-base/serve"]
+mock-provider = [
+    "meka-base/mock-provider",
+    "meka-provider/mock-provider",
+    "meka-runtime/mock-provider",
+]
+serve = [
+    "dep:axum",
+    "dep:tower-http",
+    "dep:utoipa",
+    "meka-base/serve",
+    "meka-runtime/serve",
+]
 
 [dependencies]
 agent-client-protocol = { workspace = true }
@@ -132,6 +142,7 @@ meka-agent = { path = "crates/meka-agent" }
 meka-base = { path = "crates/meka-base" }
 meka-mcp = { path = "crates/meka-mcp" }
 meka-provider = { path = "crates/meka-provider" }
+meka-runtime = { path = "crates/meka-runtime" }
 meka-store = { path = "crates/meka-store" }
 meka-tools = { path = "crates/meka-tools" }
 open = { workspace = true }
@@ -174,6 +185,7 @@ meka-agent = { path = "crates/meka-agent", features = ["testing"] }
 meka-base = { path = "crates/meka-base", features = ["testing"] }
 meka-mcp = { path = "crates/meka-mcp", features = ["testing"] }
 meka-provider = { path = "crates/meka-provider", features = ["testing"] }
+meka-runtime = { path = "crates/meka-runtime", features = ["testing"] }
 meka-store = { path = "crates/meka-store", features = ["testing"] }
 meka-tools = { path = "crates/meka-tools", features = ["testing"] }
 reqwest = { workspace = true, features = ["blocking", "json"] }

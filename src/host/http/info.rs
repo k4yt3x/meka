@@ -10,16 +10,14 @@ use axum::{
     routing::get,
 };
 use meka_base::error::MekaError;
+use meka_runtime::view::{McpToolView, McpToolsResponse, SkillView};
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{
-        auth::Principal, errors::ProblemDetail, installation::refusal, openapi, scope,
-        state::ServeState,
-    },
-    view::{McpToolView, McpToolsResponse, SkillView},
+use crate::host::http::{
+    auth::Principal, errors::ProblemDetail, installation::refusal, openapi, scope,
+    state::ServeState,
 };
 
 /// The routes served without a token: the health probes, and the OpenAPI document when `docs`
@@ -294,8 +292,8 @@ async fn ready(State(state): State<ServeState>) -> impl IntoResponse {
 /// Whether a server of `servers` has, among `connections`, a state that blocks turns: one that
 /// gates turns and failed.
 fn any_server_blocks_turns(
-    servers: &[crate::view::McpServerView],
-    connections: &[crate::runtime::doors::McpServer],
+    servers: &[meka_runtime::view::McpServerView],
+    connections: &[meka_runtime::doors::McpServer],
 ) -> bool {
     servers.iter().any(|server| {
         connections.iter().any(|connection| {
@@ -347,8 +345,8 @@ pub(crate) struct ReadyResponse {
 }
 
 /// Whether a server in `state` makes the instance unready: one `required` that failed.
-pub(crate) fn blocks_turns(required: bool, state: &crate::runtime::doors::ServerState) -> bool {
-    required && matches!(state, crate::runtime::doors::ServerState::Failed { .. })
+pub(crate) fn blocks_turns(required: bool, state: &meka_runtime::doors::ServerState) -> bool {
+    required && matches!(state, meka_runtime::doors::ServerState::Failed { .. })
 }
 
 /// The readiness probe's answer, from whether the session database answered, whether a profile

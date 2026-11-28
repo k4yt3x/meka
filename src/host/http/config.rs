@@ -4,8 +4,7 @@
 use std::time::Duration;
 
 use meka_base::config::{ServeConfig, ServeTokenConfig, WebhookConfig, substitute_env};
-
-pub(crate) use crate::runtime::process::DEFAULT_IDLE_TIMEOUT;
+pub(crate) use meka_runtime::process::DEFAULT_IDLE_TIMEOUT;
 /// `[serve].shutdown_drain_timeout` when unset.
 const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// `[serve].stream_reattach_grace` when unset.
@@ -319,7 +318,7 @@ impl ResolvedServeConfig {
         // withholds.
         let relay_provider_errors = crate::host::relay_provider_errors(Some(&raw));
         // Through the reading `meka inbox list` shares, so the deadline it prints is this server's.
-        let inbox_retry_ceiling = crate::runtime::process::inbox_retry_ceiling(Some(&raw));
+        let inbox_retry_ceiling = meka_runtime::process::inbox_retry_ceiling(Some(&raw));
         // A zero `max_*` is refused at config time: it would 429 every turn or 413 every request,
         // and "unbounded" is spelled by omitting the field.
         if let Some(0) = raw.max_concurrent_turns {

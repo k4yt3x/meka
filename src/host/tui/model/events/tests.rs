@@ -18,26 +18,24 @@ use meka_provider::{
     ToolDefinition,
     mock::{MockEvent, MockProvider, MockStopReason, text_round},
 };
+use meka_runtime::{
+    event::{
+        Event, LiveExtras, MessageRef, PartDelta, PartEvent, PartKind, PartRef, Recorded, Row,
+        RowPosition, TurnClosing, TurnEvent,
+    },
+    handle::{NewInboxItem, NewTurn, SessionHandle, TurnInput, TurnOrigin},
+    history::HistoryEdge,
+    observer::{Observer, Subscription},
+    process::{NewSession, Runtime, Serves, WriteRow},
+    prompt::ClientAnswers,
+    tree::TaskFilter,
+};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::super::{Entry, HISTORY_PAGE_ROWS, Item, RanUnder, Settings, ToolState, Transcript};
-use crate::{
-    host::tui::view::Activity,
-    runtime::{
-        event::{
-            Event, LiveExtras, MessageRef, PartDelta, PartEvent, PartKind, PartRef, Recorded, Row,
-            RowPosition, TurnClosing, TurnEvent,
-        },
-        handle::{NewInboxItem, NewTurn, SessionHandle, TurnInput, TurnOrigin},
-        history::HistoryEdge,
-        observer::{Observer, Subscription},
-        process::{NewSession, Runtime, Serves, WriteRow},
-        prompt::ClientAnswers,
-        tree::TaskFilter,
-    },
-};
+use crate::host::tui::view::Activity;
 
 /// The installation's `config.toml`: one profile, which the script answers for, at the read level,
 /// with work in the background.
@@ -774,7 +772,7 @@ async fn a_compaction_between_turns_replays_as_drawn_through_the_runtime() {
     screen.typed("two").await;
     let compacting = screen
         .handle
-        .compact(crate::runtime::edits::Compact::default());
+        .compact(meka_runtime::edits::Compact::default());
     screen.ended().await;
     within(compacting).await.expect("compacted");
     screen.typed("three").await;
@@ -925,7 +923,7 @@ async fn a_steer_riding_a_nudge_replays_as_drawn_through_the_runtime() {
 
 /// Whether `event` streams `words` into the answer.
 fn streams(event: &Event, words: &str) -> bool {
-    matches!(event, Event::Part(PartEvent::Delta { delta: crate::runtime::event::PartDelta::Text(text), .. }) if text == words)
+    matches!(event, Event::Part(PartEvent::Delta { delta: meka_runtime::event::PartDelta::Text(text), .. }) if text == words)
 }
 
 /// An interrupt that cuts an answer mid-stream: what had streamed stays as the answer so far, the
@@ -1415,7 +1413,7 @@ async fn a_compaction_that_fails_draws_nothing_of_its_end_through_the_runtime() 
     let before = whole(&screen.new);
     let compacting = screen
         .handle
-        .compact(crate::runtime::edits::Compact::default());
+        .compact(meka_runtime::edits::Compact::default());
     let closing = screen.ended().await;
     assert_ne!(
         closing.ending.status,
@@ -1539,12 +1537,12 @@ fn turn_id() -> Uuid {
 }
 
 fn opened() -> Event {
-    Event::Turn(TurnEvent::Started(crate::runtime::event::TurnOpening {
+    Event::Turn(TurnEvent::Started(meka_runtime::event::TurnOpening {
         turn_id: turn_id(),
         source: meka_base::turn::TurnSource::Client,
         started_at: "2030-01-01T00:00:00Z".parse().expect("a time"),
         permission: Permission::Read,
-        opened_on: crate::runtime::event::OpenedOn::Nothing,
+        opened_on: meka_runtime::event::OpenedOn::Nothing,
     }))
 }
 
@@ -1631,8 +1629,8 @@ fn context() -> ContentBlock {
     }
 }
 
-fn notice(kind: crate::runtime::event::NoticeKind) -> Event {
-    Event::Notice(crate::runtime::event::Notice {
+fn notice(kind: meka_runtime::event::NoticeKind) -> Event {
+    Event::Notice(meka_runtime::event::Notice {
         level: meka_base::frontend::NoticeLevel::Info,
         text: "Said behind it".to_string(),
         kind,
@@ -1674,7 +1672,7 @@ fn a_visible_reply_nudge_holds_no_place() {
             said(1, Role::User, vec![context(), words("work")]),
             said(2, Role::Assistant, vec![words("thinking aloud")]),
             nudge(kind),
-            notice(crate::runtime::event::NoticeKind::StageDirection),
+            notice(meka_runtime::event::NoticeKind::StageDirection),
         ]))
     };
     let checklist = held(NudgeKind::Checklist);
@@ -1710,12 +1708,12 @@ fn a_place_is_held_only_behind_an_interrupt_and_given_up_by_the_next_part() {
         provider_fields: None,
     };
     let text_part = Event::Part(PartEvent::Delta {
-        part: crate::runtime::event::PartRef {
+        part: meka_runtime::event::PartRef {
             turn_id: Some(turn_id()),
-            message: crate::runtime::event::MessageRef(9),
+            message: meka_runtime::event::MessageRef(9),
             index: 0,
         },
-        delta: crate::runtime::event::PartDelta::Text("going on".to_string()),
+        delta: meka_runtime::event::PartDelta::Text("going on".to_string()),
     });
     let drawn = |cut, between: Option<Event>| {
         let mut events = vec![
@@ -1725,7 +1723,7 @@ fn a_place_is_held_only_behind_an_interrupt_and_given_up_by_the_next_part() {
             said(3, Role::User, vec![inbox_block(1, "and this")]),
         ];
         events.extend(between);
-        events.push(notice(crate::runtime::event::NoticeKind::Advisory));
+        events.push(notice(meka_runtime::event::NoticeKind::Advisory));
         lines(&taken("work", &events))
     };
     let at = |drawn: &[String]| {
@@ -1768,7 +1766,7 @@ fn a_joined_row_draws_only_what_joined_it() {
             rows: vec![RowPosition(1)..=RowPosition(1)],
         }),
         said(3, Role::User, joined),
-        notice(crate::runtime::event::NoticeKind::Advisory),
+        notice(meka_runtime::event::NoticeKind::Advisory),
         Event::Turn(TurnEvent::Ended(closing(
             meka_base::turn::TurnStatus::Succeeded,
         ))),
@@ -1814,7 +1812,7 @@ fn a_compaction_ahead_of_the_opening_stands_above_its_prompt() {
 /// running never ran.
 #[test]
 fn a_call_that_ran_stays_when_its_part_is_dropped() {
-    use crate::runtime::event::{MessageRef, PartRef};
+    use meka_runtime::event::{MessageRef, PartRef};
     let part = |message, index| PartRef {
         turn_id: Some(turn_id()),
         message: MessageRef(message),
@@ -1912,7 +1910,7 @@ fn a_kept_copy_standing_alone_draws_nothing() {
 fn items_put_off_outside_a_turn_say_the_refusal_then_one_notice() {
     let not_before: chrono::DateTime<chrono::Utc> = "2030-01-01T00:05:00Z".parse().expect("a time");
     let put_off = |id: u128| {
-        Event::Inbox(crate::runtime::event::InboxChange {
+        Event::Inbox(meka_runtime::event::InboxChange {
             item: meka_base::inbox::InboxItem {
                 id: Uuid::from_u128(id),
                 session_id: Uuid::from_u128(1),
@@ -1956,7 +1954,7 @@ fn rows_never_handed_over_raise_what_a_reload_reads_up_to() {
     ]));
     screen.take(&Event::HistoryChanged {
         position: RowPosition(9),
-        because: crate::runtime::event::HistoryChange::Unread,
+        because: meka_runtime::event::HistoryChange::Unread,
     });
     assert_eq!(screen.handed_through(), Some(RowPosition(9)));
 }
@@ -2073,9 +2071,9 @@ async fn a_prompt_whose_opening_never_lands_takes_its_level_at_the_first_part_th
 /// A call nothing will run goes as its part is dropped, while the turn still runs.
 #[test]
 fn a_call_nothing_will_run_goes_when_its_part_is_dropped() {
-    let part = crate::runtime::event::PartRef {
+    let part = meka_runtime::event::PartRef {
         turn_id: Some(turn_id()),
-        message: crate::runtime::event::MessageRef(1),
+        message: meka_runtime::event::MessageRef(1),
         index: 0,
     };
     let new = taken("work", &[
@@ -2153,7 +2151,7 @@ fn a_reply_s_stop_is_not_said_in_the_next_turn() {
 /// What an observer is handed as it attaches to a session at `position`, whose list is `checklist`
 /// and which has no row and no turn in flight.
 fn snapshot(position: i64, checklist: Vec<meka_base::checklist::ChecklistItem>) -> Event {
-    use crate::runtime::event::{EventId, ProfileFit, SessionRecord, SessionSettings, Snapshot};
+    use meka_runtime::event::{EventId, ProfileFit, SessionRecord, SessionSettings, Snapshot};
     Event::Attached(Box::new(Snapshot {
         session: SessionRecord {
             settings: SessionSettings {
@@ -2221,7 +2219,7 @@ fn an_attach_starts_from_nothing_but_its_snapshot() {
 
 /// An inbox item put off for a failure, its turn's or a refused opening's.
 fn items_put_off(id: u128) -> Event {
-    Event::Inbox(crate::runtime::event::InboxChange {
+    Event::Inbox(meka_runtime::event::InboxChange {
         item: meka_base::inbox::InboxItem {
             id: Uuid::from_u128(id),
             session_id: Uuid::from_u128(1),
@@ -2280,10 +2278,10 @@ fn a_refusal_is_said_again_for_the_next_run_of_items_it_put_off() {
 #[test]
 fn a_place_is_taken_only_by_the_notice_its_row_waits_for() {
     use meka_base::conversation::{NudgeKind, Role};
-    let advisory = Event::Notice(crate::runtime::event::Notice {
+    let advisory = Event::Notice(meka_runtime::event::Notice {
         level: meka_base::frontend::NoticeLevel::Info,
         text: "An advisory".to_string(),
-        kind: crate::runtime::event::NoticeKind::Advisory,
+        kind: meka_runtime::event::NoticeKind::Advisory,
     });
     let drawn = lines(&taken("work", &[
         opened(),
@@ -2297,7 +2295,7 @@ fn a_place_is_taken_only_by_the_notice_its_row_waits_for() {
             inbox_block(1, "and this"),
         ]),
         advisory,
-        notice(crate::runtime::event::NoticeKind::StageDirection),
+        notice(meka_runtime::event::NoticeKind::StageDirection),
     ]));
     let at = |text: &str| {
         drawn
@@ -2355,7 +2353,7 @@ async fn a_session_with_its_row_as_the_screen_attaches_is_not_announced_through_
     within(
         screen
             .handle
-            .set(crate::runtime::handle::SettingChange::Title(Some(
+            .set(meka_runtime::handle::SettingChange::Title(Some(
                 "named".to_string(),
             ))),
     )
@@ -2543,12 +2541,12 @@ fn a_held_place_moves_with_an_entry_put_in_ahead_of_it() {
     ] {
         screen.take(&event);
     }
-    screen.load_history_above(crate::runtime::history::HistoryPage {
+    screen.load_history_above(meka_runtime::history::HistoryPage {
         entries: Vec::new(),
         more: false,
         position: RowPosition(5),
     });
-    screen.take(&notice(crate::runtime::event::NoticeKind::Advisory));
+    screen.take(&notice(meka_runtime::event::NoticeKind::Advisory));
     let drawn = lines(&screen);
     let notice_at = drawn
         .iter()
@@ -2719,12 +2717,12 @@ fn dropped(part: PartRef) -> Event {
 
 /// Turn `turn`, opened by a person at `at` under `permission`.
 fn turn_at(turn: Uuid, permission: Permission, at: chrono::DateTime<chrono::Utc>) -> Event {
-    Event::Turn(TurnEvent::Started(crate::runtime::event::TurnOpening {
+    Event::Turn(TurnEvent::Started(meka_runtime::event::TurnOpening {
         turn_id: turn,
         source: meka_base::turn::TurnSource::Client,
         started_at: at,
         permission,
-        opened_on: crate::runtime::event::OpenedOn::Nothing,
+        opened_on: meka_runtime::event::OpenedOn::Nothing,
     }))
 }
 
@@ -2777,11 +2775,11 @@ fn recorded(
 }
 
 /// A page of history holding `entries`, the last the conversation has.
-fn page_of(entries: Vec<Recorded>) -> crate::runtime::history::HistoryPage {
+fn page_of(entries: Vec<Recorded>) -> meka_runtime::history::HistoryPage {
     let position = entries
         .last()
         .map_or(RowPosition(0), |entry| entry.position);
-    crate::runtime::history::HistoryPage {
+    meka_runtime::history::HistoryPage {
         entries,
         more: false,
         position,
@@ -2812,7 +2810,7 @@ fn inbox_now(
     item: meka_base::inbox::InboxItem,
     was: Option<meka_base::inbox::InboxState>,
 ) -> Event {
-    Event::Inbox(crate::runtime::event::InboxChange {
+    Event::Inbox(meka_runtime::event::InboxChange {
         item,
         was,
         replaces: None,
@@ -2854,8 +2852,8 @@ fn fire_told(
 }
 
 /// A notice as the session tells the engine's `notice`, as a `kind`.
-fn told(notice: meka_base::frontend::Notice, kind: crate::runtime::event::NoticeKind) -> Event {
-    Event::Notice(crate::runtime::event::Notice {
+fn told(notice: meka_base::frontend::Notice, kind: meka_runtime::event::NoticeKind) -> Event {
+    Event::Notice(meka_runtime::event::Notice {
         level: notice.level,
         text: notice.text,
         kind,
@@ -3180,7 +3178,7 @@ fn a_checklist_update_replaces_the_one_it_follows() {
 /// their words.
 #[test]
 fn a_notice_lands_in_its_register() {
-    use crate::runtime::event::NoticeKind;
+    use meka_runtime::event::NoticeKind;
     let mut transcript = transcript();
     took(&mut transcript, &[
         told(
@@ -3494,12 +3492,12 @@ fn a_reset_keeps_what_the_log_does_not_say() {
         }]),
         told(
             meka_base::frontend::Notice::checklist_nudged(2, 1, 3),
-            crate::runtime::event::NoticeKind::StageDirection,
+            meka_runtime::event::NoticeKind::StageDirection,
         ),
         ends(meka_base::turn::TurnStatus::Succeeded),
         told(
             meka_base::frontend::Notice::checklist_left_open(2, 3, false),
-            crate::runtime::event::NoticeKind::StageDirection,
+            meka_runtime::event::NoticeKind::StageDirection,
         ),
     ]);
     transcript.push(Item::Prompt {
@@ -3555,7 +3553,7 @@ fn only_a_checklist_nudge_s_direction_is_the_log_s() {
         nudge(2, NudgeKind::Checklist, "[Checklist]"),
         told(
             meka_base::frontend::Notice::checklist_nudged(2, 1, 3),
-            crate::runtime::event::NoticeKind::StageDirection,
+            meka_runtime::event::NoticeKind::StageDirection,
         ),
     ]);
     assert_eq!(notes(&nudged), vec![
@@ -3572,7 +3570,7 @@ fn only_a_checklist_nudge_s_direction_is_the_log_s() {
         }])),
         told(
             meka_base::frontend::Notice::checklist_left_open(1, 3, false),
-            crate::runtime::event::NoticeKind::StageDirection,
+            meka_runtime::event::NoticeKind::StageDirection,
         ),
     ]);
     assert_eq!(notes(&quiet), vec![
@@ -4252,7 +4250,7 @@ fn a_compaction_is_a_row_in_the_words_its_boundary_replays() {
             .collect(),
         summarizer: Vec::new(),
     };
-    let between_turns = |position: i64, row: Row| crate::runtime::event::Recorded {
+    let between_turns = |position: i64, row: Row| meka_runtime::event::Recorded {
         position: RowPosition(position),
         turn_id: None,
         written_in: None,
@@ -4262,7 +4260,7 @@ fn a_compaction_is_a_row_in_the_words_its_boundary_replays() {
     };
     let mut live = transcript();
     took(&mut live, &[
-        Event::Compaction(crate::runtime::event::CompactionEvent::Started {
+        Event::Compaction(meka_runtime::event::CompactionEvent::Started {
             id: "c0".to_string(),
             trigger: record.trigger,
         }),
@@ -4278,7 +4276,7 @@ fn a_compaction_is_a_row_in_the_words_its_boundary_replays() {
             },
             interrupted: false,
         })),
-        Event::Compaction(crate::runtime::event::CompactionEvent::Started {
+        Event::Compaction(meka_runtime::event::CompactionEvent::Started {
             id: "c1".to_string(),
             trigger: record.trigger,
         }),

@@ -1,24 +1,22 @@
 //! `meka account` subcommand suite: the prompts and the login at a terminal over the doors in
-//! [`crate::installation::account`], and the listing and the read-only account views over the
-//! runtime's.
+//! [`meka_runtime::installation::account`], and the listing and the read-only account views over
+//! the runtime's.
 
 use std::io::{self, Write};
 
 use meka_base::config;
-use meka_store::{AuthCredential, TokenStore};
-
-use crate::{
-    cli::AccountAction,
+use meka_runtime::{
+    doors::{AccountIdentity, AccountUsage, AuthStatus, UsageStats},
     installation::account::{
         CredentialKind, EndpointSettings, LoginTerms, NewAccount, OAuthSettings, add_account,
         browser_login, commit_login, credential_kind, remove_account, rename_account,
         validate_backend,
     },
-    runtime::{
-        doors::{AccountIdentity, AccountUsage, AuthStatus, UsageStats},
-        process::Runtime,
-    },
+    process::Runtime,
 };
+use meka_store::{AuthCredential, TokenStore};
+
+use crate::cli::AccountAction;
 
 /// How long `meka account add` and `meka account login` wait at the terminal for the browser to
 /// come back, by the listener or by a paste.
@@ -125,7 +123,7 @@ async fn run_add(
         endpoint,
         api_key_stdin,
     } = args;
-    crate::installation::refuse_an_unusable_name("account", name)?;
+    meka_runtime::installation::refuse_an_unusable_name("account", name)?;
     // Every prompt below reads the stdin the key is piped on, so under `--api-key-stdin` a prompt
     // would eat the secret, or write a second piped line to `config.toml` as `base_url`. The
     // backend is required up front and the base URL takes the backend default.
@@ -157,14 +155,14 @@ async fn run_add(
         );
     }
     // Ahead of the prompts and the login, which the door's own refusal would come after.
-    crate::installation::account::refuse_a_leftover_credential(token_store, name).await?;
+    meka_runtime::installation::account::refuse_a_leftover_credential(token_store, name).await?;
 
     let backend = match backend_flag {
         Some(value) => validate_backend(value)?,
         None => prompt_backend()?,
     };
     // The door's own rule, asked ahead of the prompts and the login it would otherwise follow.
-    crate::installation::account::refuse_inert_account_keys(&NewAccount {
+    meka_runtime::installation::account::refuse_inert_account_keys(&NewAccount {
         name,
         backend,
         base_url: None,
@@ -240,7 +238,7 @@ async fn run_login(
     directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let config_file = config::load_config_file_or_err(directories)?;
-    let account = crate::installation::account::require_account(&config_file, name)?;
+    let account = meka_runtime::installation::account::require_account(&config_file, name)?;
     // Before the guard below, which asks `credential_kind` a question it answers `None` to for a
     // backend it does not recognize. Otherwise a typo'd `backend` is diagnosed as a browser login
     // and the user is sent to run the command again without the flag, only to meet the real error

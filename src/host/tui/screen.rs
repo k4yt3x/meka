@@ -15,6 +15,16 @@ use meka_base::{
     conversation::InboxClass,
     frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
 };
+use meka_runtime::{
+    event::{
+        Answer, ChildEvent, CompactionEvent, Event as SessionEvent, HistoryChange, PromptEvent,
+        PromptId, PromptKind, PromptOutcome, Recorded, Row, RowPosition, SessionRecord, Snapshot,
+        TurnEvent,
+    },
+    handle::{SettingChange, TurnInput},
+    history::{HistoryEdge, HistoryPage},
+    tree::TaskFilter,
+};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Position, Rect},
@@ -38,16 +48,9 @@ use super::{
 };
 use crate::{
     host::terminal::{Escalation, Interruption, Interruptions},
-    render::tui::{self as draw, TEXT_EDGE, gray},
-    runtime::{
-        event::{
-            Answer, ChildEvent, CompactionEvent, Event as SessionEvent, HistoryChange, PromptEvent,
-            PromptId, PromptKind, PromptOutcome, Recorded, Row, RowPosition, SessionRecord,
-            Snapshot, TurnEvent,
-        },
-        handle::{SettingChange, TurnInput},
-        history::{HistoryEdge, HistoryPage},
-        tree::TaskFilter,
+    render::{
+        tui as draw,
+        tui::{TEXT_EDGE, gray},
     },
 };
 
@@ -150,7 +153,7 @@ pub(crate) struct ScreenLaunch {
     pub(crate) launch_cwd: PathBuf,
     /// What the status row shows, in order.
     pub(crate) status_row: Vec<meka_base::config::StatusFact>,
-    pub(crate) recall: Option<crate::runtime::doors::Recall>,
+    pub(crate) recall: Option<meka_runtime::doors::Recall>,
     pub(crate) completer: Completer,
     pub(crate) skill_roots: Vec<PathBuf>,
     pub(crate) send_class: InboxClass,
@@ -321,7 +324,7 @@ impl Question {
 }
 
 /// The question a prompt of `session`'s puts to the person: a sub-agent's asks under its name.
-fn question_of(prompt: crate::runtime::event::Prompt, session: Option<Uuid>) -> Question {
+fn question_of(prompt: meka_runtime::event::Prompt, session: Option<Uuid>) -> Question {
     let subagent_id = (session != Some(prompt.asked_by)).then_some(prompt.asked_by);
     match prompt.kind {
         PromptKind::Approval {
@@ -1109,11 +1112,11 @@ impl<'held> Screen<'held> {
             .runtime()
             .catalog()
             .list(
-                crate::runtime::catalog::SessionFilter {
+                meka_runtime::catalog::SessionFilter {
                     project,
                     ..Default::default()
                 },
-                crate::runtime::catalog::Page {
+                meka_runtime::catalog::Page {
                     limit: std::num::NonZeroU32::new(SESSION_PICKER_ROWS),
                     after: None,
                     title_chars: Some(width),
@@ -1248,7 +1251,7 @@ impl<'held> Screen<'held> {
     }
 
     /// The session held, as it runs now.
-    fn live(&self) -> crate::runtime::handle::Live {
+    fn live(&self) -> meka_runtime::handle::Live {
         self.held.session().live()
     }
 
@@ -1568,7 +1571,7 @@ impl<'held> Screen<'held> {
     }
 
     /// A question the session's work asks, put to the person.
-    fn prompt_opened(&mut self, prompt: crate::runtime::event::Prompt) {
+    fn prompt_opened(&mut self, prompt: meka_runtime::event::Prompt) {
         let question = question_of(prompt, self.held.session().id());
         self.ask(question);
     }
@@ -2879,7 +2882,7 @@ impl<'held> Screen<'held> {
                 }
             }
             SlashCommand::MemoryList => {
-                let filter = crate::runtime::doors::MemoryFilter {
+                let filter = meka_runtime::doors::MemoryFilter {
                     view: self.memory_view(),
                     ..Default::default()
                 };
@@ -3073,14 +3076,14 @@ impl<'held> Screen<'held> {
     }
 
     /// The tiers of memories the session held sees.
-    fn memory_view(&self) -> crate::runtime::doors::MemoryView {
+    fn memory_view(&self) -> meka_runtime::doors::MemoryView {
         let project = self
             .live()
             .settings
             .map_or(self.record.settings.project.clone(), |settings| {
                 settings.project
             });
-        crate::runtime::doors::MemoryView::for_session(project.as_deref())
+        meka_runtime::doors::MemoryView::for_session(project.as_deref())
     }
 
     /// Set the title of the session held to `text`, answered off the screen's task.
@@ -4054,7 +4057,7 @@ fn text_between(rows: &[(Vec<String>, draw::RowCopy)], from: usize, to: usize) -
 /// A page of the session's history at `edge`; an empty one, said in the log, when it cannot be
 /// read.
 async fn read_page(
-    runtime: &crate::runtime::process::Runtime,
+    runtime: &meka_runtime::process::Runtime,
     session: Uuid,
     edge: HistoryEdge,
 ) -> HistoryPage {
@@ -4082,7 +4085,7 @@ fn empty_page() -> HistoryPage {
 
 /// The session's task rows, which a replayed report names its tasks by.
 async fn read_tasks(
-    runtime: &crate::runtime::process::Runtime,
+    runtime: &meka_runtime::process::Runtime,
     session: Uuid,
 ) -> Vec<meka_base::task::BackgroundTask> {
     match runtime
@@ -4105,7 +4108,7 @@ async fn read_tasks(
 /// blobs and decoded off the screen's thread, so a resumed session draws its images as the live
 /// one did.
 async fn page_pictures(
-    runtime: &crate::runtime::process::Runtime,
+    runtime: &meka_runtime::process::Runtime,
     session: Uuid,
     page: &HistoryPage,
 ) -> std::collections::HashMap<String, draw::Picture> {

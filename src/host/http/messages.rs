@@ -13,15 +13,12 @@ use meka_base::{
     conversation::{ContentBlock, Message, ToolResultContent},
     error::{ErrorKind, MekaError},
 };
+use meka_runtime::{event::RowPosition, history::HistoryEdge, view::CompactionView};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{errors::ProblemDetail, scope, state::ServeState},
-    runtime::{event::RowPosition, history::HistoryEdge},
-    view::CompactionView,
-};
+use crate::host::http::{errors::ProblemDetail, scope, state::ServeState};
 
 #[utoipa::path(
     get,
@@ -353,7 +350,7 @@ pub(crate) struct CompactionItem {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) summarizer: Vec<MessageItem>,
     #[serde(flatten)]
-    pub(crate) compaction: crate::view::CompactionView,
+    pub(crate) compaction: meka_runtime::view::CompactionView,
 }
 
 /// A compaction that failed or was stopped, as the history says it.
@@ -426,7 +423,7 @@ fn compaction_kind(
         summary: record.written_summary.clone(),
         checkpoint: record.checkpoint.iter().map(message_item).collect(),
         summarizer: record.summarizer.iter().map(message_item).collect(),
-        compaction: crate::view::CompactionView::new(record, generation),
+        compaction: meka_runtime::view::CompactionView::new(record, generation),
     })
 }
 
@@ -445,8 +442,8 @@ fn compaction_failed_kind(failure: &meka_base::conversation::FailedCompaction) -
 }
 
 /// `recorded`, a row as the runtime tells it, as the API says it.
-pub(crate) fn recorded_history_item(recorded: &crate::runtime::event::Recorded) -> HistoryItem {
-    use crate::runtime::event::{Row, RowPosition};
+pub(crate) fn recorded_history_item(recorded: &meka_runtime::event::Recorded) -> HistoryItem {
+    use meka_runtime::event::{Row, RowPosition};
     let runs = |rows: &[std::ops::RangeInclusive<RowPosition>]| {
         position_ranges(rows.iter().map(|rows| (rows.start().0, rows.end().0)))
     };
@@ -530,7 +527,7 @@ pub(crate) struct ContextMessage {
     pub(crate) content: Vec<ContentBlockView>,
     /// Present only on a compaction summary.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) compaction: Option<crate::view::CompactionView>,
+    pub(crate) compaction: Option<meka_runtime::view::CompactionView>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -549,7 +546,7 @@ pub(crate) fn context_message(
     created_at: String,
     turn_id: Option<Uuid>,
     message: &Message,
-    compaction: Option<crate::view::CompactionView>,
+    compaction: Option<meka_runtime::view::CompactionView>,
 ) -> ContextMessage {
     ContextMessage {
         position,
@@ -623,7 +620,7 @@ fn blob_hash(source: &meka_base::image::ImageSource) -> Option<String> {
             base64::engine::general_purpose::STANDARD
                 .decode(data.as_bytes())
                 .ok()
-                .map(|bytes| crate::runtime::catalog::content_hash(&bytes))
+                .map(|bytes| meka_runtime::catalog::content_hash(&bytes))
         }
     }
 }

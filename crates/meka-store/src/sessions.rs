@@ -2349,8 +2349,8 @@ impl Store {
     /// and a spec together, but `session export` on a sub-agent alone emits a `parent_id` pointing
     /// outside the archive, and `import_sessions` resolves that to `NULL` while copying
     /// `subagent_spec_json` faithfully: a real row that is a sub-agent's conversation with no
-    /// parent in this store. `runtime::assembly::refuse_a_spawned_session` reads it that way and
-    /// refuses it, so every rule *around* that refusal has to agree, or `meka -c` selects an
+    /// parent in this store. `meka_runtime::assembly::refuse_a_spawned_session` reads it that way
+    /// and refuses it, so every rule *around* that refusal has to agree, or `meka -c` selects an
     /// orphan it cannot then drive, `session import` prints a `meka -r` that is already
     /// illegal, and `POST /v1/schedules` accepts a schedule that fails on every fire.
     pub async fn spawn_terms(&self, session_id: Uuid) -> Result<Option<SpawnTerms>> {
@@ -2424,8 +2424,8 @@ impl Store {
     /// `[subagents]` denials, no memory or instruction grants, and the host's permission level
     /// rather than the sub-agent's. Carrying both columns is what makes "a session's row says
     /// whether something spawned it" survive a copy, which is the property
-    /// `runtime::assembly::refuse_a_spawned_session` rests on. A fork of a sub-agent is a sibling
-    /// under the same parent, continued the same way: through `agent_followup`.
+    /// `meka_runtime::assembly::refuse_a_spawned_session` rests on. A fork of a sub-agent is a
+    /// sibling under the same parent, continued the same way: through `agent_followup`.
     ///
     /// Copied in SQL rather than through the export/import structs, which silently drop any column
     /// they do not model. The column list in [`Self::fork_session_into`] lives next to the schema,
@@ -4353,9 +4353,9 @@ impl Store {
     /// Root sessions only, like [`Self::list_sessions`]'s default, and for a sharper reason than
     /// tidiness. A sub-agent's row is touched by its own turns, so a sub-agent still running when
     /// its parent's turn ends (which `agent_spawn`'s `background` parameter makes ordinary) sorts
-    /// above the session the user was actually in. `runtime::assembly::refuse_a_spawned_session`
-    /// refuses a sub-agent, so picking one would dead-end `-c` on a session the user never named,
-    /// with no way to ask for the next one down.
+    /// above the session the user was actually in.
+    /// `meka_runtime::assembly::refuse_a_spawned_session` refuses a sub-agent, so picking one would
+    /// dead-end `-c` on a session the user never named, with no way to ask for the next one down.
     ///
     /// [`spawned_session_sql`] rather than `parent_session_id IS NULL`, so the filter answers the
     /// same question the refusal does. An imported sub-agent has no parent link and is refused all
@@ -4848,8 +4848,8 @@ impl Store {
     /// makes a persisted session resident: a screen or one-shot resume, `serve`'s re-attach,
     /// ACP's `session/load` and `session/resume`. A host that refuses a sub-agent does so
     /// before this, on the spawn terms, which never move;
-    /// `runtime::assembly::refuse_a_spawned_session` says why that answer has to arrive ahead of
-    /// `SessionLocked`.
+    /// `meka_runtime::assembly::refuse_a_spawned_session` says why that answer has to arrive ahead
+    /// of `SessionLocked`.
     ///
     /// [`MekaError::SessionLocked`] when another process holds it. [`MekaError::SessionNotFound`]
     /// when the row is gone, in which case the claim's file goes with it, since an id a client can
@@ -5353,11 +5353,12 @@ impl Store {
     /// [`MekaError::SessionNotFound`].
     ///
     /// **What a failed write costs is decided by the caller.** A session's own change writes the
-    /// row before anything moves and is refused when the write fails (`runtime::session`). The
+    /// row before anything moves and is refused when the write fails (`meka_runtime::session`). The
     /// opening of a stored session fails when it cannot write the profile or the project asked for
     /// it, or the session would run on an account, or in a project, its row does not name, and
     /// warns and opens all the same when it cannot write the level or the workspace asked for it; a
-    /// session being created is discarded when its roots cannot be written (`runtime::process`).
+    /// session being created is discarded when its roots cannot be written
+    /// (`meka_runtime::process`).
     pub async fn update_session(&self, session_id: Uuid, patch: SessionPatch) -> Result<()> {
         if patch.is_empty() {
             return Ok(());

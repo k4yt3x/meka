@@ -56,7 +56,7 @@ fn an_approval_panel_names_the_sub_agent_asking() {
         (worker, Some(worker), "Sub-agent 3e9b51d0: file_write"),
         (session, None, "file_write"),
     ] {
-        let prompt = crate::runtime::event::Prompt {
+        let prompt = meka_runtime::event::Prompt {
             id: PromptId(uuid::Uuid::new_v4()),
             asked_by,
             turn_id: None,
@@ -337,7 +337,7 @@ async fn a_page_s_pictures_are_read_from_the_store() {
          base_url = \"http://127.0.0.1:9/\"\n\n[profiles.mock]\naccount = \"mock\"\nmodel = \
          \"mock-model\"\n",
         meka_base::clock::Clock::system(),
-        crate::runtime::process::Serves::Nothing,
+        meka_runtime::process::Serves::Nothing,
         None,
         Vec::new(),
     )
@@ -478,11 +478,11 @@ async fn held_on_for_test(
         )
     };
     let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
-    let opened = crate::runtime::process::Runtime::open(crate::runtime::process::RuntimeSetup {
+    let opened = meka_runtime::process::Runtime::open(meka_runtime::process::RuntimeSetup {
         config,
         clock: meka_base::clock::Clock::system(),
-        serves: crate::runtime::process::Serves::Held,
-        settings: crate::runtime::process::RuntimeSettings {
+        serves: meka_runtime::process::Serves::Held,
+        settings: meka_runtime::process::RuntimeSettings {
             idle_release: None,
             delete_when_idle: false,
             max_concurrent_turns: None,
@@ -758,7 +758,7 @@ async fn a_stop_withdraws_the_question_on_screen() {
     let form = || ElicitationKind::Form {
         schema: serde_json::json!({"properties": {"name": {"type": "string"}}}),
     };
-    screen.prompt_opened(crate::runtime::event::Prompt {
+    screen.prompt_opened(meka_runtime::event::Prompt {
         id: PromptId(Uuid::new_v4()),
         asked_by: session.unwrap_or_else(Uuid::new_v4),
         turn_id: None,
@@ -1025,8 +1025,7 @@ async fn a_login_that_lapses_with_its_form_up_leaves_its_sentence_on_screen() {
     assert!(screen.overlay_is_question());
     // The login lapsed: its flow, and the form's answer with it, are gone.
     drop(asker);
-    for posted in
-        super::super::commands::login_ended("stub", crate::runtime::login::LoginEnd::Lapsed)
+    for posted in super::super::commands::login_ended("stub", meka_runtime::login::LoginEnd::Lapsed)
     {
         screen.take_posted(posted);
     }
@@ -1379,7 +1378,7 @@ async fn an_import_says_what_it_wrote_and_a_bad_file_is_refused_in_the_shell_s_w
         [format!("failed to read '{}': {unread}", absolute.display())],
         "an absolute path is read as given"
     );
-    let unparsed = crate::runtime::catalog::parse_session_export(b"not an archive")
+    let unparsed = meka_runtime::catalog::parse_session_export(b"not an archive")
         .err()
         .expect("not an archive");
     assert_eq!(answered(Some("notes.txt")).await, [unparsed.to_string()]);

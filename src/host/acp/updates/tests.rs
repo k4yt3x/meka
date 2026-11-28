@@ -12,9 +12,9 @@ use meka_base::{
     inbox::{Fire, InboxOrigin, InboxState},
     turn::{TurnEnding, TurnStatus, TurnUsage},
 };
+use meka_runtime::event::{EventId, Numbered, ProfileFit, RowPosition, TurnInFlight};
 
 use super::{super::tests::lines, *};
-use crate::runtime::event::{EventId, Numbered, ProfileFit, RowPosition, TurnInFlight};
 
 fn session_id() -> Uuid {
     Uuid::from_u128(7)
@@ -666,7 +666,7 @@ fn an_approval_s_own_card_opens_with_the_ask_and_closes_with_its_answer() {
     let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
         id: PromptId(Uuid::from_u128(1)),
         outcome: answered,
-        asked: crate::runtime::event::Asked::Approval,
+        asked: meka_runtime::event::Asked::Approval,
     })));
     assert_eq!(said, [
         format!(
@@ -680,7 +680,7 @@ fn an_approval_s_own_card_opens_with_the_ask_and_closes_with_its_answer() {
     let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
         id: PromptId(Uuid::from_u128(2)),
         outcome: PromptOutcome::Expired,
-        asked: crate::runtime::event::Asked::Approval,
+        asked: meka_runtime::event::Asked::Approval,
     })));
     assert_eq!(said, [
         format!("update {} failed: ", card(2)),
@@ -692,7 +692,7 @@ fn an_approval_s_own_card_opens_with_the_ask_and_closes_with_its_answer() {
     let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
         id: PromptId(Uuid::from_u128(3)),
         outcome: PromptOutcome::Canceled,
-        asked: crate::runtime::event::Asked::Approval,
+        asked: meka_runtime::event::Asked::Approval,
     })));
     assert_eq!(said, ["closed expired=false"]);
 }
@@ -708,7 +708,7 @@ fn an_elicitation_the_editor_cannot_show_is_declined_in_today_s_words() {
             unasked: Unasked::Url {
                 server: "docs".to_string(),
             },
-            because: crate::runtime::event::Unanswerable::NobodyAttached,
+            because: meka_runtime::event::Unanswerable::NobodyAttached,
         },
     })));
     assert_eq!(said, [
@@ -896,7 +896,7 @@ fn a_named_stop_of_a_turn_that_ended_marks_nothing() {
     let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
         id: PromptId(Uuid::from_u128(1)),
         outcome: PromptOutcome::Canceled,
-        asked: crate::runtime::event::Asked::Approval,
+        asked: meka_runtime::event::Asked::Approval,
     })));
     assert_eq!(
         said[0],
@@ -1109,7 +1109,7 @@ fn a_sub_agent_s_approval_of_a_call_it_announced_has_a_card_of_its_own() {
     let said = lines(&updates.take(&Event::Prompt(PromptEvent::Closed {
         id: PromptId(Uuid::from_u128(1)),
         outcome: PromptOutcome::Answered(Answer::Approval(ApprovalAnswer::Allow)),
-        asked: crate::runtime::event::Asked::Approval,
+        asked: meka_runtime::event::Asked::Approval,
     })));
     assert_eq!(
         said[0],

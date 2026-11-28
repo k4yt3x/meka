@@ -784,8 +784,8 @@ What waits for a session to read it is an inbox item: a row of `inbox_items` who
 (`InboxOrigin`: something sent, or a schedule's fire). A producer writes the item and stops. The
 scheduler's sweep runs a due schedule's gate and queues the fire in the transaction that spends
 the occurrence; it runs no turn. Reading is the inbox's: a running turn takes what waits at its
-pauses, and an idle session's own task opens a turn for what waits (`runtime::session`), woken by
-the runtime's watcher, on every host. What becomes of an item whose turn fails, is stopped or is
+pauses, and an idle session's own task opens a turn for what waits (`meka_runtime::session`), woken
+by the runtime's watcher, on every host. What becomes of an item whose turn fails, is stopped or is
 cut short by the host leaving is decided there, once; an item on a session another process holds
 is left for that process.
 
@@ -823,7 +823,8 @@ a type read by `store` and `host` belongs in `store` or below, never in `host`.
 Meka is a workspace: the `meka` binary at the root over library crates under `crates/`, one per
 lower layer, each depending only on the ones below it: `meka-base` (the model, the configuration,
 the sandbox, the workspace and the OS utilities), `meka-store` over it, `meka-provider` and
-`meka-mcp` side by side over that, `meka-tools` over both, and `meka-agent` over the tools. The
-crates are Meka's own parts, not libraries for anyone else: none is published and none keeps a
-stable interface, since that would need a contract a party outside this repository holds and pins,
-and none does. A program that wants Meka drives it over the HTTP API.
+`meka-mcp` side by side over that, `meka-tools` over both, `meka-agent` over the tools, and
+`meka-runtime`, the layer that owns sessions, over the agent. The crates are Meka's own parts, not
+libraries for anyone else: none is published and none keeps a stable interface, since that would
+need a contract a party outside this repository holds and pins, and none does. A program that wants
+Meka drives it over the HTTP API.

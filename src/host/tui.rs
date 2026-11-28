@@ -23,16 +23,16 @@ use meka_base::{
     permission::Permission,
     sandbox::{SandboxState, WarnContext},
 };
+use meka_runtime::{
+    handle::TurnInput,
+    process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
+};
 
 use self::{
     frontend::UiEvent,
     held::{Asked, Held, Post, Refused, Typed},
 };
 use super::terminal::{BACKGROUND_EXIT_GRACE, Interruptions, Leaving};
-use crate::runtime::{
-    handle::TurnInput,
-    process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
-};
 
 /// Lines `tracing` can queue for the screen before the oldest falls through to stderr.
 const LOG_QUEUE_LINES: usize = 512;
@@ -261,8 +261,8 @@ async fn go(
         // standing instructions in effect.
         let memories = runtime
             .memories()
-            .list(&crate::runtime::doors::MemoryFilter {
-                view: crate::runtime::doors::MemoryView::for_session(
+            .list(&meka_runtime::doors::MemoryFilter {
+                view: meka_runtime::doors::MemoryView::for_session(
                     settings_held.project.as_deref(),
                 ),
                 ..Default::default()

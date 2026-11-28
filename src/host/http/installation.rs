@@ -16,24 +16,22 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use meka_base::error::MekaError;
+use meka_runtime::{
+    apply::{AccountToAdd, InstallationEdit},
+    installation::{Patch, account, account::OAuthSettings, mcp::ServerSecrets, profile},
+    login::{LoginEnd, LoginId, LoginState, LoginSubject},
+    view::{AccountView, ProfileDetailView, ProfileView},
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        info::rfc3339,
-        schedules::is_whole_id,
-        scope,
-        state::ServeState,
-    },
-    installation::{Patch, account, account::OAuthSettings, mcp::ServerSecrets, profile},
-    runtime::{
-        apply::{AccountToAdd, InstallationEdit},
-        login::{LoginEnd, LoginId, LoginState, LoginSubject},
-    },
-    view::{AccountView, ProfileDetailView, ProfileView},
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    info::rfc3339,
+    schedules::is_whole_id,
+    scope,
+    state::ServeState,
 };
 
 // The logins.
@@ -1459,10 +1457,10 @@ impl CreateAccountRequest {
     }
 
     /// The credential the body brings: the key an API-key backend presents, none otherwise.
-    pub(crate) fn credential(&self) -> Option<crate::installation::account::AuthCredential> {
+    pub(crate) fn credential(&self) -> Option<meka_runtime::installation::account::AuthCredential> {
         self.api_key
             .clone()
-            .map(crate::installation::account::AuthCredential::ApiKey)
+            .map(meka_runtime::installation::account::AuthCredential::ApiKey)
     }
 }
 
@@ -1510,9 +1508,9 @@ impl LoginRequest {
     }
 
     /// The key to store, as the credential it is; none for a login in the browser.
-    pub(crate) fn credential(self) -> Option<crate::installation::account::AuthCredential> {
+    pub(crate) fn credential(self) -> Option<meka_runtime::installation::account::AuthCredential> {
         self.api_key
-            .map(crate::installation::account::AuthCredential::ApiKey)
+            .map(meka_runtime::installation::account::AuthCredential::ApiKey)
     }
 }
 
@@ -2016,7 +2014,7 @@ pub(crate) fn default_under_started_profile(started: &str) -> ProblemDetail {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct McpServerStatus {
     #[serde(flatten)]
-    pub(crate) detail: crate::view::McpServerDetail,
+    pub(crate) detail: meka_runtime::view::McpServerDetail,
     /// `pending`, `connected`, `failed` or `disabled`.
     pub(crate) state: String,
     /// Why the last connect failed, on a `failed` server, with URLs redacted as the connector
@@ -2029,20 +2027,20 @@ impl McpServerStatus {
     /// Server `name`'s `detail` with where its connection stands: `connection`, or disabled for a
     /// name the client has no entry for.
     pub(crate) fn new(
-        detail: crate::view::McpServerDetail,
+        detail: meka_runtime::view::McpServerDetail,
         name: &str,
-        connection: Option<&crate::runtime::doors::ServerState>,
+        connection: Option<&meka_runtime::doors::ServerState>,
     ) -> Self {
         let error = match connection {
-            Some(crate::runtime::doors::ServerState::Failed {
+            Some(meka_runtime::doors::ServerState::Failed {
                 needs: Some(need), ..
             }) => Some(crate::host::http::errors::api_wording(&need.refusal(name))),
-            Some(crate::runtime::doors::ServerState::Failed { error, .. }) => Some(error.clone()),
+            Some(meka_runtime::doors::ServerState::Failed { error, .. }) => Some(error.clone()),
             _ => None,
         };
         let state = match connection {
             Some(state) => state.label(),
-            None => crate::runtime::doors::ServerState::Disabled.label(),
+            None => meka_runtime::doors::ServerState::Disabled.label(),
         };
         Self {
             detail,
@@ -2195,8 +2193,8 @@ pub(crate) struct PatchMcpServerRequest {
 
 impl PatchMcpServerRequest {
     /// The changes the body asks for, as the edit door takes them.
-    pub(crate) fn into_changes(self) -> crate::installation::mcp::ServerChanges {
-        crate::installation::mcp::ServerChanges {
+    pub(crate) fn into_changes(self) -> meka_runtime::installation::mcp::ServerChanges {
+        meka_runtime::installation::mcp::ServerChanges {
             command: self.command,
             args: self.args,
             env: self.env,
@@ -2255,17 +2253,18 @@ impl McpLoginRequest {
     /// once.
     pub(crate) fn secret(
         self,
-    ) -> Result<Option<(crate::installation::mcp::McpCredentialKind, String)>, ProblemDetail> {
+    ) -> Result<Option<(meka_runtime::installation::mcp::McpCredentialKind, String)>, ProblemDetail>
+    {
         match (self.auth_token, self.client_secret) {
             (Some(_), Some(_)) => Err(refused(
                 "`auth_token` and `client_secret` are two credentials; store one per request",
             )),
             (Some(token), None) => Ok(Some((
-                crate::installation::mcp::McpCredentialKind::Bearer,
+                meka_runtime::installation::mcp::McpCredentialKind::Bearer,
                 token,
             ))),
             (None, Some(secret)) => Ok(Some((
-                crate::installation::mcp::McpCredentialKind::ClientSecret,
+                meka_runtime::installation::mcp::McpCredentialKind::ClientSecret,
                 secret,
             ))),
             (None, None) => Ok(None),

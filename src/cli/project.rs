@@ -6,11 +6,9 @@
 //! the installation, and the listing its door's.
 
 use meka_base::text::Precision;
+use meka_runtime::{apply::InstallationEdit, process::Runtime};
 
-use crate::{
-    cli::ProjectAction,
-    runtime::{apply::InstallationEdit, process::Runtime},
-};
+use crate::cli::ProjectAction;
 
 const PROJECT_COLUMNS: [meka_base::text::Column; 4] = [
     meka_base::text::Column::capped("Name", meka_base::text::NAME_WIDTH),
@@ -48,12 +46,12 @@ pub(crate) async fn run(action: &ProjectAction, runtime: &Runtime) -> anyhow::Re
 }
 
 async fn run_list(runtime: &Runtime, format: crate::cli::OutputFormat) -> anyhow::Result<()> {
-    let views: Vec<crate::view::ProjectView> = runtime
+    let views: Vec<meka_runtime::view::ProjectView> = runtime
         .installation()
         .projects()
         .await?
         .into_iter()
-        .map(crate::view::ProjectView::from)
+        .map(meka_runtime::view::ProjectView::from)
         .collect();
     match format {
         crate::cli::OutputFormat::Json => crate::cli::write_json_listing("projects", &views)?,

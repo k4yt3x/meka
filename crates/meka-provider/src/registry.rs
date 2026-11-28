@@ -422,8 +422,8 @@ pub struct ProviderRegistry {
         std::sync::Mutex<std::collections::HashMap<String, tokio::time::Instant>>,
     /// Debug-only: a scripted provider that stands in for every profile.
     ///
-    /// Set by `runtime::assembly::Assembly::build` when the config asks for one. One override here
-    /// covers every profile, which is what a harness driving a session on any profile wants.
+    /// Set by `meka_runtime::assembly::Assembly::build` when the config asks for one. One override
+    /// here covers every profile, which is what a harness driving a session on any profile wants.
     #[cfg(any(debug_assertions, feature = "mock-provider"))]
     pub(super) scripted: std::sync::Mutex<Option<Arc<dyn Provider>>>,
     /// Test-only: a scripted provider per profile, consulted ahead of `scripted`, so a test can

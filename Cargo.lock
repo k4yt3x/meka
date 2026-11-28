@@ -2455,6 +2455,7 @@ dependencies = [
  "meka-base",
  "meka-mcp",
  "meka-provider",
+ "meka-runtime",
  "meka-store",
  "meka-tools",
  "open",
@@ -2606,6 +2607,44 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "meka-runtime"
+version = "0.96.2"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "futures",
+ "humantime-serde",
+ "image",
+ "libc",
+ "meka-agent",
+ "meka-base",
+ "meka-mcp",
+ "meka-provider",
+ "meka-store",
+ "meka-tools",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "utoipa",
+ "uuid",
+ "yaml_serde",
 ]
 
 [[package]]

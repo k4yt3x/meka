@@ -15,17 +15,17 @@ use meka_base::{
     inbox::{InboxItem, InboxOrigin, InboxState},
     turn::{TurnRecord, TurnSource, TurnStatus, TurnUsage},
 };
+use meka_runtime::event::{
+    Event, HistoryChange, InboxChange, LiveExtras, MessageRef, Notice, NoticeKind, PartDelta,
+    PartEvent, PartKind, PartRef, Preview, Recorded, Row, RowPosition, Snapshot, TurnClosing,
+    TurnEvent, TurnOpening, Withdrawal,
+};
 use uuid::Uuid;
 
 use super::{
     Entry, Item, ToolState, Transcript, composing_call, progress_line,
     rows::{Blocks, Drawn, draw_row, drawn_content, stop_piece},
     settle_call,
-};
-use crate::runtime::event::{
-    Event, HistoryChange, InboxChange, LiveExtras, MessageRef, Notice, NoticeKind, PartDelta,
-    PartEvent, PartKind, PartRef, Preview, Recorded, Row, RowPosition, Snapshot, TurnClosing,
-    TurnEvent, TurnOpening, Withdrawal,
 };
 
 /// What the transcript holds between the events it takes: what the parts drew, the turn in flight,

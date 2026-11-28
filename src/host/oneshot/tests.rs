@@ -11,12 +11,12 @@ use meka_base::{
     turn::{CancelReason, TurnRecord},
 };
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
+use meka_runtime::event::{MessageRef, PartRef, Recorded, RowPosition};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::runtime::event::{MessageRef, PartRef, Recorded, RowPosition};
 
 /// A terminal gets the answer without the escapes a model may have copied from what it read,
 /// and a pipe gets it byte for byte.
@@ -161,7 +161,7 @@ fn a_nudge_starts_a_paragraph_in_the_report() {
 /// notices in order and the compactions with their facts.
 #[test]
 fn a_report_gathers_the_turns_calls_usage_and_notices() {
-    let notice = Event::Notice(crate::runtime::event::Notice {
+    let notice = Event::Notice(meka_runtime::event::Notice {
         level: NoticeLevel::Warn,
         text: "a warning".to_string(),
         kind: NoticeKind::Advisory,
@@ -478,7 +478,7 @@ impl Fixture {
 
     /// The store as the run left it, opened again.
     async fn store(&self) -> meka_store::Store {
-        let path = crate::runtime::assembly::store_path(&self.directories).expect("its path");
+        let path = meka_runtime::assembly::store_path(&self.directories).expect("its path");
         meka_store::Store::open(&path, &meka_store::migrations::Context::default(), clock())
             .await
             .expect("the store opens again")

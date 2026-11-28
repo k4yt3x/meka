@@ -10,29 +10,27 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use meka_base::error::{ErrorKind, MekaError};
+use meka_runtime::{
+    catalog::{ImportBinding, MAX_IMPORT_SESSIONS, SessionExport, parse_session_export},
+    edits::{Compact, RewindTo},
+    event::RowPosition,
+    history::HistoryEdge,
+    view::TurnView,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{
-        errors::{ProblemDetail, api_wording},
-        messages::{
-            HistoryItem, check_if_match, conversation_etag, if_match_tags, precondition_failed,
-            recorded_history_item, refusal,
-        },
-        scope,
-        sessions::{agent_build_problem, busy_or_held},
-        state::ServeState,
-        turn::at_the_cap,
+use crate::host::http::{
+    errors::{ProblemDetail, api_wording},
+    messages::{
+        HistoryItem, check_if_match, conversation_etag, if_match_tags, precondition_failed,
+        recorded_history_item, refusal,
     },
-    runtime::{
-        catalog::{ImportBinding, MAX_IMPORT_SESSIONS, SessionExport, parse_session_export},
-        edits::{Compact, RewindTo},
-        event::RowPosition,
-        history::HistoryEdge,
-    },
-    view::TurnView,
+    scope,
+    sessions::{agent_build_problem, busy_or_held},
+    state::ServeState,
+    turn::at_the_cap,
 };
 
 /// `POST /v1/sessions/{id}/compact`: summarize the conversation now.
@@ -276,7 +274,7 @@ pub(crate) async fn turns(
         ("turn_id" = Uuid, Path, description = "Turn UUID, as `turn.started` and the 202 of a detached request name it"),
     ),
     responses(
-        (status = 200, description = "The turn, with its ending once it has one", body = crate::view::TurnView),
+        (status = 200, description = "The turn, with its ending once it has one", body = meka_runtime::view::TurnView),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "Session not found (`/errors/session-not-found`), or no turn of it has this id (`/errors/not-found`)", body = ProblemDetail),
@@ -485,7 +483,7 @@ pub(crate) struct TurnsQuery {
 pub(crate) struct TurnsResponse {
     pub(crate) session_id: Uuid,
     /// Newest first.
-    pub(crate) turns: Vec<crate::view::TurnView>,
+    pub(crate) turns: Vec<meka_runtime::view::TurnView>,
     /// The id to pass back as `before` for the next page, when turns remain.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) next_before: Option<Uuid>,

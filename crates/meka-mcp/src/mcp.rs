@@ -1903,10 +1903,10 @@ impl McpClientManager {
 
     /// Put `config`'s policy keys in place on the running server of the same name, keeping its
     /// connection: the door for a change the connection is not made from, a permission or a tool
-    /// list, which `installation::mcp::same_connection` tells apart. A connected server
-    /// lists its tools again under the new policy, and every session's registry takes the new
-    /// set. A listing that fails restarts the server instead, so a narrowed policy is never left
-    /// standing on tools built under the wider one. Answers whether the connection was kept.
+    /// list, which `meka_runtime::installation::mcp::same_connection` tells apart. A connected
+    /// server lists its tools again under the new policy, and every session's registry takes the
+    /// new set. A listing that fails restarts the server instead, so a narrowed policy is never
+    /// left standing on tools built under the wider one. Answers whether the connection was kept.
     pub async fn reconfigure_server(self: &Arc<Self>, config: &McpServerConfig) -> Result<bool> {
         let Some(entry) = self.entry(&config.name) else {
             return Err(MekaError::McpConnection {
@@ -2098,10 +2098,10 @@ impl McpClientManager {
             // and if the second attempt loses, `record_connect_failure` overwrites a working
             // `Connected` with `Failed`. Servers past `stdio_concurrency` sit `Pending` for
             // seconds, which is when a dashboard polling `GET /v1/mcp` sees "not connected" and
-            // tries to help. The one caller (the runtime's MCP door, `runtime::doors`) reads the
-            // state first and answers it, which HTTP sends as 200 `pending`, because over the wire
-            // a refusal reads as "the server failed" when nothing was attempted; this arm is the
-            // backstop, and the door's own check is what produces the 200.
+            // tries to help. The one caller (the runtime's MCP door, `meka_runtime::doors`) reads
+            // the state first and answers it, which HTTP sends as 200 `pending`, because over the
+            // wire a refusal reads as "the server failed" when nothing was attempted; this arm is
+            // the backstop, and the door's own check is what produces the 200.
             ServerState::Pending => {
                 return Err(MekaError::McpConnection {
                     server_name: server_name.to_string(),

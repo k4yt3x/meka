@@ -672,7 +672,7 @@ pub fn require_model<'a>(profile: &str, model: Option<&'a str>) -> crate::error:
 /// they pick: what a run resolves at startup and every session on a host resolves against.
 ///
 /// A snapshot, replaced whole and only when a host serves the file, after a write of its own or a
-/// reload (`runtime::assembly::SharedDeps::write_installation`). Never re-read per request:
+/// reload (`meka_runtime::assembly::SharedDeps::write_installation`). Never re-read per request:
 /// `config.toml` is hand-edited and has no change feed, so a half-written file could take a
 /// running server's sessions down, and which account a turn bills would depend on when the turn
 /// happened to run. A `meka profile add` in another process is therefore invisible to a running

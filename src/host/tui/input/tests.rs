@@ -433,7 +433,7 @@ fn accepting_a_completion_replaces_the_token_it_completes() {
 
 /// The recall table is the store's, so a migrated store has to exist before the recall can
 /// be opened on it.
-async fn recall_in(temp: &tempfile::TempDir) -> crate::runtime::doors::Recall {
+async fn recall_in(temp: &tempfile::TempDir) -> meka_runtime::doors::Recall {
     let path = temp.path().join("meka.db");
     let store = meka_store::Store::open(
         &path,
@@ -442,7 +442,7 @@ async fn recall_in(temp: &tempfile::TempDir) -> crate::runtime::doors::Recall {
     )
     .await
     .expect("a migrated store");
-    crate::runtime::doors::Recall::open_for_test(&store).expect("recall")
+    meka_runtime::doors::Recall::open_for_test(&store).expect("recall")
 }
 
 /// The editing keys are Emacs's: Ctrl+U kills to the start of the line, Ctrl+K to its end,

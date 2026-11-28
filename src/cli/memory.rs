@@ -9,8 +9,7 @@ use meka_base::{
     error::{MekaError, Result},
     memory,
 };
-
-use crate::runtime::{
+use meka_runtime::{
     doors::{
         BodyWrite, ExportedMemoryFile, IfExists, Memories, MemoryFilter, MemoryView, MemoryWrite,
     },
@@ -74,9 +73,9 @@ pub(crate) async fn list(
 ) -> Result<()> {
     let index = memories.list(filter).await?;
     if format == crate::cli::OutputFormat::Json {
-        let views: Vec<crate::view::MemoryDetail> = index
+        let views: Vec<meka_runtime::view::MemoryDetail> = index
             .iter()
-            .map(|memory| crate::view::MemoryDetail::new(memory, None))
+            .map(|memory| meka_runtime::view::MemoryDetail::new(memory, None))
             .collect();
         crate::cli::write_json_listing("memories", &views)?;
         return Ok(());
@@ -131,7 +130,7 @@ pub(crate) async fn run_get(
         .await?;
     let (entry, referenced_by) = (shown.memory, shown.referenced_by);
     if format == crate::cli::OutputFormat::Json {
-        let mut detail = crate::view::MemoryDetail::new(&entry, None);
+        let mut detail = meka_runtime::view::MemoryDetail::new(&entry, None);
         detail.referenced_by = Some(referenced_by);
         crate::cli::write_json(&detail)?;
         return Ok(());
@@ -218,7 +217,7 @@ pub(crate) async fn show(
     let entry = memories.show(name, view).await?.memory;
     if format == crate::cli::OutputFormat::Json {
         let body = entry.body.clone().unwrap_or_default();
-        crate::cli::write_json(&crate::view::MemoryDetail::new(&entry, Some(body)))?;
+        crate::cli::write_json(&meka_runtime::view::MemoryDetail::new(&entry, Some(body)))?;
         return Ok(());
     }
     let body = memory::render_for_model(&entry.body.unwrap_or_default());

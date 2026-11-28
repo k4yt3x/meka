@@ -15,26 +15,24 @@ use axum::{
 };
 use futures::{Stream, StreamExt as _};
 use meka_base::{error::MekaError, frontend::APPROVAL_TIMEOUT};
+use meka_runtime::{
+    catalog::Listed,
+    event::{Event, EventId, Published, ReadFrom},
+    handle::SessionHandle,
+    observer::{ElicitationKinds, Observer, Subscription},
+    process::Runtime,
+    stream::ProcessEvent,
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        frames::{Out, Reader, ReaderTerms, RecordDue, ServerFeed},
-        scope,
-        sessions::{SessionCapabilities, agent_build_problem, capabilities_from_row},
-        sse::{SseEvent, SseEventType},
-        state::ServeState,
-    },
-    runtime::{
-        catalog::Listed,
-        event::{Event, EventId, Published, ReadFrom},
-        handle::SessionHandle,
-        observer::{ElicitationKinds, Observer, Subscription},
-        process::Runtime,
-        stream::ProcessEvent,
-    },
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    frames::{Out, Reader, ReaderTerms, RecordDue, ServerFeed},
+    scope,
+    sessions::{SessionCapabilities, agent_build_problem, capabilities_from_row},
+    sse::{SseEvent, SseEventType},
+    state::ServeState,
 };
 
 /// How many sessions up a sub-agent's feed looks for the root whose capabilities it is read
@@ -474,7 +472,7 @@ pub(crate) fn subagent_not_running(id: Uuid, parent: Option<Uuid>) -> ProblemDet
         StatusCode::CONFLICT,
         format!(
             "{}, which is not running in this process; its feed exists while its parent runs it",
-            crate::runtime::catalog::SpawnTerms { parent }.describe(id)
+            meka_runtime::catalog::SpawnTerms { parent }.describe(id)
         ),
     )
     .with("session_id", id.to_string())

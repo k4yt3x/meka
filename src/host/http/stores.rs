@@ -8,18 +8,18 @@ use axum::{
     http::StatusCode,
 };
 use meka_base::{error::MekaError, skills::SkillWrite};
+use meka_runtime::{
+    apply::InstallationEdit,
+    view::{MemoryDetail, ProjectView, SkillDetail},
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        installation::refusal,
-        scope,
-        state::ServeState,
-    },
-    runtime::apply::InstallationEdit,
-    view::{MemoryDetail, ProjectView, SkillDetail},
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    installation::refusal,
+    scope,
+    state::ServeState,
 };
 
 /// `GET /v1/skills/{name}`: one skill, body included.
@@ -429,7 +429,7 @@ pub(crate) async fn projects(
     tag = "projects",
     request_body = ProjectNameRequest,
     responses(
-        (status = 201, description = "Project added", body = crate::view::ProjectView),
+        (status = 201, description = "Project added", body = meka_runtime::view::ProjectView),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
@@ -466,7 +466,7 @@ pub(crate) async fn create_project(
     params(("name" = String, Path, description = "Project name")),
     request_body = ProjectNameRequest,
     responses(
-        (status = 200, description = "The project under its new name", body = crate::view::ProjectView),
+        (status = 200, description = "The project under its new name", body = meka_runtime::view::ProjectView),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "No such project", body = ProblemDetail),
@@ -639,9 +639,9 @@ pub(crate) struct MemoryListQuery {
 impl MemoryListQuery {
     /// The memories the query selects: the same filter the agent's tool and the CLI take, so the
     /// three doors select the same rows.
-    pub(crate) fn filter(&self) -> Result<crate::runtime::doors::MemoryFilter, ProblemDetail> {
-        Ok(crate::runtime::doors::MemoryFilter {
-            view: crate::runtime::doors::MemoryView::for_operator(self.project.as_deref()),
+    pub(crate) fn filter(&self) -> Result<meka_runtime::doors::MemoryFilter, ProblemDetail> {
+        Ok(meka_runtime::doors::MemoryFilter {
+            view: meka_runtime::doors::MemoryView::for_operator(self.project.as_deref()),
             referencing: self
                 .referencing
                 .clone()
@@ -682,8 +682,8 @@ pub(crate) struct MemoryLookupQuery {
 
 impl MemoryLookupQuery {
     /// The tiers the name is looked for in, as an operator sees them.
-    pub(crate) fn view(&self) -> crate::runtime::doors::MemoryView {
-        crate::runtime::doors::MemoryView::for_operator(self.project.as_deref())
+    pub(crate) fn view(&self) -> meka_runtime::doors::MemoryView {
+        meka_runtime::doors::MemoryView::for_operator(self.project.as_deref())
     }
 }
 
@@ -732,10 +732,10 @@ pub(crate) struct WriteMemoryRequest {
 impl WriteMemoryRequest {
     /// The write of memory `name` the body asks for, as the memory door takes it: every door's
     /// rules are the door's to ask, an existing memory updated or moved.
-    pub(crate) fn into_write(self, name: String) -> crate::runtime::doors::MemoryWrite {
-        crate::runtime::doors::MemoryWrite {
+    pub(crate) fn into_write(self, name: String) -> meka_runtime::doors::MemoryWrite {
+        meka_runtime::doors::MemoryWrite {
             name,
-            view: crate::runtime::doors::MemoryView::All,
+            view: meka_runtime::doors::MemoryView::All,
             project: self.project,
             description: Some(self.description),
             tags: self.tags,
@@ -746,7 +746,7 @@ impl WriteMemoryRequest {
             source: self.source,
             expires: self.expires,
             verified: self.verified.unwrap_or(false),
-            if_exists: crate::runtime::doors::IfExists::Replace,
+            if_exists: meka_runtime::doors::IfExists::Replace,
         }
     }
 }
@@ -801,7 +801,7 @@ pub(crate) struct WriteInstructionsRequest {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ProjectsResponse {
-    pub(crate) projects: Vec<crate::view::ProjectView>,
+    pub(crate) projects: Vec<meka_runtime::view::ProjectView>,
 }
 
 /// The body of `POST /v1/projects` and of `PATCH /v1/projects/{name}`.

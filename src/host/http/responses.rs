@@ -10,22 +10,20 @@ use meka_base::{
     error::MekaError,
     frontend::{APPROVAL_TIMEOUT, ElicitationResponse},
 };
+use meka_runtime::{
+    event::{Answer, ApprovalAnswer, Event, PromptKind},
+    observer::{ElicitationKinds, Observer},
+};
 use serde::Deserialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        frames::prompt_of,
-        scope,
-        sessions::agent_build_problem,
-        state::ServeState,
-    },
-    runtime::{
-        event::{Answer, ApprovalAnswer, Event, PromptKind},
-        observer::{ElicitationKinds, Observer},
-    },
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    frames::prompt_of,
+    scope,
+    sessions::agent_build_problem,
+    state::ServeState,
 };
 
 #[utoipa::path(
@@ -330,7 +328,7 @@ pub(crate) fn subagent_has_no_prompts(session_id: Uuid, parent: Option<Uuid>) ->
     };
     let detail = format!(
         "{}{remedy}",
-        crate::runtime::catalog::SpawnTerms { parent }.describe(session_id)
+        meka_runtime::catalog::SpawnTerms { parent }.describe(session_id)
     );
     ProblemDetail::new(
         ErrorKind::SessionNotDrivable,

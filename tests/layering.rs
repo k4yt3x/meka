@@ -39,16 +39,16 @@ const RANKS: &[(&str, u32)] = &[
     // their own handler and draw with the same functions of `render`, so neither names the other.
     ("host", 1),
     ("cli", 1),
-    // The layer that owns sessions, between the hosts and the agent.
+    // Presentation, reached only from the layers that own a terminal; `render` draws what the
+    // runtime answers them, so it sits above the runtime.
+    ("relay", 2),
+    ("render", 3),
+    // `meka-runtime`. The layer that owns sessions, between the hosts and the agent.
     ("runtime", 4),
     // The installation's editor: the doors both surfaces write `config.toml` and the credential
     // rows through, below them so neither prompts nor bodies reach it, and below the runtime,
     // which serves the file after each write.
     ("installation", 5),
-    // Presentation, reached only from the layers that own a terminal; `render` draws what the
-    // runtime answers them, so it sits above the runtime.
-    ("relay", 2),
-    ("render", 3),
     // The JSON shapes both hosts print, converted from the domain types below them.
     ("view", 6),
     // The scheduler runs schedules; `schedule`, in the base, is what a schedule is.
@@ -116,6 +116,7 @@ const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[
     ("mcp", &[]),
     ("tools", &["session", "background"]),
     ("agent", &["prompt"]),
+    ("runtime", &["installation", "scheduler", "view"]),
 ];
 
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
@@ -834,7 +835,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: the screen's elapsed times",
     ),
     (
-        "src/installation/account.rs",
+        "crates/meka-runtime/src/installation/account.rs",
         "a login's token expiry, told on the wall clock",
     ),
     (
@@ -1167,7 +1168,7 @@ const PROCESS_STARTERS: &[(&str, &str)] = &[
          would close it with the call",
     ),
     (
-        "src/scheduler.rs",
+        "crates/meka-runtime/src/scheduler.rs",
         "a schedule's shell gate, through `process::spawn_tree`",
     ),
     (

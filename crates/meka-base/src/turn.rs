@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::error::MekaError;
 
 /// One turn as its row records it: when it began and, once it has, how it ended. A surface shows
-/// it as a `view::TurnView`, which words its failure.
+/// it as a `meka_runtime::view::TurnView`, which words its failure.
 ///
 /// `ended_at` and `status` are absent together on a turn that began and has not ended: the one
 /// in flight, or one the process died under. Whether it is the former is `turn_in_flight` on

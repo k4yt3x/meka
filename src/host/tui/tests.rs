@@ -18,6 +18,6 @@ fn the_send_classes_spell_the_inbox_classes() {
 fn the_screen_retries_an_inbox_item_as_long_as_every_host_does() {
     assert_eq!(
         INBOX_RETRY_CEILING,
-        crate::runtime::process::DEFAULT_INBOX_RETRY_CEILING
+        meka_runtime::process::DEFAULT_INBOX_RETRY_CEILING
     );
 }

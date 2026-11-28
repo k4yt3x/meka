@@ -1,11 +1,10 @@
-use super::*;
-use crate::{
-    host::tui::model::Settings,
-    runtime::event::{
-        Event, MessageRef, OpenedOn, PartDelta, PartEvent, PartKind, PartRef, Recorded, Row,
-        RowPosition, TurnEvent, TurnOpening,
-    },
+use meka_runtime::event::{
+    Event, MessageRef, OpenedOn, PartDelta, PartEvent, PartKind, PartRef, Recorded, Row,
+    RowPosition, TurnEvent, TurnOpening,
 };
+
+use super::*;
+use crate::host::tui::model::Settings;
 
 /// A turn a person opened, as the session tells it.
 fn turn_opened() -> Event {
@@ -3003,7 +3002,7 @@ fn a_collapsible_item_lights_up_under_the_mouse() {
 #[test]
 fn a_page_loaded_above_leaves_the_view_where_it_was() {
     use meka_base::conversation::{ContentBlock, Message, Role};
-    let page = |first: i64, words: &[&str], more: bool| crate::runtime::history::HistoryPage {
+    let page = |first: i64, words: &[&str], more: bool| meka_runtime::history::HistoryPage {
         entries: words
             .iter()
             .enumerate()

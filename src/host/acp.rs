@@ -48,6 +48,10 @@ use agent_client_protocol::{
 };
 use futures::io::AsyncRead;
 use meka_base::{config::ResolvedConfig, turn::CancelReason};
+use meka_runtime::{
+    handle::{Pending, SessionHandle, Stopped},
+    process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
+};
 use tokio_util::{
     compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt},
     sync::CancellationToken,
@@ -55,10 +59,6 @@ use tokio_util::{
 use uuid::Uuid;
 
 use self::updates::{HostStop, Updates};
-use crate::runtime::{
-    handle::{Pending, SessionHandle, Stopped},
-    process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
-};
 
 /// How long a session the editor leaves alone stays resident: a day is long past the point where
 /// an editor still means to use it, and its next request opens it again.

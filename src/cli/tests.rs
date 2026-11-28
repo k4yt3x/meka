@@ -20,7 +20,7 @@ use super::*;
 pub(crate) async fn commands_runtime_over(
     directory: &std::path::Path,
     config: &str,
-) -> (crate::runtime::process::Runtime, meka_store::Store) {
+) -> (meka_runtime::process::Runtime, meka_store::Store) {
     std::fs::create_dir_all(directory).expect("a configuration directory");
     std::fs::write(directory.join("config.toml"), config).expect("config.toml");
     let directories = Directories::new(Some(directory.to_path_buf()), None);
@@ -31,7 +31,7 @@ pub(crate) async fn commands_runtime_over(
         &directories,
     );
     (
-        crate::runtime::process::Runtime::for_commands(config, store.clone()),
+        meka_runtime::process::Runtime::for_commands(config, store.clone()),
         store,
     )
 }

@@ -5,11 +5,11 @@
 //! agent creates schedules through `schedule_create`, where the session is unambiguous.
 
 use meka_base::{error::Result, schedule::Schedule};
+use meka_runtime::{process::Runtime, schedules::ListedSchedule};
 
 use crate::{
     cli::ScheduleAction,
     render::schedule::{Resolvable, no_schedules, show_lines, table, withheld_words},
-    runtime::{process::Runtime, schedules::ListedSchedule},
 };
 
 pub(crate) async fn run(runtime: &Runtime, action: &ScheduleAction) -> anyhow::Result<()> {
@@ -78,7 +78,8 @@ fn render(
     format: crate::cli::OutputFormat,
 ) -> Result<()> {
     if format == crate::cli::OutputFormat::Json {
-        let views: Vec<crate::view::ScheduleView> = listed.iter().map(schedule_view).collect();
+        let views: Vec<meka_runtime::view::ScheduleView> =
+            listed.iter().map(schedule_view).collect();
         crate::cli::write_json_listing("schedules", &views)?;
         return Ok(());
     }
@@ -120,12 +121,12 @@ async fn show(runtime: &Runtime, id_prefix: &str, format: crate::cli::OutputForm
 /// in the store, so the gate's command is always given. `withheld` is present only with a reason
 /// the schedule cannot fire, as on the wire: this process cannot resolve a tool gate, and "cannot
 /// tell" is not a reason.
-fn schedule_view(listed: &ListedSchedule) -> crate::view::ScheduleView {
+fn schedule_view(listed: &ListedSchedule) -> meka_runtime::view::ScheduleView {
     let withheld = match &listed.withheld {
         meka_base::schedule::Withheld::Yes(reason) => Some(reason.clone()),
         meka_base::schedule::Withheld::No | meka_base::schedule::Withheld::Undetermined => None,
     };
-    crate::view::ScheduleView::new(&listed.schedule, true, withheld)
+    meka_runtime::view::ScheduleView::new(&listed.schedule, true, withheld)
 }
 
 /// `meka schedule cancel <id>`: the schedule an id or a unique prefix of one names, over every

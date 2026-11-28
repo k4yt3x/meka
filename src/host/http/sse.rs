@@ -24,7 +24,7 @@ pub(crate) struct SseEvent {
 pub(crate) struct ContextCompacted {
     pub(crate) compaction_id: String,
     #[serde(flatten)]
-    pub(crate) compaction: crate::view::CompactionView,
+    pub(crate) compaction: meka_runtime::view::CompactionView,
 }
 
 /// Stable event-name strings shipped on the wire. Keep these in lockstep with the HTTP API docs.

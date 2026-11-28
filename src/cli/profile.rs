@@ -1,20 +1,18 @@
 //! `meka profile` subcommand suite: the flags, the prompts and the listing, over the doors in
-//! [`crate::installation::profile`].
+//! [`meka_runtime::installation::profile`].
 
 use meka_base::config;
-
-use super::account::{prompt_line, prompt_yes_no};
-use crate::{
-    cli::ProfileAction,
-    installation::{
-        Patch,
-        account::validate_backend,
-        profile::{
-            ParametersChange, ProfileChanges, ProfileTuning, edit_profile, parameter_from_literal,
-            refuse_unsendable_parameters, remove_profile, rename_profile, write_profile,
-        },
+use meka_runtime::installation::{
+    Patch,
+    account::validate_backend,
+    profile::{
+        ParametersChange, ProfileChanges, ProfileTuning, edit_profile, parameter_from_literal,
+        refuse_unsendable_parameters, remove_profile, rename_profile, write_profile,
     },
 };
+
+use super::account::{prompt_line, prompt_yes_no};
+use crate::cli::ProfileAction;
 
 /// Dispatch a `meka profile` subcommand.
 pub(crate) async fn run(
@@ -90,7 +88,7 @@ fn run_add(
     directories: &meka_base::paths::Directories,
     tuning_flags: ProfileTuning,
 ) -> anyhow::Result<()> {
-    crate::installation::refuse_an_unusable_name("profile", name)?;
+    meka_runtime::installation::refuse_an_unusable_name("profile", name)?;
     // Hard-fails on an unparseable config rather than warning: this guard is the only thing
     // standing between `profile add <existing>` and `upsert_profile_document` replacing the
     // profile's table, and an empty parsed map defeats it.
@@ -506,7 +504,7 @@ fn run_list(
 /// One list for both formats, so the marker cannot be computed one way for plain and another for
 /// JSON. A profile on a missing account is listed without a backend and [`report_broken_profiles`]
 /// says so on stderr.
-fn profile_views(config_file: &config::ConfigFile) -> Vec<crate::view::ProfileView> {
+fn profile_views(config_file: &config::ConfigFile) -> Vec<meka_runtime::view::ProfileView> {
     let (default_profile, _) = config::select_profile(
         config_file.default_profile.clone(),
         config::ProfileRequest::DefaultProfile,
@@ -516,7 +514,7 @@ fn profile_views(config_file: &config::ConfigFile) -> Vec<crate::view::ProfileVi
         .profiles
         .iter()
         .map(|(name, profile)| {
-            crate::view::ProfileView::from_config(
+            meka_runtime::view::ProfileView::from_config(
                 name,
                 profile,
                 &config_file.accounts,

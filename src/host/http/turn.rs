@@ -17,27 +17,25 @@ use meka_base::{
     image::ImageSource,
     turn::CancelReason,
 };
+use meka_runtime::{
+    catalog::Listed,
+    event::{Event, ReadFrom, TurnEvent},
+    handle::{NewTurn, Pending, SessionHandle, TurnAdmitted, TurnInput, TurnOrigin},
+    observer::{ElicitationKinds, Observer, Subscription},
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{
-    host::http::{
-        errors::{ErrorKind, ProblemDetail},
-        feed::{Reading, Source, capabilities, frames_of, sse_response},
-        frames::{HeldAnswer, Reader, ReaderTerms},
-        idempotency::{IdempotencyTicket, LookupOutcome, hash_body},
-        scope,
-        sessions::{agent_build_problem, turn_in_flight_conflict},
-        state::ServeState,
-    },
-    runtime::{
-        catalog::Listed,
-        event::{Event, ReadFrom, TurnEvent},
-        handle::{NewTurn, Pending, SessionHandle, TurnAdmitted, TurnInput, TurnOrigin},
-        observer::{ElicitationKinds, Observer, Subscription},
-    },
+use crate::host::http::{
+    errors::{ErrorKind, ProblemDetail},
+    feed::{Reading, Source, capabilities, frames_of, sse_response},
+    frames::{HeldAnswer, Reader, ReaderTerms},
+    idempotency::{IdempotencyTicket, LookupOutcome, hash_body},
+    scope,
+    sessions::{agent_build_problem, turn_in_flight_conflict},
+    state::ServeState,
 };
 
 #[utoipa::path(
@@ -52,7 +50,7 @@ use crate::{
     request_body = TurnRequest,
     responses(
         (status = 200, description = "A held turn's response: the assembled turn (stream=false) or its live SSE stream (stream=true). The application/json schema applies only to the former.", body = TurnResponse),
-        (status = 202, description = "A detached request's turn was admitted (detach=true, stream=false): the body is the turn record and `Location` names it under `/turns/{turn_id}`", body = crate::view::TurnView),
+        (status = 202, description = "A detached request's turn was admitted (detach=true, stream=false): the body is the turn record and `Location` names it under `/turns/{turn_id}`", body = meka_runtime::view::TurnView),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "Session not found", body = ProblemDetail),
@@ -601,7 +599,7 @@ pub(crate) struct TurnOptions {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct TurnResponse {
     #[serde(flatten)]
-    pub(crate) record: crate::view::TurnView,
+    pub(crate) record: meka_runtime::view::TurnView,
     /// The model's words when `stop_reason` is `refusal` and it wrote any: its refusal, else the
     /// text it wrote before the stop; omitted otherwise. Mirrors the `refusal_text` field on the
     /// streaming `turn.finished` event, so blocking and streaming clients share the same shape.
@@ -935,7 +933,7 @@ pub(crate) fn accepted_response(
     (
         StatusCode::ACCEPTED,
         [(axum::http::header::LOCATION, location)],
-        Json(crate::view::TurnView::new(
+        Json(meka_runtime::view::TurnView::new(
             record,
             crate::host::http::errors::api_wording,
         )),
@@ -954,7 +952,7 @@ pub(crate) async fn commit_accepted(
     let Some(ticket) = ticket else {
         return;
     };
-    match serde_json::to_vec(&crate::view::TurnView::new(
+    match serde_json::to_vec(&meka_runtime::view::TurnView::new(
         record,
         crate::host::http::errors::api_wording,
     )) {

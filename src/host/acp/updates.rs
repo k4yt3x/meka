@@ -25,6 +25,16 @@ use meka_base::{
     turn::{CancelReason, TurnError, TurnSource, TurnStatus},
     workspace::SharedCwd,
 };
+use meka_runtime::{
+    catalog::Blob,
+    event::{
+        Answer, ApprovalAnswer, CheckpointCall, CompactionEvent, Event, InboxChange, MessageRef,
+        Notice, NoticeKind, OpenedOn, PartDelta, PartEvent, PartKind, PartRef, Preview, Prompt,
+        PromptEvent, PromptId, PromptKind, PromptOutcome, Recorded, Row, SessionRecord,
+        SessionSettings, Snapshot, TurnClosing, TurnEvent, TurnOpening, Unasked, Withdrawal,
+    },
+    handle::SettingChange,
+};
 use uuid::Uuid;
 
 use super::{
@@ -41,16 +51,6 @@ use super::{
     messages::{checklist_to_plan, notice_update, out_of_band_prompt_update, reply_update},
     options::mode_id_for,
     prompt::{acp_stop_reason, usage_of},
-};
-use crate::runtime::{
-    catalog::Blob,
-    event::{
-        Answer, ApprovalAnswer, CheckpointCall, CompactionEvent, Event, InboxChange, MessageRef,
-        Notice, NoticeKind, OpenedOn, PartDelta, PartEvent, PartKind, PartRef, Preview, Prompt,
-        PromptEvent, PromptId, PromptKind, PromptOutcome, Recorded, Row, SessionRecord,
-        SessionSettings, Snapshot, TurnClosing, TurnEvent, TurnOpening, Unasked, Withdrawal,
-    },
-    handle::SettingChange,
 };
 
 /// What the translator gives its reader to do, in order.
@@ -218,7 +218,7 @@ pub(crate) struct Updates {
     /// The changes the editor asked for that no event has told yet.
     marks: Vec<Mark>,
     /// The blocks of the last user row drawn live, which a `Join` that takes it holds again.
-    last_user_row: Option<(crate::runtime::event::RowPosition, Vec<MekaBlock>)>,
+    last_user_row: Option<(meka_runtime::event::RowPosition, Vec<MekaBlock>)>,
     /// What a `Join` took, which the joined row that follows repeats.
     taken: Vec<MekaBlock>,
     /// The next user row's items come in behind an interrupt: a reply cut for one, or a `Join`.
@@ -622,9 +622,9 @@ impl Updates {
                         live,
                     ) => {
                         let summary = match live {
-                            Some(crate::runtime::event::LiveExtras::ToolUse {
-                                display_summary,
-                            }) => display_summary.clone(),
+                            Some(meka_runtime::event::LiveExtras::ToolUse { display_summary }) => {
+                                display_summary.clone()
+                            }
                             _ => None,
                         };
                         self.call_opened(id, name, input, summary.as_deref(), true, said);
@@ -640,7 +640,7 @@ impl Updates {
                     ) => {
                         self.calls.remove(part);
                         let metadata = match live {
-                            Some(crate::runtime::event::LiveExtras::ToolResult(metadata)) => {
+                            Some(meka_runtime::event::LiveExtras::ToolResult(metadata)) => {
                                 Some(metadata.clone())
                             }
                             _ => None,
@@ -975,7 +975,7 @@ impl Updates {
             } = block
             {
                 // The live card's title, read off the call alone.
-                let summary = crate::runtime::event::resolve_primary_param(name, input);
+                let summary = meka_runtime::event::resolve_primary_param(name, input);
                 self.call_opened(id, name, input, summary.as_deref(), false, said);
             }
         }

@@ -10,6 +10,13 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use meka_base::{error::MekaError, text::Precision};
+use meka_runtime::{
+    catalog::{ImportBinding, Listed, Page, SessionFilter, SessionHit, SessionSweep},
+    edits::{Fork, RewindTo},
+    handle::SettingChange,
+    process::Runtime,
+    view::{SessionMatchView, SessionView},
+};
 
 use crate::{
     cli,
@@ -17,13 +24,6 @@ use crate::{
         SessionExportFormat, imported_sentence, read_archive, transcript_markdown,
         write_session_export,
     },
-    runtime::{
-        catalog::{ImportBinding, Listed, Page, SessionFilter, SessionHit, SessionSweep},
-        edits::{Fork, RewindTo},
-        handle::SettingChange,
-        process::Runtime,
-    },
-    view::{SessionMatchView, SessionView},
 };
 
 /// The listing's columns: an id prefix every session command accepts, the timestamp, the profile
@@ -597,7 +597,7 @@ pub(crate) async fn import_session(
     } else {
         read_archive(std::path::Path::new(input))?
     };
-    let export = crate::runtime::catalog::parse_session_export(raw.as_bytes())?;
+    let export = meka_runtime::catalog::parse_session_export(raw.as_bytes())?;
 
     // Version mismatch, an empty archive and a profile nothing here configures all surface here,
     // worded for the person who ran the command: the archive is theirs, so a refusal is about

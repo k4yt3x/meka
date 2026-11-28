@@ -458,7 +458,7 @@ async fn the_marks_made_before_the_snapshot_are_the_translator_s_once_it_is_buil
         said.extend(updates.take(&published.event));
         if matches!(
             &*published.event,
-            Event::Turn(crate::runtime::event::TurnEvent::Ended(_))
+            Event::Turn(meka_runtime::event::TurnEvent::Ended(_))
         ) {
             break;
         }
@@ -500,16 +500,12 @@ async fn an_inbox_turn_refused_before_it_starts_is_said_once_read() {
             .await
             .expect("moved");
         let session = host.resident(id).expect("open");
-        within(
-            session
-                .handle
-                .enqueue(crate::runtime::handle::NewInboxItem {
-                    class: meka_base::conversation::InboxClass::Followup,
-                    source: Some("test".to_string()),
-                    body: "read me".to_string(),
-                    key: None,
-                }),
-        )
+        within(session.handle.enqueue(meka_runtime::handle::NewInboxItem {
+            class: meka_base::conversation::InboxClass::Followup,
+            source: Some("test".to_string()),
+            body: "read me".to_string(),
+            key: None,
+        }))
         .await
         .expect("enqueued");
         let said = within(async {

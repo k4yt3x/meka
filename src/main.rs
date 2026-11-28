@@ -27,17 +27,13 @@
 
 mod cli;
 mod host;
-mod installation;
 mod relay;
 mod render;
-mod runtime;
-mod scheduler;
-mod view;
 
 use clap::Parser;
 use meka_base::config::ResolvedConfig;
+use meka_runtime::assembly::{FactsUnread, migration_context, store_path};
 use meka_store::Store;
-use runtime::assembly::{FactsUnread, migration_context, store_path};
 
 fn main() -> anyhow::Result<()> {
     let mut cli = cli::Cli::parse();
@@ -201,7 +197,7 @@ fn run_on_runtime(
         let config = ResolvedConfig::resolve(cli.overrides(), environment, directories);
         return runtime.block_on(async move {
             let (setup, asked) = host::oneshot::compaction_setup(config);
-            let opened = runtime::process::Runtime::open(setup).await?;
+            let opened = meka_runtime::process::Runtime::open(setup).await?;
             let interruptions = host::terminal::Interruptions::of_the_process();
             host::oneshot::compact(
                 opened,
@@ -528,10 +524,10 @@ async fn with_commands_runtime(
     cli: &cli::Cli,
     environment: &meka_base::config::Environment,
     directories: &meka_base::paths::Directories,
-    command: impl AsyncFnOnce(&runtime::process::Runtime) -> anyhow::Result<()>,
+    command: impl AsyncFnOnce(&meka_runtime::process::Runtime) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let config = ResolvedConfig::resolve(cli.overrides(), environment, directories);
-    let runtime = runtime::process::Runtime::for_commands(config, store.clone());
+    let runtime = meka_runtime::process::Runtime::for_commands(config, store.clone());
     let answered = command(&runtime).await;
     runtime.shutdown().await;
     answered
@@ -639,7 +635,7 @@ async fn async_main(
             anyhow::bail!("`--oneshot` requires `--prompt` or `--skill`");
         };
         let (setup, asked) = host::oneshot::setup(config);
-        let opened = runtime::process::Runtime::open(setup).await?;
+        let opened = meka_runtime::process::Runtime::open(setup).await?;
         let interruptions = host::terminal::Interruptions::of_the_process();
         return host::oneshot::run(opened, asked, opening, interruptions).await;
     }
@@ -647,7 +643,7 @@ async fn async_main(
         #[cfg(feature = "serve")]
         {
             let (setup, serving) = host::http::setup(config)?;
-            let opened = runtime::process::Runtime::open(setup).await?;
+            let opened = meka_runtime::process::Runtime::open(setup).await?;
             return host::http::run(opened, serving).await;
         }
         #[cfg(not(feature = "serve"))]
@@ -655,14 +651,14 @@ async fn async_main(
     }
     if acp_mode {
         let (setup, serving) = host::acp::setup(config);
-        let opened = runtime::process::Runtime::open(setup).await?;
+        let opened = meka_runtime::process::Runtime::open(setup).await?;
         return host::acp::run(opened, serving).await;
     }
     // The screen's log queue is attached by its setup, ahead of the runtime, so what opening the
     // runtime warns of is a row on the screen; a failure to open hands what was queued back to
     // stderr ahead of its own line.
     let (setup, launching) = host::tui::setup(config, option_env!("MEKA_GIT_REVISION"))?;
-    let opened = match runtime::process::Runtime::open(setup).await {
+    let opened = match meka_runtime::process::Runtime::open(setup).await {
         Ok(opened) => opened,
         Err(error) => {
             launching.release_logs();

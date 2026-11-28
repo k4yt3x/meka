@@ -162,7 +162,7 @@ impl CallIds {
 /// which a command line is not.
 pub(super) fn background_report_call(task: &meka_base::task::BackgroundTask) -> ToolCall {
     let is_command = tool_kind_for(&task.tool) == ToolKind::Execute;
-    let label = crate::runtime::tree::shown_label(task);
+    let label = meka_runtime::tree::shown_label(task);
     let mut content = vec![if is_command {
         console_content_block(&label)
     } else {
@@ -187,14 +187,14 @@ pub(super) fn background_report_call(task: &meka_base::task::BackgroundTask) -> 
     };
     ToolCall::new(
         format!("background/{}", task.id),
-        crate::runtime::tree::report_direction(std::slice::from_ref(task)),
+        meka_runtime::tree::report_direction(std::slice::from_ref(task)),
     )
     .kind(ToolKind::Other)
     .status(status)
     .content(content)
     .meta(terminal_meta(
         META_BACKGROUND,
-        serde_json::json!({ "task": crate::view::BackgroundTaskView::from(task.clone()) }),
+        serde_json::json!({ "task": meka_runtime::view::BackgroundTaskView::from(task.clone()) }),
     ))
 }
 
@@ -205,12 +205,12 @@ pub(super) fn background_report_calls(
     known: &[meka_base::task::BackgroundTask],
     task_ids: &[String],
 ) -> Vec<ToolCall> {
-    let tasks = crate::runtime::tree::reported_tasks(known, task_ids);
+    let tasks = meka_runtime::tree::reported_tasks(known, task_ids);
     if tasks.is_empty() {
         return vec![
             ToolCall::new(
                 format!("background/{}", task_ids.join("+")),
-                crate::runtime::tree::replayed_report_direction(known, task_ids),
+                meka_runtime::tree::replayed_report_direction(known, task_ids),
             )
             .kind(ToolKind::Other)
             .status(ToolCallStatus::Completed),
@@ -625,7 +625,7 @@ pub(super) fn compacted_update(
     generation: u64,
     announced: bool,
 ) -> SessionUpdate {
-    let facts = serde_json::json!(crate::view::CompactionView::new(record, generation));
+    let facts = serde_json::json!(meka_runtime::view::CompactionView::new(record, generation));
     // An empty summary would leave an entry that opens onto nothing.
     let summary = (!meka_base::text::is_blank(&record.written_summary))
         .then(|| record.written_summary.clone());
@@ -736,7 +736,7 @@ pub(super) fn checkpoint_call(
     )>,
     cwd: &SharedCwd,
 ) -> ToolCall {
-    let display_summary = crate::runtime::event::resolve_primary_param(name, input);
+    let display_summary = meka_runtime::event::resolve_primary_param(name, input);
     let call = ToolCall::new(id, tool_call_title(name, display_summary.as_deref()))
         .kind(tool_kind_for(name))
         .locations(tool_locations(name, input, cwd))

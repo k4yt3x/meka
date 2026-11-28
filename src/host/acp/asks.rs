@@ -10,6 +10,11 @@ use agent_client_protocol::v1::schema::{
     WriteTextFileRequest,
 };
 use meka_base::frontend::{ElicitationPrompt, ElicitationResponse, PermissionOutcome};
+use meka_runtime::{
+    event::{Answer, ApprovalAnswer, ObserverId, Prompt, PromptId, PromptKind},
+    handle::SessionHandle,
+    prompt::{FileService, Served},
+};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -26,11 +31,6 @@ use super::{
     errors::classify_fs_error,
     messages::notice_update,
     updates::Ask,
-};
-use crate::runtime::{
-    event::{Answer, ApprovalAnswer, ObserverId, Prompt, PromptId, PromptKind},
-    handle::SessionHandle,
-    prompt::{FileService, Served},
 };
 
 /// What a request put to the editor asks the session's reader to do.

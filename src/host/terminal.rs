@@ -11,11 +11,11 @@ pub(crate) const INTERRUPT_DRAIN_GRACE: std::time::Duration = std::time::Duratio
 /// own exit path before it exits where it stands. It covers the turn's unwind (five seconds for the
 /// stopped command's tree to die, its output to drain and the reply to be saved), then
 /// [`BACKGROUND_EXIT_GRACE`] for the background tasks and
-/// [`crate::runtime::process::SHUTDOWN_BUDGET`] for the MCP servers, which bound their own parts of
+/// [`meka_runtime::process::SHUTDOWN_BUDGET`] for the MCP servers, which bound their own parts of
 /// the way out.
 pub(crate) const SIGNALED_EXIT_BOUND: std::time::Duration = std::time::Duration::from_secs(5)
     .saturating_add(BACKGROUND_EXIT_GRACE)
-    .saturating_add(crate::runtime::process::SHUTDOWN_BUDGET);
+    .saturating_add(meka_runtime::process::SHUTDOWN_BUDGET);
 /// What the nth Ctrl+C means.
 ///
 /// Split from the handler because the handler cannot be tested: it is a `tokio::spawn` around
@@ -223,8 +223,8 @@ pub(crate) enum Rung {
 /// found, which is the session's answer and not what the host last saw, and on the second rung
 /// stops every background task. What each host says of it, and how it leaves, is its own.
 pub(crate) async fn hear(
-    runtime: &crate::runtime::process::Runtime,
-    session: &crate::runtime::handle::SessionHandle,
+    runtime: &meka_runtime::process::Runtime,
+    session: &meka_runtime::handle::SessionHandle,
     ladder: &mut Ladder,
     heard: Interruption,
 ) -> Heard {
@@ -249,7 +249,7 @@ pub(crate) async fn hear(
 
 /// Stop the turn `session` runs, if any: the turn that ran.
 pub(crate) async fn stop(
-    session: &crate::runtime::handle::SessionHandle,
+    session: &meka_runtime::handle::SessionHandle,
     reason: meka_base::turn::CancelReason,
 ) -> Option<uuid::Uuid> {
     stopped(session.stop(None, reason).await)
@@ -257,7 +257,7 @@ pub(crate) async fn stop(
 
 /// The turn a stop's answer found running, if any.
 pub(crate) fn stopped(
-    answer: meka_base::error::Result<crate::runtime::handle::Stopped>,
+    answer: meka_base::error::Result<meka_runtime::handle::Stopped>,
 ) -> Option<uuid::Uuid> {
     match answer {
         Ok(stopped) => stopped.turn,
@@ -302,13 +302,13 @@ impl Opening {
     pub(crate) fn options(
         &self,
         launch_directory: &std::path::Path,
-    ) -> crate::runtime::process::OpenOptions {
-        crate::runtime::process::OpenOptions {
+    ) -> meka_runtime::process::OpenOptions {
+        meka_runtime::process::OpenOptions {
             fallback_directory: Some(launch_directory.to_path_buf()),
             roots: Some(self.roots.clone()),
             readable_roots: Some(self.readable_roots.clone()),
-            answers: Some(crate::runtime::prompt::ClientAnswers::default()),
-            ..crate::runtime::process::OpenOptions::default()
+            answers: Some(meka_runtime::prompt::ClientAnswers::default()),
+            ..meka_runtime::process::OpenOptions::default()
         }
     }
 
@@ -317,10 +317,10 @@ impl Opening {
     /// answers its handle, and the id of a session resumed.
     pub(crate) async fn open(
         &self,
-        runtime: &crate::runtime::process::Runtime,
+        runtime: &meka_runtime::process::Runtime,
         resume: Option<&meka_base::config::SessionResume>,
         launch_directory: std::path::PathBuf,
-    ) -> anyhow::Result<(crate::runtime::handle::SessionHandle, Option<uuid::Uuid>)> {
+    ) -> anyhow::Result<(meka_runtime::handle::SessionHandle, Option<uuid::Uuid>)> {
         use meka_base::config::SessionResume;
         let project = self.project.as_deref();
         if project == Some("") {
@@ -337,7 +337,7 @@ impl Opening {
             Some(SessionResume::Pick) | None => None,
         };
         let session = match resumed {
-            Some((id, named)) => runtime.session_with(id, crate::runtime::process::OpenOptions {
+            Some((id, named)) => runtime.session_with(id, meka_runtime::process::OpenOptions {
                 level: self.level,
                 profile: self.profile.clone(),
                 project: self.project.clone().filter(|_| named),
@@ -345,7 +345,7 @@ impl Opening {
             }),
             None => {
                 runtime
-                    .create(crate::runtime::process::NewSession {
+                    .create(meka_runtime::process::NewSession {
                         level: self.permission,
                         approvals: self.approvals,
                         profile: self.profile.clone(),
@@ -354,8 +354,8 @@ impl Opening {
                         roots: self.roots.clone(),
                         run_roots: Vec::new(),
                         readable_roots: self.readable_roots.clone(),
-                        answers: crate::runtime::prompt::ClientAnswers::default(),
-                        write_row: crate::runtime::process::WriteRow::AtFirstTurn,
+                        answers: meka_runtime::prompt::ClientAnswers::default(),
+                        write_row: meka_runtime::process::WriteRow::AtFirstTurn,
                         token_id: None,
                     })
                     .await?

@@ -6,26 +6,24 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
+use meka_runtime::{
+    event::{Event, ReadFrom, TurnEvent},
+    handle::NewTurn,
+    observer::Observer,
+    process::Runtime,
+};
 use uuid::Uuid;
 
 use super::{Gap, Reading, Source, frames};
-use crate::{
-    host::http::{
-        auth::AuthRegistry,
-        config::ResolvedServeConfig,
-        frames::{Reader, ReaderTerms},
-        idempotency::IdempotencyCache,
-        sse::{SseEvent, SseEventType},
-        state::{ServeState, Writes},
-        tests::{Installation, turn_of},
-        webhook::WebhookDispatcher,
-    },
-    runtime::{
-        event::{Event, ReadFrom, TurnEvent},
-        handle::NewTurn,
-        observer::Observer,
-        process::Runtime,
-    },
+use crate::host::http::{
+    auth::AuthRegistry,
+    config::ResolvedServeConfig,
+    frames::{Reader, ReaderTerms},
+    idempotency::IdempotencyCache,
+    sse::{SseEvent, SseEventType},
+    state::{ServeState, Writes},
+    tests::{Installation, turn_of},
+    webhook::WebhookDispatcher,
 };
 
 /// More text deltas than a reader is held unread.
@@ -79,7 +77,7 @@ fn terms(session: Uuid) -> ReaderTerms {
 }
 
 /// Read `subscription` until the turn `turn` ends.
-async fn until_ended(subscription: &mut crate::runtime::observer::Subscription, turn: Uuid) {
+async fn until_ended(subscription: &mut meka_runtime::observer::Subscription, turn: Uuid) {
     while let Some(published) = subscription.next().await {
         if let Event::Turn(TurnEvent::Ended(closing)) = &*published.event
             && closing.turn_id == turn

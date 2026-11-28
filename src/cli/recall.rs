@@ -1,6 +1,6 @@
 //! `meka recall`: the screen's recall.
 
-use crate::runtime::process::Runtime;
+use meka_runtime::process::Runtime;
 
 pub(crate) fn run_recall_subcommand(
     runtime: &Runtime,

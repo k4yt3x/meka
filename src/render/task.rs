@@ -92,7 +92,7 @@ fn rows_for(
             row.extend([
                 task.status.name().to_string(),
                 task.tool.clone(),
-                crate::runtime::tree::format_elapsed(task, now),
+                meka_runtime::tree::format_elapsed(task, now),
                 meka_base::text::prose_cell(&task.label),
             ]);
             row
@@ -138,7 +138,7 @@ pub(crate) fn show_lines(
             "tool",
             meka_base::text::sanitize_to_line(&task.tool, usize::MAX),
         ),
-        ("elapsed", crate::runtime::tree::format_elapsed(task, now)),
+        ("elapsed", meka_runtime::tree::format_elapsed(task, now)),
         (
             "started",
             meka_base::text::format_timestamp(task.started_at, meka_base::text::Precision::Seconds),

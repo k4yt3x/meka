@@ -3,11 +3,11 @@
 //! holding its session, so a cancel recorded from a shell would say canceled of a run that goes on.
 
 use meka_base::{error::Result, task::TaskStatus};
+use meka_runtime::{process::Runtime, tree::TaskFilter};
 
 use crate::{
     cli::{OutputFormat, TaskAction},
     render::task::{Resolvable, no_tasks, show_lines, table},
-    runtime::{process::Runtime, tree::TaskFilter},
 };
 
 /// `meka task`, on a process that opens no session: a session another process holds is read as
@@ -41,7 +41,7 @@ async fn list(
     let tasks = runtime.tasks();
     let listed = tasks.list(TaskFilter { session, status }).await?;
     if format == OutputFormat::Json {
-        let views: Vec<crate::view::BackgroundTaskView> =
+        let views: Vec<meka_runtime::view::BackgroundTaskView> =
             listed.into_iter().map(Into::into).collect();
         crate::cli::write_json_listing("tasks", &views)?;
         return Ok(());
@@ -74,7 +74,7 @@ async fn list(
 async fn show(runtime: &Runtime, prefix: &str, format: OutputFormat) -> Result<()> {
     let task = runtime.tasks().resolve(prefix, None).await?;
     if format == OutputFormat::Json {
-        crate::cli::write_json(&crate::view::BackgroundTaskView::from(task))?;
+        crate::cli::write_json(&meka_runtime::view::BackgroundTaskView::from(task))?;
         return Ok(());
     }
     crate::render::write_stdout(show_lines(&task, chrono::Utc::now()))?;

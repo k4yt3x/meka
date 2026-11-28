@@ -133,7 +133,7 @@ pub(crate) fn format_session_status(
 /// Plain-text (no ANSI) rendering of account rate-limit usage, shared by the screen/ACP `/usage`
 /// command and the `meka account usage` CLI. Kept ANSI-free so the CLI can pipe it into scripts
 /// unchanged; the trailing newline lets callers `print!`/`eprint!` it directly.
-pub(crate) fn format_account_usage(usage: &crate::runtime::doors::AccountUsage) -> String {
+pub(crate) fn format_account_usage(usage: &meka_runtime::doors::AccountUsage) -> String {
     let mut out = String::from("Account usage\n");
     if usage.windows.is_empty() {
         out.push_str("  (no usage windows reported)\n");
@@ -171,7 +171,7 @@ pub(crate) fn format_account_usage(usage: &crate::runtime::doors::AccountUsage) 
 }
 /// One-line summary of extra-usage / credits state, or `None` when there's nothing worth showing
 /// (disabled with no balance and nothing spent).
-pub(super) fn format_extra_usage(extra: &crate::runtime::doors::ExtraUsage) -> Option<String> {
+pub(super) fn format_extra_usage(extra: &meka_runtime::doors::ExtraUsage) -> Option<String> {
     let has_data =
         extra.enabled || extra.used.is_some_and(|used| used > 0.0) || extra.balance.is_some();
     if !has_data {

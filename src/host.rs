@@ -14,7 +14,7 @@ pub(crate) mod tui;
 /// set so callers can leave the typed prompt untouched.
 ///
 /// The lookup differs from the screen's on purpose. This runs before the agent exists, so it walks
-/// the roots itself; the screen asks the runtime's [`crate::runtime::doors::Skills`], whose cache
+/// the roots itself; the screen asks the runtime's [`meka_runtime::doors::Skills`], whose cache
 /// is live. Both resolve the same name to the same file, but only the screen's sees a skill added
 /// mid-session.
 /// `store` is Meka's own skills directory, as [`meka_base::skills::load_skill_body`] takes it.

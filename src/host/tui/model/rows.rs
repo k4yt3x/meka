@@ -13,20 +13,17 @@ use meka_base::{
     text::sanitize_stream_text,
     turn::TurnRecord,
 };
+use meka_runtime::{
+    event::{Recorded, Row},
+    history::HistoryPage,
+};
 use uuid::Uuid;
 
 use super::{
     Entry, HISTORY_WINDOW_ROWS, Item, NO_ANSWER, OrphanResult, Page, RanUnder, ToolState,
     Transcript, compaction_steps, result_text, settle_call,
 };
-use crate::{
-    host::rewound_note,
-    render::tui::Picture,
-    runtime::{
-        event::{Recorded, Row},
-        history::HistoryPage,
-    },
-};
+use crate::{host::rewound_note, render::tui::Picture};
 
 /// What a row is drawn with that the row does not hold, handed in beside it.
 pub(crate) struct Stored<'a> {
@@ -260,7 +257,7 @@ impl<'a> Blocks<'a> {
                 late,
             )))),
             ContentBlock::BackgroundReport { task_ids, .. } => drawn.push(Drawn::Item(Item::note(
-                crate::runtime::tree::replayed_report_direction(self.stored.tasks, task_ids),
+                meka_runtime::tree::replayed_report_direction(self.stored.tasks, task_ids),
             ))),
             // Meka's own words for the turn or the model; what was typed is drawn instead.
             ContentBlock::TurnContext { .. }
@@ -720,11 +717,11 @@ impl Transcript {
 pub(crate) async fn runtime_for_test(
     config: &str,
     clock: meka_base::clock::Clock,
-    serves: crate::runtime::process::Serves,
+    serves: meka_runtime::process::Serves,
     providers: Option<meka_provider::ProviderFactory>,
     tools: Vec<std::sync::Arc<dyn meka_tools::Tool>>,
-) -> (tempfile::TempDir, crate::runtime::process::Runtime) {
-    use crate::runtime::process::{Runtime, RuntimeSettings, RuntimeSetup};
+) -> (tempfile::TempDir, meka_runtime::process::Runtime) {
+    use meka_runtime::process::{Runtime, RuntimeSettings, RuntimeSetup};
     let root = tempfile::tempdir().expect("a temporary directory");
     let directory = root.path().join("config");
     let data = root.path().join("data");

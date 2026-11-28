@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use meka_agent::testing::{call, tool_round};
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
+use meka_runtime::{
+    event::PromptEvent,
+    process::{NewSession, RuntimeSettings, RuntimeSetup, Serves, WriteRow},
+};
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::runtime::{
-    event::PromptEvent,
-    process::{NewSession, RuntimeSettings, RuntimeSetup, Serves, WriteRow},
-};
 
 /// How long the runtime's watcher waits between its passes over the store, in this installation.
 const POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -160,7 +160,7 @@ impl Fixture {
             roots: Vec::new(),
             run_roots: Vec::new(),
             readable_roots: Vec::new(),
-            answers: crate::runtime::prompt::ClientAnswers::default(),
+            answers: meka_runtime::prompt::ClientAnswers::default(),
             write_row: WriteRow::Now,
             token_id: None,
         }))
@@ -427,10 +427,7 @@ fn sent(text: &str) -> TurnInput {
 }
 
 /// An item someone other than the screen leaves for `session`, sent now.
-fn left_elsewhere(
-    session: &SessionHandle,
-    words: &str,
-) -> crate::runtime::handle::Pending<Enqueued> {
+fn left_elsewhere(session: &SessionHandle, words: &str) -> meka_runtime::handle::Pending<Enqueued> {
     session.enqueue(NewInboxItem {
         class: InboxClass::Steer,
         source: Some("elsewhere".to_string()),
@@ -1106,7 +1103,7 @@ async fn an_answer_to_a_prompt_gone_is_said_to_be_discarded() {
     let (held, mut screen) = fixture.hold(None).await;
     held.answer_prompt(
         PromptId(Uuid::new_v4()),
-        Answer::Approval(crate::runtime::event::ApprovalAnswer::Allow),
+        Answer::Approval(meka_runtime::event::ApprovalAnswer::Allow),
         None,
     );
     screen
@@ -1152,7 +1149,7 @@ async fn a_withdrawn_prompt_that_is_already_gone_says_nothing() {
     let (held, mut screen) = fixture.hold(None).await;
     held.withdraw_prompt(
         PromptId(Uuid::new_v4()),
-        Answer::Approval(crate::runtime::event::ApprovalAnswer::Deny),
+        Answer::Approval(meka_runtime::event::ApprovalAnswer::Deny),
     );
     // Asked behind the withdrawal, so what the withdrawal posts comes ahead of it.
     held.answer(async { vec![Posted::Reply("after".to_string())] });
@@ -1185,13 +1182,13 @@ async fn an_answer_opens_its_link_once_the_session_has_taken_it() {
     });
     within(
         held.session()
-            .set(crate::runtime::handle::SettingChange::Approvals(true)),
+            .set(meka_runtime::handle::SettingChange::Approvals(true)),
     )
     .await
     .expect("approvals on");
     held.answer_prompt(
         PromptId(Uuid::new_v4()),
-        Answer::Approval(crate::runtime::event::ApprovalAnswer::Allow),
+        Answer::Approval(meka_runtime::event::ApprovalAnswer::Allow),
         Some("https://example.test/gone".to_string()),
     );
     held.start(words("write it"));
@@ -1214,7 +1211,7 @@ async fn an_answer_opens_its_link_once_the_session_has_taken_it() {
     let go_on = held.session().stall_for_test();
     held.answer_prompt(
         prompt.id,
-        Answer::Approval(crate::runtime::event::ApprovalAnswer::Allow),
+        Answer::Approval(meka_runtime::event::ApprovalAnswer::Allow),
         Some("https://example.test/login".to_string()),
     );
     for _ in 0..64 {

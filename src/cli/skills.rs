@@ -7,8 +7,7 @@ use meka_base::{
     error::{MekaError, Result},
     skills,
 };
-
-use crate::runtime::{doors::Skills, process::Runtime};
+use meka_runtime::{doors::Skills, process::Runtime};
 
 /// Ceiling on the author column: attribution is free text from a file Meka may not have written,
 /// shown for information.
@@ -44,10 +43,10 @@ pub(crate) async fn list(
     let skills = skills.list().await;
     let native_root = directories.skills_dir();
     if format == crate::cli::OutputFormat::Json {
-        let views: Vec<crate::view::InstalledSkillView> = skills
+        let views: Vec<meka_runtime::view::InstalledSkillView> = skills
             .skills
             .iter()
-            .map(|skill| crate::view::InstalledSkillView::new(skill, native_root.as_deref()))
+            .map(|skill| meka_runtime::view::InstalledSkillView::new(skill, native_root.as_deref()))
             .collect();
         crate::cli::write_json_listing("skills", &views)?;
         return Ok(());
@@ -128,7 +127,7 @@ pub(crate) async fn run_get(
 ) -> Result<()> {
     let skill = skills.source(name).await?.skill;
     if format == crate::cli::OutputFormat::Json {
-        crate::cli::write_json(&crate::view::InstalledSkillDetail::new(&skill, None))?;
+        crate::cli::write_json(&meka_runtime::view::InstalledSkillDetail::new(&skill, None))?;
         return Ok(());
     }
     let body_bytes = std::fs::metadata(&skill.body_path)
@@ -211,7 +210,10 @@ pub(crate) async fn run_show(
     if format == crate::cli::OutputFormat::Json {
         let skill = skills.source(name).await?.skill;
         let body = skills.body(name).await?;
-        crate::cli::write_json(&crate::view::InstalledSkillDetail::new(&skill, Some(body)))?;
+        crate::cli::write_json(&meka_runtime::view::InstalledSkillDetail::new(
+            &skill,
+            Some(body),
+        ))?;
         return Ok(());
     }
     crate::render::write_stdout(skills.body(name).await?)?;

@@ -18,15 +18,7 @@ use meka_base::{
     sandbox::{SandboxState, WarnContext},
     turn::{TurnStatus, TurnUsage},
 };
-use tokio::time::Instant;
-
-use super::terminal::{
-    self, BACKGROUND_EXIT_GRACE, Heard, INTERRUPT_DRAIN_GRACE, Interruption, Interruptions, Ladder,
-    Leaving, Opening, Rung, SIGNALED_EXIT_BOUND, background_cancellation_notice, until,
-};
-#[cfg(test)]
-use crate::runtime::process::{NewSession, WriteRow};
-use crate::runtime::{
+use meka_runtime::{
     edits::Compact,
     event::{
         Event, Notice, NoticeKind, PartDelta, PartEvent, Row, Snapshot, TurnClosing, TurnEvent,
@@ -36,6 +28,14 @@ use crate::runtime::{
     observer::{Observer, Subscription},
     process::{OpenOptions, Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
     prompt::ClientAnswers,
+};
+#[cfg(test)]
+use meka_runtime::{process::NewSession, process::WriteRow};
+use tokio::time::Instant;
+
+use super::terminal::{
+    self, BACKGROUND_EXIT_GRACE, Heard, INTERRUPT_DRAIN_GRACE, Interruption, Interruptions, Ladder,
+    Leaving, Opening, Rung, SIGNALED_EXIT_BOUND, background_cancellation_notice, until,
 };
 
 /// Where the lines a plain run's turn says went before the run moved onto the runtime, which they
@@ -458,7 +458,7 @@ impl Run {
         if !released.outcomes.is_empty() {
             // Printed rather than delivered as a turn: the answer has been given and the process
             // is on its way out, so this is for the person reading the output.
-            meka_base::streams::write_stderr(crate::runtime::tree::render_outcomes(
+            meka_base::streams::write_stderr(meka_runtime::tree::render_outcomes(
                 &released.outcomes,
             ));
         }
@@ -612,7 +612,7 @@ struct Told {
     round_boundary: bool,
     tool_calls: Vec<ToolCallReport>,
     notices: Vec<NoticeView>,
-    compactions: Vec<crate::view::CompactionView>,
+    compactions: Vec<meka_runtime::view::CompactionView>,
     /// The subscription fell behind and was not handed some of the turn's events.
     lost: bool,
 }
@@ -738,7 +738,7 @@ impl Told {
                     }
                     self.boundary();
                     self.compactions
-                        .push(crate::view::CompactionView::new(record, *generation));
+                        .push(meka_runtime::view::CompactionView::new(record, *generation));
                 }
                 _ => {}
             },
@@ -877,7 +877,7 @@ struct TurnReport {
     /// response carries them in.
     notices: Vec<NoticeView>,
     /// The compactions the turn ran, in order, in the shape the `context.compacted` event has.
-    compactions: Vec<crate::view::CompactionView>,
+    compactions: Vec<meka_runtime::view::CompactionView>,
 }
 
 /// `line` on stdout. A stdout that would not take it reaches the exit code, or `meka -p … >

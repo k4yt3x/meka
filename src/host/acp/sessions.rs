@@ -33,6 +33,17 @@ use meka_base::{
     image::ImageSource,
     turn::{CancelReason, TurnSource},
 };
+use meka_runtime::{
+    catalog::Blob,
+    edits::Compacted,
+    event::{Event, Published, ReadFrom, Recorded, Row, RowPosition, SessionRecord, Snapshot},
+    handle::{Pending, SessionHandle, SettingChange, Stopped, TurnAdmitted},
+    history::HistoryEdge,
+    observer::{ElicitationKinds, Observer, Subscription},
+    process::{OpenOptions, Runtime, Workspace},
+    prompt::ClientAnswers,
+    tree::TaskFilter,
+};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
@@ -45,17 +56,6 @@ use super::{
     marked_stop,
     prompt::available_commands,
     updates::{AskedBy, HostStop, Said, Stored, TurnAnswer, Updates},
-};
-use crate::runtime::{
-    catalog::Blob,
-    edits::Compacted,
-    event::{Event, Published, ReadFrom, Recorded, Row, RowPosition, SessionRecord, Snapshot},
-    handle::{Pending, SessionHandle, SettingChange, Stopped, TurnAdmitted},
-    history::HistoryEdge,
-    observer::{ElicitationKinds, Observer, Subscription},
-    process::{OpenOptions, Runtime, Workspace},
-    prompt::ClientAnswers,
-    tree::TaskFilter,
 };
 
 /// How many entries of history `session/load` replays: an editor renders what it is handed whole,
@@ -1022,7 +1022,7 @@ impl Reader {
             }
         }
         let started = match event {
-            Event::Turn(crate::runtime::event::TurnEvent::Started(opening)) => Some(opening),
+            Event::Turn(meka_runtime::event::TurnEvent::Started(opening)) => Some(opening),
             _ => None,
         };
         match started.map(|opening| (opening.source, opening.turn_id)) {
@@ -1106,7 +1106,7 @@ impl Reader {
             while let Some(published) = subscription.next().await {
                 let ended = matches!(
                     &*published.event,
-                    Event::Turn(crate::runtime::event::TurnEvent::Ended(_))
+                    Event::Turn(meka_runtime::event::TurnEvent::Ended(_))
                 );
                 self.taken(&published).await;
                 if ended {

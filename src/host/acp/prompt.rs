@@ -186,7 +186,7 @@ pub(super) fn line_update(line: &str) -> SessionUpdate {
 }
 /// The `/usage` output for an account's usage as it was `fetched`.
 pub(super) fn usage_text(
-    fetched: meka_base::error::Result<Option<crate::runtime::doors::AccountUsage>>,
+    fetched: meka_base::error::Result<Option<meka_runtime::doors::AccountUsage>>,
     relay_provider_errors: bool,
 ) -> String {
     match fetched {
@@ -209,7 +209,7 @@ pub(super) fn status_text(level: meka_base::permission::Permission, body: &str) 
 }
 /// The `/mcp` output for `servers`, each by its name and its state, none for one that went.
 pub(super) fn mcp_list_text(
-    servers: Vec<(String, Option<crate::runtime::doors::ServerState>)>,
+    servers: Vec<(String, Option<meka_runtime::doors::ServerState>)>,
 ) -> String {
     if servers.is_empty() {
         return "No MCP servers.".to_string();
@@ -219,7 +219,7 @@ pub(super) fn mcp_list_text(
         let status = match state {
             // The name travels and the reason does not: a connector's reason has carried a
             // spawn command line, which is for the terminal `meka acp` runs in.
-            Some(crate::runtime::doors::ServerState::Failed { .. }) => {
+            Some(meka_runtime::doors::ServerState::Failed { .. }) => {
                 "failed; the reason is in the Meka log".to_string()
             }
             Some(other) => other.label().to_string(),

@@ -7,14 +7,13 @@ use std::{
 };
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use meka_runtime::doors::Recall;
 use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
 };
 use ratatui_textarea::{CursorMove, TextArea, WrapMode};
-
-use crate::runtime::doors::Recall;
 
 /// The composer's background: a dark block that reads as "type here" on a dark theme and stays
 /// quiet on a light one.

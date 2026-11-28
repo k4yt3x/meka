@@ -1,5 +1,6 @@
+use meka_runtime::installation::mcp::{server_config_to_table, store_secrets};
+
 use super::*;
-use crate::installation::mcp::{server_config_to_table, store_secrets};
 
 async fn memory_token_store() -> TokenStore {
     meka_store::Store::for_test().await.token_store()
@@ -479,7 +480,7 @@ async fn orphaned_credentials_names_bundles_no_server_claims() {
     // `notion` is configured but never logged in to, which is not an orphan: the diff runs in
     // one direction only.
     let servers = vec![server_named("linear"), server_named("notion")];
-    let orphans = crate::installation::mcp::orphaned_credentials(&servers, &store)
+    let orphans = meka_runtime::installation::mcp::orphaned_credentials(&servers, &store)
         .await
         .expect("diff credentials against servers");
     assert_eq!(orphans, vec!["retired".to_string()]);

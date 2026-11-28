@@ -232,11 +232,11 @@ pub fn web_fetch_refuses_own_addresses(network: meka_base::config::Network) -> b
 /// [`WebClientConfig`].
 ///
 /// Refused as [`MekaError::Installation`] rather than built from a fallback that ignores the
-/// user's intent. `runtime::assembly::Assembly::build` builds one at startup, which is what makes a
-/// bad proxy URL or CA file fail the process with the message at the terminal before any session
-/// exists; each session's registry then builds its own from the same settings. The message names
-/// a path or a URL out of `config.toml`, which is why its class keeps it off the wire on the hosts
-/// a remote caller reaches. `refuse_own_addresses` is what `[permissions].network = "remote"`
+/// user's intent. `meka_runtime::assembly::Assembly::build` builds one at startup, which is what
+/// makes a bad proxy URL or CA file fail the process with the message at the terminal before any
+/// session exists; each session's registry then builds its own from the same settings. The message
+/// names a path or a URL out of `config.toml`, which is why its class keeps it off the wire on the
+/// hosts a remote caller reaches. `refuse_own_addresses` is what `[permissions].network = "remote"`
 /// asks of the client, beside the `[web]` switch the config carries.
 pub fn build_web_client(
     config: &WebClientConfig,

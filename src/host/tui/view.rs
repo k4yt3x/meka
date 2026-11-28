@@ -348,7 +348,7 @@ fn call_summary(
     working_directory: &Path,
     width: usize,
 ) -> Vec<Span<'static>> {
-    if let Some((key, language)) = crate::runtime::event::builtin_code_param(name)
+    if let Some((key, language)) = meka_runtime::event::builtin_code_param(name)
         && let Some(command) = input.get(key).and_then(serde_json::Value::as_str)
     {
         let first = draw::command_lines(command, language, 1, width)
@@ -361,7 +361,7 @@ fn call_summary(
     let Some(text) = draw::tool_summary(name, input, summary) else {
         return Vec::new();
     };
-    let text = if crate::runtime::event::builtin_path_param(name) {
+    let text = if meka_runtime::event::builtin_path_param(name) {
         shown_path(&text, working_directory)
     } else {
         text
@@ -516,7 +516,7 @@ fn tool_body(item: &Item, expanded: bool, width: usize) -> Vec<Line<'static>> {
             let mut text = text.trim_end_matches('\n');
             // The row states the code, so the line the output ends with to say it is not shown.
             if let Some(code) = exit_code
-                && let Some(output) = text.strip_suffix(&crate::runtime::event::exit_line(*code))
+                && let Some(output) = text.strip_suffix(&meka_runtime::event::exit_line(*code))
             {
                 text = output.trim_end_matches('\n');
             }
@@ -627,7 +627,7 @@ pub(crate) fn entry_lines(
                 return lines;
             }
             let own_width = width.saturating_sub(draw::connector_indent()).max(1);
-            let code = crate::runtime::event::builtin_code_param(name);
+            let code = meka_runtime::event::builtin_code_param(name);
             let command =
                 code.and_then(|(key, language)| Some((key, input.get(key)?.as_str()?, language)));
             let mut own = Vec::new();
@@ -636,7 +636,7 @@ pub(crate) fn entry_lines(
                 // A change drawn as a diff says what the two texts were; their keys would say it
                 // again.
                 let mut omit: Vec<&str> = if change.is_some() && !failed {
-                    crate::runtime::event::builtin_change_params(name).to_vec()
+                    meka_runtime::event::builtin_change_params(name).to_vec()
                 } else {
                     Vec::new()
                 };
@@ -2105,10 +2105,9 @@ impl Activity {
     /// thinking, the answer and the calls as they start; a call's end, a thought completed with no
     /// words and a turn that succeeded leave the agent at work with nothing said yet about what
     /// comes next; what says nothing about the agent's doing leaves the word as it was.
-    pub(crate) fn take(&mut self, event: &crate::runtime::event::Event) {
+    pub(crate) fn take(&mut self, event: &meka_runtime::event::Event) {
         use meka_base::conversation::ContentBlock;
-
-        use crate::runtime::event::{Event, PartDelta, PartEvent, PartKind, TurnEvent};
+        use meka_runtime::event::{Event, PartDelta, PartEvent, PartKind, TurnEvent};
         *self = match event {
             Event::Turn(TurnEvent::Started(_)) => Self::Working,
             Event::Turn(TurnEvent::Ended(closing))

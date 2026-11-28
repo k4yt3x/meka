@@ -175,12 +175,11 @@ pub trait Frontend: Send + Sync {
     /// impl gives a decline it makes on the user's behalf, so a tool call that then fails is
     /// explained on whatever surface the frontend has.
     ///
-    /// Called through the frontend on the tool call's `meka_tools::ToolContext`. Concrete
-    /// impls today:
-    /// `runtime::sink::Sink` (opens a prompt the screen answers),
-    /// `host::acp::AcpFrontend` (issues ACP `elicitation/create`, declining when the client
-    /// doesn't advertise the mode), and [`PermissionForwardingFrontend`] (hands a sub-agent's
-    /// elicitation to the parent).
+    /// Called through the frontend on the tool call's `meka_tools::ToolContext`. Concrete impls
+    /// today: `meka_runtime::sink::Sink` (opens a prompt on the session, which an observer that
+    /// shows elicitations answers: the screen, an editor through ACP's `elicitation/create`, an
+    /// HTTP client), a sub-agent's `ChildFrontend` in `meka_runtime::tree` (hands it to its own
+    /// sink), and [`PermissionForwardingFrontend`] (hands a sub-agent's elicitation to the parent).
     async fn handle_elicitation(
         &self,
         prompt: crate::frontend::ElicitationPrompt,

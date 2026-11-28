@@ -18,6 +18,15 @@ use meka_base::{
     permission::Permission,
 };
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
+use meka_runtime::{
+    event::{Event, SessionSettings, Snapshot},
+    handle::{NewInboxItem, NewTurn, SettingChange, TurnInput, TurnOrigin},
+    history::HistoryEdge,
+    observer::{Observer, Subscription},
+    process::{NewSession, Opened, RuntimeSettings, RuntimeSetup, Serves, WriteRow},
+    prompt::ClientAnswers,
+    tree::TaskFilter,
+};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -25,18 +34,7 @@ use super::{
     updates::{Said, Stored, TurnAnswer, Updates},
     *,
 };
-use crate::{
-    host::acp::{cards::EditorThread, client::SharedClientState},
-    runtime::{
-        event::{Event, SessionSettings, Snapshot},
-        handle::{NewInboxItem, NewTurn, SettingChange, TurnInput, TurnOrigin},
-        history::HistoryEdge,
-        observer::{Observer, Subscription},
-        process::{NewSession, Opened, RuntimeSettings, RuntimeSetup, Serves, WriteRow},
-        prompt::ClientAnswers,
-        tree::TaskFilter,
-    },
-};
+use crate::host::acp::{cards::EditorThread, client::SharedClientState};
 
 /// The installation every test's runtime serves: two profiles, every level, background work.
 const CONFIG: &str = "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \
@@ -203,7 +201,7 @@ pub(super) fn editor() -> Observer {
         keeps_loaded: true,
         shows_reasoning: true,
         attends: Some(Some(meka_base::frontend::APPROVAL_TIMEOUT)),
-        elicits: Some(crate::runtime::observer::ElicitationKinds {
+        elicits: Some(meka_runtime::observer::ElicitationKinds {
             form: true,
             url: false,
         }),
@@ -433,7 +431,7 @@ pub(super) async fn replayed(
     .expect("the tasks read");
     let mut images = HashMap::new();
     for recorded in &page.entries {
-        let crate::runtime::event::Row::Message { body, .. } = &recorded.row else {
+        let meka_runtime::event::Row::Message { body, .. } = &recorded.row else {
             continue;
         };
         for block in &body.content {
@@ -814,7 +812,7 @@ async fn a_compaction_is_a_card_live_and_where_it_happened_on_a_replay() {
         .expect("admitted");
     reader.until_ended().await;
     let before = reader.said.len();
-    let compacting = session.compact(crate::runtime::edits::Compact::default());
+    let compacting = session.compact(meka_runtime::edits::Compact::default());
     reader.until_ended().await;
     within(compacting).await.expect("compacted");
     let live = thread(&lines(&reader.said[before..]));
@@ -954,7 +952,7 @@ async fn a_schedule_s_fire_is_shown_as_the_user_turn_it_is() {
         fixture
             .runtime
             .schedules()
-            .create(crate::runtime::schedules::NewSchedule {
+            .create(meka_runtime::schedules::NewSchedule {
                 session: id,
                 prompt: "check the build".to_string(),
                 timing: meka_base::schedule::Timing::parse_every("5m").expect("a timing"),
@@ -1181,8 +1179,8 @@ async fn a_load_mid_turn_draws_the_history_then_the_turn_in_flight() {
         let published = within(early.next()).await.expect("the session goes on");
         if matches!(
             &*published.event,
-            Event::Part(crate::runtime::event::PartEvent::Started {
-                kind: crate::runtime::event::PartKind::ToolResult { .. },
+            Event::Part(meka_runtime::event::PartEvent::Started {
+                kind: meka_runtime::event::PartKind::ToolResult { .. },
                 ..
             })
         ) {

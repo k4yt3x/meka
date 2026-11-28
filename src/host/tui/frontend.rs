@@ -2,8 +2,9 @@
 //! of history it reads, and what its own work off the screen's task comes back with, all as one
 //! stream the screen's loop drains.
 
+use meka_runtime::event::{ApprovalAnswer, PromptId};
+
 use super::held::Posted;
-use crate::runtime::event::{ApprovalAnswer, PromptId};
 
 /// What the user decided at an approval prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +70,7 @@ pub(crate) enum UiEvent {
     /// newest page up to `log_end`, and what its rows are drawn with.
     Reloaded {
         log_end: Option<i64>,
-        page: crate::runtime::history::HistoryPage,
+        page: meka_runtime::history::HistoryPage,
         /// The session's recorded turns, which close each turn's rows on the replay.
         turns: Vec<meka_base::turn::TurnRecord>,
         /// The session's task rows, as on [`Self::HistoryPage`].
@@ -84,7 +85,7 @@ pub(crate) enum UiEvent {
     /// A page of history the screen asked for, above the window or below it.
     HistoryPage {
         above: bool,
-        page: crate::runtime::history::HistoryPage,
+        page: meka_runtime::history::HistoryPage,
         /// The session's task rows as of the read, for the direction a replayed report says.
         tasks: Vec<meka_base::task::BackgroundTask>,
         /// The pictures of the images the page holds, as on [`Self::Reloaded`].

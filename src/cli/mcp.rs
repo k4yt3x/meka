@@ -1,5 +1,5 @@
 //! `meka mcp …` management subcommands: the flags, the probe on `add`, the listings and the
-//! terminal's side of a login, over the doors in [`crate::installation::mcp`].
+//! terminal's side of a login, over the doors in [`meka_runtime::installation::mcp`].
 
 use std::sync::Arc;
 
@@ -8,10 +8,7 @@ use meka_base::{
     error::{MekaError, Result},
 };
 use meka_mcp::McpClientContext;
-use meka_store::{Store, TokenStore};
-
-use super::TerminalLogin;
-use crate::{
+use meka_runtime::{
     installation::{
         Patch,
         mcp::{
@@ -22,6 +19,9 @@ use crate::{
     },
     view::{McpServerView, McpToolView, McpToolsResponse},
 };
+use meka_store::{Store, TokenStore};
+
+use super::TerminalLogin;
 
 /// `meka mcp list` under a chosen format. The screen's `/mcp` is a picker built on
 /// [`meka_mcp::McpClientManager::server_entry`] instead, so this path is the CLI's alone.
@@ -33,7 +33,8 @@ pub(crate) async fn list_servers(
 ) -> Result<()> {
     // Computed before the early return below: "every server is gone but the OAuth bundles are still
     // here" is precisely the state worth reporting, and it is the one that return would hide.
-    let orphans = crate::installation::mcp::orphaned_credentials(servers, token_store).await?;
+    let orphans =
+        meka_runtime::installation::mcp::orphaned_credentials(servers, token_store).await?;
 
     if format == crate::cli::OutputFormat::Json {
         let views: Vec<McpServerView> = servers.iter().map(McpServerView::from).collect();
@@ -237,7 +238,7 @@ pub(crate) async fn run_get(
 }
 
 /// ` (from [mcp])` after a value the entry leaves unsaid, or nothing.
-fn inherited_note(detail: &crate::view::McpServerDetail, key: &str) -> &'static str {
+fn inherited_note(detail: &meka_runtime::view::McpServerDetail, key: &str) -> &'static str {
     if detail.inherited.contains(&key) {
         " (from [mcp])"
     } else {
@@ -316,7 +317,7 @@ pub(crate) async fn run_tools(
     )
     .await?;
     if !connected {
-        return Err(crate::installation::mcp::probe_failure(&manager, &config.name).await);
+        return Err(meka_runtime::installation::mcp::probe_failure(&manager, &config.name).await);
     }
 
     let tools = manager.list_advertised_tools(&config.name).await?;
@@ -440,7 +441,7 @@ pub(crate) async fn run_reconnect(
         manager.shutdown_arc().await;
         Ok(())
     } else {
-        Err(crate::installation::mcp::probe_failure(&manager, &config.name).await)
+        Err(meka_runtime::installation::mcp::probe_failure(&manager, &config.name).await)
     }
 }
 
@@ -507,7 +508,7 @@ struct ResolvedAddArgs {
     headers: Vec<(String, String)>,
     /// Secrets travel beside the config entry rather than in it, and [`run_add`] writes them to
     /// the store once the entry that names them is on disk. Neither ever reaches
-    /// [`server_config_to_table`](crate::installation::mcp::server_config_to_table).
+    /// [`server_config_to_table`](meka_runtime::installation::mcp::server_config_to_table).
     auth_token: Option<String>,
     client_secret: Option<String>,
     auth: Option<McpAuthConfig>,

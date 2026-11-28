@@ -2792,7 +2792,7 @@ async fn deleting_a_fork_removes_the_rows_it_copied() {
 /// Forking a sub-agent gives another sub-agent, not a laundered root session.
 ///
 /// A fork writing `NULL` into `parent_session_id` and omitting `subagent_spec_json` leaves a
-/// copy that reads as a root session, which `runtime::assembly::refuse_a_spawned_session` then
+/// copy that reads as a root session, which `meka_runtime::assembly::refuse_a_spawned_session` then
 /// admits. That handed anyone with `sessions:w` -- or a shell, via `meka session fork` -- a
 /// drivable copy of a sub-agent's whole conversation with no `[subagents]` denials, no memory
 /// or instruction grants, and the host's permission, which is the escalation the refusal
@@ -2805,8 +2805,8 @@ async fn deleting_a_fork_removes_the_rows_it_copied() {
 /// A sub-agent's row is touched by its own turns, so a sub-agent still running when its
 /// parent's turn ends -- which `agent_spawn`'s `background` parameter makes ordinary --
 /// sorts above the session the user was last in. Picking it would dead-end on
-/// `runtime::assembly::refuse_a_spawned_session`'s refusal, with no way to ask for the next one
-/// down.
+/// `meka_runtime::assembly::refuse_a_spawned_session`'s refusal, with no way to ask for the next
+/// one down.
 ///
 /// The child is created second so it is unambiguously the newer row: without the filter this
 /// returns it, which is the whole failure.

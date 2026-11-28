@@ -1,8 +1,7 @@
 //! `meka tool`: the built-in tool catalog as the model would see it, and any one built-in's schema.
 
 use meka_base::error::MekaError;
-
-use crate::{runtime::process::Runtime, view::ToolDefinitionView};
+use meka_runtime::{process::Runtime, view::ToolDefinitionView};
 
 /// The columns of both tool tables, `meka tool list` and `meka mcp tools`: they answer the same
 /// questions about a tool and are read side by side. The name is what the reader retypes into
