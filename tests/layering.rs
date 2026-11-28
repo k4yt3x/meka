@@ -42,6 +42,8 @@ const RANKS: &[(&str, u32)] = &[
     ("cli", 1),
     // `meka-http`. `meka serve`, a host beside the others.
     ("http", 1),
+    // `meka-acp`. `meka acp`, a host beside the others.
+    ("acp", 1),
     // `meka-host`, beside its root. Presentation, reached only from the layers that own a
     // terminal; `render` draws what the runtime answers them, so it sits above the runtime.
     ("relay", 2),
@@ -122,6 +124,7 @@ const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[
     ("runtime", &["installation", "scheduler", "view"]),
     ("host", &["relay", "render"]),
     ("http", &[]),
+    ("acp", &[]),
 ];
 
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
@@ -807,7 +810,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: how long a task ran or has been running",
     ),
     (
-        "src/host/acp/requests.rs",
+        "crates/meka-acp/src/requests.rs",
         "display: how long a task ran or has been running, as an editor's `/task` shows it",
     ),
     (
@@ -968,8 +971,8 @@ const LABELS: &[(&str, &str)] = &[
     ("[Schedule ", "crates/meka-agent/src/prompt.rs"),
     ("[Late by ", "crates/meka-agent/src/prompt.rs"),
     ("[Gate output]", "crates/meka-agent/src/prompt.rs"),
-    ("[Meka]", "src/host/acp/messages.rs"),
-    ("[Meka warn]", "src/host/acp/messages.rs"),
+    ("[Meka]", "crates/meka-acp/src/messages.rs"),
+    ("[Meka warn]", "crates/meka-acp/src/messages.rs"),
     (
         "[No message content]",
         "crates/meka-provider/src/anthropic/shared.rs",
@@ -1408,6 +1411,7 @@ const MOVED_HOSTS: &[&str] = &[
     "src/cli",
     "crates/meka-host/src",
     "crates/meka-http/src",
+    "crates/meka-acp/src",
 ];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not

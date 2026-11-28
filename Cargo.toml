@@ -132,6 +132,7 @@ futures = { workspace = true }
 hmac = { workspace = true }
 humantime-serde = { workspace = true }
 image = { workspace = true }
+meka-acp = { path = "crates/meka-acp" }
 meka-agent = { path = "crates/meka-agent" }
 meka-base = { path = "crates/meka-base" }
 meka-host = { path = "crates/meka-host" }

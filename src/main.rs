@@ -655,9 +655,9 @@ async fn async_main(
         anyhow::bail!("this Meka was built without the `serve` feature, so it has no HTTP API");
     }
     if acp_mode {
-        let (setup, serving) = host::acp::setup(config);
+        let (setup, serving) = meka_acp::setup(config);
         let opened = meka_runtime::process::Runtime::open(setup).await?;
-        return host::acp::run(opened, serving).await;
+        return meka_acp::run(opened, serving).await;
     }
     // The screen's log queue is attached by its setup, ahead of the runtime, so what opening the
     // runtime warns of is a row on the screen; a failure to open hands what was queued back to

@@ -34,7 +34,7 @@ use super::{
     updates::{Said, Stored, TurnAnswer, Updates},
     *,
 };
-use crate::host::acp::{cards::EditorThread, client::SharedClientState};
+use crate::{cards::EditorThread, client::SharedClientState};
 
 /// The installation every test's runtime serves: two profiles, every level, background work.
 const CONFIG: &str = "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \

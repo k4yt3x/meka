@@ -14,6 +14,23 @@
 //! client's terminal offers no equivalent, so routing through it would run a command unsandboxed at
 //! a level Meka treats as sandboxed.
 
+// A test panics on failure by design, so the workspace's `[workspace.lints.clippy]` panic lints
+// are relaxed for test builds alone.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::indexing_slicing,
+        clippy::match_wildcard_for_single_variants,
+        clippy::significant_drop_tightening,
+        clippy::redundant_clone,
+        clippy::unused_async
+    )
+)]
+
 mod approval;
 mod asks;
 mod cards;
@@ -71,7 +88,7 @@ const GRACE: Duration = Duration::from_secs(2);
 const INBOX_RETRY_CEILING: Duration = Duration::from_secs(60 * 60);
 
 /// What the host reads of the configuration before the runtime takes it.
-pub(crate) struct Serving {
+pub struct Serving {
     /// The process default profile's `vision`, which `initialize` advertises.
     vision: bool,
     /// Whether an upstream's own words reach the editor.
@@ -88,7 +105,7 @@ pub(crate) struct Serving {
 /// What `meka acp` opens its runtime with, and what it serves by: it opens turns for the sessions
 /// the editor holds, lets one go a day after its last activity, and gives a turn at the way out
 /// its [`GRACE`].
-pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Serving) {
+pub fn setup(config: ResolvedConfig) -> (RuntimeSetup, Serving) {
     let serving = Serving {
         vision: config.vision,
         relay_provider_errors: meka_host::relay_provider_errors(config.serve.as_ref()),
@@ -117,7 +134,7 @@ pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Serving) {
 /// Serve the editor on stdio from `opened`'s runtime until it disconnects or a termination signal
 /// arrives, and shut the runtime down: the whole way to the process's exit. A prompt in flight as
 /// the process leaves is answered `cancelled` to an editor still connected.
-pub(crate) async fn run(opened: Opened, serving: Serving) -> anyhow::Result<()> {
+pub async fn run(opened: Opened, serving: Serving) -> anyhow::Result<()> {
     let Opened {
         runtime, warnings, ..
     } = opened;
@@ -182,12 +199,12 @@ struct Latch(Arc<AtomicBool>);
 impl Latch {
     /// Mark the connection gone. True for the call that found it up: that caller asks the runtime
     /// to stop every turn ([`Self::stop_every_turn`]).
-    pub(super) fn trip(&self) -> bool {
+    pub(crate) fn trip(&self) -> bool {
         !self.0.swap(true, Ordering::SeqCst)
     }
 
     /// Whether the connection is gone.
-    pub(super) fn is_tripped(&self) -> bool {
+    pub(crate) fn is_tripped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 
@@ -196,13 +213,13 @@ impl Latch {
     /// [`host_stop`] on purpose: it stops every session's turn at once, and the translators of
     /// sessions whose turn it stops are told nothing, which is no loss, since no editor is left
     /// to answer.
-    pub(super) fn stop_every_turn(runtime: &Runtime) -> Pending<usize> {
+    pub(crate) fn stop_every_turn(runtime: &Runtime) -> Pending<usize> {
         runtime.stop_every_turn(CancelReason::Abandoned)
     }
 
     /// What a turn seen starting once the connection is gone asks of its session: its stop, as
     /// abandoned, through [`host_stop`]. None while the connection is up.
-    pub(super) fn stop_if_tripped(
+    pub(crate) fn stop_if_tripped(
         &self,
         updates: &mut Updates,
         session: &SessionHandle,
@@ -256,14 +273,14 @@ enum Sent {
 /// The connection one session's updates and requests go out on, with the process's latch.
 #[derive(Clone)]
 struct Wire {
-    pub(super) connection: ConnectionTo<Client>,
-    pub(super) session_id: SessionId,
-    pub(super) latch: Latch,
+    pub(crate) connection: ConnectionTo<Client>,
+    pub(crate) session_id: SessionId,
+    pub(crate) latch: Latch,
 }
 
 impl Wire {
     /// Send `update` for this session, tripping the latch when the connection refuses it.
-    pub(super) fn send(&self, update: SessionUpdate) -> Sent {
+    pub(crate) fn send(&self, update: SessionUpdate) -> Sent {
         match self
             .connection
             .send_notification(SessionNotification::new(self.session_id.clone(), update))
@@ -277,7 +294,7 @@ impl Wire {
     }
 
     /// The connection was found gone: [`Sent::Tripped`] for the first to find it.
-    pub(super) fn lost(&self) -> Sent {
+    pub(crate) fn lost(&self) -> Sent {
         if self.latch.trip() {
             Sent::Tripped
         } else {
@@ -294,8 +311,8 @@ impl Wire {
 /// disconnected lingers forever holding its session `flock`, and reopening that session later fails
 /// with `SessionLocked`.
 struct EofSignalingRead<R> {
-    pub(super) inner: R,
-    pub(super) eof: CancellationToken,
+    pub(crate) inner: R,
+    pub(crate) eof: CancellationToken,
 }
 impl<R: AsyncRead + Unpin> AsyncRead for EofSignalingRead<R> {
     fn poll_read(

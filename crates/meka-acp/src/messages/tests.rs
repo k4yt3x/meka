@@ -6,11 +6,8 @@ use super::*;
 #[test]
 fn a_stage_direction_is_a_paragraph_of_its_own_and_an_advisory_a_notice_where_rendered() {
     let update = |notice: &meka_base::frontend::Notice, renders_notices: bool| {
-        serde_json::to_value(crate::host::acp::messages::notice_update(
-            notice,
-            renders_notices,
-        ))
-        .expect("serializes")
+        serde_json::to_value(crate::messages::notice_update(notice, renders_notices))
+            .expect("serializes")
     };
     let nudged = update(
         &meka_base::frontend::Notice::checklist_nudged(1, 1, 3),

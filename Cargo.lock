@@ -2450,6 +2450,7 @@ dependencies = [
  "humantime-serde",
  "image",
  "libc",
+ "meka-acp",
  "meka-agent",
  "meka-base",
  "meka-host",
@@ -2490,6 +2491,32 @@ dependencies = [
  "windows-sys 0.61.2",
  "winres",
  "yaml_serde",
+]
+
+[[package]]
+name = "meka-acp"
+version = "0.96.2"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "futures",
+ "image",
+ "meka-agent",
+ "meka-base",
+ "meka-host",
+ "meka-provider",
+ "meka-runtime",
+ "meka-store",
+ "meka-tools",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

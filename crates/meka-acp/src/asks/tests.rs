@@ -35,7 +35,7 @@ use super::{
     },
     *,
 };
-use crate::host::acp::client::SharedClientState;
+use crate::client::SharedClientState;
 
 /// A request the editor was sent, held until the test answers it.
 type Held<Q, A> = (Q, Responder<A>);
