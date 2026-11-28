@@ -1604,18 +1604,8 @@ async fn a_task_not_found_is_worded_as_the_task_doors_word_it() {
     );
 }
 
-#[tokio::test]
-async fn a_memory_not_found_is_worded_as_the_show_door_words_it() {
-    let store = meka_store::memory::MemoryStore::for_test()
-        .await
-        .expect("a store");
-    let today = crate::cli::memory::run_show(
-        &store,
-        "gone",
-        &meka_store::memory::MemoryView::for_session(None),
-    )
-    .await
-    .expect_err("no memory");
+#[test]
+fn a_memory_not_found_is_worded_as_the_show_door_words_it() {
     assert_eq!(
         refusal(
             &MekaError::MemoryNotFound {
@@ -1623,7 +1613,7 @@ async fn a_memory_not_found_is_worded_as_the_show_door_words_it() {
             },
             ""
         ),
-        Some(today.to_string())
+        Some("no memory named 'gone'".to_string())
     );
 }
 

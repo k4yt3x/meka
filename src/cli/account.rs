@@ -1,5 +1,6 @@
-//! `meka account` subcommand suite: the prompts, the listing, the login at a terminal and the
-//! read-only account views, over the doors in [`crate::installation::account`].
+//! `meka account` subcommand suite: the prompts and the login at a terminal over the doors in
+//! [`crate::installation::account`], and the listing and the read-only account views over the
+//! runtime's.
 
 use std::io::{self, Write};
 
@@ -9,23 +10,25 @@ use meka_store::{AuthCredential, TokenStore};
 use crate::{
     cli::AccountAction,
     installation::account::{
-        CredentialKind, EndpointSettings, LoginTerms, NewAccount, OAuthSettings, account_views,
-        add_account, browser_login, commit_login, credential_kind, orphaned_accounts,
-        remove_account, rename_account, validate_backend,
+        CredentialKind, EndpointSettings, LoginTerms, NewAccount, OAuthSettings, add_account,
+        browser_login, commit_login, credential_kind, remove_account, rename_account,
+        validate_backend,
     },
-    runtime::doors::AuthStatus,
+    runtime::{
+        doors::{AccountIdentity, AccountUsage, AuthStatus, UsageStats},
+        process::Runtime,
+    },
 };
 
 /// How long `meka account add` and `meka account login` wait at the terminal for the browser to
 /// come back, by the listener or by a paste.
 const BROWSER_LOGIN_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Dispatch a `meka account` subcommand.
+/// Dispatch a `meka account` subcommand that edits the installation: `add`, `login`, `remove` and
+/// `rename`. The reads are [`read`]'s.
 pub(crate) async fn run(
     action: &AccountAction,
     store: &meka_store::Store,
-    cli_args: &crate::cli::Cli,
-    environment: &config::Environment,
     directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let token_store = &store.token_store();
@@ -64,7 +67,6 @@ pub(crate) async fn run(
             )
             .await
         }
-        AccountAction::List { format } => run_list(token_store, *format, directories).await,
         AccountAction::Remove { name } => Ok(remove_account(name, token_store, directories).await?),
         AccountAction::Rename { name, new_name } => {
             Ok(rename_account(name, new_name, token_store, directories).await?)
@@ -73,11 +75,30 @@ pub(crate) async fn run(
             name,
             api_key_stdin,
         } => run_login(name, *api_key_stdin, token_store, directories).await,
+        AccountAction::List { .. }
+        | AccountAction::Usage { .. }
+        | AccountAction::Whoami { .. }
+        | AccountAction::Stats { .. } => anyhow::bail!("not an edit of an account"),
+    }
+}
+
+/// Dispatch a `meka account` subcommand that reads what an account says of itself, through
+/// `runtime`'s doors: `list`, `usage`, `whoami` and `stats`.
+pub(crate) async fn read(
+    action: &AccountAction,
+    runtime: &Runtime,
+    cli_args: &crate::cli::Cli,
+    directories: &meka_base::paths::Directories,
+) -> anyhow::Result<()> {
+    match action {
+        AccountAction::List { format } => run_list(runtime, *format, directories).await,
         AccountAction::Usage { .. }
         | AccountAction::Whoami { .. }
-        | AccountAction::Stats { .. } => {
-            run_introspection(store, action, cli_args, environment, directories).await
-        }
+        | AccountAction::Stats { .. } => run_introspection(runtime, action, cli_args).await,
+        AccountAction::Add { .. }
+        | AccountAction::Login { .. }
+        | AccountAction::Remove { .. }
+        | AccountAction::Rename { .. } => anyhow::bail!("not a read of an account"),
     }
 }
 
@@ -259,16 +280,17 @@ async fn run_login(
 }
 
 async fn run_list(
-    token_store: &TokenStore,
+    runtime: &Runtime,
     format: crate::cli::OutputFormat,
     directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
+    // Refused here, ahead of the door, which reads a file that does not load as naming no account
+    // and would then report every stored credential as one no account claims.
     let config_file = config::load_config_file_or_err(directories)?;
-    // Computed before the early return below: "every account is gone but the secrets are still
-    // here" is precisely the state worth reporting, and it is the one an early return would hide.
-    let orphans = orphaned_accounts(token_store, &config_file.accounts).await?;
-
-    let views = account_views(token_store, &config_file.accounts).await?;
+    // Both before the early return below: "every account is gone but the secrets are still here"
+    // is precisely the state worth reporting, and it is the one an early return would hide.
+    let listed = runtime.installation().accounts().await?;
+    let (views, orphans) = (listed.accounts, listed.orphaned_credentials);
     if format == crate::cli::OutputFormat::Json {
         crate::cli::write_json_listing("accounts", &views)?;
         report_account_problems(&orphans, &config_file)?;
@@ -604,7 +626,7 @@ fn prompt_backend() -> anyhow::Result<config::Backend> {
 struct UsageOutput<'a> {
     account: &'a str,
     #[serde(flatten)]
-    usage: &'a meka_provider::AccountUsage,
+    usage: &'a AccountUsage,
 }
 
 #[derive(serde::Serialize)]
@@ -612,7 +634,7 @@ struct WhoamiOutput<'a> {
     account: &'a str,
     backend: &'a str,
     auth: AuthStatus,
-    identity: Option<meka_provider::AccountIdentity>,
+    identity: Option<AccountIdentity>,
 }
 
 // ----- `meka account usage` / `whoami` / `stats` ------------------------------------------------
@@ -627,11 +649,9 @@ enum View {
 /// The read-only account views, each over the account's own provider: they ask the account and
 /// never a model, so no profile is needed.
 async fn run_introspection(
-    store: &meka_store::Store,
+    runtime: &Runtime,
     action: &crate::cli::AccountAction,
     cli_args: &crate::cli::Cli,
-    environment: &config::Environment,
-    directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
     let (view, named, format) = match action {
         crate::cli::AccountAction::Usage { name, format } => (View::Usage, name.clone(), *format),
@@ -646,31 +666,28 @@ async fn run_introspection(
         }
     };
 
-    let config = config::ResolvedConfig::resolve(cli_args.overrides(), environment, directories);
+    let installation = runtime.installation();
     // A parse error leaves `accounts` empty, and the refusal below would then blame a missing
     // account for a typo in the file; every sibling subcommand fails on the parse error instead.
-    config.require_readable_config()?;
+    installation.require_readable_config()?;
+    let catalog = installation.profiles();
     // An explicit `--profile` that selects nothing is refused as a run refuses it, rather than
     // falling silently to the one account.
-    if cli_args.overrides().profile.is_some() && config.default_profile.is_none() {
-        anyhow::bail!(
-            config
-                .provider_error
-                .clone()
-                .unwrap_or_else(|| "no profile configured".to_string())
-        );
+    if cli_args.overrides().profile.is_some()
+        && let Err(refusal) = &catalog.default_profile
+    {
+        anyhow::bail!(refusal.to_string());
     }
     let account = account_to_ask(
         named,
-        config.default_profile.as_deref(),
-        &config.accounts,
-        &config.profiles,
+        catalog.default_profile.as_deref().ok(),
+        &catalog.accounts,
+        &catalog.profiles,
     )?;
-    let registry = meka_provider::ProviderRegistry::new(&config, store.token_store());
-    let (provider, backend) = registry.resolve_account(&account).await?;
+    let accounts = runtime.accounts();
 
     match view {
-        View::Usage => match provider.fetch_usage().await? {
+        View::Usage => match accounts.usage(&account).await? {
             Some(usage) => match format {
                 crate::cli::OutputFormat::Plain => {
                     crate::render::write_stdout(crate::render::format_account_usage(&usage))?;
@@ -690,33 +707,15 @@ async fn run_introspection(
             }
         },
         View::Whoami => {
-            // The identity call may refresh + rotate the token; re-read afterwards so the auth
-            // block reflects the current expiry. A failed identity fetch (e.g. re-login needed)
-            // still prints the local auth status so scripts can detect it.
-            let identity = provider.fetch_identity().await;
-            let fresh = store
-                .token_store()
-                .load_account_credential(&account)
-                .await?
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "no stored credential for account '{account}'; log in with `meka account \
-                         login {account}`"
-                    )
-                })?;
-            let auth = AuthStatus::from_credential(&fresh, chrono::Utc::now());
-            let identity = match identity {
-                Ok(identity) => identity,
-                Err(error) => {
-                    tracing::warn!("failed to fetch identity: {error}");
-                    None
-                }
-            };
+            // The door reads the credential after the identity call, which may refresh and rotate
+            // the token, so the auth block reflects the current expiry; a failed identity fetch
+            // (e.g. re-login needed) still answers the local auth status so scripts can detect it.
+            let whoami = accounts.identity(&account).await?;
             let out = WhoamiOutput {
                 account: &account,
-                backend: backend.name(),
-                auth,
-                identity,
+                backend: whoami.backend.name(),
+                auth: whoami.auth,
+                identity: whoami.identity,
             };
             let written = match format {
                 crate::cli::OutputFormat::Plain => {
@@ -733,7 +732,7 @@ async fn run_introspection(
             }
             written?;
         }
-        View::Stats => match provider.fetch_usage_stats().await? {
+        View::Stats => match accounts.stats(&account).await? {
             Some(stats) => {
                 let out = StatsOutput {
                     account: &account,
@@ -796,7 +795,7 @@ fn account_to_ask(
 struct StatsOutput<'a> {
     account: &'a str,
     #[serde(flatten)]
-    stats: &'a meka_provider::UsageStats,
+    stats: &'a UsageStats,
 }
 
 /// `meka account stats` as `label: value` lines, the recent days indented under a bare `recent:`

@@ -796,10 +796,6 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: how long a task ran, and the time a report's header shows",
     ),
     (
-        "src/cli/account.rs",
-        "display: how long until a credential expires",
-    ),
-    (
         "src/cli/memory.rs",
         "display: ages and expiries in a listing",
     ),
@@ -1498,18 +1494,6 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
         "meka_store",
         "the memories door's `MemoryFilter`, `MemoryView`, `MemoryWrite` and `IfExists`, built \
          from a request's query and body; until step 5.1 or 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/tui.rs",
-        "meka_store",
-        "the memories door's filter and view, which the banner counts the session's memories \
-         through, until step 4.9's door takes them",
-    ),
-    (
-        "src/host/tui/screen.rs",
-        "meka_store",
-        "the memories door's filter and view, which `/memory` lists and shows through, until step \
-         4.9's door takes them",
     ),
     (
         "src/host/tui/commands.rs",

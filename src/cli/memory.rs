@@ -1,6 +1,7 @@
-//! Handlers for the `meka memory <subcommand>` CLI: list, get, show, add, edit, remove, export.
-//! Mirrors [`crate::cli::skills`]: parseable data goes to stdout (the user ran the command to get
-//! it), lifecycle and diagnostics go through `tracing`.
+//! Handlers for the `meka memory <subcommand>` CLI: list, get, show, add, edit, remove, export,
+//! import and verify, over the runtime's memories door. Mirrors [`crate::cli::skills`]: parseable
+//! data goes to stdout (the user ran the command to get it), lifecycle and diagnostics go through
+//! `tracing`.
 
 use std::path::{Path, PathBuf};
 
@@ -8,9 +9,12 @@ use meka_base::{
     error::{MekaError, Result},
     memory,
 };
-use meka_store::{
-    Store,
-    memory::{MemoryFilter, MemoryStore, MemoryView, WriteRequest},
+
+use crate::runtime::{
+    doors::{
+        BodyWrite, ExportedMemoryFile, IfExists, Memories, MemoryFilter, MemoryView, MemoryWrite,
+    },
+    process::Runtime,
 };
 
 /// Ceiling on the tags column, shown for information; `get` lists them all.
@@ -63,13 +67,13 @@ pub(crate) struct AddArgs<'a> {
 /// selects, every one of them by default, in index order; or under `--format json`
 /// `{"memories": [...]}`, the shape `GET /v1/memories` answers with.
 pub(crate) async fn list(
-    store: &MemoryStore,
+    memories: &Memories,
     filter: &MemoryFilter,
     format: crate::cli::OutputFormat,
     stream: crate::render::Stream,
     with_project: bool,
 ) -> Result<()> {
-    let index = store.list(filter).await?;
+    let index = memories.list(filter).await?;
     if format == crate::cli::OutputFormat::Json {
         let views: Vec<crate::view::MemoryDetail> = index
             .iter()
@@ -118,18 +122,15 @@ pub(crate) async fn list(
 
 /// `meka memory get <name>`: the stored fields as `key: value` lines, or as one object.
 pub(crate) async fn run_get(
-    store: &MemoryStore,
+    memories: &Memories,
     name: &str,
     project: Option<&str>,
     format: crate::cli::OutputFormat,
 ) -> Result<()> {
-    let entry = require_memory(store, name, &MemoryView::for_operator(project)).await?;
-    let referenced_by: Vec<String> = store
-        .referenced_by(&entry.name, &MemoryView::citing(&entry.project))
-        .await?
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let shown = memories
+        .show(name, &MemoryView::for_operator(project))
+        .await?;
+    let (entry, referenced_by) = (shown.memory, shown.referenced_by);
     if format == crate::cli::OutputFormat::Json {
         let mut detail = crate::view::MemoryDetail::new(&entry, None);
         detail.referenced_by = Some(referenced_by);
@@ -203,38 +204,20 @@ pub(crate) async fn run_get(
     Ok(())
 }
 
-/// `meka memory show <name>`: print the body.
+/// `meka memory show <name>`: print the body, or under `--format json` the memory with its body as
+/// stored, since that is data rather than something a terminal will act on.
 ///
 /// Sanitized, because this is a display path and a note may hold an escape sequence the terminal
 /// would act on. `meka memory export` is the door that hands back exactly what is stored, and
 /// `meka memory edit` is the one that round-trips it.
-#[allow(
-    dead_code,
-    reason = "no surface calls it: \
-              the screen shows a memory through the runtime's memories door; step 4.9 removes it"
-)]
-pub(crate) async fn run_show(store: &MemoryStore, name: &str, view: &MemoryView) -> Result<()> {
-    show(
-        store,
-        name,
-        view,
-        crate::cli::OutputFormat::Plain,
-        crate::render::Stream::Stderr,
-    )
-    .await
-}
-
-/// [`run_show`] under a chosen format; the screen's `/memory <name>` takes the door above. The
-/// object carries the body as stored, since it is data rather than something a terminal will act
-/// on.
 pub(crate) async fn show(
-    store: &MemoryStore,
+    memories: &Memories,
     name: &str,
     view: &MemoryView,
     format: crate::cli::OutputFormat,
     stream: crate::render::Stream,
 ) -> Result<()> {
-    let entry = require_memory(store, name, view).await?;
+    let entry = memories.show(name, view).await?.memory;
     if format == crate::cli::OutputFormat::Json {
         let body = entry.body.clone().unwrap_or_default();
         crate::cli::write_json(&crate::view::MemoryDetail::new(&entry, Some(body)))?;
@@ -248,45 +231,9 @@ pub(crate) async fn show(
     Ok(())
 }
 
-/// `meka memory add <name> --description <text> [flags]`: write a memory by hand.
-pub(crate) async fn run_add(store: &MemoryStore, args: AddArgs<'_>) -> Result<()> {
-    memory::validate_memory_name(args.name).map_err(MekaError::Usage)?;
-    if !memory::description_says_something(args.description) {
-        return Err(MekaError::Usage("description cannot be empty".to_string()));
-    }
-    // The rows this write would update or move: every row of the name when none or the global
-    // tier is named, since an unnamed tier keeps the stored one and the global tier takes a
-    // project's copy with it; the project's own and the global row when a project is named, which
-    // are the two a write into it can land on.
-    let touched = match args.project {
-        None | Some("") => MemoryView::All,
-        Some(project) => MemoryView::Session(project.to_string()),
-    };
-    if let Some(existing) = store.get(args.name, &touched).await?
-        && !args.force
-    {
-        let tier = |project: &str| {
-            if project.is_empty() {
-                "the global tier".to_string()
-            } else {
-                format!("project '{project}'")
-            }
-        };
-        return Err(MekaError::Usage(match args.project {
-            // Naming the other tier moves the memory, which "overwrite" would misdescribe.
-            Some(target) if target != existing.project => format!(
-                "memory '{}' exists in {}; pass `--force` to move it into {}",
-                args.name,
-                tier(&existing.project),
-                tier(target)
-            ),
-            _ => format!(
-                "memory '{}' already exists; pass `--force` to overwrite",
-                args.name
-            ),
-        }));
-    }
-
+/// `meka memory add <name> --description <text> [flags]`: write a memory by hand, through the
+/// door's one write, which checks and normalizes every field as every other door's write does.
+pub(crate) async fn run_add(memories: &Memories, args: AddArgs<'_>) -> Result<()> {
     let body = match (args.body, args.from_file) {
         (Some(_), Some(_)) => {
             return Err(MekaError::Usage(
@@ -302,50 +249,27 @@ pub(crate) async fn run_add(store: &MemoryStore, args: AddArgs<'_>) -> Result<()
         // never mentioned them is the failure the omit-to-keep rule exists to prevent.
         (None, None) => None,
     };
-
-    // No range check here: `--priority` is `value_parser!(u8).range(0..=9)`, so clap refuses an
-    // out-of-range value before this runs and re-checking would be unreachable code pretending to
-    // be a guard.
-    //
-    // An empty `--tag` list means "none given", not "clear them", for the same reason `--body` is
-    // omit-to-keep.
-    let tags = if args.tags.is_empty() {
-        None
-    } else {
-        Some(memory::normalize_tags(args.tags).map_err(MekaError::Usage)?)
-    };
-    let references = if args.references.is_empty() {
-        None
-    } else {
-        Some(memory::normalize_references(args.references).map_err(MekaError::Usage)?)
-    };
-    let source = match args.source {
-        Some(source) => Some(memory::normalize_source(source).map_err(MekaError::Usage)?),
-        None => None,
-    };
-    let expires_at = match args.expires {
-        None => None,
-        Some(raw) if raw.trim().is_empty() => Some(None),
-        Some(raw) => Some(Some(memory::parse_expiry(raw).map_err(MekaError::Usage)?)),
-    };
-
-    let written = store
-        .write(WriteRequest {
+    let written = memories
+        .write(MemoryWrite {
             name: args.name.to_string(),
             view: MemoryView::All,
             project: args.project.map(str::to_string),
-            // As `memory_write` and `PUT /v1/memories/{name}` do. A description is a one-line label
-            // at every door, and `meka memory export` writes it normalized, so storing it raw here
-            // made the CLI the one door whose descriptions changed on the way through a backup.
-            description: Some(memory::normalize_description(args.description)),
-            tags,
+            description: Some(args.description.to_string()),
+            // An empty `--tag` list means "none given", not "clear them", for the same reason
+            // `--body` is omit-to-keep.
+            tags: (!args.tags.is_empty()).then(|| args.tags.to_vec()),
             body,
             priority: args.priority,
             load: args.load,
-            references,
-            source,
-            expires_at,
+            references: (!args.references.is_empty()).then(|| args.references.to_vec()),
+            source: args.source.map(str::to_string),
+            expires: args.expires.map(str::to_string),
             verified: args.verified,
+            if_exists: if args.force {
+                IfExists::Replace
+            } else {
+                IfExists::Refuse
+            },
         })
         .await?;
     tracing::info!(
@@ -361,14 +285,14 @@ pub(crate) async fn run_add(store: &MemoryStore, args: AddArgs<'_>) -> Result<()
 /// The body only. Metadata already has a door, `meka memory add <name> --force --description
 /// ...`, which keeps what it does not mention, and putting the frontmatter in front of an editor
 /// would mean parsing YAML back out of it, which this store never does.
-pub(crate) async fn run_edit(store: &MemoryStore, name: &str, project: Option<&str>) -> Result<()> {
+pub(crate) async fn run_edit(memories: &Memories, name: &str, project: Option<&str>) -> Result<()> {
     // Validated before the name becomes a path, as every other door does. `run_export`'s comment
     // records that rows carrying names Meka would not accept exist in the wild, and this function
     // joins the name onto a temp directory: `meka memory edit ../pwned` wrote the note's body to
     // `/tmp/pwned.md`, outside the directory the cleanup below removes, where it then stayed.
     memory::validate_memory_name(name).map_err(MekaError::Usage)?;
     let view = MemoryView::for_operator(project);
-    let entry = require_memory(store, name, &view).await?;
+    let entry = memories.show(name, &view).await?.memory;
 
     // `create_dir` rather than `create_dir_all`, on a name nothing else can be using: this fails
     // rather than reusing a directory somebody else owns, which in `/tmp` is the difference
@@ -433,16 +357,16 @@ pub(crate) async fn run_edit(store: &MemoryStore, name: &str, project: Option<&s
     // exit, so on a refused save the scratch file is the only copy of what the user typed.
     // The operator is not the agent verifying a fact, so the editor round trip never moves the
     // verification stamp.
-    match store
+    match memories
         .write_body(&entry.name, &view, &original, edited, false)
         .await
     {
-        Ok(meka_store::memory::BodyWrite::Saved) => {
+        Ok(BodyWrite::Saved) => {
             discard_scratch(&directory);
             tracing::info!("updated the body of memory '{name}'");
             Ok(())
         }
-        Ok(meka_store::memory::BodyWrite::Gone) => Err(unsaved_edit(
+        Ok(BodyWrite::Gone) => Err(unsaved_edit(
             &directory,
             &scratch,
             &original,
@@ -450,7 +374,7 @@ pub(crate) async fn run_edit(store: &MemoryStore, name: &str, project: Option<&s
         )),
         // Refused rather than merged or overwritten: Meka cannot know which version is right, so it
         // keeps both and says where each one is.
-        Ok(meka_store::memory::BodyWrite::ChangedUnderneath) => Err(unsaved_edit(
+        Ok(BodyWrite::ChangedUnderneath) => Err(unsaved_edit(
             &directory,
             &scratch,
             &original,
@@ -593,20 +517,13 @@ fn edit_in(scratch: &Path, original: &str) -> Result<String> {
 
 /// `meka memory remove <name>`: delete the memory.
 pub(crate) async fn run_remove(
-    store: &MemoryStore,
+    memories: &Memories,
     name: &str,
     project: Option<&str>,
 ) -> Result<()> {
-    // The lookup rule, not the write rule. Refusing to *delete* a name this store would not have
-    // written is what left a row nothing Meka ships could remove.
-    memory::validate_memory_lookup(name).map_err(MekaError::Usage)?;
-    if store
+    memories
         .delete(name, &MemoryView::for_operator(project))
-        .await?
-        .is_none()
-    {
-        return Err(MekaError::Usage(format!("no memory named '{name}'")));
-    }
+        .await?;
     tracing::info!("removed memory '{name}'");
     Ok(())
 }
@@ -620,11 +537,11 @@ pub(crate) async fn run_remove(
 /// export is a snapshot, and silently leaving a stale `<name>.md` behind from a memory since
 /// deleted would make it one that never quite matches the store.
 pub(crate) async fn run_export(
-    store: &MemoryStore,
+    memories: &Memories,
     directory: &Path,
     project: Option<&str>,
 ) -> Result<()> {
-    let memories = store.export_all(&MemoryView::for_operator(project)).await?;
+    let memories = memories.export(&MemoryView::for_operator(project)).await?;
     if memories.is_empty() {
         meka_base::streams::write_stderr_line("No memories to export.");
         return Ok(());
@@ -786,14 +703,14 @@ pub(crate) async fn run_export(
 }
 
 /// `meka memory import <DIR>`: the reverse of [`run_export`], every memory file of the snapshot
-/// into the store in one transaction, with the manifest read first so a snapshot an older Meka
-/// wrote is brought forward, or refused, before a file is parsed.
+/// into the store in one transaction, through the memories door, which brings a snapshot an older
+/// Meka wrote forward or refuses it.
 ///
-/// Every file is parsed and checked before the store is asked, so a refusal names the file and
-/// nothing has moved; the store's own refusals, a project it lacks, a name taken in the same tier
-/// without `--force`, a name the other kind of tier holds and the inline budget, roll the whole
-/// import back the same way.
-pub(crate) async fn run_import(store: &MemoryStore, directory: &Path, force: bool) -> Result<()> {
+/// Every file is read here and parsed and checked by the door before the store is asked, so a
+/// refusal names the file and nothing has moved; the store's own refusals, a project it lacks, a
+/// name taken in the same tier without `--force`, a name the other kind of tier holds and the
+/// inline budget, roll the whole import back the same way.
+pub(crate) async fn run_import(memories: &Memories, directory: &Path, force: bool) -> Result<()> {
     let manifest_path = directory.join(memory::MEMORY_EXPORT_MANIFEST);
     let manifest = std::fs::read_to_string(&manifest_path).map_err(|error| {
         MekaError::Usage(format!(
@@ -803,42 +720,24 @@ pub(crate) async fn run_import(store: &MemoryStore, directory: &Path, force: boo
         ))
     })?;
     let version = memory::parse_export_manifest(&manifest).map_err(MekaError::Usage)?;
-    let files = export_files(directory)?;
-    if files.is_empty() {
+    let paths = export_files(directory)?;
+    if paths.is_empty() {
         return Err(MekaError::Usage(format!(
             "nothing to import: {} holds no memory files",
             directory.display()
         )));
     }
-    let mut entries = Vec::with_capacity(files.len());
-    for path in &files {
-        let refusal = |reason: String| MekaError::Usage(format!("{}: {reason}", path.display()));
-        let text = std::fs::read_to_string(path)
-            .map_err(|error| refusal(format!("failed to read the file: {error}")))?;
-        let (frontmatter, body) = memory::split_memory_file(&text).map_err(refusal)?;
-        let mut frontmatter: yaml_serde::Value = yaml_serde::from_str(frontmatter)
-            .map_err(|error| refusal(format!("the frontmatter is not YAML: {error}")))?;
-        // Only the migration module knows what an older Meka wrote, so a snapshot at another
-        // version is handed over file by file and read back brought forward, or refused.
-        if version != memory::MEMORY_EXPORT_FORMAT_VERSION
-            && !meka_store::migrations::bring_memory_file_forward(
-                &mut frontmatter,
-                version,
-                memory::MEMORY_EXPORT_FORMAT_VERSION,
-            )
-        {
-            return Err(MekaError::Usage(format!(
-                "unsupported memory export format_version {version} (this build supports {})",
-                memory::MEMORY_EXPORT_FORMAT_VERSION
-            )));
-        }
-        let name = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .ok_or_else(|| refusal("the file name is not a memory name".to_string()))?;
-        entries.push(memory::memory_from_export(name, frontmatter, body).map_err(refusal)?);
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let text = std::fs::read_to_string(&path).map_err(|error| {
+            MekaError::Usage(format!(
+                "{}: failed to read the file: {error}",
+                path.display()
+            ))
+        })?;
+        files.push(ExportedMemoryFile { path, text });
     }
-    let count = store.import(entries, force).await?;
+    let count = memories.import(version, files, force).await?;
     tracing::info!(
         "imported {count} memories from {directory}",
         directory = directory.display()
@@ -980,16 +879,15 @@ fn remove_partial_export(
 ///
 /// The index is derived and disposable, but a desync is silent by nature (searches simply stop
 /// finding things), so the check has to be reachable without a raw `sqlite3` incantation.
-pub(crate) async fn run_verify(store: &MemoryStore, rebuild: bool) -> Result<()> {
+pub(crate) async fn run_verify(memories: &Memories, rebuild: bool) -> Result<()> {
     if rebuild {
-        store.rebuild_index().await?;
-        // After, not instead: a rebuild that still leaves the two disagreeing is worth hearing
-        // about rather than reporting as a repair.
-        store.integrity_check().await?;
+        // The door checks after the rebuild, not instead of it: a rebuild that still leaves the
+        // two disagreeing is worth hearing about rather than reporting as a repair.
+        memories.verify(true).await?;
         tracing::info!("rebuilt the memory search index");
         return Ok(());
     }
-    match store.integrity_check().await {
+    match memories.verify(false).await {
         Ok(()) => {
             // Deliberately not "the index matches the store". FTS5 cannot tell you that for an
             // external-content table: a document changed under a trigger that stopped firing
@@ -1012,27 +910,11 @@ pub(crate) fn default_export_dir() -> PathBuf {
     PathBuf::from("meka-memory-export")
 }
 
-async fn require_memory(
-    store: &MemoryStore,
-    name: &str,
-    view: &MemoryView,
-) -> Result<memory::Memory> {
-    store
-        .get(name, view)
-        .await?
-        .ok_or_else(|| MekaError::Usage(format!("no memory named '{name}'")))
-}
-
 pub(crate) async fn run_memory_subcommand(
-    database: &Store,
+    runtime: &Runtime,
     action: &crate::cli::MemoryAction,
-    inline_max_bytes: usize,
 ) -> anyhow::Result<()> {
-    // Deliberately not gated on `[memory] enabled`. That switch decides whether an *agent* keeps
-    // memories; it is not a reason to refuse to show, back up or delete what is already stored.
-    // The inline budget does apply: it is a bound on what the band shows whole, and an operator's
-    // `add` past it would put the store in the state the agent's own writes are refused for.
-    let store = database.memory_store(true, inline_max_bytes);
+    let memories = runtime.memories();
     match action {
         crate::cli::MemoryAction::List {
             format,
@@ -1054,9 +936,9 @@ pub(crate) async fn run_memory_subcommand(
                 },
                 expired: *expired,
             };
-            let with_project = !database.project_names().await?.is_empty();
+            let with_project = !runtime.installation().projects().await?.is_empty();
             crate::cli::memory::list(
-                &store,
+                &memories,
                 &filter,
                 *format,
                 crate::render::Stream::Stdout,
@@ -1068,14 +950,14 @@ pub(crate) async fn run_memory_subcommand(
             name,
             format,
             project,
-        } => crate::cli::memory::run_get(&store, name, project.as_deref(), *format).await?,
+        } => crate::cli::memory::run_get(&memories, name, project.as_deref(), *format).await?,
         crate::cli::MemoryAction::Show {
             name,
             format,
             project,
         } => {
             crate::cli::memory::show(
-                &store,
+                &memories,
                 name,
                 &MemoryView::for_operator(project.as_deref()),
                 *format,
@@ -1098,12 +980,7 @@ pub(crate) async fn run_memory_subcommand(
             verified,
             force,
         } => {
-            // A project the store does not have is refused here, as every door that puts a row
-            // on a project refuses it: the global tier is the one spelled empty.
-            if let Some(project) = project.as_deref().filter(|project| !project.is_empty()) {
-                database.require_project(project).await?;
-            }
-            crate::cli::memory::run_add(&store, crate::cli::memory::AddArgs {
+            crate::cli::memory::run_add(&memories, crate::cli::memory::AddArgs {
                 name,
                 description,
                 priority: *priority,
@@ -1121,22 +998,22 @@ pub(crate) async fn run_memory_subcommand(
             .await?
         }
         crate::cli::MemoryAction::Edit { name, project } => {
-            crate::cli::memory::run_edit(&store, name, project.as_deref()).await?
+            crate::cli::memory::run_edit(&memories, name, project.as_deref()).await?
         }
         crate::cli::MemoryAction::Remove { name, project } => {
-            crate::cli::memory::run_remove(&store, name, project.as_deref()).await?
+            crate::cli::memory::run_remove(&memories, name, project.as_deref()).await?
         }
         crate::cli::MemoryAction::Verify { rebuild } => {
-            crate::cli::memory::run_verify(&store, *rebuild).await?
+            crate::cli::memory::run_verify(&memories, *rebuild).await?
         }
         crate::cli::MemoryAction::Export { directory, project } => {
             let directory = directory
                 .clone()
                 .unwrap_or_else(crate::cli::memory::default_export_dir);
-            crate::cli::memory::run_export(&store, &directory, project.as_deref()).await?
+            crate::cli::memory::run_export(&memories, &directory, project.as_deref()).await?
         }
         crate::cli::MemoryAction::Import { directory, force } => {
-            crate::cli::memory::run_import(&store, directory, *force).await?
+            crate::cli::memory::run_import(&memories, directory, *force).await?
         }
     }
     Ok(())

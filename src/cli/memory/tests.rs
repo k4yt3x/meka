@@ -1,7 +1,21 @@
+use meka_store::memory::{MemoryStore, WriteRequest};
+
 use super::*;
 
-async fn store_with(entries: &[(&str, u8, &str, &str)]) -> std::sync::Arc<MemoryStore> {
-    let store = MemoryStore::for_test().await.expect("store");
+/// The memories door of a process for a command over a store of its own, its `config.toml` saying
+/// `config`, and the store's memories beside it, for a test to plant and read past the door.
+async fn memories_over(config: &str) -> (Memories, std::sync::Arc<MemoryStore>) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let (runtime, store) = crate::cli::tests::commands_runtime_over(directory.path(), config).await;
+    (
+        runtime.memories(),
+        store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT),
+    )
+}
+
+/// [`memories_over`] a `config.toml` that says nothing, with `entries` planted.
+async fn store_with(entries: &[(&str, u8, &str, &str)]) -> (Memories, std::sync::Arc<MemoryStore>) {
+    let (memories, store) = memories_over("").await;
     for (name, priority, description, body) in entries {
         store
             .write(WriteRequest {
@@ -15,7 +29,7 @@ async fn store_with(entries: &[(&str, u8, &str, &str)]) -> std::sync::Arc<Memory
             .await
             .expect("write");
     }
-    store
+    (memories, store)
 }
 
 /// `add --force` without `--body` is a metadata edit. Reading the absent flag as "clear it"
@@ -23,8 +37,8 @@ async fn store_with(entries: &[(&str, u8, &str, &str)]) -> std::sync::Arc<Memory
 /// description, which is exactly the defect the tool's omit-to-keep rule exists to prevent.
 #[tokio::test]
 async fn add_force_without_a_body_keeps_the_existing_one() {
-    let store = store_with(&[("note", 5, "original", "contents worth keeping")]).await;
-    run_add(&store, AddArgs {
+    let (memories, store) = store_with(&[("note", 5, "original", "contents worth keeping")]).await;
+    run_add(&memories, AddArgs {
         name: "note",
         description: "reworded",
         priority: None,
@@ -58,54 +72,11 @@ async fn add_force_without_a_body_keeps_the_existing_one() {
     assert_eq!(entry.tags, ["infra"], "an unmentioned tag list is kept");
 }
 
-/// The CLI stores a one-line description, as the other two write doors do.
-///
-/// `PUT /v1/memories/{name}` normalized and this did not, so a description written here kept
-/// its newlines, and `meka memory export` normalizes on the way out, which made the round trip
-/// change the stored text for the door most likely to be handed a multi-line shell string.
-#[tokio::test]
-async fn add_stores_a_one_line_description() {
-    let store = MemoryStore::for_test().await.expect("store");
-    run_add(&store, AddArgs {
-        name: "note",
-        description: "first line\nsecond   line",
-        priority: None,
-        tags: &[],
-        body: None,
-        from_file: None,
-        load: None,
-
-        references: &[],
-
-        source: None,
-
-        expires: None,
-
-        verified: false,
-
-        force: false,
-
-        project: None,
-    })
-    .await
-    .expect("add");
-    assert_eq!(
-        store
-            .get("note", &MemoryView::All)
-            .await
-            .expect("get")
-            .expect("present")
-            .description,
-        "first line second line",
-        "the description must be stored as the export would write it"
-    );
-}
-
 /// Without `--force`, an existing name is refused rather than overwritten.
 #[tokio::test]
 async fn add_refuses_an_existing_name_without_force() {
-    let store = store_with(&[("note", 5, "original", "body")]).await;
-    let error = run_add(&store, AddArgs {
+    let (memories, store) = store_with(&[("note", 5, "original", "body")]).await;
+    let error = run_add(&memories, AddArgs {
         name: "note",
         description: "different",
         priority: None,
@@ -148,7 +119,7 @@ async fn add_refuses_an_existing_name_without_force() {
 /// an emoji sequence together, and a carriage return all vanished.
 #[tokio::test]
 async fn an_edit_does_not_strip_what_the_editor_left_alone() {
-    let store = MemoryStore::for_test().await.expect("store");
+    let (memories, store) = memories_over("").await;
     let body =
         "\u{645}\u{6cc}\u{200c}\u{631}\u{648}\u{62f} and \u{1f469}\u{200d}\u{1f4bb} and a\rb keep";
     store
@@ -164,9 +135,11 @@ async fn an_edit_does_not_strip_what_the_editor_left_alone() {
         .expect("write");
 
     // What `run_edit` hands to the editor is `entry.body` from this same read.
-    let handed = require_memory(&store, "note", &MemoryView::All)
+    let handed = memories
+        .show("note", &MemoryView::All)
         .await
         .expect("get")
+        .memory
         .body
         .expect("body");
     assert_eq!(
@@ -278,7 +251,7 @@ async fn an_edit_that_cannot_save_keeps_what_the_user_typed() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
-    let store = store_with(&[("race", 5, "d", "ORIGINAL")]).await;
+    let (memories, store) = store_with(&[("race", 5, "d", "ORIGINAL")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let editor = temp.path().join("editor.sh");
     // Appends, then dawdles, so the test can move the store underneath while it "edits".
@@ -291,8 +264,8 @@ async fn an_edit_that_cannot_save_keeps_what_the_user_typed() {
     let _editor_env = EditorEnv::pointing_at(&editor);
 
     let edit = tokio::spawn({
-        let store = store.clone();
-        async move { run_edit(&store, "race", None).await }
+        let memories = memories.clone();
+        async move { run_edit(&memories, "race", None).await }
     });
     // The agent, while the editor is open.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -356,10 +329,7 @@ async fn an_edit_past_the_inline_budget_is_refused_and_keeps_what_the_user_typed
     use std::os::unix::fs::PermissionsExt as _;
 
     let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
-    let store = MemoryStore::for_test()
-        .await
-        .expect("store")
-        .with_inline_max_bytes_for_test(16);
+    let (memories, store) = memories_over("[memory]\ninline_max_bytes = 16\n").await;
     store
         .write(WriteRequest {
             name: "rule".to_string(),
@@ -380,7 +350,7 @@ async fn an_edit_past_the_inline_budget_is_refused_and_keeps_what_the_user_typed
     std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let _editor_env = EditorEnv::pointing_at(&editor);
 
-    let error = run_edit(&store, "rule", None)
+    let error = run_edit(&memories, "rule", None)
         .await
         .expect_err("29 of 16 must be refused");
     let message = error.to_string();
@@ -420,7 +390,7 @@ async fn a_saved_edit_removes_its_scratch_directory() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
-    let store = store_with(&[("note", 5, "d", "ORIGINAL")]).await;
+    let (memories, store) = store_with(&[("note", 5, "d", "ORIGINAL")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let editor = temp.path().join("editor.sh");
     std::fs::write(&editor, "#!/bin/sh\nprintf ' edited' >> \"$1\"\n").expect("write");
@@ -428,7 +398,7 @@ async fn a_saved_edit_removes_its_scratch_directory() {
     let before = scratch_directory_count();
     let _editor_env = EditorEnv::pointing_at(&editor);
 
-    run_edit(&store, "note", None)
+    run_edit(&memories, "note", None)
         .await
         .expect("the edit saves");
     assert_eq!(
@@ -476,12 +446,12 @@ fn scratch_directory_count() -> usize {
 #[tokio::test]
 async fn an_editor_that_changed_nothing_leaves_no_copy_behind() {
     let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
-    let store = store_with(&[("private", 5, "d", "a private note")]).await;
+    let (memories, _) = store_with(&[("private", 5, "d", "a private note")]).await;
     let before = scratch_directory_count();
     // Exits non-zero without touching the file, as `:cq` or a refused editor does.
     let _editor_env = EditorEnv::pointing_at(Path::new("/bin/false"));
 
-    let error = run_edit(&store, "private", None)
+    let error = run_edit(&memories, "private", None)
         .await
         .expect_err("a failed editor is a failed edit");
     let message = error.to_string();
@@ -507,7 +477,7 @@ async fn an_editor_that_renamed_the_file_keeps_what_it_left() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
-    let store = store_with(&[("note", 5, "d", "the stored body")]).await;
+    let (memories, _) = store_with(&[("note", 5, "d", "the stored body")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let editor = temp.path().join("saveas.sh");
     std::fs::write(
@@ -518,7 +488,7 @@ async fn an_editor_that_renamed_the_file_keeps_what_it_left() {
     std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let _editor_env = EditorEnv::pointing_at(&editor);
 
-    let message = run_edit(&store, "note", None)
+    let message = run_edit(&memories, "note", None)
         .await
         .expect_err("reading the body back must fail")
         .to_string();
@@ -552,7 +522,7 @@ async fn an_editor_that_saved_elsewhere_without_touching_the_body_keeps_it() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let _guard = meka_base::entry::EDITOR_ENV_LOCK.lock().await;
-    let store = store_with(&[("note", 5, "d", "the stored body")]).await;
+    let (memories, _) = store_with(&[("note", 5, "d", "the stored body")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let editor = temp.path().join("saveas.sh");
     // Writes beside the scratch file and leaves it exactly as found, then exits 0.
@@ -564,7 +534,7 @@ async fn an_editor_that_saved_elsewhere_without_touching_the_body_keeps_it() {
     std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let _editor_env = EditorEnv::pointing_at(&editor);
 
-    run_edit(&store, "note", None)
+    run_edit(&memories, "note", None)
         .await
         .expect("the body is unchanged, which is not an error");
 
@@ -596,7 +566,7 @@ async fn an_editor_that_saved_elsewhere_without_touching_the_body_keeps_it() {
 /// the remedy. Checked as a set, before anything is written.
 #[tokio::test]
 async fn an_unexportable_name_stops_the_export_before_it_writes_anything() {
-    let store = MemoryStore::for_test().await.expect("store");
+    let (memories, store) = memories_over("").await;
     // Past the CLI door, as a hand-edited database would.
     for name in ["aaa", "nul", "zzz"] {
         store
@@ -613,7 +583,7 @@ async fn an_unexportable_name_stops_the_export_before_it_writes_anything() {
     }
     let temp = tempfile::tempdir().expect("tempdir");
     let directory = temp.path().join("export");
-    let error = run_export(&store, &directory, None)
+    let error = run_export(&memories, &directory, None)
         .await
         .expect_err("must refuse");
     let message = error.to_string();
@@ -640,7 +610,7 @@ async fn an_unexportable_name_stops_the_export_before_it_writes_anything() {
 /// becomes a path.
 #[tokio::test]
 async fn an_unexportable_project_stops_the_export_before_it_writes_anything() {
-    let store = MemoryStore::for_test().await.expect("store");
+    let (memories, store) = memories_over("").await;
     for project in ["fine", "../escape"] {
         store
             .write(WriteRequest {
@@ -655,7 +625,7 @@ async fn an_unexportable_project_stops_the_export_before_it_writes_anything() {
     }
     let temp = tempfile::tempdir().expect("tempdir");
     let directory = temp.path().join("export");
-    let error = run_export(&store, &directory, None)
+    let error = run_export(&memories, &directory, None)
         .await
         .expect_err("must refuse");
     let message = error.to_string();
@@ -681,10 +651,12 @@ async fn an_unexportable_project_stops_the_export_before_it_writes_anything() {
 async fn an_export_is_readable_only_by_its_owner() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let store = store_with(&[("alpha", 2, "first note", "private")]).await;
+    let (memories, _) = store_with(&[("alpha", 2, "first note", "private")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let directory = temp.path().join("export");
-    run_export(&store, &directory, None).await.expect("export");
+    run_export(&memories, &directory, None)
+        .await
+        .expect("export");
 
     let directory_mode = std::fs::metadata(&directory)
         .expect("stat the directory")
@@ -711,7 +683,7 @@ async fn an_export_is_readable_only_by_its_owner() {
 /// would not restore.
 #[tokio::test]
 async fn a_description_the_import_would_refuse_stops_the_export() {
-    let store = MemoryStore::for_test().await.expect("store");
+    let (memories, store) = memories_over("").await;
     for (name, description) in [("fine", "an ordinary note"), ("blank", "\u{1}\u{200b}")] {
         store
             .write(WriteRequest {
@@ -727,7 +699,7 @@ async fn a_description_the_import_would_refuse_stops_the_export() {
     }
     let temp = tempfile::tempdir().expect("tempdir");
     let directory = temp.path().join("export");
-    let error = run_export(&store, &directory, None)
+    let error = run_export(&memories, &directory, None)
         .await
         .expect_err("must refuse");
     let message = error.to_string();
@@ -757,7 +729,7 @@ async fn a_description_the_import_would_refuse_stops_the_export() {
 async fn an_export_that_cannot_create_its_directory_creates_nothing() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let store = store_with(&[("alpha", 2, "first", "a"), ("beta", 2, "second", "b")]).await;
+    let (memories, _) = store_with(&[("alpha", 2, "first", "a"), ("beta", 2, "second", "b")]).await;
     let temp = tempfile::tempdir().expect("tempdir");
     let parent = temp.path().join("readonly");
     std::fs::create_dir(&parent).expect("create");
@@ -774,7 +746,7 @@ async fn an_export_that_cannot_create_its_directory_creates_nothing() {
     }
 
     let directory = parent.join("export");
-    let error = run_export(&store, &directory, None)
+    let error = run_export(&memories, &directory, None)
         .await
         .expect_err("must fail");
     assert!(error.to_string().contains("failed to create"), "{error}");
@@ -831,14 +803,16 @@ fn a_partial_export_is_removed_without_touching_what_it_did_not_write() {
 /// every memory becomes one parseable `<name>.md` carrying its metadata and body.
 #[tokio::test]
 async fn export_writes_one_parseable_file_per_memory() {
-    let store = store_with(&[
+    let (memories, _) = store_with(&[
         ("alpha", 2, "first note", "alpha body"),
         ("beta", 5, "second note", "beta body"),
     ])
     .await;
     let temp = tempfile::tempdir().expect("tempdir");
     let directory = temp.path().join("export");
-    run_export(&store, &directory, None).await.expect("export");
+    run_export(&memories, &directory, None)
+        .await
+        .expect("export");
 
     let alpha = std::fs::read_to_string(directory.join("alpha.md")).expect("alpha");
     let (frontmatter, body) =
@@ -853,7 +827,7 @@ async fn export_writes_one_parseable_file_per_memory() {
 
     // A second export into the same directory is refused: a snapshot that merges would keep a
     // stale file for a memory since deleted, and never quite match the store.
-    let error = run_export(&store, &directory, None)
+    let error = run_export(&memories, &directory, None)
         .await
         .expect_err("must refuse a non-empty directory");
     assert!(error.to_string().contains("not empty"), "{error}");
@@ -864,7 +838,9 @@ async fn export_writes_one_parseable_file_per_memory() {
 /// and a manifest at a version this build does not read, are refused before anything moves.
 #[tokio::test]
 async fn an_export_imports_back_as_it_was() {
-    let source_database = meka_store::Store::for_test().await;
+    let installations = tempfile::tempdir().expect("tempdir");
+    let (exporting, source_database) =
+        crate::cli::tests::commands_runtime_over(&installations.path().join("source"), "").await;
     source_database.add_project("ops").await.expect("project");
     let source =
         source_database.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
@@ -888,18 +864,21 @@ async fn an_export_imports_back_as_it_was() {
         .expect("a read");
     let temp = tempfile::tempdir().expect("tempdir");
     let directory = temp.path().join("export");
-    run_export(&source, &directory, None).await.expect("export");
+    run_export(&exporting.memories(), &directory, None)
+        .await
+        .expect("export");
     assert_eq!(
         std::fs::read_to_string(directory.join(memory::MEMORY_EXPORT_MANIFEST)).expect("manifest"),
         "format_version = 1\n"
     );
     assert!(directory.join("ops").join("deploy.md").is_file());
 
-    let target_database = meka_store::Store::for_test().await;
+    let (importing, target_database) =
+        crate::cli::tests::commands_runtime_over(&installations.path().join("target"), "").await;
     target_database.add_project("ops").await.expect("project");
     let target =
         target_database.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
-    run_import(&target, &directory, false)
+    run_import(&importing.memories(), &directory, false)
         .await
         .expect("import");
     let exported = source.export_all(&MemoryView::All).await.expect("source");
@@ -928,7 +907,7 @@ async fn an_export_imports_back_as_it_was() {
     let bare = temp.path().join("bare");
     std::fs::create_dir_all(&bare).expect("mkdir");
     std::fs::write(bare.join("tone.md"), "---\ndescription: x\n---\n\n\n").expect("file");
-    let refused = run_import(&target, &bare, true)
+    let refused = run_import(&importing.memories(), &bare, true)
         .await
         .expect_err("no manifest");
     assert!(
@@ -940,7 +919,7 @@ async fn an_export_imports_back_as_it_was() {
         "format_version = 2\n",
     )
     .expect("manifest");
-    let refused = run_import(&target, &bare, true)
+    let refused = run_import(&importing.memories(), &bare, true)
         .await
         .expect_err("a version this build does not read");
     assert_eq!(

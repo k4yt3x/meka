@@ -13,6 +13,29 @@ use meka_base::{
 
 use super::*;
 
+/// A process for one shell command over a store of its own and the installation whose
+/// configuration directory is `directory`, its `config.toml` saying `config`, resolved as a
+/// command line with no flags resolves it; with the store, for a test to plant and read what the
+/// command acts on.
+pub(crate) async fn commands_runtime_over(
+    directory: &std::path::Path,
+    config: &str,
+) -> (crate::runtime::process::Runtime, meka_store::Store) {
+    std::fs::create_dir_all(directory).expect("a configuration directory");
+    std::fs::write(directory.join("config.toml"), config).expect("config.toml");
+    let directories = Directories::new(Some(directory.to_path_buf()), None);
+    let store = meka_store::Store::for_test().await;
+    let config = ResolvedConfig::resolve(
+        meka_base::config::CliOverrides::default(),
+        &Environment::default(),
+        &directories,
+    );
+    (
+        crate::runtime::process::Runtime::for_commands(config, store.clone()),
+        store,
+    )
+}
+
 #[test]
 fn cli_defaults() {
     let cli = Cli::parse_from(["meka"]);

@@ -9,7 +9,7 @@ use meka_base::{
 };
 use meka_store::memory::{IfExists, MemoryFilter, MemoryView, MemoryWrite};
 
-use super::{Doors, Memories, Skills};
+use super::{Doors, ExportedMemoryFile, Memories, Skills};
 use crate::runtime::{
     assembly::{Assembly, SharedDeps},
     process::tests::{logged, text},
@@ -697,6 +697,110 @@ async fn a_memory_body_is_saved_only_over_the_text_it_was_computed_against() {
     assert_eq!(saved, meka_store::memory::BodyWrite::Saved);
 }
 
+/// An export is read file by file: a snapshot at a version this build does not read is refused,
+/// a file that does not read is refused naming it, nothing of either lands, and a snapshot that
+/// reads lands whole.
+#[tokio::test(start_paused = true)]
+async fn an_export_is_imported_file_by_file_and_one_that_does_not_read_moves_nothing() {
+    let installation = Installation::new().await;
+    let memories = installation.memories();
+    memories
+        .write(memory("tone", "Be brief"))
+        .await
+        .expect("a memory");
+    let exported = memories.export(&MemoryView::All).await.expect("an export");
+    let text = meka_base::memory::export_memory(&exported[0]);
+    memories
+        .delete("tone", &MemoryView::All)
+        .await
+        .expect("deleted");
+    let file = |text: &str| ExportedMemoryFile {
+        path: PathBuf::from("/snapshot/tone.md"),
+        text: text.to_string(),
+    };
+
+    let refused = memories.import(2, vec![file(&text)], false).await;
+    assert_eq!(
+        refused
+            .expect_err("a version this build does not read")
+            .to_string(),
+        "unsupported memory export format_version 2 (this build supports 1)"
+    );
+    let refused = memories
+        .import(1, vec![file("no frontmatter")], false)
+        .await;
+    assert_eq!(
+        refused.expect_err("a file that does not read").to_string(),
+        "/snapshot/tone.md: missing YAML frontmatter"
+    );
+    assert!(
+        stored(&installation, "tone").await.is_none(),
+        "nothing moved"
+    );
+
+    assert_eq!(
+        memories
+            .import(1, vec![file(&text)], false)
+            .await
+            .expect("an import"),
+        1
+    );
+    assert_eq!(
+        stored(&installation, "tone")
+            .await
+            .map(|tone| tone.description),
+        Some("Be brief".to_string())
+    );
+}
+
+/// A process for a command over an installation in `directory` whose `config.toml` says `text`.
+async fn commands_over(
+    directory: &std::path::Path,
+    text: &str,
+) -> crate::runtime::process::Runtime {
+    std::fs::write(directory.join("config.toml"), text).expect("the config");
+    let directories = Directories::new(Some(directory.to_path_buf()), None);
+    crate::runtime::process::Runtime::for_commands(
+        ResolvedConfig::resolve(
+            CliOverrides::default(),
+            &Environment::default(),
+            &directories,
+        ),
+        meka_store::Store::for_test().await,
+    )
+}
+
+/// The settings a command's process resolved are refused as they refuse themselves when they did
+/// not load, or name a start level they do not enable, and answered when they loaded.
+#[tokio::test]
+async fn a_command_s_process_refuses_settings_that_did_not_load_as_they_refuse_themselves() {
+    for (text, refused) in [
+        ("stray_unknown_key = 1\n", true),
+        (
+            "[permissions]\ndefault = \"unrestricted\"\nenabled = [\"read\"]\n",
+            true,
+        ),
+        ("[permissions]\ndefault = \"read\"\n", false),
+    ] {
+        let directory = tempfile::tempdir().expect("a directory");
+        let runtime = commands_over(directory.path(), text).await;
+        let answered = runtime
+            .installation()
+            .require_readable_config()
+            .map_err(|error| error.to_string());
+        let directories = Directories::new(Some(directory.path().to_path_buf()), None);
+        let own = ResolvedConfig::resolve(
+            CliOverrides::default(),
+            &Environment::default(),
+            &directories,
+        )
+        .require_readable_config()
+        .map_err(|error| error.to_string());
+        assert_eq!(answered.is_err(), refused, "{text}: {answered:?}");
+        assert_eq!(answered, own, "{text}");
+    }
+}
+
 /// What HTTP lacked: the door reads and writes skills whatever `[skills].enabled` says, which is
 /// the agent's switch.
 #[tokio::test(start_paused = true)]
@@ -1206,6 +1310,200 @@ async fn a_skill_is_read_as_stored_and_as_the_agent_receives_it() {
         skills.body("absent").await,
         Err(MekaError::SkillNotFound { .. })
     ));
+}
+
+/// A whole file is held to the spec's description ceiling, the ceiling itself allowed, as a
+/// template renders it and as a file copied whole carries it, and a refused one leaves nothing.
+#[tokio::test(start_paused = true)]
+async fn a_whole_skill_file_is_held_to_the_description_ceiling_and_allowed_it() {
+    let installation = Installation::new().await;
+    let skills = installation.skills();
+    let template = |name: &str, description: &str| {
+        meka_base::skills::render_template(
+            name,
+            description,
+            meka_base::entry::DEFAULT_PRIORITY,
+            std::collections::BTreeMap::new(),
+        )
+    };
+
+    let boundary = "d".repeat(meka_base::skills::MAX_DESCRIPTION_CHARS);
+    skills
+        .write(whole("atlimit", &template("atlimit", &boundary), false))
+        .await
+        .expect("the limit itself is allowed");
+
+    let over = "d".repeat(meka_base::skills::MAX_DESCRIPTION_CHARS + 1);
+    let error = skills
+        .write(whole("overlimit", &template("overlimit", &over), false))
+        .await
+        .expect_err("one character over must be refused");
+    assert!(format!("{error}").contains("1025 characters"), "{error}");
+    assert!(
+        !installation.skills_root().join("overlimit").exists(),
+        "a refused add must leave nothing behind"
+    );
+
+    // And a file copied whole, rather than rendered from a template.
+    let error = skills
+        .write(SkillWrite::File {
+            name: "fromfile".to_string(),
+            text: format!("---\nname: fromfile\ndescription: {over}\n---\n\nbody\n"),
+            from: Some(installation.directory.path().join("template.md")),
+            replace: false,
+        })
+        .await
+        .expect_err("--from-file must be held to the same rule");
+    assert!(format!("{error}").contains("1025 characters"), "{error}");
+}
+
+/// A replacement refused for what its file says leaves the skill it would replace as it was,
+/// bundled files included: every refusal comes before anything is destroyed.
+#[tokio::test(start_paused = true)]
+async fn a_refused_replacement_leaves_the_skill_and_its_bundled_files_as_they_were() {
+    let installation = Installation::new().await;
+    let directory = installation.plant(
+        &installation.skills_root(),
+        "precious",
+        &skill_md("precious", "a precious procedure"),
+    );
+    std::fs::create_dir_all(directory.join("scripts")).expect("mkdir");
+    std::fs::write(directory.join("scripts/helper.sh"), "#!/bin/sh\n").expect("bundled file");
+
+    // A file whose contents are not a skill: the guard must fire.
+    let error = installation
+        .skills()
+        .write(SkillWrite::File {
+            name: "precious".to_string(),
+            text: "not a skill\n".to_string(),
+            from: Some(installation.directory.path().join("broken.md")),
+            replace: true,
+        })
+        .await
+        .expect_err("must refuse");
+    assert!(
+        format!("{error}").contains("would not parse back"),
+        "{error}"
+    );
+
+    // Everything the skill had is still there.
+    let skill = meka_base::skills::require_skill("precious", &[installation.skills_root()])
+        .expect("the skill must still exist");
+    assert_eq!(skill.description, "a precious procedure");
+    assert!(
+        directory.join("scripts/helper.sh").exists(),
+        "a bundled file was destroyed by a write that never happened"
+    );
+}
+
+/// A replacement refused for a directory differing from it only by case leaves the skill as it
+/// was, bundled files included.
+///
+/// Only representable where the volume tells the two names apart.
+#[tokio::test(start_paused = true)]
+async fn a_replacement_refused_for_a_case_collision_leaves_the_skill_as_it_was() {
+    let installation = Installation::new().await;
+    let directory = installation.plant(
+        &installation.skills_root(),
+        "deploy",
+        &skill_md("deploy", "a precious deployment procedure"),
+    );
+    std::fs::create_dir_all(directory.join("scripts")).expect("mkdir");
+    std::fs::write(directory.join("scripts/helper.sh"), "#!/bin/sh\n").expect("bundled file");
+
+    if case_sensitive(installation.directory.path()) {
+        installation.plant(
+            &installation.skills_root(),
+            "Deploy",
+            "---\nname: Deploy\ndescription: other\n---\nother\n",
+        );
+        let error = installation
+            .skills()
+            .write(whole(
+                "deploy",
+                &skill_md("deploy", "an updated procedure"),
+                true,
+            ))
+            .await
+            .expect_err("must refuse");
+        assert!(format!("{error}").contains("only by case"), "{error}");
+    }
+
+    let skill = meka_base::skills::require_skill("deploy", &[installation.skills_root()])
+        .expect("the skill must survive its refusal");
+    assert_eq!(skill.description, "a precious deployment procedure");
+    assert!(
+        directory.join("scripts/helper.sh").exists(),
+        "a bundled file was destroyed by a write that never happened"
+    );
+}
+
+/// A whole file is refused a name a read-only root holds, whether or not the file there loads, and
+/// the refusal says where that file is.
+#[tokio::test(start_paused = true)]
+async fn a_whole_skill_file_is_refused_a_read_only_root_s_name_whether_or_not_that_file_loads() {
+    let installation = Installation::new().await;
+    for (name, text) in [
+        (
+            "borrowed",
+            "---\nname: borrowed\ndescription: theirs\n---\nTHEIRS\n",
+        ),
+        (
+            "wrecked",
+            "---\nname: wrecked\ndescription: [unclosed\n---\nTHEIRS\n",
+        ),
+    ] {
+        installation.plant(&installation.read_only_root(), name, text);
+    }
+    let skills = installation.skills();
+    for name in ["borrowed", "wrecked"] {
+        let error = skills
+            .write(whole(name, &skill_md(name, "mine"), false))
+            .await
+            .expect_err("must refuse to shadow a foreign skill");
+        let message = format!("{error}");
+        assert!(message.contains("does not write to"), "{name}: {message}");
+        assert!(
+            message.contains(
+                &installation
+                    .read_only_root()
+                    .join(name)
+                    .display()
+                    .to_string()
+            ),
+            "the refusal must name where the file actually is: {message}"
+        );
+        assert!(
+            !installation.skills_root().join(name).exists(),
+            "{name}: nothing may be created in Meka's own store"
+        );
+    }
+}
+
+/// A skill in a read-only root whose file does not load is refused a delete that says where it
+/// lives, rather than one Meka's own store has no directory for.
+#[tokio::test(start_paused = true)]
+async fn deleting_a_broken_skill_in_a_read_only_root_names_where_it_lives() {
+    let installation = Installation::new().await;
+    let wrecked = installation.plant(
+        &installation.read_only_root(),
+        "wrecked",
+        "---\nname: wrecked\ndescription: [unclosed\n---\nTHEIRS\n",
+    );
+    let message = format!(
+        "{}",
+        installation
+            .skills()
+            .delete("wrecked")
+            .await
+            .expect_err("must refuse a foreign skill")
+    );
+    assert!(message.contains("remove it where it lives"), "{message}");
+    assert!(
+        message.contains(&wrecked.display().to_string()),
+        "{message}"
+    );
+    assert!(wrecked.join("SKILL.md").exists());
 }
 
 #[test]
@@ -2331,5 +2629,37 @@ async fn a_logged_out_account_is_told_once() {
         text(&logged).contains("failed to fetch identity"),
         "{}",
         text(&logged)
+    );
+}
+
+/// An account with no stored credential is refused at each door before its device id is
+/// resolved, which for a `claude-subscription` account stating none would write one into
+/// `config.toml`.
+#[tokio::test]
+async fn an_account_with_no_credential_is_refused_before_a_device_id_is_written() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let runtime = commands_over(
+        directory.path(),
+        "[accounts.claude]\nbackend = \"claude-subscription\"\n",
+    )
+    .await;
+    let config = directory.path().join("config.toml");
+    let before = std::fs::read(&config).expect("the config");
+    let accounts = runtime.accounts();
+    let answers = [
+        accounts.usage("claude").await.map(|_| ()),
+        accounts.identity("claude").await.map(|_| ()),
+        accounts.stats("claude").await.map(|_| ()),
+    ];
+    for answer in answers {
+        match answer {
+            Err(MekaError::AccountLoginRequired { account }) => assert_eq!(account, "claude"),
+            other => panic!("refused as logged out: {other:?}"),
+        }
+    }
+    assert_eq!(
+        std::fs::read(&config).expect("the config"),
+        before,
+        "no device id is written"
     );
 }

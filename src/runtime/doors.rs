@@ -12,10 +12,12 @@ use meka_base::{
     config::ResolvedConfig,
     conversation::{ContentBlock, InvocationKind},
     error::{MekaError, Result},
-    memory::{ImportedMemory, Memory},
+    memory::Memory,
     skills::{DeletedSkill, SavedSkill, Skill, SkillCache, SkillIndex, SkillWrite},
 };
-use meka_store::memory::{BodyWrite, MemoryFilter, MemoryStore, MemoryView, MemoryWrite};
+pub(crate) use meka_provider::{AccountIdentity, AccountUsage, UsageStats};
+use meka_store::memory::MemoryStore;
+pub(crate) use meka_store::memory::{BodyWrite, IfExists, MemoryFilter, MemoryView, MemoryWrite};
 
 use super::assembly::{Assembly, SharedDeps};
 
@@ -38,6 +40,14 @@ pub(crate) struct FoundMemory {
 pub(crate) struct ShownMemory {
     pub(crate) memory: Memory,
     pub(crate) referenced_by: Vec<String>,
+}
+
+/// One memory file of an export as read: where it lies, whose stem names the memory and which a
+/// refusal about it names, and its text.
+#[derive(Debug, Clone)]
+pub(crate) struct ExportedMemoryFile {
+    pub(crate) path: PathBuf,
+    pub(crate) text: String,
 }
 
 impl Memories {
@@ -149,9 +159,48 @@ impl Memories {
         self.store.export_all(view).await.map_err(as_refusal)
     }
 
-    /// Write every memory of an export, all or none; `force` overwrites a name its tier holds.
-    /// Answers how many were written.
-    pub(crate) async fn import(&self, entries: Vec<ImportedMemory>, force: bool) -> Result<usize> {
+    /// Write every memory of an export whose manifest says `version`, all or none; `force`
+    /// overwrites a name its tier holds. Answers how many were written.
+    ///
+    /// Each file is read in order, and one written at another version is brought forward by the
+    /// migration module, the one place that knows what an older Meka wrote, or refused. A refusal
+    /// about a file names it, and nothing is written unless every file reads.
+    pub(crate) async fn import(
+        &self,
+        version: u32,
+        files: Vec<ExportedMemoryFile>,
+        force: bool,
+    ) -> Result<usize> {
+        let current = meka_base::memory::MEMORY_EXPORT_FORMAT_VERSION;
+        let mut entries = Vec::with_capacity(files.len());
+        for file in &files {
+            let refusal =
+                |reason: String| MekaError::Usage(format!("{}: {reason}", file.path.display()));
+            let (frontmatter, body) =
+                meka_base::memory::split_memory_file(&file.text).map_err(refusal)?;
+            let mut frontmatter: yaml_serde::Value = yaml_serde::from_str(frontmatter)
+                .map_err(|error| refusal(format!("the frontmatter is not YAML: {error}")))?;
+            if version != current
+                && !meka_store::migrations::bring_memory_file_forward(
+                    &mut frontmatter,
+                    version,
+                    current,
+                )
+            {
+                return Err(MekaError::Usage(format!(
+                    "unsupported memory export format_version {version} (this build supports \
+                     {current})"
+                )));
+            }
+            let name = file
+                .path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .ok_or_else(|| refusal("the file name is not a memory name".to_string()))?;
+            entries.push(
+                meka_base::memory::memory_from_export(name, frontmatter, body).map_err(refusal)?,
+            );
+        }
         self.store.import(entries, force).await
     }
 
@@ -432,6 +481,14 @@ pub(crate) struct McpServerList {
 }
 
 impl Installation {
+    /// Refused as [`ResolvedConfig::require_readable_config`] refuses the settings the process
+    /// resolved: `config.toml` that does not load, or a level or backend no run can start under.
+    /// A host's process does not open on those, so only a command's can be refused here, which
+    /// answers out of the settings and would otherwise read what failed to load as nothing.
+    pub(crate) fn require_readable_config(&self) -> Result<()> {
+        self.config.require_readable_config()
+    }
+
     /// The accounts as served, each with whether a credential is stored for it, and the credentials
     /// no account claims. Claimed by the file as well as by the catalog: an account added in a
     /// shell and not served yet is a configured account, not a stray secret.

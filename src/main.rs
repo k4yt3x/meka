@@ -213,41 +213,49 @@ fn run_on_runtime(
             // the raw document through `toml_edit` and are how a user *repairs* such a file;
             // refusing every subcommand would close the only door out. The migration refuses
             // instead, and only when it actually has rows to stamp.
-            // The file is read again for its memory table, which the facts do not hand back.
-            let memory_inline_max_bytes = || -> meka_base::error::Result<usize> {
-                let file = meka_base::config::load_config_file_or_err(directories)?;
-                Ok(meka_base::config::MemoryConfig::inline_max_bytes(file.memory.as_ref()))
-            };
-            let (context, memory_inline_max_bytes) = match migration_context(directories) {
-                Ok(context) => (context, memory_inline_max_bytes()?),
+            let context = match migration_context(directories) {
+                Ok(context) => context,
                 // A `[permissions]` that names no start level is to the ledger a file it cannot
                 // read: a level stamped once is read by every later process. Not a hard error, for
                 // the reason an unparsable file is none; the commands that read the settings
                 // refuse it themselves.
                 Err(FactsUnread::StartLevel(error)) => {
                     tracing::warn!("{error}");
-                    (
-                        meka_store::migrations::Context::on_unreadable_config(),
-                        memory_inline_max_bytes()?,
-                    )
+                    meka_store::migrations::Context::on_unreadable_config()
                 }
                 Err(FactsUnread::File(error)) => {
                     tracing::warn!(
                         "failed to read config.toml, so its settings are ignored and no profile is \
                          adopted for older sessions: {error}"
                     );
-                    (
-                        meka_store::migrations::Context::on_unreadable_config(),
-                        meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
-                    )
+                    meka_store::migrations::Context::on_unreadable_config()
                 }
             };
             let store =
                 Store::open(&store_path(directories)?, &context, meka_base::clock::Clock::system()).await?;
             match command {
+                // What an account says of itself is read through the runtime; an edit of the
+                // installation is `installation`'s, on the store this command opened.
+                cli::Command::Account {
+                    action:
+                        action @ (cli::AccountAction::List { .. }
+                        | cli::AccountAction::Usage { .. }
+                        | cli::AccountAction::Whoami { .. }
+                        | cli::AccountAction::Stats { .. }),
+                } => {
+                    with_commands_runtime(
+                        &store,
+                        cli_ref,
+                        environment,
+                        directories,
+                        async |runtime| {
+                            crate::cli::account::read(action, runtime, cli_ref, directories).await
+                        },
+                    )
+                    .await
+                }
                 cli::Command::Account { action } => {
-                    crate::cli::account::run(action, &store, cli_ref, environment, directories)
-                        .await
+                    crate::cli::account::run(action, &store, directories).await
                 }
                 cli::Command::Profile { action } => {
                     crate::cli::profile::run(action, &store, directories).await
@@ -290,12 +298,26 @@ fn run_on_runtime(
                     cli::tool::run_tool_subcommand(&store, action, cli_ref, environment, directories)
                 }
                 cli::Command::Skill { action } => {
-                    cli::skills::run_skill_subcommand(action, cli_ref, environment, directories)
-                        .await
+                    with_commands_runtime(
+                        &store,
+                        cli_ref,
+                        environment,
+                        directories,
+                        async |runtime| {
+                            cli::skills::run_skill_subcommand(action, runtime, directories).await
+                        },
+                    )
+                    .await
                 }
                 cli::Command::Memory { action } => {
-                    cli::memory::run_memory_subcommand(&store, action, memory_inline_max_bytes)
-                        .await
+                    with_commands_runtime(
+                        &store,
+                        cli_ref,
+                        environment,
+                        directories,
+                        async |runtime| cli::memory::run_memory_subcommand(runtime, action).await,
+                    )
+                    .await
                 }
                 cli::Command::Instructions { action } => {
                     cli::instructions::run_instructions_subcommand(action, environment, directories)

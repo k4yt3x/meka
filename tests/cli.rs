@@ -6164,6 +6164,10 @@ const EMPTY_LISTINGS: [(&str, &str); 3] = [
     ("recall", "No recall entries."),
 ];
 
+/// The listings of the memories and the skills, each with what it says over an empty store. Apart
+/// from [`EMPTY_LISTINGS`] because `skill list` refuses a `config.toml` that does not load.
+const STORE_LISTINGS: [(&str, &str); 2] = [("memory", "No memories."), ("skill", "No skills.")];
+
 /// A one-shot of `install` in its working directory, on the script [`run_scripted`] writes.
 fn run_scripted_in_work_dir(install: &Install, args: &[&str]) -> std::process::Output {
     scripted_command(install, args)
@@ -6172,8 +6176,9 @@ fn run_scripted_in_work_dir(install: &Install, args: &[&str]) -> std::process::O
         .unwrap_or_else(|error| panic!("failed to spawn meka {args:?}: {error}"))
 }
 
-/// A configured MCP server is started by a run and by no listing: `session list`, `project list`
-/// and `recall list` start nothing, and say what they say without the server.
+/// A configured MCP server is started by a run and by no listing: `session list`, `project list`,
+/// `recall list`, `memory list` and `skill list` start nothing, and say what they say without the
+/// server.
 #[cfg(unix)]
 #[test]
 fn the_listings_start_no_configured_mcp_server() {
@@ -6201,7 +6206,7 @@ fn the_listings_start_no_configured_mcp_server() {
     install.write_config(&config(&marker));
     let without = Install::new();
     without.write_config(LISTING_CONFIG);
-    for (command, _) in EMPTY_LISTINGS {
+    for (command, _) in EMPTY_LISTINGS.into_iter().chain(STORE_LISTINGS) {
         let listed = run_isolated(&install, &[command, "list"]);
         assert!(
             listed.status.success(),
@@ -6233,7 +6238,7 @@ fn stale_tool_and_sub_agent_entries_are_warned_of_by_a_run_and_by_no_listing() {
         "{LISTING_CONFIG}\n[tools]\ndisabled_tools = [\"no_such_tool\"]\n\n[subagents]\n\
          disabled_servers = [\"ghost\"]\ndisabled_tools = [\"no_such_tool\"]\n"
     ));
-    for (command, empty) in EMPTY_LISTINGS {
+    for (command, empty) in EMPTY_LISTINGS.into_iter().chain(STORE_LISTINGS) {
         let listed = run_isolated(&install, &[command, "list"]);
         assert!(listed.status.success(), "`{command} list`");
         assert!(listed.stdout.is_empty(), "`{command} list`");
@@ -6263,7 +6268,12 @@ fn stale_tool_and_sub_agent_entries_are_warned_of_by_a_run_and_by_no_listing() {
 fn the_listings_answer_over_a_config_that_does_not_load() {
     let install = Install::new();
     install.write_config(&format!("stray_unknown_key = 1\n{LISTING_CONFIG}"));
-    for (command, empty) in EMPTY_LISTINGS {
+    // `skill list` reads its roots from the file and is refused over one that does not load.
+    for (command, empty) in EMPTY_LISTINGS
+        .into_iter()
+        .chain(STORE_LISTINGS)
+        .filter(|(command, _)| *command != "skill")
+    {
         let listed = run_isolated(&install, &[command, "list"]);
         let stderr = String::from_utf8_lossy(&listed.stderr);
         assert!(listed.status.success(), "`{command} list`: {stderr}");
@@ -6409,18 +6419,17 @@ fn account_whoami_without_a_credential_is_refused_with_the_login_to_run() {
     );
 }
 
-/// `skill remove` of a name with no directory is refused, naming where it looked.
+/// `skill remove` of a name with no directory is refused by the name.
 #[test]
-fn skill_remove_of_a_missing_skill_is_refused_naming_where_it_looked() {
+fn skill_remove_of_a_missing_skill_is_refused_by_its_name() {
     let install = Install::new();
     install.write_config(LISTING_CONFIG);
     let output = run_isolated(&install, &["skill", "remove", "ghost"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
-    let looked = install.config_dir().join("skills").join("ghost");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        format!("Error: no skill named 'ghost' in {}\n", looked.display())
+        "Error: no skill named 'ghost'\n"
     );
 }
 
@@ -6461,10 +6470,7 @@ fn skill_add_over_a_symlinked_skill_is_refused_and_leaves_its_target_alone() {
     );
     assert_eq!(
         lines[1],
-        format!(
-            "Error: skill path {} is a symlink; refusing to write through it",
-            link.display()
-        )
+        "Error: skill 'demo' is a symlink, which Meka refuses to follow; remove the link"
     );
     assert!(
         std::fs::symlink_metadata(&link)
@@ -6555,4 +6561,321 @@ fn schedule_list_json_judges_no_level_and_show_judges_the_session_s() {
          act on this nor cancel it",
         "{shown}"
     );
+}
+
+/// `[memory].enabled` and `[skills].enabled` decide what an agent is offered, not what the operator
+/// reaches: with both off, `memory add` and `skill add`, a read of each and their listings answer
+/// as they do with both on.
+#[test]
+fn the_memory_and_skill_switches_leave_the_operator_s_commands_open() {
+    let transcript = |enabled: bool| {
+        let install = Install::new();
+        install.write_config(&format!(
+            "{LISTING_CONFIG}\n[skills]\nenabled = {enabled}\n\n[memory]\nenabled = {enabled}\n"
+        ));
+        let root = install.root().display().to_string();
+        let mut said = Vec::new();
+        for args in [
+            &[
+                "memory",
+                "add",
+                "note",
+                "--description",
+                "A note",
+                "--body",
+                "kept",
+            ][..],
+            &["memory", "show", "note"],
+            &["skill", "add", "demo", "--description", "A demo"],
+            &["skill", "show", "demo"],
+        ] {
+            let output = run_isolated(&install, args);
+            said.push(format!(
+                "{args:?} {:?}\n{}{}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).replace(&root, "<root>"),
+                String::from_utf8_lossy(&output.stderr).replace(&root, "<root>"),
+            ));
+        }
+        for (command, key) in [("memory", "memories"), ("skill", "skills")] {
+            let listed = json_stdout(run_isolated(&install, &[
+                command, "list", "--format", "json",
+            ]));
+            let names: Vec<&str> = listed[key]
+                .as_array()
+                .expect("a listing")
+                .iter()
+                .map(|entry| entry["name"].as_str().expect("a name"))
+                .collect();
+            said.push(format!("{command} list: {names:?}"));
+        }
+        said
+    };
+    let on = transcript(true);
+    assert_eq!(
+        on[4..],
+        [
+            "memory list: [\"note\"]".to_string(),
+            "skill list: [\"demo\"]".to_string()
+        ],
+        "{on:#?}"
+    );
+    assert_eq!(transcript(false), on);
+}
+
+/// Store `key` as the credential of account `name`, as `account login --api-key-stdin` does.
+fn log_in_with_key(install: &Install, name: &str, key: &str) {
+    let mut login = install
+        .meka(&["account", "login", name, "--api-key-stdin"])
+        .env("MEKA_MOCK_PROVIDER", "0")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn login");
+    {
+        use std::io::Write;
+        login
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(format!("{key}\n").as_bytes())
+            .expect("write the key");
+    }
+    let login = login.wait_with_output().expect("login");
+    assert!(
+        login.status.success(),
+        "login '{name}': {}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+}
+
+/// `account list` over a `config.toml` that does not load is refused with the parse error and says
+/// nothing of the credentials stored for the accounts the file names, which read as no accounts
+/// would each be reported as a credential no account claims.
+#[test]
+fn account_list_over_a_config_that_does_not_load_reports_no_credential_as_orphaned() {
+    let install = Install::new();
+    let accounts = "[accounts.home]\nbackend = \"anthropic-messages\"\n\n[accounts.work]\nbackend \
+                    = \"anthropic-messages\"\n";
+    install.write_config(accounts);
+    for name in ["home", "work"] {
+        log_in_with_key(&install, name, "sk-test");
+    }
+    // The control: over a file that loads, both are listed and neither is a stray.
+    let listed = run_isolated(&install, &["account", "list"]);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let stderr = String::from_utf8_lossy(&listed.stderr);
+    assert!(listed.status.success(), "{stderr}");
+    assert!(
+        stdout.contains("home") && stdout.contains("work"),
+        "{stdout}"
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+
+    install.write_config(&format!("stray_unknown_key = 1\n{accounts}"));
+    let refused = run_isolated(&install, &["account", "list"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(refused.stdout.is_empty(), "{stderr}");
+    assert!(
+        stderr.contains("\nError: configuration error: failed to parse "),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("Stored credentials with no account") && !stderr.contains("No accounts."),
+        "{stderr}"
+    );
+}
+
+/// `memory get` of a name two projects hold, and `memory add` of an inline body past the budget,
+/// are refused in these words and exit 1.
+#[test]
+fn memory_refusals_of_the_store_s_own_are_said_in_these_words() {
+    let install = Install::new();
+    install.write_config(&format!(
+        "{LISTING_CONFIG}\n[memory]\ninline_max_bytes = 64\n"
+    ));
+    let succeeds = |args: &[&str]| {
+        let output = run_isolated(&install, args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    for project in ["alpha", "beta"] {
+        succeeds(&["project", "add", project]);
+        succeeds(&[
+            "memory",
+            "add",
+            "notes",
+            "--description",
+            "d",
+            "--project",
+            project,
+        ]);
+    }
+    let ambiguous = run_isolated(&install, &["memory", "get", "notes"]);
+    assert_eq!(ambiguous.status.code(), Some(1));
+    assert!(ambiguous.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&ambiguous.stderr),
+        "Error: memory 'notes' exists in projects 'alpha' and 'beta'; name the project\n"
+    );
+
+    let sixty = "t".repeat(60);
+    succeeds(&[
+        "memory",
+        "add",
+        "tone",
+        "--description",
+        "How to answer",
+        "--load",
+        "inline",
+        "--body",
+        &sixty,
+    ]);
+    let over = run_isolated(&install, &[
+        "memory",
+        "add",
+        "deploy",
+        "--description",
+        "Deploy rules",
+        "--load",
+        "inline",
+        "--body",
+        "dddddddddd",
+    ]);
+    assert_eq!(over.status.code(), Some(1));
+    assert!(over.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&over.stderr),
+        "Error: inline memories would total 70 B against the 64 B inline budget (`[memory] \
+         inline_max_bytes`); shorten 'tone' (60 B) or 'deploy' (10 B), or set `load: index` on one \
+         that is not a standing rule\n"
+    );
+}
+
+/// `meka skill` over a `config.toml` that does not load is refused with the parse error, a listing
+/// and a read alike: `[skills].additional_directories` decides which roots they read, so settings
+/// that did not load would answer for a store the running agent does not have.
+#[test]
+fn skill_commands_over_a_config_that_does_not_load_are_refused() {
+    let install = Install::new();
+    install.write_config(&format!("stray_unknown_key = 1\n{LISTING_CONFIG}"));
+    for args in [&["skill", "list"][..], &["skill", "show", "deploy"]] {
+        let output = run_isolated(&install, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(
+            stderr.contains("Error: configuration error: failed to parse"),
+            "{args:?} is refused for the file: {stderr}"
+        );
+        assert!(
+            !stderr.contains("No skills.") && !stderr.contains("no skill named"),
+            "{args:?} answers nothing of the skills: {stderr}"
+        );
+    }
+}
+
+/// `skill add` of a name a skill has is refused without `--force`, which leaves the skill as it
+/// was, and replaces it with `--force`.
+#[test]
+fn skill_add_of_a_taken_name_is_refused_unless_forced() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let added = run_isolated(&install, &[
+        "skill",
+        "add",
+        "deploy",
+        "--description",
+        "first",
+    ]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let path = install.config_dir().join("skills/deploy/SKILL.md");
+    let first = std::fs::read_to_string(&path).expect("the skill as added");
+    assert!(first.contains("first"), "{first}");
+
+    let refused = run_isolated(&install, &[
+        "skill",
+        "add",
+        "deploy",
+        "--description",
+        "second",
+    ]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("skill 'deploy' already exists at")
+            && stderr.contains("pass `--force` to overwrite"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the skill after the refusal"),
+        first,
+        "a refused add leaves the skill as it was"
+    );
+
+    let forced = run_isolated(&install, &[
+        "skill",
+        "add",
+        "deploy",
+        "--description",
+        "second",
+        "--force",
+    ]);
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    let replaced = std::fs::read_to_string(&path).expect("the skill as replaced");
+    assert!(
+        replaced.contains("second") && !replaced.contains("first"),
+        "{replaced}"
+    );
+}
+
+/// `skill get` and `skill show` of a skill that loads, beside one in the same root that does not:
+/// each walks the roots and warns of the other once.
+#[test]
+fn skill_get_and_show_beside_a_skill_that_does_not_load() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let skills = install.config_dir().join("skills");
+    for (name, text) in [
+        (
+            "deploy",
+            "---\nname: deploy\ndescription: Steps\n---\n\n# deploy\n",
+        ),
+        ("broken", "not a skill at all"),
+    ] {
+        std::fs::create_dir_all(skills.join(name)).expect("a skill directory");
+        std::fs::write(skills.join(name).join("SKILL.md"), text).expect("SKILL.md");
+    }
+    for verb in ["get", "show"] {
+        let output = run_isolated(&install, &["skill", verb, "deploy"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "`skill {verb}`: {stderr}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("deploy"),
+            "`skill {verb}`"
+        );
+        let broken = skills.join("broken").join("SKILL.md");
+        let warned = format!(
+            "skipping skill 'broken' at {}: missing YAML frontmatter",
+            broken.display()
+        );
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert!(
+            lines.len() == 1 && lines[0].contains(" WARN ") && lines[0].ends_with(&warned),
+            "`skill {verb}` warns of the skill that does not load once: {stderr}"
+        );
+    }
 }

@@ -260,8 +260,10 @@ async fn go(
         // standing instructions in effect.
         let memories = runtime
             .memories()
-            .list(&meka_store::memory::MemoryFilter {
-                view: meka_store::memory::MemoryView::for_session(settings_held.project.as_deref()),
+            .list(&crate::runtime::doors::MemoryFilter {
+                view: crate::runtime::doors::MemoryView::for_session(
+                    settings_held.project.as_deref(),
+                ),
                 ..Default::default()
             })
             .await?;

@@ -2835,7 +2835,7 @@ impl<'held> Screen<'held> {
                 }
             }
             SlashCommand::MemoryList => {
-                let filter = meka_store::memory::MemoryFilter {
+                let filter = crate::runtime::doors::MemoryFilter {
                     view: self.memory_view(),
                     ..Default::default()
                 };
@@ -3020,14 +3020,14 @@ impl<'held> Screen<'held> {
     }
 
     /// The tiers of memories the session held sees.
-    fn memory_view(&self) -> meka_store::memory::MemoryView {
+    fn memory_view(&self) -> crate::runtime::doors::MemoryView {
         let project = self
             .live()
             .settings
             .map_or(self.record.settings.project.clone(), |settings| {
                 settings.project
             });
-        meka_store::memory::MemoryView::for_session(project.as_deref())
+        crate::runtime::doors::MemoryView::for_session(project.as_deref())
     }
 
     /// Set the title of the session held to `text`, answered off the screen's task.

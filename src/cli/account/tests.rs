@@ -249,23 +249,14 @@ async fn login_refuses_a_piped_key_for_a_browser_backend() {
 #[tokio::test]
 async fn an_introspection_command_reports_an_unreadable_config_rather_than_a_missing_account() {
     let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("config.toml"), "bogus = 1\n").expect("write config");
-    let store = meka_store::Store::for_test().await;
+    let (runtime, _) = crate::cli::tests::commands_runtime_over(dir.path(), "bogus = 1\n").await;
     let cli = <crate::cli::Cli as clap::Parser>::parse_from(["meka"]);
     let action = crate::cli::AccountAction::Whoami {
         name: None,
         format: crate::cli::OutputFormat::Plain,
     };
 
-    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
-    let result = run_introspection(
-        &store,
-        &action,
-        &cli,
-        &meka_base::config::Environment::default(),
-        &directories,
-    )
-    .await;
+    let result = run_introspection(&runtime, &action, &cli).await;
 
     let error = match result {
         Ok(()) => panic!("an unreadable config must fail the command"),
