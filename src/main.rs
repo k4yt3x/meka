@@ -661,7 +661,7 @@ async fn async_main(
     // The screen's log queue is attached by its setup, ahead of the runtime, so what opening the
     // runtime warns of is a row on the screen; a failure to open hands what was queued back to
     // stderr ahead of its own line.
-    let (setup, launching) = host::tui::setup(config)?;
+    let (setup, launching) = host::tui::setup(config, option_env!("MEKA_GIT_REVISION"))?;
     let opened = match runtime::process::Runtime::open(setup).await {
         Ok(opened) => opened,
         Err(error) => {

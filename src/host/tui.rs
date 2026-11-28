@@ -42,10 +42,14 @@ const LOG_QUEUE_LINES: usize = 512;
 /// than left to look like silence.
 const INBOX_RETRY_CEILING: Duration = Duration::from_secs(60 * 60);
 
-/// What the screen is launched with, read off the configuration before the runtime takes it, and
-/// the queue that holds what is logged until the screen draws it.
+/// What the screen is launched with, read off the configuration before the runtime takes it, the
+/// revision the binary was built from, and the queue that holds what is logged until the screen
+/// draws it.
 pub(crate) struct Launching {
     logs: crate::relay::ScreenLogs,
+    /// The revision the binary was built from, which the banner shows beside the version:
+    /// `build.rs`'s `MEKA_GIT_REVISION`, none when the build embedded none.
+    revision: Option<&'static str>,
     asked: Asked,
     /// Where the shell was, which a bare `/cd` returns to.
     launch_directory: PathBuf,
@@ -80,8 +84,12 @@ impl Launching {
 /// process opens turns on its own for the session the screen holds and no other, never lets it go
 /// for idleness, caps no turns, holds an MCP client only for a server configured, and gives a run
 /// it stops at the way out the screen's grace. The log queue is attached first, so that what
-/// opening the runtime and the session warns of is a row on the screen.
-pub(crate) fn setup(config: ResolvedConfig) -> anyhow::Result<(RuntimeSetup, Launching)> {
+/// opening the runtime and the session warns of is a row on the screen. `revision` is the one the
+/// binary was built from, which the banner shows.
+pub(crate) fn setup(
+    config: ResolvedConfig,
+    revision: Option<&'static str>,
+) -> anyhow::Result<(RuntimeSetup, Launching)> {
     // Where the shell was. Kept apart from a session's directory because the two part company the
     // moment a resumed session opens somewhere else, and a bare `/cd` returns here.
     let launch_directory = meka_base::workspace::launch_directory()?;
@@ -89,6 +97,7 @@ pub(crate) fn setup(config: ResolvedConfig) -> anyhow::Result<(RuntimeSetup, Lau
     let request = &config.request;
     let launching = Launching {
         logs,
+        revision,
         asked: Asked::new(&config, launch_directory.clone()),
         launch_directory,
         transcript: model::Settings {
@@ -185,6 +194,7 @@ async fn go(
 ) -> anyhow::Result<Leaving> {
     let Launching {
         logs,
+        revision,
         asked,
         launch_directory,
         transcript: settings,
@@ -261,7 +271,7 @@ async fn go(
         let status = held.session().status().await?;
         transcript.push(model::Item::Banner {
             version: env!("CARGO_PKG_VERSION").to_string(),
-            revision: option_env!("MEKA_GIT_REVISION").map(str::to_string),
+            revision: revision.map(str::to_string),
             debug: cfg!(debug_assertions),
             mcp_servers: mcp_servers_enabled,
             skills: runtime.skills().list().await.skills.len(),
