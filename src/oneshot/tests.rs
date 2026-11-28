@@ -294,7 +294,7 @@ impl meka_tools::Tool for Build {
                 tool_call: None,
                 subagent_id: None,
             };
-            context.frontend.request_permission(asked).await;
+            context.asks.approve(asked).await;
         } else if self.obeys {
             context.cancellation.cancelled().await;
             self.stopped.notify_one();

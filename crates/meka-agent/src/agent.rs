@@ -513,7 +513,7 @@ impl Agent {
     pub(crate) async fn record_context_tokens(&self, total: u64) {
         self.cells.record_context_tokens(total);
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::ContextMeasured {
                 used: total,
                 window: self.context_window(),
@@ -568,12 +568,9 @@ impl Agent {
     /// `build_subagent_system_prompt`); `run_turn` uses it verbatim instead of building one
     /// dynamically.
     ///
-    /// `frontend` decides where the sub-agent's output and permission requests go. The standard
-    /// caller (the `agent_spawn` tool) uses `meka_base::frontend::PermissionForwardingFrontend`
-    /// wrapping the parent's frontend. That wrapper drops emits (the sub-agent's report flows back
-    /// via the tool result) but forwards approval prompts so the user is asked in their original
-    /// UI. Tests can pass [`meka_base::frontend::SilentFrontend`] for fully-isolated sub-agent
-    /// runs.
+    /// `cells` carries the worker's ports as its builder chose them: the runtime's tree gives a
+    /// worker a sink of its own, which tells its parent's events what a parent is shown, and an
+    /// asker that puts its questions to its root, naming it, and serves it its root's files.
     ///
     /// Doesn't call `set_mcp_manager`. MCP tool dispatch from the sub-agent's registry works
     /// without an attached manager because the adapters delegate through `Arc<ServerEntry>`
@@ -761,7 +758,7 @@ impl Agent {
             held = conversation.len(),
         );
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                 "A save failed, so the conversation goes on as the session's store holds it."
                     .to_string(),
@@ -911,7 +908,7 @@ impl Agent {
         };
         if changed {
             self.cells
-                .frontend
+                .events
                 .emit(EngineEvent::ChecklistUpdated { items: state.items })
                 .await;
         }
@@ -1060,17 +1057,20 @@ pub mod testing {
                 vision: true,
                 max_output_tokens: None,
             },
-            Arc::new(meka_base::frontend::SilentFrontend),
+            Arc::new(meka_base::frontend::Unattended),
+            Arc::new(meka_base::frontend::Unattended),
             registry,
         )
     }
 
-    /// [`build_test_agent`] over the materials, the profile and the frontend a test chooses: the
-    /// one constructor behind every harness, so a test on another registry builds the same agent.
+    /// [`build_test_agent`] over the materials, the profile, the events and the asks a test
+    /// chooses, its files the disk's: the one constructor behind every harness, so a test on
+    /// another registry builds the same agent.
     pub fn build_test_agent_on(
         materials: meka_tools::session::SessionMaterials,
         resolved: ResolvedProfile,
-        frontend: Arc<dyn meka_base::frontend::Frontend>,
+        events: Arc<dyn meka_base::frontend::Events>,
+        asks: Arc<dyn meka_base::frontend::Asks>,
         registry: meka_tools::ToolRegistry,
     ) -> Agent {
         let options = AgentOptions {
@@ -1103,7 +1103,9 @@ pub mod testing {
                 meka_base::workspace::SharedCwd::new(std::env::temp_dir()),
                 meka_base::workspace::SharedRoots::default(),
                 PublishedProfile::detached(&resolved),
-                frontend,
+                events,
+                asks,
+                Arc::new(meka_base::frontend::Unattended),
                 &meka_base::paths::Directories::new(None, None),
             ),
             registry,
@@ -1113,9 +1115,17 @@ pub mod testing {
     }
 
     impl Agent {
-        /// Draw this agent's turns on `frontend`, for a test above that watches them.
-        pub fn set_frontend_for_test(&mut self, frontend: Arc<dyn meka_base::frontend::Frontend>) {
-            self.cells.frontend = frontend;
+        /// Tell this agent's events to `events`, put its questions to `asks` and serve its files
+        /// from `files`, for a test above that watches them.
+        pub fn set_ports_for_test(
+            &mut self,
+            events: Arc<dyn meka_base::frontend::Events>,
+            asks: Arc<dyn meka_base::frontend::Asks>,
+            files: Arc<dyn meka_base::frontend::Files>,
+        ) {
+            self.cells.events = events;
+            self.cells.asks = asks;
+            self.cells.files = files;
         }
 
         /// Judge this agent's calls by `permission`, its level and the levels it may be set to,
@@ -1224,7 +1234,7 @@ pub mod testing {
         Arc<MockProvider>,
         Store,
         uuid::Uuid,
-        Arc<meka_base::frontend::testing::RecordingFrontend>,
+        Arc<meka_base::frontend::testing::Recorder>,
     ) {
         agent_with_session_over(MockProvider::from_rounds(rounds)).await
     }
@@ -1242,12 +1252,12 @@ pub mod testing {
         Arc<MockProvider>,
         Store,
         uuid::Uuid,
-        Arc<meka_base::frontend::testing::RecordingFrontend>,
+        Arc<meka_base::frontend::testing::Recorder>,
     ) {
         let provider = Arc::new(provider);
         let (mut agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
-        let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-        agent.cells.frontend = frontend.clone();
+        let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+        agent.cells.record_for_test(&frontend);
         let session_id = store
             .create_session(None, "test-profile".to_string())
             .await

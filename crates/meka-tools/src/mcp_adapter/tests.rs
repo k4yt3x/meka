@@ -29,6 +29,24 @@ fn a_call_in_the_background_names_itself_but_shows_no_progress() {
     );
 }
 
+/// What a remote call tells as it runs, its progress and the notice of a prompt declined for the
+/// person, goes to the events of the tool call that runs it.
+#[tokio::test]
+async fn a_remote_call_tells_the_events_of_the_tool_call_that_runs_it() {
+    let told = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let remote = call_context(ToolContext {
+        events: told.clone(),
+        ..ToolContext::for_test(tokio_util::sync::CancellationToken::new())
+    });
+    remote
+        .events
+        .emit(meka_base::frontend::EngineEvent::Notice(
+            meka_base::frontend::Notice::info("probe"),
+        ))
+        .await;
+    assert_eq!(told.events().len(), 1, "{:?}", told.events());
+}
+
 /// A server's structured output reaches callers as data, not only as rendered prose.
 ///
 /// The fenced block is what the model reads and is presentational, so a schedule's gate

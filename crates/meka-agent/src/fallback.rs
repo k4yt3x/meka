@@ -155,7 +155,7 @@ impl Agent {
 
     async fn announce_fallback(&self, unavailable: &str, fallback: &str) {
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::Notice(Notice::warn(format!(
                 "Profile '{unavailable}' is unavailable; this turn runs on '{fallback}'."
             ))))

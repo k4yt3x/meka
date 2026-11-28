@@ -422,7 +422,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
         panic!("the fire is queued");
     };
 
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
     let cancel = ScheduleCancelTool {
         schedules: Arc::new(StoreSchedules::new(manager.clone())),
         context: ScheduleContext {
@@ -432,7 +432,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
     };
     let text = cancel
         .execute(serde_json::json!({"id": schedule.id}), crate::ToolContext {
-            frontend: frontend.clone(),
+            events: frontend.clone(),
             ..crate::ToolContext::for_test(CancellationToken::new())
         })
         .await

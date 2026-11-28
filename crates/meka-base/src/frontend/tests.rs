@@ -1,4 +1,7 @@
-use super::{testing::RecordingFrontend, *};
+use super::{
+    testing::{Recorder, RecordingFrontend},
+    *,
+};
 
 /// With nobody attending, an approval is refused and an elicitation declined, since nobody could
 /// answer either; a file is the disk's; and nothing told is kept, so a retry shows nobody anything
@@ -633,5 +636,72 @@ async fn permission_forwarding_frontend_forwards_fs_write() {
     assert!(
         forwarder.accepts_fs_writes(),
         "a sub-agent's edits read from where its writes land, as the parent's do"
+    );
+}
+
+/// A recorder keeps what it is told, in the order it is told.
+#[tokio::test]
+async fn a_recorder_records_events_in_order() {
+    let recorder = Recorder::new();
+    recorder
+        .emit(EngineEvent::TurnStarted {
+            turn_id: Uuid::nil(),
+        })
+        .await;
+    recorder
+        .emit(EngineEvent::AssistantTextDelta("hi".to_string()))
+        .await;
+    recorder.emit(EngineEvent::TurnFinished).await;
+    let events = recorder.events();
+    assert_eq!(events.len(), 3);
+    assert!(matches!(events[0], EngineEvent::TurnStarted { .. }));
+    assert!(matches!(events[1], EngineEvent::AssistantTextDelta(ref s) if s == "hi"));
+    assert!(matches!(events[2], EngineEvent::TurnFinished));
+}
+
+/// A recorder answers every approval with the outcome it was made with, and records the tool it was
+/// asked about.
+#[tokio::test]
+async fn a_recorder_answers_approvals_with_its_outcome_and_records_the_tool() {
+    let recorder = Recorder::with_permission(PermissionOutcome::Deny);
+    let outcome = recorder
+        .approve(PermissionRequest {
+            tool_name: "shell_execute".to_string(),
+            primary_param: Some("rm -rf /".to_string()),
+            input: serde_json::json!({"command": "rm -rf /"}),
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            tool_call: None,
+            subagent_id: None,
+        })
+        .await;
+    assert_eq!(outcome, PermissionOutcome::Deny);
+    assert_eq!(recorder.permission_requests(), vec!["shell_execute"]);
+}
+
+/// A recorder declines an elicitation, since nothing here can show one, and says so among its
+/// events, at warn and naming the server, as a surface says a decline it makes for the person.
+#[tokio::test]
+async fn a_recorder_records_the_decline_of_an_elicitation() {
+    let recorder = Recorder::new();
+    let response = recorder
+        .elicit(ElicitationPrompt {
+            server_name: "notion".to_string(),
+            message: "authorize?".to_string(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+            subagent_id: None,
+            kind: ElicitationKind::Url {
+                url: "https://example.com/".to_string(),
+            },
+        })
+        .await;
+    assert!(matches!(response, ElicitationResponse::Decline));
+    let events = recorder.events();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [EngineEvent::Notice(notice)]
+                if notice.level == NoticeLevel::Warn && notice.text.contains("'notion'")
+        ),
+        "the decline is said once, at warn, naming the server: {events:?}"
     );
 }

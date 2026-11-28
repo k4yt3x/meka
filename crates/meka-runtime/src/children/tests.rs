@@ -39,7 +39,9 @@ fn params_for_test(
         meka_base::workspace::cwd_for_test(),
         meka_base::workspace::roots_for_test(),
         binding_for_test(),
-        Arc::new(meka_base::frontend::SilentFrontend),
+        Arc::new(meka_base::frontend::Unattended),
+        Arc::new(meka_base::frontend::Unattended),
+        Arc::new(meka_base::frontend::Unattended),
         &meka_base::paths::Directories::new(None, None),
     );
     cells.session_id = parent_session;

@@ -2,7 +2,7 @@
 //! session, paused time.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -12,7 +12,7 @@ use futures::FutureExt;
 use meka_agent::testing::{call, tool_round};
 use meka_base::{
     conversation::{ContentBlock, Conversation, PromptRetention},
-    frontend::{PermissionOutcome, PermissionRequest},
+    frontend::{PermissionOutcome, PermissionRequest, testing::Recorder},
     inbox::InboxState,
     permission::Permission,
     turn::{CancelReason, TurnSource, TurnStatus},
@@ -143,8 +143,8 @@ impl meka_tools::Tool for Deploy {
     ) -> Result<meka_tools::ToolOutput> {
         self.reached.notify_one();
         let outcome = context
-            .frontend
-            .request_permission(PermissionRequest {
+            .asks
+            .approve(PermissionRequest {
                 tool_name: "deploy".to_string(),
                 primary_param: None,
                 input: serde_json::json!({}),
@@ -8927,4 +8927,285 @@ async fn a_worker_retains_its_live_world_after_mid_turn_compaction() {
             .expect("the read tool");
         assert!(!request.system_prompt.contains(&read.description));
     }
+}
+
+/// A sub-agent reads and edits through its root's file service: the editor attached to the root
+/// serves the sub-agent's read and takes its edit, and the disk is left as it was.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_reads_and_edits_through_its_root_s_file_service() {
+    let install = Install::new();
+    let work = meka_base::workspace::canonical_for_test(install.work());
+    let path = work.join("notes.txt");
+    std::fs::write(&path, "disk text").expect("written");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, ..) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &work, Vec::new()),
+        vec![
+            tool_round(vec![spawning("s1", "edit the notes", false)]),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![
+        tool_round(vec![call(
+            "e1",
+            "file_edit",
+            serde_json::json!({
+                "path": path.display().to_string(),
+                "old_string": "text",
+                "new_string": "edited",
+                "force": true,
+            }),
+        )]),
+        text_round("edited"),
+    ]);
+    let editor = Arc::new(crate::prompt::tests::Editor::holding(&path, "buffer text"));
+    let mut events = within(root.attach(Observer {
+        files: Some(editor.clone()),
+        ..Observer::default()
+    }))
+    .await
+    .expect("attached");
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    assert_eq!(editor.written(), vec![(
+        path.clone(),
+        "buffer edited".to_string()
+    )]);
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), "disk text");
+}
+
+// What a sub-agent's events tell its own stream and its parent's.
+
+/// A sub-agent's events over a recorder of its own stream and one of its parent's, run under the
+/// parent's call `call`.
+fn child_events(call: Option<&str>) -> (ChildEngineEvents, Arc<Recorder>, Arc<Recorder>) {
+    let own = Arc::new(Recorder::new());
+    let parent = Arc::new(Recorder::new());
+    let events = ChildEngineEvents::new(own.clone(), parent.clone(), call.map(str::to_string));
+    (events, own, parent)
+}
+
+/// The sub-agent starting a call of `name`, shown by `summary`.
+fn call_started(name: &str, summary: Option<&str>) -> EngineEvent {
+    EngineEvent::ToolCallStarted {
+        id: format!("child_{name}"),
+        name: name.to_string(),
+        input: serde_json::json!({}),
+        display_summary: summary.map(str::to_string),
+        unparsed: None,
+    }
+}
+
+/// The activity record is a display aid; a panic that poisoned its lock elsewhere must not blank
+/// the parent's view of the sub-agent for the rest of the run.
+#[test]
+fn activity_is_still_recorded_after_the_lock_was_poisoned() {
+    let (events, ..) = child_events(Some("call-1"));
+    std::thread::scope(|scope| {
+        let poisoner = scope.spawn(|| {
+            let _held = events.activity.lock().expect("not yet poisoned");
+            panic!("poison the activity lock");
+        });
+        assert!(poisoner.join().is_err(), "the panic is the point");
+    });
+    assert!(events.activity.is_poisoned());
+    assert_eq!(
+        events.record_activity("file_read: a.txt".to_string()),
+        "file_read: a.txt"
+    );
+}
+
+/// A sub-agent's words, reasoning, results and turn are its own stream's: every event reaches its
+/// own sink, and none its parent's.
+#[tokio::test]
+async fn a_sub_agent_s_chrome_is_its_own_stream_s_alone() {
+    let (events, own, parent) = child_events(Some("spawn-1"));
+    events
+        .emit(EngineEvent::TurnStarted {
+            turn_id: Uuid::nil(),
+        })
+        .await;
+    events
+        .emit(EngineEvent::AssistantTextDelta("ignored".to_string()))
+        .await;
+    events
+        .emit(EngineEvent::ThinkingDelta("hmm".to_string()))
+        .await;
+    events.emit(EngineEvent::TurnFinished).await;
+    assert_eq!(own.events().len(), 4, "{:?}", own.events());
+    assert!(parent.events().is_empty(), "{:?}", parent.events());
+}
+
+/// Each call a sub-agent starts is a line of the activity of the call that runs it, sent whole each
+/// time, since ACP replaces a call's content; its own stream gets the call itself.
+#[tokio::test]
+async fn a_sub_agent_s_calls_are_the_activity_of_the_call_that_runs_it() {
+    let (events, own, parent) = child_events(Some("spawn-1"));
+    for (name, summary) in [
+        ("file_read", Some("/etc/hosts")),
+        ("file_find", Some("**/*.rs")),
+        ("checklist_read", None),
+    ] {
+        events.emit(call_started(name, summary)).await;
+    }
+    assert_eq!(own.events().len(), 3, "{:?}", own.events());
+    let shown = parent.events();
+    assert_eq!(shown.len(), 3, "one update per call: {shown:?}");
+    let EngineEvent::SubAgentActivity {
+        tool_call_id,
+        summary,
+    } = &shown[2]
+    else {
+        panic!("an activity update: {shown:?}");
+    };
+    assert_eq!(tool_call_id, "spawn-1");
+    assert_eq!(
+        summary,
+        "file_read: /etc/hosts\nfile_find: **/*.rs\nchecklist_read"
+    );
+}
+
+/// The activity keeps its last twenty lines: the oldest go, not the newest.
+#[tokio::test]
+async fn a_sub_agent_s_activity_keeps_its_last_twenty_lines() {
+    let (events, _, parent) = child_events(Some("spawn-1"));
+    let total = MAX_ACTIVITY_LINES + 5;
+    for place in 0..total {
+        events
+            .emit(call_started("file_read", Some(&format!("/file{place}"))))
+            .await;
+    }
+    let shown = parent.events();
+    let Some(EngineEvent::SubAgentActivity { summary, .. }) = shown.last() else {
+        panic!("an activity update: {shown:?}");
+    };
+    let lines: Vec<&str> = summary.lines().collect();
+    assert_eq!(lines.len(), MAX_ACTIVITY_LINES);
+    assert_eq!(
+        lines[0],
+        format!("file_read: /file{}", total - MAX_ACTIVITY_LINES)
+    );
+}
+
+/// A sub-agent run with no live view open on its call, one in the background, shows no activity:
+/// there is no call to attach it to, and an id guessed at would name whatever it names next.
+#[tokio::test]
+async fn a_sub_agent_run_with_no_live_view_shows_no_activity() {
+    let (events, own, parent) = child_events(None);
+    events
+        .emit(call_started("file_read", Some("/etc/hosts")))
+        .await;
+    assert_eq!(own.events().len(), 1);
+    assert!(parent.events().is_empty(), "{:?}", parent.events());
+}
+
+/// A grandchild's activity is already a line of this sub-agent's own (its `agent_spawn` call), so
+/// it is not sent on: two writers would fight over one call's content.
+#[tokio::test]
+async fn a_grandchild_s_activity_is_not_sent_on() {
+    let (events, own, parent) = child_events(Some("spawn-1"));
+    events
+        .emit(EngineEvent::SubAgentActivity {
+            tool_call_id: "spawn-nested".to_string(),
+            summary: "file_read: /deep".to_string(),
+        })
+        .await;
+    assert_eq!(own.events().len(), 1);
+    assert!(parent.events().is_empty(), "{:?}", parent.events());
+}
+
+/// A call composing and a call's output are keyed by the sub-agent's own call ids, which no
+/// observer of the parent was told of: neither reaches the parent, where state opened on such an id
+/// would never be closed.
+#[tokio::test]
+async fn a_sub_agent_s_composing_and_output_are_not_its_parent_s() {
+    let (events, own, parent) = child_events(Some("spawn-1"));
+    events
+        .emit(EngineEvent::ToolCallComposing {
+            id: "child_call".to_string(),
+            name: "file_read".to_string(),
+        })
+        .await;
+    events
+        .emit(EngineEvent::ToolCallOutputDelta {
+            id: "child_call".to_string(),
+            chunk: "building...".to_string(),
+        })
+        .await;
+    assert_eq!(own.events().len(), 2);
+    assert!(parent.events().is_empty(), "{:?}", parent.events());
+}
+
+/// An advisory notice about a sub-agent's request, an image redaction among them, reaches its
+/// parent as it is, as well as its own stream: the sub-agent's report has no place to say it.
+#[tokio::test]
+async fn a_sub_agent_s_advisory_notice_reaches_its_parent() {
+    let (events, own, parent) = child_events(None);
+    events
+        .emit(EngineEvent::Notice(meka_base::frontend::Notice::info(
+            "redacted 2 images",
+        )))
+        .await;
+    assert_eq!(own.events().len(), 1);
+    let shown = parent.events();
+    let [EngineEvent::Notice(notice)] = shown.as_slice() else {
+        panic!("the notice alone: {shown:?}");
+    };
+    assert_eq!(notice.text, "redacted 2 images");
+    assert_eq!(notice.level, meka_base::frontend::NoticeLevel::Info);
+}
+
+/// A stage direction is about the sub-agent's own turn: its checklist nudge, shown in the parent's
+/// transcript, would read as a note on the parent's turn and the parent's list.
+#[tokio::test]
+async fn a_sub_agent_s_stage_direction_stays_its_own() {
+    let (events, own, parent) = child_events(Some("spawn-1"));
+    events
+        .emit(EngineEvent::Notice(
+            meka_base::frontend::Notice::checklist_nudged(1, 1, 3),
+        ))
+        .await;
+    events
+        .emit(EngineEvent::Notice(
+            meka_base::frontend::Notice::checklist_left_open(1, 3, false),
+        ))
+        .await;
+    assert_eq!(own.events().len(), 2);
+    assert!(parent.events().is_empty(), "{:?}", parent.events());
+}
+
+/// Events that keep the reasoning they are told, so a retry after it would show it twice.
+struct KeepsReasoning;
+
+#[async_trait]
+impl Events for KeepsReasoning {
+    async fn emit(&self, _event: EngineEvent) {}
+
+    fn may_retry_silently(&self) -> bool {
+        false
+    }
+}
+
+/// Whether a retry of a sub-agent's request shows nobody anything twice is its own stream's to
+/// say, where its reasoning is shown: its parent is shown none of it, so its parent's answer is
+/// not asked.
+#[test]
+fn a_sub_agent_s_retry_is_silent_when_its_own_stream_s_is() {
+    let keeps = ChildEngineEvents::new(Arc::new(KeepsReasoning), Arc::new(Recorder::new()), None);
+    assert!(
+        !keeps.may_retry_silently(),
+        "its own stream keeps reasoning"
+    );
+    let drops = ChildEngineEvents::new(Arc::new(Recorder::new()), Arc::new(KeepsReasoning), None);
+    assert!(
+        drops.may_retry_silently(),
+        "its parent's keeping is not its"
+    );
 }

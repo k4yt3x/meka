@@ -335,7 +335,7 @@ impl TurnRecovery {
             if self.tiers_tried > 0 {
                 agent
                     .cells
-                    .frontend
+                    .events
                     .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                         "The content this turn added is back in the session; if the next turn \
                          fails the same way, rewind the session."
@@ -366,7 +366,7 @@ impl TurnRecovery {
         );
         agent
             .cells
-            .frontend
+            .events
             .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                 // Says what Meka did, not why the provider did what it did: on the 5xx path the
                 // provider judged nothing, and this is the turn's last guess at the cause.
@@ -437,7 +437,7 @@ impl TurnRecovery {
         );
         agent
             .cells
-            .frontend
+            .events
             .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                 format!(
                     "The provider failed every retry; waiting {}s and re-sending unchanged before \
@@ -667,17 +667,17 @@ impl TurnRecovery {
         messages.append(nudge);
         agent
             .cells
-            .frontend
+            .events
             .emit(meka_base::frontend::EngineEvent::Nudged { kind, text })
             .await;
         if let Some(said) = said {
             agent
                 .cells
-                .frontend
+                .events
                 .emit(meka_base::frontend::EngineEvent::Notice(said))
                 .await;
         }
-        arrivals.announce(&agent.cells.frontend).await;
+        arrivals.announce(&agent.cells.events).await;
         Ok(())
     }
 
@@ -726,11 +726,7 @@ impl TurnRecovery {
                 tracing::warn!("failed to offer withdrawn inbox items again: {error}");
             }
         }
-        agent
-            .cells
-            .frontend
-            .emit(EngineEvent::PromptWithdrawn)
-            .await;
+        agent.cells.events.emit(EngineEvent::PromptWithdrawn).await;
         true
     }
 }

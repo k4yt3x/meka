@@ -639,10 +639,7 @@ impl Agent {
             .close_from_ledger(&ledger, ended, reason, self.serving_fallback())
             .await;
         if outcome.is_ok() {
-            self.cells
-                .frontend
-                .emit(EngineEvent::TokenUsage(spent))
-                .await;
+            self.cells.events.emit(EngineEvent::TokenUsage(spent)).await;
         }
     }
 
@@ -669,7 +666,7 @@ impl Agent {
         let id = id.to_string();
         let trigger = request.trigger;
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::CompactionStarted {
                 id: id.clone(),
                 trigger,
@@ -711,7 +708,7 @@ impl Agent {
                     tracing::warn!("failed to record the compaction that failed: {save_error}");
                 }
                 self.cells
-                    .frontend
+                    .events
                     .emit(EngineEvent::CompactionFailed {
                         id,
                         trigger,
@@ -1103,7 +1100,7 @@ impl Agent {
         // now includes the boundary just saved.
         let reported_generation = self.compaction_generation(session_id).await;
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::Compacted {
                 id: compaction_id.to_string(),
                 record: record.clone(),
@@ -1428,7 +1425,7 @@ impl Agent {
                 let content = bound_checkpoint_result(content);
                 if !hands_in_the_summary {
                     self.cells
-                        .frontend
+                        .events
                         .emit(EngineEvent::CheckpointCallCompleted {
                             id: shown_as,
                             name: name.clone(),

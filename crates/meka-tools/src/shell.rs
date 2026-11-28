@@ -976,7 +976,7 @@ const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 ///
 /// `None` when no live view is open on the call, in which case the output is only collected.
 struct OutputRelay {
-    frontend: Arc<dyn meka_base::frontend::Frontend>,
+    events: Arc<dyn meka_base::frontend::Events>,
     tool_call_id: String,
     stdout_pending: std::sync::Mutex<Vec<u8>>,
     stderr_pending: std::sync::Mutex<Vec<u8>>,
@@ -987,7 +987,7 @@ impl OutputRelay {
     /// [`crate::ToolContext::live_call_id`].
     fn for_call(context: &crate::ToolContext) -> Option<Self> {
         context.live_call_id().map(|tool_call_id| Self {
-            frontend: Arc::clone(&context.frontend),
+            events: Arc::clone(&context.events),
             tool_call_id: tool_call_id.to_string(),
             stdout_pending: std::sync::Mutex::default(),
             stderr_pending: std::sync::Mutex::default(),
@@ -995,7 +995,7 @@ impl OutputRelay {
     }
 
     async fn send(&self, chunk: String) {
-        self.frontend
+        self.events
             .emit(meka_base::frontend::EngineEvent::ToolCallOutputDelta {
                 id: self.tool_call_id.clone(),
                 chunk,

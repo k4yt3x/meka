@@ -218,8 +218,14 @@ pub struct SessionCells {
     pub context_overhead: Arc<std::sync::atomic::AtomicU64>,
     /// Background tool calls in flight; inert unless `[background] enabled`.
     pub background_tasks: crate::background::BackgroundTasks,
-    /// Where prompts, progress, live output and every other event of this session go.
-    pub frontend: Arc<dyn meka_base::frontend::Frontend>,
+    /// Where every event of this session's turns, compactions and calls is told, its progress and
+    /// live output among them.
+    pub events: Arc<dyn meka_base::frontend::Events>,
+    /// Who this session's approvals and its MCP servers' elicitations are put to.
+    pub asks: Arc<dyn meka_base::frontend::Asks>,
+    /// The files a client holds for this session, which its file tools read and write in place of
+    /// the disk.
+    pub files: Arc<dyn meka_base::frontend::Files>,
     /// The lock on the session, when this process created or adopted it. One slot rather than a
     /// field on each holder, so `/fork` can replace it and a host can drop it after its last
     /// message rather than whenever the agent falls out of scope.
@@ -233,12 +239,18 @@ impl SessionCells {
     /// The cells of a session that has not run yet: no session id, an empty checklist, fresh
     /// gauges, nothing in the background, and reads unconfined but for the installation's own
     /// directories.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a session's three ports are three arguments"
+    )]
     pub fn new(
         permission: meka_base::permission::SharedPermission,
         cwd: meka_base::workspace::SharedCwd,
         roots: meka_base::workspace::SharedRoots,
         profile: meka_provider::PublishedProfile,
-        frontend: Arc<dyn meka_base::frontend::Frontend>,
+        events: Arc<dyn meka_base::frontend::Events>,
+        asks: Arc<dyn meka_base::frontend::Asks>,
+        files: Arc<dyn meka_base::frontend::Files>,
         directories: &meka_base::paths::Directories,
     ) -> Self {
         Self {
@@ -256,7 +268,9 @@ impl SessionCells {
             context_reserved: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             background_tasks: crate::background::BackgroundTasks::default(),
-            frontend,
+            events,
+            asks,
+            files,
             session_lock: meka_store::SessionLockSlot::default(),
             pending_compaction: PendingCompaction::default(),
         }
@@ -465,22 +479,30 @@ impl SessionMaterials {
 
 #[cfg(any(test, feature = "testing"))]
 impl SessionCells {
-    /// Fresh cells bound to a mock provider that answers nothing, for a test that needs a session
-    /// but never asks the model anything.
+    /// Fresh cells bound to a mock provider that answers nothing, with nobody attending, for a test
+    /// that needs a session but never asks the model anything.
     pub fn for_test(
         permission: meka_base::permission::SharedPermission,
         cwd: meka_base::workspace::SharedCwd,
         roots: meka_base::workspace::SharedRoots,
-        frontend: Arc<dyn meka_base::frontend::Frontend>,
     ) -> Self {
         Self::new(
             permission,
             cwd,
             roots,
             meka_provider::PublishedProfile::unbound(),
-            frontend,
+            Arc::new(meka_base::frontend::Unattended),
+            Arc::new(meka_base::frontend::Unattended),
+            Arc::new(meka_base::frontend::Unattended),
             &meka_base::paths::Directories::new(None, None),
         )
+    }
+
+    /// These cells telling `recorder` every event and putting every question to it, for a test that
+    /// watches what the session says and answers what it asks.
+    pub fn record_for_test(&mut self, recorder: &Arc<meka_base::frontend::testing::Recorder>) {
+        self.events = recorder.clone();
+        self.asks = recorder.clone();
     }
 }
 

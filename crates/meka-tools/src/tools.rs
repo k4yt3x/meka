@@ -632,7 +632,7 @@ pub(crate) enum ReadStamp {
         mtime: Option<std::time::SystemTime>,
         len: u64,
     },
-    /// Served by the frontend's hosted filesystem (see [`meka_base::frontend::Frontend`]), which is
+    /// Served by the frontend's hosted filesystem (see [`meka_base::frontend::Files`]), which is
     /// the editor's document and not the bytes on disk.
     ///
     /// Fingerprints what was served, because that is the only thing the disk cannot answer for. An
@@ -816,8 +816,13 @@ pub struct ToolContext {
     /// The prompt the turn making this call answers, so a worker spawned by the call bills its
     /// work to the same prompt.
     pub prompt_id: Option<uuid::Uuid>,
-    /// Where this call's prompts, progress and live output go.
-    pub frontend: Arc<dyn meka_base::frontend::Frontend>,
+    /// Where this call's progress and live output are told.
+    pub events: Arc<dyn meka_base::frontend::Events>,
+    /// Who this call's questions are put to: an MCP server's elicitations.
+    pub asks: Arc<dyn meka_base::frontend::Asks>,
+    /// The files a client holds for the session, which a file tool reads and writes in place of
+    /// the disk.
+    pub files: Arc<dyn meka_base::frontend::Files>,
     /// Canceled when this call, or the turn carrying it, is stopped.
     pub cancellation: CancellationToken,
     /// The background task this call runs as, when it was detached with `background: true`, so
@@ -837,14 +842,16 @@ impl ToolContext {
         }
     }
 
-    /// A call outside any session: no ids, a frontend that swallows everything, the given token.
+    /// A call outside any session: no ids, nobody attending, the given token.
     #[cfg(any(test, feature = "testing"))]
     pub fn for_test(cancellation: CancellationToken) -> Self {
         Self {
             session_id: None,
             tool_call_id: None,
             prompt_id: None,
-            frontend: Arc::new(meka_base::frontend::SilentFrontend),
+            events: Arc::new(meka_base::frontend::Unattended),
+            asks: Arc::new(meka_base::frontend::Unattended),
+            files: Arc::new(meka_base::frontend::Unattended),
             cancellation,
             task_id: None,
         }

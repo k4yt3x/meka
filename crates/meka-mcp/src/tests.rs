@@ -864,7 +864,10 @@ async fn a_call_whose_response_stream_was_cut_is_not_sent_again() {
     let error = tool
         .call(
             None,
-            &call_context(Arc::new(AcceptingFrontend(serde_json::json!({})))),
+            &call_context(
+                Arc::new(meka_base::frontend::Unattended),
+                Arc::new(Accepting(serde_json::json!({}))),
+            ),
         )
         .await
         .expect_err("the stream ended without the call's result");
@@ -1611,7 +1614,8 @@ async fn a_call_to_a_server_still_connecting_is_refused_in_its_own_words() {
         session_id: None,
         tool_call_id: None,
         live_call_id: None,
-        frontend: Arc::new(meka_base::frontend::testing::RecordingFrontend::new()),
+        events: Arc::new(meka_base::frontend::Unattended),
+        asks: Arc::new(meka_base::frontend::Unattended),
         cancellation: tokio_util::sync::CancellationToken::new(),
     };
     let error = tool
@@ -2030,24 +2034,22 @@ async fn a_stop_waits_for_the_connects_in_flight_and_no_longer_than_its_grace() 
     assert!(started.elapsed() >= std::time::Duration::from_millis(100));
 }
 
-/// A frontend that accepts every elicitation with one answer, the way a user filling the form
+/// An asker that accepts every elicitation with one answer, the way a user filling the form
 /// would.
 #[cfg(unix)]
-struct AcceptingFrontend(serde_json::Value);
+struct Accepting(serde_json::Value);
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl meka_base::frontend::Frontend for AcceptingFrontend {
-    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
-
-    async fn request_permission(
+impl meka_base::frontend::Asks for Accepting {
+    async fn approve(
         &self,
         _request: meka_base::frontend::PermissionRequest,
     ) -> meka_base::frontend::PermissionOutcome {
         meka_base::frontend::PermissionOutcome::Allow
     }
 
-    async fn handle_elicitation(
+    async fn elicit(
         &self,
         _prompt: meka_base::frontend::ElicitationPrompt,
     ) -> meka_base::frontend::ElicitationResponse {
@@ -2058,12 +2060,16 @@ impl meka_base::frontend::Frontend for AcceptingFrontend {
 }
 
 #[cfg(unix)]
-fn call_context(frontend: Arc<dyn meka_base::frontend::Frontend>) -> CallContext {
+fn call_context(
+    events: Arc<dyn meka_base::frontend::Events>,
+    asks: Arc<dyn meka_base::frontend::Asks>,
+) -> CallContext {
     CallContext {
         session_id: None,
         tool_call_id: Some("tu-1".to_string()),
         live_call_id: Some("tu-1".to_string()),
-        frontend,
+        events,
+        asks,
         cancellation: CancellationToken::new(),
     }
 }
@@ -2208,13 +2214,15 @@ async fn a_call_whose_answer_was_lost_is_not_sent_again() {
     }))
     .await;
     stub.connect().await;
-    let frontend: Arc<dyn meka_base::frontend::Frontend> =
-        Arc::new(AcceptingFrontend(serde_json::json!({})));
+    let asks: Arc<dyn meka_base::frontend::Asks> = Arc::new(Accepting(serde_json::json!({})));
 
     let error = stub
         .tool("send")
         .await
-        .call(None, &call_context(Arc::clone(&frontend)))
+        .call(
+            None,
+            &call_context(Arc::new(meka_base::frontend::Unattended), Arc::clone(&asks)),
+        )
         .await
         .expect_err("the server exited without answering");
     assert!(
@@ -2236,7 +2244,10 @@ async fn a_call_whose_answer_was_lost_is_not_sent_again() {
     let result = stub
         .tool("send")
         .await
-        .call(None, &call_context(frontend))
+        .call(
+            None,
+            &call_context(Arc::new(meka_base::frontend::Unattended), asks),
+        )
         .await
         .expect("the next call runs on the mended connection");
     assert_eq!(text_of(&result), "send ran");
@@ -2256,17 +2267,15 @@ struct AnswersOnceClosed(Arc<ServerEntry>);
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl meka_base::frontend::Frontend for AnswersOnceClosed {
-    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
-
-    async fn request_permission(
+impl meka_base::frontend::Asks for AnswersOnceClosed {
+    async fn approve(
         &self,
         _request: meka_base::frontend::PermissionRequest,
     ) -> meka_base::frontend::PermissionOutcome {
         meka_base::frontend::PermissionOutcome::Allow
     }
 
-    async fn handle_elicitation(
+    async fn elicit(
         &self,
         _prompt: meka_base::frontend::ElicitationPrompt,
     ) -> meka_base::frontend::ElicitationResponse {
@@ -2303,7 +2312,10 @@ async fn a_call_the_server_asked_about_is_not_started_over() {
         .await
         .call(
             None,
-            &call_context(Arc::new(AnswersOnceClosed(Arc::clone(&stub.entry)))),
+            &call_context(
+                Arc::new(meka_base::frontend::Unattended),
+                Arc::new(AnswersOnceClosed(Arc::clone(&stub.entry))),
+            ),
         )
         .await
         .expect_err("the server exited before the answer could be sent");
@@ -2344,7 +2356,10 @@ async fn a_call_that_was_never_sent_is_made_on_a_fresh_connection() {
         .await
         .call(
             None,
-            &call_context(Arc::new(AcceptingFrontend(serde_json::json!({})))),
+            &call_context(
+                Arc::new(meka_base::frontend::Unattended),
+                Arc::new(Accepting(serde_json::json!({}))),
+            ),
         )
         .await
         .expect("the call is made once the connection is reopened");
@@ -2537,23 +2552,21 @@ async fn a_shutdown_ends_a_reconnect_in_flight_and_its_child() {
     );
 }
 
-/// A frontend that never answers, as a user who has stepped away.
+/// An asker that never answers, as a user who has stepped away.
 #[cfg(unix)]
-struct AbsentFrontend;
+struct Absent;
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl meka_base::frontend::Frontend for AbsentFrontend {
-    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
-
-    async fn request_permission(
+impl meka_base::frontend::Asks for Absent {
+    async fn approve(
         &self,
         _request: meka_base::frontend::PermissionRequest,
     ) -> meka_base::frontend::PermissionOutcome {
         meka_base::frontend::PermissionOutcome::Allow
     }
 
-    async fn handle_elicitation(
+    async fn elicit(
         &self,
         _prompt: meka_base::frontend::ElicitationPrompt,
     ) -> meka_base::frontend::ElicitationResponse {
@@ -2582,7 +2595,8 @@ async fn an_interrupt_during_a_form_ends_the_call_at_once() {
                 session_id: None,
                 tool_call_id: Some("tu-1".to_string()),
                 live_call_id: Some("tu-1".to_string()),
-                frontend: Arc::new(AbsentFrontend),
+                events: Arc::new(meka_base::frontend::Unattended),
+                asks: Arc::new(Absent),
                 cancellation,
             };
             tool.call(None, &context).await
@@ -2623,7 +2637,8 @@ async fn a_call_past_its_deadline_fails_and_is_not_an_interrupt() {
         session_id: None,
         tool_call_id: Some("tu-1".to_string()),
         live_call_id: Some("tu-1".to_string()),
-        frontend: Arc::new(AbsentFrontend),
+        events: Arc::new(meka_base::frontend::Unattended),
+        asks: Arc::new(Absent),
         cancellation: CancellationToken::new(),
     };
     let outcome = tool.call(None, &context).await;
@@ -2862,9 +2877,12 @@ async fn an_input_required_answer_is_fulfilled_through_the_call_s_frontend() {
     stub.connect().await;
     let tool = stub.tool("search").await;
 
-    let accepting = Arc::new(AcceptingFrontend(serde_json::json!({"name": "octocat"})));
+    let accepting = Arc::new(Accepting(serde_json::json!({"name": "octocat"})));
     let result = tool
-        .call(None, &call_context(accepting))
+        .call(
+            None,
+            &call_context(Arc::new(meka_base::frontend::Unattended), accepting),
+        )
         .await
         .expect("the call completes on the second round");
     let text = text_of(&result);
@@ -2874,10 +2892,13 @@ async fn an_input_required_answer_is_fulfilled_through_the_call_s_frontend() {
     );
     assert_eq!(stub.sent("tools/call"), 2);
 
-    let declining = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    let declining = Arc::new(meka_base::frontend::testing::Recorder::new());
     let text = text_of(
         &tool
-            .call(None, &call_context(declining))
+            .call(
+                None,
+                &call_context(Arc::new(meka_base::frontend::Unattended), declining),
+            )
             .await
             .expect("a decline is an answer too"),
     );
@@ -2897,10 +2918,13 @@ async fn a_server_that_never_stops_asking_is_cut_off_at_the_round_cap() {
     .await;
     stub.connect().await;
     let tool = stub.tool("search").await;
-    let accepting = Arc::new(AcceptingFrontend(serde_json::json!({})));
+    let accepting = Arc::new(Accepting(serde_json::json!({})));
     let error = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        tool.call(None, &call_context(accepting)),
+        tool.call(
+            None,
+            &call_context(Arc::new(meka_base::frontend::Unattended), accepting),
+        ),
     )
     .await
     .expect("the cap ends the call long before the tool's timeout would")
@@ -2925,13 +2949,10 @@ async fn a_progress_notification_reaches_the_call_s_frontend() {
     .await;
     stub.connect().await;
     let tool = stub.tool("search").await;
-    let recorder = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    tool.call(
-        None,
-        &call_context(Arc::clone(&recorder) as Arc<dyn meka_base::frontend::Frontend>),
-    )
-    .await
-    .expect("the call completes");
+    let recorder = Arc::new(meka_base::frontend::testing::Recorder::new());
+    tool.call(None, &call_context(recorder.clone(), recorder.clone()))
+        .await
+        .expect("the call completes");
     assert!(
         eventually(std::time::Duration::from_secs(5), async || recorder
             .events()
@@ -2962,10 +2983,10 @@ async fn a_call_with_no_live_view_shows_no_progress() {
     .await;
     stub.connect().await;
     let tool = stub.tool("search").await;
-    let recorder = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    let recorder = Arc::new(meka_base::frontend::testing::Recorder::new());
     let context = CallContext {
         live_call_id: None,
-        ..call_context(Arc::clone(&recorder) as Arc<dyn meka_base::frontend::Frontend>)
+        ..call_context(recorder.clone(), recorder.clone())
     };
     tool.call(None, &context).await.expect("the call completes");
     assert!(

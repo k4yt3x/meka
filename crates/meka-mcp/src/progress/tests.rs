@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use meka_base::frontend::{EngineEvent, Frontend, testing::RecordingFrontend};
+use meka_base::frontend::{Asks, EngineEvent, testing::Recorder};
 
 use super::*;
 
@@ -14,8 +14,24 @@ fn minted(number: i64) -> ProgressToken {
     ProgressToken(NumberOrString::Number(number))
 }
 
+/// A caller whose events `recorder` records and whose questions it answers.
+fn caller(recorder: &Arc<Recorder>) -> Caller {
+    Caller {
+        events: recorder.clone(),
+        asks: recorder.clone(),
+    }
+}
+
+/// A caller whose questions `asks` answers, what it says told to nobody.
+fn asked_by(asks: Arc<dyn Asks>) -> Caller {
+    Caller {
+        events: Arc::new(meka_base::frontend::Unattended),
+        asks,
+    }
+}
+
 /// The progress messages `recorder` was shown, in order.
-fn progress_messages(recorder: &RecordingFrontend) -> Vec<(String, Option<String>)> {
+fn progress_messages(recorder: &Recorder) -> Vec<(String, Option<String>)> {
     recorder
         .events()
         .iter()
@@ -65,8 +81,8 @@ async fn dispatch_without_registration_is_noop() {
 /// update while a hypothetical session B running the same test concurrently doesn't.
 #[tokio::test]
 async fn dispatch_forwards_to_per_call_frontend() {
-    let recorder: Arc<RecordingFrontend> = Arc::new(RecordingFrontend::new());
-    let frontend: Arc<dyn Frontend> = recorder.clone();
+    let recorder: Arc<Recorder> = Arc::new(Recorder::new());
+    let frontend = caller(&recorder);
 
     let registry = ProgressRegistry::default();
     let _guard = registry.register(
@@ -107,8 +123,8 @@ async fn dispatch_forwards_to_per_call_frontend() {
 /// elicitation finds it.
 #[tokio::test]
 async fn a_call_with_no_live_view_shows_no_progress() {
-    let recorder: Arc<RecordingFrontend> = Arc::new(RecordingFrontend::new());
-    let frontend: Arc<dyn Frontend> = recorder.clone();
+    let recorder: Arc<Recorder> = Arc::new(Recorder::new());
+    let frontend = caller(&recorder);
     let registry = ProgressRegistry::default();
     let _guard = registry.register(
         &minted(7),
@@ -142,10 +158,10 @@ async fn a_call_with_no_live_view_shows_no_progress() {
 /// safe: session A's MCP server progress can't leak to session B.
 #[tokio::test]
 async fn dispatch_isolates_concurrent_calls() {
-    let recorder_a: Arc<RecordingFrontend> = Arc::new(RecordingFrontend::new());
-    let recorder_b: Arc<RecordingFrontend> = Arc::new(RecordingFrontend::new());
-    let frontend_a: Arc<dyn Frontend> = recorder_a.clone();
-    let frontend_b: Arc<dyn Frontend> = recorder_b.clone();
+    let recorder_a: Arc<Recorder> = Arc::new(Recorder::new());
+    let recorder_b: Arc<Recorder> = Arc::new(Recorder::new());
+    let frontend_a = caller(&recorder_a);
+    let frontend_b = caller(&recorder_b);
 
     let registry = ProgressRegistry::default();
     let _guard_a = registry.register(
@@ -201,10 +217,10 @@ async fn dispatch_isolates_concurrent_calls() {
 /// and one call ending leaves the other's entry standing.
 #[tokio::test]
 async fn a_token_names_a_request_only_beside_its_server() {
-    let recorder_a: Arc<RecordingFrontend> = Arc::new(RecordingFrontend::new());
-    let recorder_b: Arc<RecordingFrontend> = Arc::new(RecordingFrontend::new());
-    let frontend_a: Arc<dyn Frontend> = recorder_a.clone();
-    let frontend_b: Arc<dyn Frontend> = recorder_b.clone();
+    let recorder_a: Arc<Recorder> = Arc::new(Recorder::new());
+    let recorder_b: Arc<Recorder> = Arc::new(Recorder::new());
+    let frontend_a = caller(&recorder_a);
+    let frontend_b = caller(&recorder_b);
 
     let registry = ProgressRegistry::default();
     let guard_a = registry.register(
@@ -212,7 +228,7 @@ async fn a_token_names_a_request_only_beside_its_server() {
         "srv-a".into(),
         "tool-a".into(),
         Some("ta".into()),
-        Some(Arc::clone(&frontend_a)),
+        Some(frontend_a.clone()),
         far(),
     );
     let _guard_b = registry.register(
@@ -242,8 +258,8 @@ async fn a_token_names_a_request_only_beside_its_server() {
     assert!(
         matches!(
             registry.elicitation_route("srv-a"),
-            ElicitationRoute::To { frontend: ref found, .. }
-                if std::ptr::addr_eq(Arc::as_ptr(found), Arc::as_ptr(&frontend_a))
+            ElicitationRoute::To { caller: ref found, .. }
+                if std::ptr::addr_eq(Arc::as_ptr(&found.asks), Arc::as_ptr(&frontend_a.asks))
         ),
         "server A's elicitation goes to the frontend of A's call"
     );
@@ -260,8 +276,8 @@ async fn a_token_names_a_request_only_beside_its_server() {
 /// emitting through the route and finding the event on the recorder registered with.
 #[tokio::test]
 async fn an_elicitation_routes_to_the_frontend_with_a_call_in_flight() {
-    let recorder: Arc<RecordingFrontend> = Arc::new(RecordingFrontend::new());
-    let frontend: Arc<dyn Frontend> = recorder.clone();
+    let recorder: Arc<Recorder> = Arc::new(Recorder::new());
+    let frontend = caller(&recorder);
     let registry = ProgressRegistry::default();
     let _guard = registry.register(
         &minted(3),
@@ -271,13 +287,13 @@ async fn an_elicitation_routes_to_the_frontend_with_a_call_in_flight() {
         Some(frontend),
         far(),
     );
-    let ElicitationRoute::To {
-        frontend: found, ..
-    } = registry.elicitation_route("unique-srv-for-test")
+    let ElicitationRoute::To { caller: found, .. } =
+        registry.elicitation_route("unique-srv-for-test")
     else {
         panic!("one frontend with a call in flight is the route");
     };
     found
+        .events
         .emit(EngineEvent::Notice(meka_base::frontend::Notice::info(
             "probe",
         )))
@@ -295,7 +311,7 @@ async fn an_elicitation_routes_to_the_frontend_with_a_call_in_flight() {
 /// as long as whichever of them asked can still be waiting.
 #[test]
 fn an_elicitation_route_ends_with_the_last_call_that_could_have_asked() {
-    let frontend: Arc<dyn Frontend> = Arc::new(RecordingFrontend::new());
+    let frontend = caller(&Arc::new(Recorder::new()));
     let registry = ProgressRegistry::default();
     let sooner = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     let later = sooner + std::time::Duration::from_secs(10);
@@ -304,7 +320,7 @@ fn an_elicitation_route_ends_with_the_last_call_that_could_have_asked() {
         "srv".into(),
         "tool".into(),
         None,
-        Some(Arc::clone(&frontend)),
+        Some(frontend.clone()),
         later,
     );
     let _second = registry.register(
@@ -312,7 +328,7 @@ fn an_elicitation_route_ends_with_the_last_call_that_could_have_asked() {
         "srv".into(),
         "tool".into(),
         None,
-        Some(Arc::clone(&frontend)),
+        Some(frontend.clone()),
         sooner,
     );
     assert!(matches!(
@@ -326,8 +342,8 @@ fn an_elicitation_route_ends_with_the_last_call_that_could_have_asked() {
 /// rather than guess which editor to ask. Another server's calls do not count.
 #[test]
 fn an_elicitation_with_calls_from_two_frontends_in_flight_is_not_routed() {
-    let frontend_a: Arc<dyn Frontend> = Arc::new(RecordingFrontend::new());
-    let frontend_b: Arc<dyn Frontend> = Arc::new(RecordingFrontend::new());
+    let frontend_a = caller(&Arc::new(Recorder::new()));
+    let frontend_b = caller(&Arc::new(Recorder::new()));
     let registry = ProgressRegistry::default();
     assert!(matches!(
         registry.elicitation_route("srv"),
@@ -339,7 +355,7 @@ fn an_elicitation_with_calls_from_two_frontends_in_flight_is_not_routed() {
         "srv".into(),
         "tool".into(),
         Some("ta".into()),
-        Some(Arc::clone(&frontend_a)),
+        Some(frontend_a.clone()),
         far(),
     );
     let _guard_a2 = registry.register(
@@ -347,14 +363,14 @@ fn an_elicitation_with_calls_from_two_frontends_in_flight_is_not_routed() {
         "srv".into(),
         "tool".into(),
         Some("ta2".into()),
-        Some(Arc::clone(&frontend_a)),
+        Some(frontend_a.clone()),
         far(),
     );
     assert!(
         matches!(
             registry.elicitation_route("srv"),
-            ElicitationRoute::To { frontend: ref found, .. }
-                if std::ptr::addr_eq(Arc::as_ptr(found), Arc::as_ptr(&frontend_a))
+            ElicitationRoute::To { caller: ref found, .. }
+                if std::ptr::addr_eq(Arc::as_ptr(&found.asks), Arc::as_ptr(&frontend_a.asks))
         ),
         "parallel calls from one frontend route to it"
     );
@@ -364,7 +380,7 @@ fn an_elicitation_with_calls_from_two_frontends_in_flight_is_not_routed() {
         "srv".into(),
         "tool".into(),
         Some("tb".into()),
-        Some(Arc::clone(&frontend_b)),
+        Some(frontend_b.clone()),
         far(),
     );
     assert!(matches!(
@@ -377,18 +393,23 @@ fn an_elicitation_with_calls_from_two_frontends_in_flight_is_not_routed() {
     ));
 }
 
-/// A frontend whose prompts the observers of session `0` answer.
+/// An asker whose prompts the observers of session `0` answer.
 struct Reaching(uuid::Uuid);
 
 #[async_trait::async_trait]
-impl Frontend for Reaching {
-    async fn emit(&self, _event: EngineEvent) {}
-
-    async fn request_permission(
+impl Asks for Reaching {
+    async fn approve(
         &self,
         _request: meka_base::frontend::PermissionRequest,
     ) -> meka_base::frontend::PermissionOutcome {
         meka_base::frontend::PermissionOutcome::Deny
+    }
+
+    async fn elicit(
+        &self,
+        _prompt: meka_base::frontend::ElicitationPrompt,
+    ) -> meka_base::frontend::ElicitationResponse {
+        meka_base::frontend::ElicitationResponse::Decline
     }
 
     fn prompts_reach(&self) -> Option<uuid::Uuid> {
@@ -402,15 +423,15 @@ impl Frontend for Reaching {
 #[test]
 fn an_elicitation_with_calls_whose_prompts_reach_one_session_is_routed() {
     let root = uuid::Uuid::new_v4();
-    let parent: Arc<dyn Frontend> = Arc::new(Reaching(root));
-    let child: Arc<dyn Frontend> = Arc::new(Reaching(root));
+    let parent = asked_by(Arc::new(Reaching(root)));
+    let child = asked_by(Arc::new(Reaching(root)));
     let registry = ProgressRegistry::default();
     let _parent = registry.register(
         &minted(10),
         "srv".into(),
         "tool".into(),
         None,
-        Some(Arc::clone(&parent)),
+        Some(parent.clone()),
         far(),
     );
     let _child = registry.register(
@@ -418,7 +439,7 @@ fn an_elicitation_with_calls_whose_prompts_reach_one_session_is_routed() {
         "srv".into(),
         "tool".into(),
         None,
-        Some(Arc::clone(&child)),
+        Some(child.clone()),
         far(),
     );
     assert!(
@@ -429,7 +450,7 @@ fn an_elicitation_with_calls_whose_prompts_reach_one_session_is_routed() {
         "a parent's call and its sub-agent's reach one session"
     );
 
-    let elsewhere: Arc<dyn Frontend> = Arc::new(Reaching(uuid::Uuid::new_v4()));
+    let elsewhere = asked_by(Arc::new(Reaching(uuid::Uuid::new_v4())));
     let other = registry.register(
         &minted(12),
         "srv".into(),
@@ -444,7 +465,7 @@ fn an_elicitation_with_calls_whose_prompts_reach_one_session_is_routed() {
     ));
     drop(other);
 
-    let its_own: Arc<dyn Frontend> = Arc::new(RecordingFrontend::new());
+    let its_own = caller(&Arc::new(Recorder::new()));
     let _its_own = registry.register(
         &minted(13),
         "srv".into(),

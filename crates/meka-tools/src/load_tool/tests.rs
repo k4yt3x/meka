@@ -1326,7 +1326,6 @@ async fn compaction_preserves_loaded_tools_active_set() {
                 shared_permission,
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),

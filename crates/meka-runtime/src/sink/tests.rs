@@ -592,7 +592,7 @@ impl Harness {
             Arc::new(AllowingAsks),
             Arc::clone(&shows_reasoning),
         );
-        agent.set_frontend_for_test(sink.clone());
+        agent.set_ports_for_test(sink.clone(), Arc::new(AllowingAsks), Arc::new(AllowingAsks));
         let agent = agent.with_journal(sink);
         let stand = Stand::open(store.clone(), session, reports).await;
         Self {

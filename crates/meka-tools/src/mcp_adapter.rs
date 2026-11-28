@@ -92,7 +92,8 @@ fn call_context(context: ToolContext) -> CallContext {
         session_id: context.session_id,
         live_call_id: context.live_call_id().map(str::to_string),
         tool_call_id: context.tool_call_id,
-        frontend: context.frontend,
+        events: context.events,
+        asks: context.asks,
         cancellation: context.cancellation,
     }
 }

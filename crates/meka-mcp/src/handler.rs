@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use meka_base::{
     error::{MekaError, Result},
-    frontend::{ElicitationResponse, Frontend},
+    frontend::{Asks, ElicitationResponse, Events},
     permission::Permission,
 };
 use rmcp::{
@@ -212,15 +212,13 @@ impl ClientHandler for MekaClientHandler {
         let server = Arc::clone(&self.server_name);
         let context = Arc::clone(&self.context);
         async move {
-            // The frontend is the in-flight call's, found through the progress registry. With no
+            // The caller is the in-flight call's, found through the progress registry. With no
             // call from `server` in flight (the server elicited outside a tool call, or the
             // progress guard already dropped) there is no human to ask, and with calls from two
             // sessions in flight there is no telling which human, so declining is the answer in
             // both cases rather than a guess that lands the prompt in the wrong session.
-            let (frontend, deadline) = match context.progress.elicitation_route(server.as_ref()) {
-                crate::progress::ElicitationRoute::To { frontend, deadline } => {
-                    (frontend, deadline)
-                }
+            let (caller, deadline) = match context.progress.elicitation_route(server.as_ref()) {
+                crate::progress::ElicitationRoute::To { caller, deadline } => (caller, deadline),
                 crate::progress::ElicitationRoute::Nobody => {
                     tracing::warn!(
                         "MCP server '{server}' requested elicitation with no tool call in flight; \
@@ -240,7 +238,7 @@ impl ClientHandler for MekaClientHandler {
             // request (`notifications/cancelled`), as it does once the call that asked is cut: a
             // prompt left standing would take an answer nothing reads.
             tokio::select! {
-                result = elicit(server.as_ref(), frontend.as_ref(), request, Some(deadline)) => {
+                result = elicit(server.as_ref(), &caller, request, Some(deadline)) => {
                     Ok(result)
                 }
                 () = request_context.ct.cancelled() => {
@@ -302,15 +300,15 @@ pub(super) fn browser_url(raw: &str) -> Option<String> {
     matches!(parsed.scheme(), "http" | "https").then(|| parsed.into())
 }
 
-/// Put a server's elicitation to `frontend` and answer with what the user said, or a decline when
-/// the user did not answer in time.
+/// Put a server's elicitation to `caller` and answer with what the user said, or a decline when the
+/// user did not answer in time.
 ///
 /// One body for both eras: a legacy server sends `elicitation/create` as a request of its own,
 /// which [`ClientHandler::create_elicitation`] routes here, and a modern one embeds it in an
 /// `input_required` result, which [`fulfill_input_requests`] routes here.
 pub(super) async fn elicit(
     server: &str,
-    frontend: &dyn Frontend,
+    caller: &Caller,
     request: ElicitRequestParams,
     call_deadline: Option<tokio::time::Instant>,
 ) -> ElicitResult {
@@ -328,7 +326,8 @@ pub(super) async fn elicit(
         }
         ElicitRequestParams::UrlElicitationParams { message, url, .. } => {
             let Some(url) = browser_url(url) else {
-                frontend
+                caller
+                    .events
                     .emit(meka_base::frontend::EngineEvent::Notice(
                         meka_base::frontend::Notice::elicitation_declined(
                             server,
@@ -350,17 +349,16 @@ pub(super) async fn elicit(
         ),
     };
 
-    // Bounded so an unanswered prompt cannot stall an MCP tool call forever, by the frontend's
-    // own patience: a minute, or an approval's half hour where the host knows its client comes
-    // back. An elicitation is an MCP *request*, so a `Decline` is how the server learns the user
-    // did not answer; `notifications/cancelled` is for requests Meka started. The frontend is
-    // handed the same instant, so one that waits it out itself reports the expiry rather than a
-    // cut.
-    // Never past the call that asked: the call is cut at its own bound and the prompt canceled
-    // with it, so a longer wait would be advertised and not kept.
+    // Bounded so an unanswered prompt cannot stall an MCP tool call forever, by its asker's own
+    // patience: a minute, or an approval's half hour where the host knows its client comes back. An
+    // elicitation is an MCP *request*, so a `Decline` is how the server learns the user did not
+    // answer; `notifications/cancelled` is for requests Meka started. The asker is handed the same
+    // instant, so one that waits it out itself reports the expiry rather than a cut. Never past the
+    // call that asked: the call is cut at its own bound and the prompt canceled with it, so a
+    // longer wait would be advertised and not kept.
     let opens_a_url = matches!(kind, ElicitationKind::Url { .. });
     let asked_at = tokio::time::Instant::now();
-    let patience = asked_at + frontend.elicitation_timeout();
+    let patience = asked_at + caller.asks.elicitation_timeout();
     let deadline = call_deadline.map_or(patience, |call| call.min(patience));
     let prompt = ElicitationPrompt {
         server_name: server.to_string(),
@@ -369,19 +367,18 @@ pub(super) async fn elicit(
         deadline,
         subagent_id: None,
     };
-    let response =
-        match tokio::time::timeout_at(deadline, frontend.handle_elicitation(prompt)).await {
-            Ok(response) => response,
-            Err(_) => {
-                tracing::warn!(
-                    "MCP server '{server}' elicitation timed out after {seconds}s; declining",
-                    seconds = deadline.saturating_duration_since(asked_at).as_secs()
-                );
-                ElicitationResponse::Decline
-            }
-        };
+    let response = match tokio::time::timeout_at(deadline, caller.asks.elicit(prompt)).await {
+        Ok(response) => response,
+        Err(_) => {
+            tracing::warn!(
+                "MCP server '{server}' elicitation timed out after {seconds}s; declining",
+                seconds = deadline.saturating_duration_since(asked_at).as_secs()
+            );
+            ElicitationResponse::Decline
+        }
+    };
     // A URL prompt's acceptance carries no content (MCP elicitation, URL mode): what the person
-    // gives goes to the server's page, never through its client, whatever a frontend sent back.
+    // gives goes to the server's page, never through its client, whatever an asker sent back.
     let response = match response {
         ElicitationResponse::Accept { .. } if opens_a_url => {
             ElicitationResponse::Accept { content: None }
@@ -394,23 +391,21 @@ pub(super) async fn elicit(
 
 /// Answer the input requests an `input_required` result carried, for the retry that follows.
 ///
-/// Only an elicitation can be answered, and only when the call has a frontend to put it to. Meka
+/// Only an elicitation can be answered, and only when the call has a caller to put it to. Meka
 /// declares no sampling or roots capability, and a server may not ask for what the client did not
 /// declare, so one that does has left the protocol and the call fails naming what it asked rather
 /// than retrying with a hole the server would ask to fill again.
 pub(super) async fn fulfill_input_requests(
     server: &str,
-    frontend: Option<&Arc<dyn Frontend>>,
+    caller: Option<&Caller>,
     requests: InputRequests,
     call_deadline: Option<tokio::time::Instant>,
 ) -> std::result::Result<InputResponses, ServiceError> {
     let mut responses = InputResponses::new();
     for (key, request) in requests {
         let asked = match request {
-            InputRequest::Elicitation(request) => match frontend {
-                Some(frontend) => {
-                    elicit(server, frontend.as_ref(), request.params, call_deadline).await
-                }
+            InputRequest::Elicitation(request) => match caller {
+                Some(caller) => elicit(server, caller, request.params, call_deadline).await,
                 None => {
                     tracing::warn!(
                         "MCP server '{server}' requested elicitation on a call with no prompt to \
@@ -446,7 +441,7 @@ fn undeclared_input(server: &str, what: &str) -> ServiceError {
 const STATE_ONLY_ROUND_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The rounds one request goes through on a modern server: each `input_required` answer is
-/// fulfilled through the frontend and the request sent again with the answers and the server's
+/// fulfilled through the caller and the request sent again with the answers and the server's
 /// opaque `requestState`, until a result arrives or [`DEFAULT_MRTR_MAX_ROUNDS`] requests have
 /// gone. A legacy server, which never answers `input_required`, costs one round.
 ///
@@ -454,7 +449,7 @@ const STATE_ONLY_ROUND_PAUSE: std::time::Duration = std::time::Duration::from_mi
 /// each send and hands an `input_required` answer to [`Self::absorb`] after it.
 pub(super) struct Rounds<'a> {
     server: &'a str,
-    frontend: Option<&'a Arc<dyn Frontend>>,
+    caller: Option<&'a Caller>,
     /// The call's own bound, which an elicitation it raises cannot outlive.
     deadline: tokio::time::Instant,
     input_responses: Option<InputResponses>,
@@ -465,12 +460,12 @@ pub(super) struct Rounds<'a> {
 impl<'a> Rounds<'a> {
     pub(super) fn new(
         server: &'a str,
-        frontend: Option<&'a Arc<dyn Frontend>>,
+        caller: Option<&'a Caller>,
         deadline: tokio::time::Instant,
     ) -> Self {
         Self {
             server,
-            frontend,
+            caller,
             deadline,
             input_responses: None,
             request_state: None,
@@ -503,7 +498,7 @@ impl<'a> Rounds<'a> {
             tokio::time::sleep(STATE_ONLY_ROUND_PAUSE).await;
         } else {
             self.input_responses = Some(
-                fulfill_input_requests(self.server, self.frontend, requests, Some(self.deadline))
+                fulfill_input_requests(self.server, self.caller, requests, Some(self.deadline))
                     .await?,
             );
         }
@@ -540,8 +535,29 @@ pub struct CallContext {
     /// The call's id while a live view is open on it, which its progress is drawn under; see
     /// `meka_tools::ToolContext::live_call_id`.
     pub live_call_id: Option<String>,
-    pub frontend: Arc<dyn meka_base::frontend::Frontend>,
+    /// Where the call's progress and the notices about its elicitations are told.
+    pub events: Arc<dyn Events>,
+    /// Who the call's elicitations are put to.
+    pub asks: Arc<dyn Asks>,
     pub cancellation: tokio_util::sync::CancellationToken,
+}
+
+/// The session a call came from, as the MCP client reaches it: where its progress and the notices
+/// about its elicitations are told, and who answers its elicitations.
+#[derive(Clone)]
+pub(crate) struct Caller {
+    pub(crate) events: Arc<dyn Events>,
+    pub(crate) asks: Arc<dyn Asks>,
+}
+
+impl Caller {
+    /// The session `context`'s call came from.
+    pub(crate) fn of(context: &CallContext) -> Self {
+        Self {
+            events: Arc::clone(&context.events),
+            asks: Arc::clone(&context.asks),
+        }
+    }
 }
 
 impl McpTool {
@@ -589,7 +605,8 @@ impl McpTool {
         // One deadline for every round: a server that asks and asks again is still one tool call
         // to the turn, and the model's wait is what the timeout bounds.
         let deadline = tokio::time::Instant::now() + self.entry.tool_call_timeout;
-        let mut rounds = Rounds::new(self.entry.server_name(), Some(&context.frontend), deadline);
+        let caller = Caller::of(context);
+        let mut rounds = Rounds::new(self.entry.server_name(), Some(&caller), deadline);
         loop {
             (params.input_responses, params.request_state) = rounds.carry();
             let request = ClientRequest::CallToolRequest(CallToolRequest::new(params.clone()));
@@ -646,7 +663,7 @@ impl McpTool {
         // The call's entry in the progress registry, under the token rmcp minted for the request:
         // rmcp stamps its own `progressToken` over anything `_meta` carried, so that token is the
         // one the server echoes and the only one a notification can be found by, and it exists
-        // only once the request is sent. The frontend is the calling session's, kept on the entry
+        // only once the request is sent. The caller is the calling session, kept on the entry
         // because the rmcp notification handler runs on a separately-spawned task (see
         // `rmcp::service::spawn_service_task`) and cannot read the caller's task-local.
         let _progress_guard = self.entry.client_context.progress.register(
@@ -654,7 +671,7 @@ impl McpTool {
             self.entry.server_name().to_string(),
             self.remote_tool_name.clone(),
             context.live_call_id.clone(),
-            Some(Arc::clone(&context.frontend)),
+            Some(Caller::of(context)),
             deadline,
         );
 

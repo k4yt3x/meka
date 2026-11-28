@@ -409,7 +409,9 @@ pub(crate) struct SessionSpec {
     /// which profile the agent runs on: see `meka_provider::resolve_session_profile`.
     pub(crate) session_id: Option<uuid::Uuid>,
     pub(crate) permission: SharedPermission,
-    pub(crate) frontend: Arc<dyn meka_base::frontend::Frontend>,
+    pub(crate) events: Arc<dyn meka_base::frontend::Events>,
+    pub(crate) asks: Arc<dyn meka_base::frontend::Asks>,
+    pub(crate) files: Arc<dyn meka_base::frontend::Files>,
     pub(crate) cwd: meka_base::workspace::SharedCwd,
     pub(crate) roots: meka_base::workspace::SharedRoots,
     /// What the session reads beyond its workspace: each `--additional-readable-directory` on a
@@ -456,7 +458,9 @@ pub(crate) async fn build_session_agent(
     let SessionSpec {
         session_id,
         permission: shared_permission,
-        frontend,
+        events,
+        asks,
+        files,
         cwd,
         roots,
         read_only_roots,
@@ -501,7 +505,9 @@ pub(crate) async fn build_session_agent(
         // `agent_spawn` and the `context_*` gauge instead of moving the agent alone. The window
         // cell comes from the caller, so the host's own gauge *is* this one rather than a copy.
         meka_provider::PublishedProfile::new(&resolved, context_window),
-        frontend,
+        events,
+        asks,
+        files,
         &shared.config.directories,
     );
     cells.context_tokens = context_tokens;

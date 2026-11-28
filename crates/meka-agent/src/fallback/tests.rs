@@ -17,7 +17,7 @@ struct Family {
     store: Store,
     session: uuid::Uuid,
     providers: Arc<ProviderRegistry>,
-    frontend: Arc<meka_base::frontend::testing::RecordingFrontend>,
+    frontend: Arc<meka_base::frontend::testing::Recorder>,
     main: Arc<MockProvider>,
     backup: Arc<MockProvider>,
 }
@@ -81,13 +81,14 @@ async fn family_over_with(
     let resolved = resolved_profile(&providers, "main".to_string())
         .await
         .expect("main resolves");
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
+    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
     let agent = build_test_agent_on(
         meka_tools::session::SessionMaterials {
             providers: Arc::clone(&providers),
             ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         resolved,
+        frontend.clone(),
         frontend.clone(),
         meka_tools::ToolRegistry::for_test(Vec::new()),
     );
@@ -295,6 +296,7 @@ async fn the_named_profile_coming_back_after_a_fallback_is_no_switch() {
             resolved_profile(&family.providers, "main".to_string())
                 .await
                 .expect("main resolves"),
+            family.frontend.clone(),
             family.frontend.clone(),
             meka_tools::ToolRegistry::for_test(Vec::new()),
         );

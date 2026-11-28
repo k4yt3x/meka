@@ -12,9 +12,8 @@
 //! told on its parent's channel, which its parent's task holds in its [`Children`].
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
-    path::Path,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -28,10 +27,7 @@ use meka_agent::{Agent, Run, Runs, TurnCancellation};
 use meka_base::{
     conversation::{ContentBlock, Conversation, InboxClass},
     error::{MekaError, Result},
-    frontend::{
-        Delegation, ElicitationPrompt, ElicitationResponse, EngineEvent, Frontend,
-        PermissionOutcome, PermissionRequest,
-    },
+    frontend::{Asks, EngineEvent, Events, Files, NoticeKind},
     inbox::InboxItem,
     task::{BackgroundTask, Canceled, TaskStatus},
     turn::CancelReason,
@@ -949,17 +945,18 @@ impl SessionChildren {
         let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone(), store.clone()));
         let (news, heard) = mpsc::unbounded_channel();
         let children = Arc::new(Self::new(self.runtime.clone(), Arc::clone(&asking), news));
-        let files = Arc::clone(&asking);
+        let (asks, files) = (Arc::clone(&asking), Arc::clone(&asking));
         let sink = Sink::on(
             store.clone(),
             sender,
-            asking,
+            asks,
             files,
             Arc::clone(&shows_reasoning),
         );
         Wiring {
             write_order: sink.write_order(),
             sink,
+            asking,
             reports,
             shows_reasoning,
             interrupts,
@@ -969,12 +966,12 @@ impl SessionChildren {
         }
     }
 
-    /// Build the child `child` on `wiring`, as `build_worker` builds a worker: what its engine
-    /// says goes to its own stream and, of what a parent is shown today, to its parent's
-    /// frontend; what it asks goes to its own sink alone.
+    /// Build the child `child` on `wiring`, as `build_worker` builds a worker: what its engine says
+    /// goes to its own stream and, of what a parent is shown, to its parent's events; what it asks,
+    /// and the files it reads and writes, go to its own asker.
     #[allow(
         clippy::too_many_arguments,
-        reason = "`build_worker`'s, of which this decides the frontend and the port"
+        reason = "`build_worker`'s, of which this decides the ports"
     )]
     async fn build(
         parent: &ToolBuilderParams,
@@ -986,15 +983,11 @@ impl SessionChildren {
         call: &ToolContext,
         wiring: &Wiring,
     ) -> Result<Agent> {
-        let frontend = Arc::new(ChildFrontend {
-            own: Arc::clone(&wiring.sink),
-            parent: parent.cells.frontend.for_subagent(
-                Arc::clone(&parent.cells.frontend),
-                child,
-                call.tool_call_id.clone(),
-                call.live_call_id().is_some(),
-            ),
-        });
+        let events = Arc::new(ChildEngineEvents::new(
+            Arc::clone(&wiring.sink) as Arc<dyn Events>,
+            Arc::clone(&parent.cells.events),
+            call.live_call_id().map(str::to_string),
+        ));
         build_worker(
             parent,
             spec,
@@ -1003,7 +996,9 @@ impl SessionChildren {
             child,
             tool_name,
             call,
-            frontend,
+            events,
+            Arc::clone(&wiring.asking) as Arc<dyn Asks>,
+            Arc::clone(&wiring.asking) as Arc<dyn Files>,
             Arc::clone(&wiring.children) as Arc<dyn ChildSessions>,
         )
         .await
@@ -1318,6 +1313,8 @@ pub(super) async fn steer_a_child(
 /// What a child's engine is wired to, made before the engine is built.
 pub(super) struct Wiring {
     sink: Arc<Sink>,
+    /// Its asker, which puts its questions to its root naming it and serves it its root's files.
+    asking: Arc<Asking>,
     /// The write order its sink holds, which its session takes to change an inbox item itself.
     pub(super) write_order: Arc<tokio::sync::Mutex<()>>,
     pub(super) reports: mpsc::Receiver<Report>,
@@ -1390,64 +1387,115 @@ impl Drop for ChildHold {
     }
 }
 
-/// A child's engine's frontend: what it says goes to its own session's sink, and what today's
-/// parent is shown of it (its activity on the call, an advisory notice) to its parent's frontend
-/// too; what it asks, and the files it reads and writes, go to its own sink alone, whose asker
-/// puts them to its root.
-struct ChildFrontend {
-    own: Arc<Sink>,
-    /// The parent's frontend as a sub-agent's is wrapped today, which forwards what the parent is
-    /// shown and drops the rest.
-    parent: Arc<dyn Frontend>,
+/// How many lines of a sub-agent's activity its parent's call shows. The whole block is sent again
+/// on every update, since ACP replaces a call's content, so this bounds each update as well as its
+/// height.
+const MAX_ACTIVITY_LINES: usize = 20;
+
+/// A sub-agent's events: each goes to its own session's sink, and what its parent is shown of them
+/// goes to its parent's events too: an advisory notice as it is, and each call it starts as a line
+/// of the activity of the call that runs it, while a live view is open on that call. The rest (its
+/// words, its reasoning, its results, its checklist, its turn's start and end) is its own stream's
+/// alone.
+struct ChildEngineEvents {
+    own: Arc<dyn Events>,
+    parent: Arc<dyn Events>,
+    /// The call that runs the sub-agent, by the id its parent's events show it under, while a live
+    /// view is open on it. `None` for a call in the background, which shows no activity rather
+    /// than sending it under an id that names whatever the id names next.
+    call: Option<String>,
+    /// What the sub-agent has started, oldest first, at most [`MAX_ACTIVITY_LINES`].
+    activity: std::sync::Mutex<VecDeque<String>>,
+}
+
+impl ChildEngineEvents {
+    fn new(own: Arc<dyn Events>, parent: Arc<dyn Events>, call: Option<String>) -> Self {
+        Self {
+            own,
+            parent,
+            call,
+            activity: std::sync::Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// What of `event` the sub-agent's parent is shown, if anything.
+    fn shown_to_parent(&self, event: &EngineEvent) -> Option<EngineEvent> {
+        match event {
+            // Provider advisories about the sub-agent's request belong in the user's primary UI.
+            // A stage direction does not: it says what Meka did with the sub-agent's reply, in
+            // the register of the turn it belongs to, and shown in the parent's transcript it
+            // would read as a note on the parent's own turn and its own list.
+            EngineEvent::Notice(notice) => {
+                (notice.kind == NoticeKind::Advisory).then(|| event.clone())
+            }
+            // Roll the sub-agent's tool calls up into the parent's `agent_spawn` tool call, so a
+            // long-running sub-agent shows what it is doing instead of an opaque spinner. Only the
+            // call being *started* is recorded: it answers "where is it now", which is the
+            // question an unattended run leaves open, and results still arrive in the report.
+            EngineEvent::ToolCallStarted {
+                name,
+                display_summary,
+                ..
+            } => {
+                // Without a parent call there is nothing to attach the activity to, so it is
+                // dropped rather than sent against a guessed correlation id.
+                let tool_call_id = self.call.clone()?;
+                let line = match display_summary {
+                    Some(summary) => format!("{name}: {summary}"),
+                    None => name.clone(),
+                };
+                let summary = self.record_activity(line);
+                Some(EngineEvent::SubAgentActivity {
+                    tool_call_id,
+                    summary,
+                })
+            }
+            // A nested sub-agent's activity is already summarized as a `agent_spawn` line in this
+            // sub-agent's own record; forwarding it too would have two writers fighting over one
+            // tool call's content.
+            EngineEvent::SubAgentActivity { .. } => None,
+            // Everything else (text deltas, thinking, tool results, checklists, token usage,
+            // session lifecycle) is sub-agent chrome the user shouldn't see.
+            //
+            // [`EngineEvent::ToolCallOutputDelta`] and [`EngineEvent::ToolCallComposing`] must
+            // stay in here rather than being forwarded. Both are keyed by the sub-agent's own
+            // `tool_use_id`, which names no tool call the client has been told about, so a frontend
+            // that holds state per call would accumulate an entry that nothing ever completes and
+            // frees. Composing is the worse of the two: the event that closes it is this level's
+            // `ToolCallStarted`, which the arm above turns into a `SubAgentActivity` -- so the id
+            // would never be heard from again, and an indicator opened on it would never come down.
+            _ => None,
+        }
+    }
+
+    /// Append `line` and return the whole block to send.
+    fn record_activity(&self, line: String) -> String {
+        let mut activity = meka_base::sync::lock(&self.activity);
+        if activity.len() == MAX_ACTIVITY_LINES {
+            activity.pop_front();
+        }
+        activity.push_back(line);
+        activity
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 #[async_trait]
-impl Frontend for ChildFrontend {
+impl Events for ChildEngineEvents {
     async fn emit(&self, event: EngineEvent) {
-        self.own.emit(event.clone()).await;
-        self.parent.emit(event).await;
+        let shown = self.shown_to_parent(&event);
+        self.own.emit(event).await;
+        if let Some(shown) = shown {
+            self.parent.emit(shown).await;
+        }
     }
 
-    async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
-        self.own.request_permission(request).await
-    }
-
-    fn elicitation_timeout(&self) -> Duration {
-        self.own.elicitation_timeout()
-    }
-
-    async fn delegate_fs_read(
-        &self,
-        path: &Path,
-        line: Option<u32>,
-        limit: Option<u32>,
-    ) -> Delegation<String> {
-        self.own.delegate_fs_read(path, line, limit).await
-    }
-
-    async fn delegate_fs_write(&self, path: &Path, content: &str) -> Delegation<()> {
-        self.own.delegate_fs_write(path, content).await
-    }
-
-    fn accepts_fs_writes(&self) -> bool {
-        self.own.accepts_fs_writes()
-    }
-
-    /// The parent's, as a sub-agent observes today: a run whose client went is cut short.
-    fn client_disconnected(&self) -> bool {
-        self.parent.client_disconnected()
-    }
-
-    fn prompts_reach(&self) -> Option<Uuid> {
-        self.own.prompts_reach()
-    }
-
-    fn retains_reasoning(&self) -> bool {
-        self.own.retains_reasoning()
-    }
-
-    async fn handle_elicitation(&self, prompt: ElicitationPrompt) -> ElicitationResponse {
-        self.own.handle_elicitation(prompt).await
+    /// Its own sink's: the sub-agent's own stream is where its reasoning is shown.
+    fn may_retry_silently(&self) -> bool {
+        self.own.may_retry_silently()
     }
 }
 

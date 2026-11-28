@@ -484,8 +484,8 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         calls: Arc::new(std::sync::Mutex::new(Vec::new())),
     })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    agent.cells.record_for_test(&frontend);
     let mut messages = conversation();
     agent.cells().session_id.set(
         store
@@ -997,7 +997,6 @@ async fn a_checkpoint_call_that_names_a_lent_entry_keeps_its_output_and_says_why
             ),
             meka_base::workspace::cwd_for_test(),
             meka_base::workspace::roots_for_test(),
-            Arc::new(meka_base::frontend::SilentFrontend),
         ),
         meka_tools::RegistryScope {
             tool_scope: meka_tools::ToolScope::default(),
@@ -3433,7 +3432,7 @@ async fn a_checkpoint_reports_each_memory_it_wrote_or_edited_once() {
 /// level, so every checkpoint write is a question.
 #[tokio::test]
 async fn approvals_are_honored_inside_the_checkpoint() {
-    use meka_base::frontend::{PermissionOutcome, testing::RecordingFrontend};
+    use meka_base::frontend::{PermissionOutcome, testing::Recorder};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -3450,7 +3449,7 @@ async fn approvals_are_honored_inside_the_checkpoint() {
         ],
         replace_round("summary after a refusal", None),
     ]));
-    let frontend = Arc::new(RecordingFrontend::with_permission(PermissionOutcome::Deny));
+    let frontend = Arc::new(Recorder::with_permission(PermissionOutcome::Deny));
     // A registry that actually holds `memory_write`, so the call resolves and reaches the
     // gate. Against an empty registry it would fall through to "not available during a
     // checkpoint" and the test would assert nothing.
@@ -3459,7 +3458,7 @@ async fn approvals_are_honored_inside_the_checkpoint() {
         calls: Default::default(),
     })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    agent.cells.frontend = frontend.clone();
+    agent.cells.record_for_test(&frontend);
     agent.cells.permission = SharedPermission::new(
         meka_base::permission::Permission::None,
         meka_base::permission::EnabledPermissions::ALL,
@@ -3549,7 +3548,7 @@ async fn the_checkpoint_reads_the_permission_at_each_call() {
 /// as that call's result.
 #[tokio::test]
 async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
-    use meka_base::frontend::{PermissionOutcome, testing::RecordingFrontend};
+    use meka_base::frontend::{PermissionOutcome, testing::Recorder};
 
     struct RefusedAtLevel;
 
@@ -3602,10 +3601,10 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
         replace_round("summary after a refusal", None),
     ]));
     // Would allow, so a prompt that reached it would run the tool and hit the panic above.
-    let frontend = Arc::new(RecordingFrontend::with_permission(PermissionOutcome::Allow));
+    let frontend = Arc::new(Recorder::with_permission(PermissionOutcome::Allow));
     let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(RefusedAtLevel)]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    agent.cells.frontend = frontend.clone();
+    agent.cells.record_for_test(&frontend);
     agent.cells.permission = SharedPermission::new(
         meka_base::permission::Permission::Read,
         meka_base::permission::EnabledPermissions::ALL,
@@ -3657,8 +3656,8 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
         calls: Arc::new(std::sync::Mutex::new(Vec::new())),
     })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    agent.cells.record_for_test(&frontend);
     let mut messages = conversation();
     agent.cells().session_id.set(
         store

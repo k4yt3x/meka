@@ -509,7 +509,8 @@ impl Setup {
                     vision: true,
                     max_output_tokens: None,
                 },
-                Arc::new(meka_base::frontend::SilentFrontend),
+                Arc::new(meka_base::frontend::Unattended),
+                Arc::new(meka_base::frontend::Unattended),
                 registry,
             ),
             None => build_test_agent(provider.clone(), registry, &store),
@@ -604,22 +605,26 @@ impl Setup {
         let sink = Sink::on(
             store.clone(),
             sender,
-            asks,
-            files,
+            Arc::clone(&asks),
+            Arc::clone(&files),
             Arc::clone(&shows_reasoning),
         );
         let write_order = sink.write_order();
         if self.dies_at_session_started {
-            agent.set_frontend_for_test(Arc::new(DiesAtSessionStarted(sink.clone())));
+            agent.set_ports_for_test(Arc::new(DiesAtSessionStarted(sink.clone())), asks, files);
         } else if let Some((reached, open)) = self.held_after_turn_started {
-            agent.set_frontend_for_test(Arc::new(HeldAfterTurnStarted {
-                sink: sink.clone(),
-                reached,
-                open,
-                held: AtomicBool::new(false),
-            }));
+            agent.set_ports_for_test(
+                Arc::new(HeldAfterTurnStarted {
+                    sink: sink.clone(),
+                    reached,
+                    open,
+                    held: AtomicBool::new(false),
+                }),
+                asks,
+                files,
+            );
         } else {
-            agent.set_frontend_for_test(sink.clone());
+            agent.set_ports_for_test(sink.clone(), asks, files);
         }
         let journal: Arc<dyn Journal> = match self.journal {
             Some(trap) => Arc::new(Trapped {
@@ -741,11 +746,11 @@ impl meka_agent::Arrivals for DiesAtThePutBack {
     }
 }
 
-/// The sink as a frontend, but for the session's start, which kills the turn's task.
+/// The sink's events, but for the session's start, which kills the turn's task.
 struct DiesAtSessionStarted(Arc<Sink>);
 
 #[async_trait]
-impl meka_base::frontend::Frontend for DiesAtSessionStarted {
+impl meka_base::frontend::Events for DiesAtSessionStarted {
     async fn emit(&self, event: meka_base::frontend::EngineEvent) {
         if matches!(
             event,
@@ -753,18 +758,15 @@ impl meka_base::frontend::Frontend for DiesAtSessionStarted {
         ) {
             die();
         }
-        meka_base::frontend::Frontend::emit(&*self.0, event).await;
+        meka_base::frontend::Events::emit(&*self.0, event).await;
     }
 
-    async fn request_permission(
-        &self,
-        request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::Frontend::request_permission(&*self.0, request).await
+    fn may_retry_silently(&self) -> bool {
+        true
     }
 }
 
-/// The sink as a frontend, but for the first turn's start, after which the turn's task says it got
+/// The sink's events, but for the first turn's start, after which the turn's task says it got
 /// there and waits to be let go.
 struct HeldAfterTurnStarted {
     sink: Arc<Sink>,
@@ -774,21 +776,18 @@ struct HeldAfterTurnStarted {
 }
 
 #[async_trait]
-impl meka_base::frontend::Frontend for HeldAfterTurnStarted {
+impl meka_base::frontend::Events for HeldAfterTurnStarted {
     async fn emit(&self, event: meka_base::frontend::EngineEvent) {
         let started = matches!(event, meka_base::frontend::EngineEvent::TurnStarted { .. });
-        meka_base::frontend::Frontend::emit(&*self.sink, event).await;
+        meka_base::frontend::Events::emit(&*self.sink, event).await;
         if started && !self.held.swap(true, Ordering::SeqCst) {
             self.reached.notify_one();
             self.open.notified().await;
         }
     }
 
-    async fn request_permission(
-        &self,
-        request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::Frontend::request_permission(&*self.sink, request).await
+    fn may_retry_silently(&self) -> bool {
+        true
     }
 }
 

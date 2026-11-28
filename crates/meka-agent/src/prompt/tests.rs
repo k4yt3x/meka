@@ -4910,7 +4910,6 @@ async fn permission_toggle_preserves_cache_prefix() {
                 shared_permission,
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &meka_tools::session::AgentOptions::for_test(),
@@ -5079,7 +5078,6 @@ async fn load_tool_preserves_system_prompt_cache() {
                 shared_permission,
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &meka_tools::session::AgentOptions::for_test(),
@@ -5255,7 +5253,6 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
                 shared_permission,
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &meka_tools::session::AgentOptions::for_test(),
@@ -5389,7 +5386,6 @@ async fn permission_independence_all_levels() {
                 shared_permission.clone(),
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                std::sync::Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &meka_tools::session::AgentOptions::for_test(),

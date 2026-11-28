@@ -402,8 +402,7 @@ impl SubagentSpec {
     }
 }
 
-/// Whether a call to the tool named `tool_name` runs a worker of its own, and so builds a
-/// frontend for it through [`meka_base::frontend::Frontend::for_subagent`].
+/// Whether a call to the tool named `tool_name` runs a worker of its own.
 pub fn runs_a_worker(tool_name: &str) -> bool {
     matches!(tool_name, "agent_spawn" | "agent_followup")
 }
@@ -684,8 +683,7 @@ impl crate::Detachable for AgentSpawnTool {
 
         // Resolve the sub-agent's permission: an optional `permission` param clamped to the
         // parent's level as a ceiling (restrict-only, never escalate); absent keeps the parent's
-        // level. Approval prompts route through `PermissionForwardingFrontend` so they surface in
-        // the parent's UI.
+        // level. Its approval prompts are put to its root's observers, naming it.
         let requested_permission = parse_subagent_permission(
             optional_str(&input, "permission", "agent_spawn")?.map(str::trim),
         )?;

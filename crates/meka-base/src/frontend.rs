@@ -129,7 +129,7 @@ pub trait Files: Send + Sync {
 
 /// Nobody attending: what the work says goes nowhere, every approval is refused and every
 /// elicitation declined, since nobody could answer either, and files are the disk's. For work Meka
-/// runs with no person behind it.
+/// runs with no person behind it: a schedule gate's probe, the tool listing's registry.
 pub struct Unattended;
 
 #[async_trait]
@@ -752,8 +752,8 @@ pub enum EngineEvent {
     /// showing. `summary` is the *whole* rolling activity block, not a delta, because ACP's
     /// `tool_call_update` replaces a tool call's content rather than appending to it.
     ///
-    /// Emitted by [`PermissionForwardingFrontend`], which is the only place that knows both the
-    /// sub-agent's events and the parent tool call they belong to.
+    /// Emitted for a sub-agent by its session's runtime, the one place that knows both the
+    /// sub-agent's events and the call that runs it.
     SubAgentActivity {
         tool_call_id: String,
         summary: String,
@@ -1522,6 +1522,78 @@ pub mod testing {
 
         fn client_disconnected(&self) -> bool {
             self.disconnected.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// A test's stand-in for a session's runtime: records every event it is told, in order, and
+    /// answers every approval with the outcome it was made with, recording the tool asked about. An
+    /// elicitation is declined, since nothing here can show one, and the decline is told among its
+    /// events.
+    pub struct Recorder {
+        events: Mutex<Vec<EngineEvent>>,
+        permission_response: PermissionOutcome,
+        /// Tool names this recorder was asked to approve, in order. Lets a test assert that a gate
+        /// actually ran, rather than only that its outcome was survivable.
+        permission_requests: Mutex<Vec<String>>,
+    }
+
+    impl Recorder {
+        /// A recorder that allows every call.
+        pub fn new() -> Self {
+            Self::with_permission(PermissionOutcome::Allow)
+        }
+
+        /// A recorder that answers every approval with `response`.
+        pub fn with_permission(response: PermissionOutcome) -> Self {
+            Self {
+                events: Mutex::new(Vec::new()),
+                permission_response: response,
+                permission_requests: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// What it was told, in the order it was told.
+        pub fn events(&self) -> Vec<EngineEvent> {
+            crate::sync::lock(&self.events).clone()
+        }
+
+        /// The tools it was asked to approve, in order.
+        pub fn permission_requests(&self) -> Vec<String> {
+            crate::sync::lock(&self.permission_requests).clone()
+        }
+    }
+
+    impl Default for Recorder {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    #[async_trait]
+    impl Events for Recorder {
+        async fn emit(&self, event: EngineEvent) {
+            crate::sync::lock(&self.events).push(event);
+        }
+
+        fn may_retry_silently(&self) -> bool {
+            true
+        }
+    }
+
+    #[async_trait]
+    impl Asks for Recorder {
+        async fn approve(&self, request: PermissionRequest) -> PermissionOutcome {
+            crate::sync::lock(&self.permission_requests).push(request.tool_name);
+            self.permission_response.clone()
+        }
+
+        async fn elicit(&self, prompt: ElicitationPrompt) -> ElicitationResponse {
+            self.emit(EngineEvent::Notice(Notice::elicitation_declined(
+                &prompt.server_name,
+                "nothing here can show a prompt",
+            )))
+            .await;
+            ElicitationResponse::Decline
         }
     }
 }

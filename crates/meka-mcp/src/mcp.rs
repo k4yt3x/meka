@@ -2346,7 +2346,8 @@ pub struct McpClientContext {
     /// creating an Arc cycle through the handler. Tool list updates flow through the manager's
     /// observers; no per-context registry slot is needed.
     manager: OnceLock<Weak<McpClientManager>>,
-    /// The in-flight calls whose progress notifications are routed back to a frontend.
+    /// The in-flight calls whose progress notifications are routed back to the session that made
+    /// them.
     pub(crate) progress: progress::ProgressRegistry,
     /// What servers have reported changed, for `mcp_resource_updates_list`.
     pub resource_updates: resource_updates::ResourceUpdates,
@@ -2456,13 +2457,13 @@ pub async fn read_resource(
     cancellation: &CancellationToken,
 ) -> Result<ReadResourceResult> {
     /// One attempt on the connection as it stands, through the rounds a modern server may ask
-    /// for. No frontend: a read has no call in flight to route an elicitation to, on either era.
+    /// for. No caller: a read has no call in flight to route an elicitation to, on either era.
     async fn rounds(
         entry: &Arc<ServerEntry>,
         peer: Peer<RoleClient>,
         mut params: ReadResourceRequestParams,
     ) -> std::result::Result<ReadResourceResult, ServiceError> {
-        // No frontend, so no elicitation to bound; the call's own bound is passed for shape.
+        // No caller, so no elicitation to bound; the call's own bound is passed for shape.
         let mut rounds = handler::Rounds::new(
             &entry.server_name,
             None,
@@ -2518,13 +2519,13 @@ pub async fn get_prompt(
     cancellation: &CancellationToken,
 ) -> Result<GetPromptResult> {
     /// One attempt on the connection as it stands, through the rounds a modern server may ask
-    /// for; no frontend, as for [`read_resource`].
+    /// for; no caller, as for [`read_resource`].
     async fn rounds(
         entry: &Arc<ServerEntry>,
         peer: Peer<RoleClient>,
         mut params: GetPromptRequestParams,
     ) -> std::result::Result<GetPromptResult, ServiceError> {
-        // No frontend, so no elicitation to bound; the call's own bound is passed for shape.
+        // No caller, so no elicitation to bound; the call's own bound is passed for shape.
         let mut rounds = handler::Rounds::new(
             &entry.server_name,
             None,

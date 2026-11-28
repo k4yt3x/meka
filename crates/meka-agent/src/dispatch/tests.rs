@@ -435,8 +435,8 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
     // Deliberately no `enable_background`: the ceiling is zero, as on a default installation.
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    agent.cells.record_for_test(&frontend);
     // Above the level (`read`) with the switch on, so the call would be asked about.
     agent.cells.permission.set_approvals(true);
     agent.cells.session_id.set(Uuid::new_v4());
@@ -584,8 +584,8 @@ async fn a_call_the_level_alone_refuses_is_not_asked_about() {
         )]);
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    agent.cells.record_for_test(&frontend);
     // `read` with the switch on: the tool requires `unrestricted`, so this call is asked about
     // unless something ahead of the prompt has the answer.
     agent.cells.permission.set_approvals(true);
@@ -1006,8 +1006,8 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
     )
     .await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    agent.cells.record_for_test(&frontend);
 
     let call = |name: &str, input: serde_json::Value| Message {
         role: Role::Assistant,
@@ -1097,7 +1097,7 @@ async fn agent_making_calls(
 ) -> (
     Agent,
     meka_store::Store,
-    Arc<meka_base::frontend::testing::RecordingFrontend>,
+    Arc<meka_base::frontend::testing::Recorder>,
 ) {
     use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
@@ -1128,8 +1128,8 @@ async fn agent_making_calls(
         registry,
     )
     .await;
-    let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
-    agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
+    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    agent.cells.record_for_test(&frontend);
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await

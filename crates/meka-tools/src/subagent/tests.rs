@@ -374,7 +374,6 @@ async fn subagent_registry_has_an_independent_checklist() {
                 ),
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         crate::registry::RegistryScope {
@@ -444,7 +443,6 @@ async fn a_worker_registry_carries_tool_search() {
             ),
             meka_base::workspace::cwd_for_test(),
             meka_base::workspace::roots_for_test(),
-            Arc::new(meka_base::frontend::SilentFrontend),
         ),
         crate::registry::RegistryScope {
             tool_scope: ToolScope::default(),

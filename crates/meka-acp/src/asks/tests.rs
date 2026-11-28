@@ -319,8 +319,8 @@ impl meka_tools::Tool for Elicit {
             }
         };
         let answered = context
-            .frontend
-            .handle_elicitation(meka_base::frontend::ElicitationPrompt {
+            .asks
+            .elicit(meka_base::frontend::ElicitationPrompt {
                 server_name: "docs".to_string(),
                 kind,
                 message: "Which name?".to_string(),
@@ -972,8 +972,8 @@ impl meka_tools::Tool for AskFirst {
         context: meka_tools::ToolContext,
     ) -> Result<meka_tools::ToolOutput> {
         let outcome = context
-            .frontend
-            .request_permission(meka_base::frontend::PermissionRequest {
+            .asks
+            .approve(meka_base::frontend::PermissionRequest {
                 tool_name: "build".to_string(),
                 primary_param: None,
                 input: serde_json::json!({}),

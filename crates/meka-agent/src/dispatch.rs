@@ -118,7 +118,7 @@ impl Agent {
                         .then(|| meka_tools::resolve_primary_param(name, input))
                         .flatten();
                     self.cells
-                        .frontend
+                        .events
                         .emit(EngineEvent::ToolCallStarted {
                             id: id.clone(),
                             name: name.clone(),
@@ -234,7 +234,7 @@ impl Agent {
                 checklist_fired = true;
             }
             self.cells
-                .frontend
+                .events
                 .emit(EngineEvent::ToolCallCompleted {
                     id: tool_use_id.clone(),
                     name,
@@ -261,7 +261,7 @@ impl Agent {
             };
             if changed {
                 self.cells
-                    .frontend
+                    .events
                     .emit(EngineEvent::ChecklistUpdated { items: state.items })
                     .await;
             }
@@ -448,7 +448,9 @@ impl Agent {
                 session_id,
                 tool_call_id: Some(tool_call_id.to_string()),
                 prompt_id: attribution.prompt_id,
-                frontend: Arc::clone(&self.cells.frontend),
+                events: Arc::clone(&self.cells.events),
+                asks: Arc::clone(&self.cells.asks),
+                files: Arc::clone(&self.cells.files),
                 cancellation,
                 task_id: None,
             })
@@ -511,8 +513,8 @@ impl Agent {
         let primary_param = meka_tools::resolve_primary_param(name, input);
         let outcome = self
             .cells
-            .frontend
-            .request_permission(PermissionRequest {
+            .asks
+            .approve(PermissionRequest {
                 tool_name: name.to_string(),
                 primary_param,
                 input: approval_input(input, detach),
@@ -656,7 +658,9 @@ impl Agent {
             session_id: Some(session_id),
             tool_call_id: Some(tool_call_id.to_string()),
             prompt_id,
-            frontend: Arc::clone(&self.cells.frontend),
+            events: Arc::clone(&self.cells.events),
+            asks: Arc::clone(&self.cells.asks),
+            files: Arc::clone(&self.cells.files),
             cancellation,
             task_id: Some(task.id.clone()),
         };

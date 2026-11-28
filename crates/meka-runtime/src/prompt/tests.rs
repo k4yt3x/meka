@@ -85,8 +85,8 @@ impl meka_tools::Tool for Gated {
     }
 }
 
-/// A tool that asks the person what an MCP server would, through its call's frontend, as the MCP
-/// client asks it: bounded by the frontend's own patience, and declined when that runs out.
+/// A tool that asks the person what an MCP server would, through its call's asker, as the MCP
+/// client asks it: bounded by the asker's own patience, and declined when that runs out.
 struct Elicits;
 
 #[async_trait]
@@ -123,7 +123,7 @@ impl meka_tools::Tool for Elicits {
                 }),
             },
         };
-        let deadline = Instant::now() + context.frontend.elicitation_timeout();
+        let deadline = Instant::now() + context.asks.elicitation_timeout();
         let prompt = ElicitationPrompt {
             server_name: "bridge".to_string(),
             kind,
@@ -131,10 +131,9 @@ impl meka_tools::Tool for Elicits {
             deadline,
             subagent_id: None,
         };
-        let response =
-            tokio::time::timeout_at(deadline, context.frontend.handle_elicitation(prompt))
-                .await
-                .unwrap_or(ElicitationResponse::Decline);
+        let response = tokio::time::timeout_at(deadline, context.asks.elicit(prompt))
+            .await
+            .unwrap_or(ElicitationResponse::Decline);
         Ok(meka_tools::ToolOutput::text(
             response.name().to_string(),
             false,
@@ -188,11 +187,11 @@ impl meka_tools::Tool for AsksElsewhere {
         _input: serde_json::Value,
         context: meka_tools::ToolContext,
     ) -> Result<meka_tools::ToolOutput> {
-        let frontend = Arc::clone(&context.frontend);
+        let asks = Arc::clone(&context.asks);
         let said = self.said.clone();
         let asked = tokio::spawn(async move {
-            let outcome = frontend
-                .request_permission(approval_request(CancellationToken::new()))
+            let outcome = asks
+                .approve(approval_request(CancellationToken::new()))
                 .await;
             if said.send(format!("{outcome:?}")).is_err() {
                 tracing::debug!("the test stopped listening");
@@ -235,7 +234,7 @@ impl meka_tools::Tool for Detaches {
         context: meka_tools::ToolContext,
     ) -> Result<meka_tools::ToolOutput> {
         drop(run_detached(
-            Arc::clone(&context.frontend),
+            Arc::clone(&context.asks),
             self.stop.clone(),
             self.said.clone(),
         ));
@@ -244,16 +243,16 @@ impl meka_tools::Tool for Detaches {
     }
 }
 
-/// Ask approval through `frontend` from a run detached under `stop`, saying what it was answered.
+/// Ask approval through `asks` from a run detached under `stop`, saying what it was answered.
 fn run_detached(
-    frontend: Arc<dyn meka_base::frontend::Frontend>,
+    asks: Arc<dyn meka_base::frontend::Asks>,
     stop: CancellationToken,
     said: Said,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(meka_base::frontend::scope_call_cancellation(
         stop.clone(),
         async move {
-            let outcome = frontend.request_permission(approval_request(stop)).await;
+            let outcome = asks.approve(approval_request(stop)).await;
             if said.send(format!("{outcome:?}")).is_err() {
                 tracing::debug!("the test stopped listening");
             }
@@ -294,22 +293,21 @@ impl meka_tools::Tool for Patience {
                 tracing::debug!("the test stopped listening");
             }
         };
-        say("turn", context.frontend.elicitation_timeout());
-        let frontend = Arc::clone(&context.frontend);
+        say("turn", context.asks.elicitation_timeout());
+        let asks = Arc::clone(&context.asks);
         let run = tokio::spawn(meka_base::frontend::scope_call_cancellation(
             CancellationToken::new(),
-            async move { frontend.elicitation_timeout() },
+            async move { asks.elicitation_timeout() },
         ));
         say("run", run.await.expect("measured"));
-        let frontend = Arc::clone(&context.frontend);
-        let elsewhere = tokio::spawn(async move { frontend.elicitation_timeout() });
+        let asks = Arc::clone(&context.asks);
+        let elsewhere = tokio::spawn(async move { asks.elicitation_timeout() });
         say("elsewhere", elsewhere.await.expect("measured"));
         Ok(meka_tools::ToolOutput::text("measured".to_string(), false))
     }
 }
 
-/// A tool that asks approval as a sub-agent of the session would, through the frontend its
-/// parent's call hands it.
+/// A tool that asks approval naming a sub-agent of the session, of a call of the sub-agent's own.
 struct AsksAsChild(Uuid);
 
 #[async_trait]
@@ -332,15 +330,10 @@ impl meka_tools::Tool for AsksAsChild {
         _input: serde_json::Value,
         context: meka_tools::ToolContext,
     ) -> Result<meka_tools::ToolOutput> {
-        let child = context.frontend.for_subagent(
-            Arc::clone(&context.frontend),
-            self.0,
-            context.tool_call_id.clone(),
-            false,
-        );
         let mut request = approval_request(context.cancellation.clone());
         request.tool_call = Some(PromptedCall::Announced("child-call".to_string()));
-        let outcome = child.request_permission(request).await;
+        request.subagent_id = Some(self.0);
+        let outcome = context.asks.approve(request).await;
         Ok(meka_tools::ToolOutput::text(format!("{outcome:?}"), false))
     }
 }
@@ -349,7 +342,7 @@ impl meka_tools::Tool for AsksAsChild {
 
 /// An editor's files: what its buffers hold, what it was asked, and how it answers.
 #[derive(Default)]
-struct Editor {
+pub(crate) struct Editor {
     buffers: std::sync::Mutex<HashMap<PathBuf, String>>,
     reads: AtomicUsize,
     writes: std::sync::Mutex<Vec<(PathBuf, String)>>,
@@ -362,13 +355,13 @@ struct Editor {
 }
 
 impl Editor {
-    fn holding(path: &Path, text: &str) -> Self {
+    pub(crate) fn holding(path: &Path, text: &str) -> Self {
         let editor = Self::default();
         meka_base::sync::lock(&editor.buffers).insert(path.to_path_buf(), text.to_string());
         editor
     }
 
-    fn written(&self) -> Vec<(PathBuf, String)> {
+    pub(crate) fn written(&self) -> Vec<(PathBuf, String)> {
         meka_base::sync::lock(&self.writes).clone()
     }
 }
@@ -828,10 +821,9 @@ async fn a_prompt_asked_between_turns_is_not_canceled_when_an_answerer_returns_w
     let (answerer, _) = attach(&session.handle, attending(None)).await;
     start(&session, says("hello")).await;
     until_ended(&mut events).await;
-    let frontend = Arc::clone(&session.agent.cells().frontend);
+    let asks = Arc::clone(&session.agent.cells().asks);
     let asked = tokio::spawn(async move {
-        frontend
-            .request_permission(approval_request(CancellationToken::new()))
+        asks.approve(approval_request(CancellationToken::new()))
             .await
     });
     let prompt = opened(&mut events).await;
@@ -1103,10 +1095,7 @@ async fn a_sub_agents_prompt_is_asked_of_the_roots_observers_naming_the_sub_agen
     let turn = start(&session, says("spawn")).await;
     let prompt = opened(&mut events).await;
     assert_eq!((prompt.asked_by, prompt.turn_id), (child, Some(turn)));
-    assert!(matches!(&prompt.kind, PromptKind::Approval {
-        call: None,
-        ..
-    }));
+    assert!(matches!(&prompt.kind, PromptKind::Approval { .. }));
     answer(&session, &events, prompt.id, approve(ApprovalAnswer::Allow))
         .await
         .expect("answered");
@@ -1156,7 +1145,7 @@ async fn a_prompt_open_at_a_release_is_closed_before_closed() {
     let (mut events, _) = attach(&session.handle, attending(None)).await;
     let (said, mut heard) = mpsc::unbounded_channel();
     let run = run_detached(
-        Arc::clone(&session.agent.cells().frontend),
+        Arc::clone(&session.agent.cells().asks),
         CancellationToken::new(),
         said,
     );
@@ -1236,7 +1225,7 @@ async fn an_answer_sent_while_another_turn_is_admitted_is_served_after_it_is_ann
     let (mut events, _) = attach(&session.handle, attending(None)).await;
     let (said, mut heard) = mpsc::unbounded_channel();
     let _run = run_detached(
-        Arc::clone(&session.agent.cells().frontend),
+        Arc::clone(&session.agent.cells().asks),
         CancellationToken::new(),
         said,
     );
@@ -1923,10 +1912,9 @@ async fn an_ask_from_a_task_that_is_neither_names_no_turn_while_one_waits_for_it
     let (mut events, _) = attach(&session.handle, attending(None)).await;
     let admitted = session.handle.start(says("hello"));
     within(starting.reached.notified()).await;
-    let frontend = Arc::clone(&session.agent.cells().frontend);
+    let asks = Arc::clone(&session.agent.cells().asks);
     let asked = tokio::spawn(async move {
-        frontend
-            .request_permission(approval_request(CancellationToken::new()))
+        asks.approve(approval_request(CancellationToken::new()))
             .await
     });
     let prompt = opened(&mut events).await;
@@ -1954,29 +1942,29 @@ async fn the_held_turns_patience_does_not_outlive_the_turn() {
     let mut events = watch(&session.handle).await;
     start(&session, holding_on("hello")).await;
     until_ended(&mut events).await;
-    let frontend = Arc::clone(&session.agent.cells().frontend);
-    let patience = within(tokio::spawn(async move { frontend.elicitation_timeout() }))
+    let asks = Arc::clone(&session.agent.cells().asks);
+    let patience = within(tokio::spawn(async move { asks.elicitation_timeout() }))
         .await
         .expect("measured");
     assert_eq!(patience, APPROVAL_TIMEOUT);
 }
 
-/// A session's sink names the session its prompts reach once the session has an id, and none
+/// A session's asker names the session its prompts reach once the session has an id, and none
 /// before.
 #[tokio::test(start_paused = true)]
-async fn a_sessions_sink_names_the_session_its_prompts_reach_once_it_has_an_id() {
+async fn a_sessions_asker_names_the_session_its_prompts_reach_once_it_has_an_id() {
     let session = Setup::new(vec![text_round("hello")])
         .unwritten()
         .asking(ANSWERS)
         .open()
         .await;
-    let frontend = Arc::clone(&session.agent.cells().frontend);
-    assert_eq!(frontend.prompts_reach(), None);
+    let asks = Arc::clone(&session.agent.cells().asks);
+    assert_eq!(asks.prompts_reach(), None);
     let mut events = watch(&session.handle).await;
     start(&session, says("hello")).await;
     until_ended(&mut events).await;
     assert!(session.handle.id().is_some());
-    assert_eq!(frontend.prompts_reach(), session.handle.id());
+    assert_eq!(asks.prompts_reach(), session.handle.id());
 }
 
 /// An observer that cannot answer a prompt's kind, attaching or leaving during its grace, neither

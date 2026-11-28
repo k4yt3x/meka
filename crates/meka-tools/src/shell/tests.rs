@@ -43,7 +43,7 @@ pub(super) fn text_of(output: &ToolOutput) -> String {
         .collect()
 }
 
-/// A frontend that keeps every output delta it is handed, so a test can see what the relay
+/// Events that keep every output delta they are handed, so a test can see what the relay
 /// sent and when.
 #[derive(Default)]
 struct ChunkRecorder {
@@ -57,7 +57,7 @@ impl ChunkRecorder {
 }
 
 #[async_trait]
-impl meka_base::frontend::Frontend for ChunkRecorder {
+impl meka_base::frontend::Events for ChunkRecorder {
     async fn emit(&self, event: meka_base::frontend::EngineEvent) {
         if let meka_base::frontend::EngineEvent::ToolCallOutputDelta { chunk, .. } = event
             && let Ok(mut chunks) = self.chunks.lock()
@@ -66,19 +66,16 @@ impl meka_base::frontend::Frontend for ChunkRecorder {
         }
     }
 
-    async fn request_permission(
-        &self,
-        _request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::PermissionOutcome::Deny
+    fn may_retry_silently(&self) -> bool {
+        true
     }
 }
 
 /// A relay into `recorder`, tagged as one tool call.
 fn relay_into(recorder: &Arc<ChunkRecorder>) -> Option<OutputRelay> {
-    let frontend: Arc<dyn meka_base::frontend::Frontend> = recorder.clone();
+    let events: Arc<dyn meka_base::frontend::Events> = recorder.clone();
     Some(OutputRelay {
-        frontend,
+        events,
         tool_call_id: "call_1".to_string(),
         stdout_pending: std::sync::Mutex::default(),
         stderr_pending: std::sync::Mutex::default(),

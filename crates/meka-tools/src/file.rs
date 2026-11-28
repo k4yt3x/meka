@@ -910,7 +910,7 @@ async fn read_local_text(canonical: &Path, tool_name: &str, path: &str) -> Resul
 /// rather than from what was planned, or that case reports nothing while being the one where the
 /// client holds a buffer the write has just diverged from.
 async fn apply_write(
-    frontend: &Arc<dyn meka_base::frontend::Frontend>,
+    files: &Arc<dyn meka_base::frontend::Files>,
     route: FileRoute,
     target: &Path,
     path: &str,
@@ -918,7 +918,7 @@ async fn apply_write(
     tool_name: &str,
 ) -> Result<FileRoute> {
     if route.is_delegated() {
-        match frontend.delegate_fs_write(target, content).await {
+        match files.write(target, content).await {
             Delegation::Served(()) => return Ok(FileRoute::Delegated),
             // Stopping the turn is not the client failing, and it is emphatically not a reason to
             // write the file locally instead: the editor may hold unsaved changes this content was
@@ -1115,13 +1115,10 @@ impl Tool for ReadFileTool {
         // returns: a stamp of the slice would make every later `file_edit` report a false change,
         // and a cut at exactly `limit` lines would be indistinguishable from a file that ends
         // there.
-        let delegated = if !context.frontend.accepts_fs_writes() {
+        let delegated = if !context.files.accepts_writes() {
             Delegation::Local
         } else {
-            context
-                .frontend
-                .delegate_fs_read(&canonical, None, None)
-                .await
+            context.files.read(&canonical, None, None).await
         };
         let delegated = match delegated {
             Delegation::Served(content) => Some(content),
@@ -1463,14 +1460,10 @@ impl Tool for EditFileTool {
 
         // The pre-read picks the route for the whole edit. Prefer the editor's in-buffer view: it
         // is the document the editor will apply the edit against.
-        let (content, route) = match context
-            .frontend
-            .delegate_fs_read(&canonical, None, None)
-            .await
-        {
+        let (content, route) = match context.files.read(&canonical, None, None).await {
             // The write will land on disk, so the edit is computed from disk: one computed from
             // the buffer would carry the buffer's text over every edit already written.
-            Delegation::Served(_) if !context.frontend.accepts_fs_writes() => (
+            Delegation::Served(_) if !context.files.accepts_writes() => (
                 read_local_text(&canonical, "file_edit", &path).await?,
                 FileRoute::LocalWriteUnsupported,
             ),
@@ -1494,7 +1487,7 @@ impl Tool for EditFileTool {
                 return Err(MekaError::Interrupted);
             }
             // The write goes to disk whatever the probe said, so disk is what the edit reads.
-            Delegation::Failed(_) if !context.frontend.accepts_fs_writes() => (
+            Delegation::Failed(_) if !context.files.accepts_writes() => (
                 read_local_text(&canonical, "file_edit", &path).await?,
                 FileRoute::LocalWriteUnsupported,
             ),
@@ -1579,7 +1572,7 @@ impl Tool for EditFileTool {
         // Write back through whichever filesystem produced `content`. Re-deciding here instead of
         // reusing the route is what would let a diff taken from the editor's buffer land on disk.
         let route = apply_write(
-            &context.frontend,
+            &context.files,
             route,
             &canonical,
             &path,
@@ -1753,9 +1746,9 @@ impl Tool for WriteFileTool {
         // than as not-found. `degraded_pre_read` is set by the arm below: the write still goes to
         // the delegate, but the `old_text` Meka reasons from came off disk.
         let mut degraded_pre_read = false;
-        let (old_text, route) = match context.frontend.delegate_fs_read(&target, None, None).await {
+        let (old_text, route) = match context.files.read(&target, None, None).await {
             // As in `file_edit`: the write lands on disk, so disk is what it is judged against.
-            Delegation::Served(_) if !context.frontend.accepts_fs_writes() => (
+            Delegation::Served(_) if !context.files.accepts_writes() => (
                 local_old_text(&target).await,
                 FileRoute::LocalWriteUnsupported,
             ),
@@ -1781,7 +1774,7 @@ impl Tool for WriteFileTool {
                 return Err(MekaError::Interrupted);
             }
             // As above: the write goes to disk, so disk is the text it is judged against.
-            Delegation::Failed(_) if !context.frontend.accepts_fs_writes() => (
+            Delegation::Failed(_) if !context.files.accepts_writes() => (
                 local_old_text(&target).await,
                 FileRoute::LocalWriteUnsupported,
             ),
@@ -1842,7 +1835,7 @@ impl Tool for WriteFileTool {
 
         // Write through whichever filesystem the probe selected. Same shape as `file_edit`.
         let route = apply_write(
-            &context.frontend,
+            &context.files,
             route,
             &target,
             &path,

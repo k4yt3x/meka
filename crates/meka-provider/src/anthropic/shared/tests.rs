@@ -2605,7 +2605,7 @@ fn downscale_resizes_oversized_image() {
 
 /// Locks in the contract that `build_body_within_budget` returns a user-visible
 /// [`meka_base::frontend::Notice`] (rather than printing to stderr directly) when redaction kicks
-/// in. The agent loop then forwards it through `Frontend::emit`, which is how ACP clients see
+/// in. The agent loop then forwards it through `Events::emit`, which is how ACP clients see
 /// the redaction signal at all.
 #[test]
 fn build_body_within_budget_returns_notice_on_redaction() {

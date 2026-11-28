@@ -7,9 +7,7 @@ use std::sync::Arc;
 use meka_base::{
     conversation::{ContentBlock, Conversation, Event, InboxClass, Message, PromptRetention},
     error::{MekaError, Result},
-    frontend::{
-        EngineEvent, Frontend, PermissionOutcome, PermissionRequest, testing::RecordingFrontend,
-    },
+    frontend::{EngineEvent, Events, testing::Recorder},
     inbox::InboxState,
     permission::Permission,
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus},
@@ -29,9 +27,9 @@ use crate::{
     testing::{agent_that_compacts_for_test, agent_with_session, call, tool_round},
 };
 
-/// A frontend that records what it is told and signals once the event a test waits for comes.
+/// Events that record what they are told and signal once the event a test waits for comes.
 struct Signaling {
-    recorded: RecordingFrontend,
+    recorded: Recorder,
     awaited: fn(&EngineEvent) -> bool,
     arrived: Arc<Notify>,
 }
@@ -39,7 +37,7 @@ struct Signaling {
 impl Signaling {
     fn on(awaited: fn(&EngineEvent) -> bool) -> Arc<Self> {
         Arc::new(Self {
-            recorded: RecordingFrontend::new(),
+            recorded: Recorder::new(),
             awaited,
             arrived: Arc::new(Notify::new()),
         })
@@ -47,7 +45,7 @@ impl Signaling {
 }
 
 #[async_trait::async_trait]
-impl Frontend for Signaling {
+impl Events for Signaling {
     async fn emit(&self, event: EngineEvent) {
         let awaited = (self.awaited)(&event);
         self.recorded.emit(event).await;
@@ -56,12 +54,12 @@ impl Frontend for Signaling {
         }
     }
 
-    async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
-        self.recorded.request_permission(request).await
+    fn may_retry_silently(&self) -> bool {
+        true
     }
 }
 
-/// A frontend that, told a turn started, looks in the store for the turn's row.
+/// Events that, told a turn started, look in the store for the turn's row.
 struct LooksForTheRow {
     store: Store,
     session_id: Uuid,
@@ -69,7 +67,7 @@ struct LooksForTheRow {
 }
 
 #[async_trait::async_trait]
-impl Frontend for LooksForTheRow {
+impl Events for LooksForTheRow {
     async fn emit(&self, event: EngineEvent) {
         if let EngineEvent::TurnStarted { turn_id } = event {
             let row = self
@@ -82,8 +80,8 @@ impl Frontend for LooksForTheRow {
         }
     }
 
-    async fn request_permission(&self, _request: PermissionRequest) -> PermissionOutcome {
-        PermissionOutcome::Allow
+    fn may_retry_silently(&self) -> bool {
+        true
     }
 }
 
@@ -286,7 +284,7 @@ async fn a_turn_is_announced_only_once_its_row_is_written() {
         session_id,
         found: std::sync::Mutex::new(None),
     });
-    agent.cells.frontend = looks.clone();
+    agent.cells.events = looks.clone();
     let ledger = TurnLedger::default();
     agent
         .run_turn(
@@ -408,7 +406,7 @@ async fn a_turn_whose_task_dies_mid_request_is_closed_as_failed_with_what_its_fi
         .register_for_test(Arc::new(Quick))
         .expect("register");
     let frontend = Signaling::on(began_the_reply);
-    agent.cells.frontend = frontend.clone();
+    agent.cells.events = frontend.clone();
     let agent = Arc::new(agent);
     let ledger = TurnLedger::default();
     let turn = spawn_turn(
@@ -587,7 +585,7 @@ async fn a_turn_whose_task_dies_before_its_request_is_answered_offers_its_items_
     ])
     .await;
     let frontend = Signaling::on(began_the_reply);
-    agent.cells.frontend = frontend.clone();
+    agent.cells.events = frontend.clone();
     let agent = Arc::new(agent);
     let ledger = TurnLedger::default();
     let (input, item) = an_inbox_turn(&store, session_id, &ledger).await;
@@ -634,7 +632,7 @@ async fn a_turn_whose_task_dies_with_its_prompt_unsaved_puts_back_the_outcomes_r
     ])
     .await;
     let frontend = Signaling::on(began_the_reply);
-    agent.cells.frontend = frontend.clone();
+    agent.cells.events = frontend.clone();
     let agent = Arc::new(agent);
     let claimed = claimed_outcome(&store, session_id).await;
     store
@@ -849,7 +847,7 @@ async fn a_turn_whose_task_dies_after_an_interrupt_appended_its_items_takes_noth
     ])
     .await;
     let frontend = Signaling::on(streamed_words);
-    agent.cells.frontend = frontend.clone();
+    agent.cells.events = frontend.clone();
     let agent = Arc::new(agent);
     let ledger = TurnLedger::default();
     let (input, _item) = an_inbox_turn(&store, session_id, &ledger).await;
@@ -1199,7 +1197,7 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
     let (mut agent, _provider, store, session_id, _frontend) =
         agent_with_session(vec![spending]).await;
     let frontend = Signaling::on(began_the_reply);
-    agent.cells.frontend = frontend.clone();
+    agent.cells.events = frontend.clone();
     let dying = Dying::on(&store, DiesIn::Close);
     let agent = Arc::new(agent.with_journal(dying.clone()));
     let ledger = TurnLedger::default();
@@ -1366,7 +1364,7 @@ async fn a_turn_that_compacts_after_its_prompt(
     let session_id = agent.session_id().expect("a session");
     agent.set_context_window_for_test(1_000);
     let frontend = Signaling::on(began_the_reply);
-    agent.cells.frontend = frontend.clone();
+    agent.cells.events = frontend.clone();
     (Arc::new(agent), frontend, store, session_id, first)
 }
 
@@ -1473,7 +1471,7 @@ fn manual() -> meka_tools::session::CompactRequest {
 
 /// An agent on a session with one turn behind it, the conversation that turn left, and a summary
 /// to come that spends 700.
-async fn one_turn_to_compact() -> (Agent, Store, Uuid, Arc<RecordingFrontend>, Conversation) {
+async fn one_turn_to_compact() -> (Agent, Store, Uuid, Arc<Recorder>, Conversation) {
     let (agent, _provider, store, session_id, frontend) =
         agent_with_session(vec![text_round("answered"), a_summary_spending(700)]).await;
     let mut conversation = Conversation::new();
@@ -1532,13 +1530,13 @@ async fn compact_between_turns_records_in_the_caller_s_ledger() {
     );
 }
 
-/// A frontend that, told what a turn spent, never returns: a task saying so dies there.
+/// Events that, told what a turn spent, never return: a task saying so dies there.
 struct StallsOnTheSpend {
     said: Arc<Notify>,
 }
 
 #[async_trait::async_trait]
-impl Frontend for StallsOnTheSpend {
+impl Events for StallsOnTheSpend {
     async fn emit(&self, event: EngineEvent) {
         if matches!(event, EngineEvent::TokenUsage(_)) {
             self.said.notify_one();
@@ -1546,8 +1544,8 @@ impl Frontend for StallsOnTheSpend {
         }
     }
 
-    async fn request_permission(&self, _request: PermissionRequest) -> PermissionOutcome {
-        PermissionOutcome::Allow
+    fn may_retry_silently(&self) -> bool {
+        true
     }
 }
 
@@ -1558,7 +1556,7 @@ impl Frontend for StallsOnTheSpend {
 async fn a_compaction_whose_task_dies_after_its_close_settles_to_the_ending_it_recorded() {
     let (mut agent, store, session_id, _frontend, mut conversation) = one_turn_to_compact().await;
     let said = Arc::new(Notify::new());
-    agent.cells.frontend = Arc::new(StallsOnTheSpend {
+    agent.cells.events = Arc::new(StallsOnTheSpend {
         said: Arc::clone(&said),
     });
     let agent = Arc::new(agent);

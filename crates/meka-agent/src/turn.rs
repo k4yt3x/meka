@@ -908,9 +908,9 @@ impl BoundaryArrivals {
     /// [`Self::blocks`] puts them there: what reported, then the items where they landed. That the
     /// items were read is announced when the provider reads them
     /// ([`EngineEvent::InboxDelivered`]).
-    pub(super) async fn announce(self, frontend: &Arc<dyn meka_base::frontend::Frontend>) {
+    pub(super) async fn announce(self, events: &Arc<dyn meka_base::frontend::Events>) {
         if let Some(text) = self.report {
-            frontend
+            events
                 .emit(EngineEvent::BackgroundReported {
                     tasks: self.outcomes,
                     text,
@@ -918,7 +918,7 @@ impl BoundaryArrivals {
                 .await;
         }
         if !self.items.is_empty() {
-            frontend
+            events
                 .emit(EngineEvent::InboxAppended {
                     blocks: self
                         .items
@@ -1426,7 +1426,7 @@ impl Agent {
         ledger.row_written(recorded);
 
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::TurnStarted { turn_id })
             .await;
         // After the turn is announced, so the notice a fallback raises lands inside it.
@@ -1556,7 +1556,7 @@ impl Agent {
         // The cell is the one holder: every tool and the host read the id from here.
         self.cells.session_id.set(id);
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::SessionStarted { id })
             .await;
         Ok(id)
@@ -1815,14 +1815,14 @@ impl Agent {
         };
         opened_on.record(&inbox_ids);
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::TurnOpened { permission })
             .await;
         // Announced here, where every door's opening passes, and after the save, so an attached
         // image's bytes are usually already where a reader of the announcement fetches them; a
         // save that failed files them with the first provider response instead.
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::MessageAppended {
                 message: user_message.clone(),
                 outcomes: outcomes.clone(),
@@ -1918,24 +1918,14 @@ impl Agent {
         // or a refusal the turn recovered from, and the next round asks again without them.
         let mut unrun: Vec<(String, bool)> = Vec::new();
         loop {
-            // Both exits undo an unvindicated repair first. A degrade that has been applied but
-            // not yet retried is parked in memory with no `Event::Repair` on disk, and these are
-            // the two ways out of the round that skip the error arm entirely: a repair fires,
-            // `continue` returns here, and the turn ends before the provider ever judged it.
-            // Leaving it applied would have the model reasoning from a conversation the store has
-            // never heard of, while the store still holds the original. Under ACP
-            // `client_disconnected` becomes true precisely while a turn is stalled on a failing
-            // provider, which is when a repair is most likely to be in flight.
+            // A stop undoes an unvindicated repair first. A degrade that has been applied but not
+            // yet retried is parked in memory with no `Event::Repair` on disk, and this is the way
+            // out of the round that skips the error arm entirely: a repair fires, `continue`
+            // returns here, and the turn ends before the provider ever judged it. Leaving it
+            // applied would have the model reasoning from a conversation the store has never heard
+            // of, while the store still holds the original.
             if run.cancellation.is_canceled() {
                 run.recovery.undo_rejected_repair(messages);
-                return Err(MekaError::Interrupted);
-            }
-            // Bail out if the frontend has noticed its client went away (e.g. ACP stdio
-            // disconnect). No point burning more provider tokens for an audience that won't see
-            // the output. The screen's frontend reports `false` here, so this is a no-op for them.
-            if self.cells.frontend.client_disconnected() {
-                run.recovery.undo_rejected_repair(messages);
-                run.cancellation.cancel(CancelReason::Abandoned);
                 return Err(MekaError::Interrupted);
             }
             self.drop_unrun(std::mem::take(&mut unrun)).await;
@@ -2042,7 +2032,7 @@ impl Agent {
                         && run.recovery.remove_rejected_thinking(messages)
                     {
                         self.cells
-                            .frontend
+                            .events
                             .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                                 THINKING_RETRY_NOTICE.to_string(),
                             )))
@@ -2063,7 +2053,7 @@ impl Agent {
                         if let Some(previous) = self.switched_from().await {
                             if self.role.is_root() {
                                 self.cells
-                                    .frontend
+                                    .events
                                     .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                                         switch_rejected_notice(&previous),
                                     )))
@@ -2114,7 +2104,7 @@ impl Agent {
             match self.journal.mark_delivered(session_id).await {
                 Ok(item_ids) if !item_ids.is_empty() => {
                     self.cells
-                        .frontend
+                        .events
                         .emit(EngineEvent::InboxDelivered { item_ids })
                         .await;
                 }
@@ -2159,7 +2149,7 @@ impl Agent {
                         self.show_whole_reply(&assistant_message).await;
                     }
                     if assistant_message.holds_no_answer() {
-                        self.cells.frontend.emit(EngineEvent::NoAnswer).await;
+                        self.cells.events.emit(EngineEvent::NoAnswer).await;
                     }
                     record
                 };
@@ -2210,7 +2200,7 @@ impl Agent {
                 self.show_whole_reply(&assistant_message).await;
             }
             if assistant_message.holds_no_answer() {
-                self.cells.frontend.emit(EngineEvent::NoAnswer).await;
+                self.cells.events.emit(EngineEvent::NoAnswer).await;
             }
 
             if should_nudge_thinking_only(
@@ -2271,7 +2261,7 @@ impl Agent {
                                 false,
                             )
                         };
-                    self.cells.frontend.emit(EngineEvent::Notice(notice)).await;
+                    self.cells.events.emit(EngineEvent::Notice(notice)).await;
                 }
             }
 
@@ -2350,7 +2340,7 @@ impl Agent {
                         && unstarted.contains(id)
                     {
                         self.cells
-                            .frontend
+                            .events
                             .emit(EngineEvent::ToolCallStarted {
                                 id: id.clone(),
                                 name: name.clone(),
@@ -2370,7 +2360,7 @@ impl Agent {
             // round's results.
             if !matches!(stop_reason, StopReason::ToolUse | StopReason::EndTurn) {
                 self.cells
-                    .frontend
+                    .events
                     .emit(EngineEvent::ReplyStopped { stop_reason })
                     .await;
             }
@@ -2598,7 +2588,7 @@ impl Agent {
                 // A refusal's words are the model's, shown as a streamed one's are.
                 ContentBlock::Text { text, .. } | ContentBlock::Refusal { text, .. } => {
                     self.cells
-                        .frontend
+                        .events
                         .emit(EngineEvent::AssistantTextDelta(text.clone()))
                         .await;
                 }
@@ -2613,19 +2603,16 @@ impl Agent {
                 {
                     let thinking = meka_base::conversation::reasoning_text(parts);
                     self.cells
-                        .frontend
+                        .events
                         .emit(EngineEvent::ThinkingDelta(thinking.clone()))
                         .await;
                     self.cells
-                        .frontend
+                        .events
                         .emit(EngineEvent::ThinkingBlock { content: thinking })
                         .await;
                 }
                 ContentBlock::RedactedThinking { .. } => {
-                    self.cells
-                        .frontend
-                        .emit(EngineEvent::RedactedThinking)
-                        .await;
+                    self.cells.events.emit(EngineEvent::RedactedThinking).await;
                 }
                 _ => {}
             }
@@ -2636,7 +2623,7 @@ impl Agent {
     async fn drop_unrun(&self, unrun: Vec<(String, bool)>) {
         for (id, started) in unrun {
             self.cells
-                .frontend
+                .events
                 .emit(EngineEvent::ToolCallDropped { id, started })
                 .await;
         }
@@ -2731,7 +2718,7 @@ impl Agent {
                 );
                 error
             })?;
-        arrivals.announce(&self.cells.frontend).await;
+        arrivals.announce(&self.cells.events).await;
         Ok(())
     }
 
@@ -2875,15 +2862,12 @@ impl Agent {
         if result.is_ok() {
             // The usage event doubles as the completed turn's summary (the HTTP blocking response
             // carries it); a failed turn answers with its error, and `/status` reads the stats.
-            self.cells
-                .frontend
-                .emit(EngineEvent::TokenUsage(spent))
-                .await;
-            self.cells.frontend.emit(EngineEvent::TurnFinished).await;
+            self.cells.events.emit(EngineEvent::TokenUsage(spent)).await;
+            self.cells.events.emit(EngineEvent::TurnFinished).await;
         }
         // Last, since a feed built from it closes on it: nothing the turn says follows.
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::TurnEnded { turn_id, ending })
             .await;
 
@@ -3010,7 +2994,7 @@ impl Agent {
             Err(error) if !matches!(error, MekaError::Interrupted) && !prompt.saved => {
                 if messages.pop_unsaved().is_some() {
                     ledger.prompt_withdrawn();
-                    self.cells.frontend.emit(EngineEvent::PromptWithdrawn).await;
+                    self.cells.events.emit(EngineEvent::PromptWithdrawn).await;
                 }
                 // The popped message carried this turn's world-state announcement, so put the
                 // snapshot back to what the model has actually seen. The next turn then
@@ -3054,7 +3038,7 @@ impl Agent {
             }
             self.session_stats.record_redaction(redaction);
         }
-        self.cells.frontend.emit(EngineEvent::Notice(notice)).await;
+        self.cells.events.emit(EngineEvent::Notice(notice)).await;
     }
 
     /// Record `reply`, a reply the turn did not run on to its calls, as it arrived under `record`,
@@ -3131,7 +3115,7 @@ impl Agent {
     /// [`BoundaryArrivals::announce`] announces as such.
     async fn announce_arrived(&self, arrived: Message, arrivals: &BoundaryArrivals) {
         self.cells
-            .frontend
+            .events
             .emit(EngineEvent::MessageAppended {
                 message: arrived,
                 outcomes: arrivals.outcomes().to_vec(),
@@ -3298,7 +3282,7 @@ impl Agent {
                 _ => format!("Interrupted the answer to read {count} messages."),
             };
             self.cells
-                .frontend
+                .events
                 .emit(EngineEvent::Notice(meka_base::frontend::Notice::info(text)))
                 .await;
         }
@@ -3306,7 +3290,7 @@ impl Agent {
         // onto the opening is a block added to a message, and `task.reported` names it.
         match appended_whole {
             Some(arrived) => self.announce_arrived(arrived, &arrivals).await,
-            None => arrivals.announce(&self.cells.frontend).await,
+            None => arrivals.announce(&self.cells.events).await,
         }
         Ok(())
     }
@@ -3556,7 +3540,7 @@ impl Agent {
                     // never reached, so a frontend drawing a live indicator would hold its line
                     // open, and the log below would print onto that row. Sent unconditionally
                     // because every frontend ignores it when nothing is drawn.
-                    self.cells.frontend.emit(EngineEvent::ThinkingEnded).await;
+                    self.cells.events.emit(EngineEvent::ThinkingEnded).await;
                     tracing::debug!("stream error: {error}");
                     failed = true;
                     None
@@ -3605,13 +3589,13 @@ impl Agent {
     async fn draw(&self, event: EngineEvent, progress: &mut StreamProgress) {
         match &event {
             // Marked like a text delta marks the answer, and for the same reason: this is model
-            // output a consumer now holds, and a retry would send it again. Asked of the frontend
-            // rather than assumed, because reasoning is the *first* thing a turn produces: marking
-            // every turn that reasoned would refuse the retry for almost any mid-turn failure,
-            // which is exactly when an overloaded provider needs one. A frontend that discards
-            // these loses nothing to a retry.
+            // output a consumer now holds, and a retry would send it again. Asked of the session's
+            // events rather than assumed, because reasoning is the *first* thing a turn produces:
+            // marking every turn that reasoned would refuse the retry for almost any mid-turn
+            // failure, which is exactly when an overloaded provider needs one. Events that keep no
+            // reasoning lose nothing to a retry.
             EngineEvent::ThinkingDelta(_) => {
-                if self.cells.frontend.retains_reasoning() {
+                if !self.cells.events.may_retry_silently() {
                     progress.content_started = true;
                 }
             }
@@ -3632,7 +3616,7 @@ impl Agent {
             // produced: counting it would make an interrupted think look like a partial answer.
             _ => {}
         }
-        self.cells.frontend.emit(event).await;
+        self.cells.events.emit(event).await;
     }
 }
 

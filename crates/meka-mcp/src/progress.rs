@@ -1,9 +1,9 @@
-//! Plumbing for forwarding MCP `notifications/progress` updates from servers up into the active
-//! frontend. rmcp announces a `progressToken` on every request it sends; the server then emits
-//! progress notifications carrying that token. The [`McpClientContext`] keeps a map from the
-//! server and token to the call's frontend so the rmcp notification dispatch (which runs on a
-//! separately-spawned task; see `rmcp::service::spawn_service_task`) can find the per-session UI
-//! even though it can't read the caller's task-local. RAII guards remove the entry when the
+//! Plumbing for forwarding MCP `notifications/progress` updates from servers up to the session that
+//! made the call. rmcp announces a `progressToken` on every request it sends; the server then emits
+//! progress notifications carrying that token. The [`McpClientContext`] keeps a map from the server
+//! and token to the call's caller so the rmcp notification dispatch (which runs on a
+//! separately-spawned task; see `rmcp::service::spawn_service_task`) can find the session even
+//! though it can't read the caller's task-local. RAII guards remove the entry when the
 //! in-flight call finishes so orphaned tokens don't pile up.
 //!
 //! [`McpClientContext`]: crate::McpClientContext
@@ -13,13 +13,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use meka_base::frontend::{EngineEvent, Frontend, ProgressUpdate};
+use meka_base::frontend::{EngineEvent, ProgressUpdate};
 use rmcp::model::{NumberOrString, ProgressNotificationParam, ProgressToken};
 
+use crate::handler::Caller;
+
 /// The in-flight calls of one MCP client context. Per-call entries are keyed by the server and
-/// its progress token; the entry also owns the per-session frontend so the dispatch path can route
-/// events to the correct UI without relying on task-local propagation (which doesn't survive
-/// rmcp's spawned-handler tasks).
+/// its progress token; the entry also holds the calling session's caller so the dispatch path can
+/// route events to the right session without relying on task-local propagation (which doesn't
+/// survive rmcp's spawned-handler tasks).
 #[derive(Default)]
 pub(crate) struct ProgressRegistry {
     entries: Arc<Mutex<HashMap<Key, Entry>>>,
@@ -37,17 +39,17 @@ struct Key {
 struct Entry {
     tool_name: String,
     tool_use_id: Option<String>,
-    /// The session's frontend that initiated this tool call. `None` outside an agent-driven call
-    /// site (e.g. an MCP connection probe). When `None`, `dispatch` falls back to a tracing log
-    /// and the user sees nothing.
-    frontend: Option<Arc<dyn Frontend>>,
+    /// The session that made this tool call. `None` outside an agent-driven call site (e.g. an MCP
+    /// connection probe). When `None`, `dispatch` falls back to a tracing log and the user sees
+    /// nothing.
+    caller: Option<Caller>,
     /// When the call is cut at its own bound, which an elicitation it raises cannot outlive.
     deadline: tokio::time::Instant,
 }
 
 impl ProgressRegistry {
     /// Register an in-flight request to `server_name` under `token`, the one rmcp minted for it
-    /// and the server echoes. The frontend is the calling session's, stored alongside the call
+    /// and the server echoes. The caller is the calling session, stored alongside the call
     /// context so the rmcp notification handler can later look it up by token. Returns a
     /// [`ProgressGuard`] that removes the entry when dropped, the `_progress_guard` binding the
     /// MCP tool adapter holds while the request is in flight.
@@ -57,7 +59,7 @@ impl ProgressRegistry {
         server_name: String,
         tool_name: String,
         tool_use_id: Option<String>,
-        frontend: Option<Arc<dyn Frontend>>,
+        caller: Option<Caller>,
         deadline: tokio::time::Instant,
     ) -> ProgressGuard {
         let key = Key {
@@ -67,7 +69,7 @@ impl ProgressRegistry {
         meka_base::sync::lock(&self.entries).insert(key.clone(), Entry {
             tool_name,
             tool_use_id,
-            frontend,
+            caller,
             deadline,
         });
         ProgressGuard {
@@ -78,8 +80,9 @@ impl ProgressRegistry {
 
     /// Called from `MekaClientHandler::on_progress` (the `ClientHandler` trait impl in
     /// `crates/meka-mcp/src/handler.rs`) with the server the notification came from. Looks up the
-    /// registered context by server and token, forwards the update to the per-session frontend, and
-    /// emits an `info!` log line for the off-frontend audience (e.g. a tail on the Meka stderr).
+    /// registered context by server and token, forwards the update to the calling session's events,
+    /// and emits an `info!` log line for the audience off the session (e.g. a tail on the Meka
+    /// stderr).
     pub(crate) async fn dispatch(&self, server_name: &str, params: ProgressNotificationParam) {
         let key = Key {
             server_name: server_name.to_string(),
@@ -91,11 +94,11 @@ impl ProgressRegistry {
                 (
                     e.tool_name.clone(),
                     e.tool_use_id.clone(),
-                    e.frontend.clone(),
+                    e.caller.as_ref().map(|caller| Arc::clone(&caller.events)),
                 )
             })
         };
-        let Some((tool_name, tool_use_id, frontend)) = snapshot else {
+        let Some((tool_name, tool_use_id, events)) = snapshot else {
             tracing::debug!(
                 "MCP '{server_name}' progress for unknown token '{token}' (likely canceled); \
                  ignored",
@@ -122,8 +125,8 @@ impl ProgressRegistry {
         );
         // A call with no live view open on it, one in the background, has nowhere to show its
         // progress but the log above: a screen draws progress on whichever call is running.
-        if let (Some(tool_use_id), Some(frontend)) = (tool_use_id, frontend) {
-            frontend
+        if let (Some(tool_use_id), Some(events)) = (tool_use_id, events) {
+            events
                 .emit(EngineEvent::McpProgress(ProgressUpdate {
                     server_name: server_name.to_string(),
                     tool_name,
@@ -136,41 +139,35 @@ impl ProgressRegistry {
         }
     }
 
-    /// Where an elicitation from `server_name` goes: the frontend of the tool calls in flight on
-    /// that server, when they all belong to one. The server's request lands on the rmcp handler
+    /// Where an elicitation from `server_name` goes: the caller of the tool calls in flight on that
+    /// server, when they all belong to one. The server's request lands on the rmcp handler
     /// task with only its own request id and the originating server, and MCP's elicitation is a
     /// server-initiated request with no link back to the tool call that provoked it, so the
     /// in-flight calls are all there is to go on. One session with parallel calls to the server is
     /// unambiguous; two sessions on the same server are not, and picking one would surface the
     /// prompt in the wrong editor and answer the other session's call with what this one typed.
-    /// Frontends that name the session whose observers answer them
-    /// ([`Frontend::prompts_reach`]) are one route when they name the same one, a parent's and
-    /// its sub-agent's included, since one person answers both.
+    /// Callers whose askers name the session whose observers answer them
+    /// ([`meka_base::frontend::Asks::prompts_reach`]) are one route when they name the same one, a
+    /// parent's and its sub-agent's included, since one person answers both.
     ///
     /// The route's deadline is the latest of those calls' own: whichever of them asked, the prompt
     /// is answerable for no longer than that call waits, and a call that ends sooner is canceled
     /// with its question by the server.
     pub(crate) fn elicitation_route(&self, server_name: &str) -> ElicitationRoute {
-        let calls: Vec<(Arc<dyn Frontend>, tokio::time::Instant)> =
-            meka_base::sync::lock(&self.entries)
-                .iter()
-                .filter(|(key, _entry)| key.server_name == server_name)
-                .filter_map(|(_key, entry)| {
-                    entry
-                        .frontend
-                        .clone()
-                        .map(|frontend| (frontend, entry.deadline))
-                })
-                .collect();
+        let calls: Vec<(Caller, tokio::time::Instant)> = meka_base::sync::lock(&self.entries)
+            .iter()
+            .filter(|(key, _entry)| key.server_name == server_name)
+            .filter_map(|(_key, entry)| entry.caller.clone().map(|caller| (caller, entry.deadline)))
+            .collect();
         let mut route = ElicitationRoute::Nobody;
-        for (frontend, deadline) in calls {
+        for (caller, deadline) in calls {
             route = match route {
-                ElicitationRoute::Nobody => ElicitationRoute::To { frontend, deadline },
+                ElicitationRoute::Nobody => ElicitationRoute::To { caller, deadline },
                 ElicitationRoute::To {
-                    frontend: known,
+                    caller: known,
                     deadline: latest,
-                } if one_route(&known, &frontend) => ElicitationRoute::To {
-                    frontend: known,
+                } if one_route(&known, &caller) => ElicitationRoute::To {
+                    caller: known,
                     deadline: latest.max(deadline),
                 },
                 _ => return ElicitationRoute::Ambiguous,
@@ -189,13 +186,14 @@ impl ProgressRegistry {
     }
 }
 
-/// Whether a question may go to either frontend: they are the same one, or both name one session
-/// whose observers answer them.
-fn one_route(known: &Arc<dyn Frontend>, other: &Arc<dyn Frontend>) -> bool {
-    std::ptr::addr_eq(Arc::as_ptr(known), Arc::as_ptr(other))
+/// Whether a question may go to either caller: they ask through the same asker, or both askers name
+/// one session whose observers answer them.
+fn one_route(known: &Caller, other: &Caller) -> bool {
+    std::ptr::addr_eq(Arc::as_ptr(&known.asks), Arc::as_ptr(&other.asks))
         || known
+            .asks
             .prompts_reach()
-            .is_some_and(|reach| other.prompts_reach() == Some(reach))
+            .is_some_and(|reach| other.asks.prompts_reach() == Some(reach))
 }
 
 /// The registry's spelling of a token: rmcp mints numbers, and a number and its decimal string
@@ -209,15 +207,15 @@ fn token_key(token: &ProgressToken) -> String {
 
 /// Where an elicitation goes, from [`ProgressRegistry::elicitation_route`].
 pub(crate) enum ElicitationRoute {
-    /// The one frontend with calls in flight on the server, and the latest of their deadlines.
+    /// The one caller with calls in flight on the server, and the latest of their deadlines.
     To {
-        frontend: Arc<dyn Frontend>,
+        caller: Caller,
         deadline: tokio::time::Instant,
     },
     /// No call on the server is in flight: it elicited outside a tool call, or the call's guard
     /// is already gone.
     Nobody,
-    /// Calls from more than one frontend are in flight on the server.
+    /// Calls from more than one session are in flight on the server.
     Ambiguous,
 }
 

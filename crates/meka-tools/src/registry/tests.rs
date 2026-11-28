@@ -60,7 +60,6 @@ async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
                 permission,
                 meka_base::workspace::SharedCwd::new(workspace.clone()),
                 meka_base::workspace::SharedRoots::new(vec![workspace.clone()]),
-                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -141,7 +140,6 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
                 permission.clone(),
                 meka_base::workspace::SharedCwd::new(workspace.clone()),
                 meka_base::workspace::roots_for_test(),
-                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -590,7 +588,6 @@ async fn disabled_stores_register_no_tools() {
                 shared_permission_for_test(),
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -970,7 +967,6 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
                 permission.clone(),
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -1726,7 +1722,6 @@ async fn subagent_registry_honors_filter() {
                 ),
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         crate::registry::RegistryScope {
@@ -1810,7 +1805,6 @@ async fn subagent_registry(
                 ),
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         crate::registry::RegistryScope {
@@ -2256,7 +2250,6 @@ async fn the_store_backed_ports_reach_their_tools_over_the_session_s_own_cells()
             shared_permission_for_test(),
             meka_base::workspace::SharedCwd::new(std::path::PathBuf::from(".")),
             meka_base::workspace::SharedRoots::default(),
-            Arc::new(meka_base::frontend::SilentFrontend),
         )
     };
     let registry = ToolRegistry::build_default_for_test(

@@ -296,13 +296,13 @@ pub(super) struct WorkerPlacement {
 /// follow-up that quietly runs under different terms than the spawn did, which is the exact failure
 /// the spec exists to prevent.
 ///
-/// `params` supplies the *ambient* collaborators (provider, caches, store), `sub_frontend` and
-/// `children` where the worker's events and its own workers go, and `spec` supplies every
-/// restriction. `params.memory_access` is deliberately not read here: the
-/// spec's copy is authoritative, because config may have changed since the spawn.
+/// `params` supplies the *ambient* collaborators (provider, caches, store), `events`, `asks`,
+/// `files` and `children` where the worker's events, its questions, its files and its own workers
+/// go, and `spec` supplies every restriction. `params.memory_access` is deliberately not read here:
+/// the spec's copy is authoritative, because config may have changed since the spawn.
 #[allow(
     clippy::too_many_arguments,
-    reason = "a spawn's seven, and the two its builder decides for a worker of its own"
+    reason = "a spawn's seven, and the four its builder decides for a worker of its own"
 )]
 pub(super) async fn build_worker(
     params: &ToolBuilderParams,
@@ -313,8 +313,12 @@ pub(super) async fn build_worker(
     tool_name: &'static str,
     // The call that spawns the worker: the prompt it answers, so the worker's requests bill to it.
     call: &meka_tools::ToolContext,
-    // Where the worker's prompts, progress and every other event go.
-    sub_frontend: Arc<dyn meka_base::frontend::Frontend>,
+    // Where the worker's progress and every other event go.
+    events: Arc<dyn meka_base::frontend::Events>,
+    // Who the worker's approvals and elicitations are put to.
+    asks: Arc<dyn meka_base::frontend::Asks>,
+    // The files a client holds for the worker's session.
+    files: Arc<dyn meka_base::frontend::Files>,
     // The port the worker's own `agent_spawn` and `agent_followup` start their workers through.
     children: Arc<dyn ChildSessions>,
 ) -> Result<Agent> {
@@ -364,7 +368,9 @@ pub(super) async fn build_worker(
         context_reserved: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         background_tasks: meka_tools::background::BackgroundTasks::default(),
-        frontend: sub_frontend,
+        events,
+        asks,
+        files,
         // Fresh per worker for the same reason the id is: a lock belongs to the session that
         // was created, and every agent creates at most its own.
         session_lock: meka_store::SessionLockSlot::default(),

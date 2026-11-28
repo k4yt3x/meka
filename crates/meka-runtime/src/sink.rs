@@ -6,7 +6,7 @@
 //! it, and nothing ahead of it.
 //!
 //! Two sides, because a turn runs on a task of its own and only the session's task publishes. The
-//! turn's side is the [`Sink`]: the `Frontend` the engine emits to and the `Journal` it writes
+//! turn's side is the [`Sink`]: the `Events` the engine emits to and the `Journal` it writes
 //! through. It translates and sends, over one bounded channel, in the order the engine acts, and
 //! neither publishes, reads history nor waits for anyone but the session's side. The session's side
 //! is the [`Intake`], which the session's task owns: it takes what the channel carries, reads each

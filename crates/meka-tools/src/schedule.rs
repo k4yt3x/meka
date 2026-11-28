@@ -483,7 +483,7 @@ impl Tool for ScheduleCancelTool {
                 // was told an item was queued.
                 for changed in canceled.withdrawn {
                     context
-                        .frontend
+                        .events
                         .emit(meka_base::frontend::EngineEvent::InboxWithdrawn {
                             item_id: changed.item.id,
                         })

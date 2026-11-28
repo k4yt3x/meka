@@ -1,4 +1,4 @@
-use meka_base::frontend::{EngineEvent, Frontend, testing::RecordingFrontend};
+use meka_base::frontend::{EngineEvent, Events, testing::Recorder};
 use meka_store::Store;
 
 use super::{
@@ -499,7 +499,6 @@ pub(super) async fn tool_registry_for_test_with(
                 shared_permission_for_test(),
                 meka_base::workspace::cwd_for_test(),
                 meka_base::workspace::roots_for_test(),
-                Arc::new(meka_base::frontend::SilentFrontend),
             )
         },
         &crate::session::AgentOptions::for_test(),
@@ -1645,7 +1644,7 @@ fn a_built_in_is_shown_by_its_rule_alone() {
 /// Schema. End-to-end emission from `Agent::run_turn` is covered by `tests/acp.rs`.
 #[tokio::test]
 async fn tool_call_started_carries_resolved_display_summary() {
-    let recorder = RecordingFrontend::new();
+    let recorder = Recorder::new();
     let input = serde_json::json!({"path": "/etc/hosts"});
     let display_summary = crate::resolve_primary_param("file_read", &input);
     assert_eq!(display_summary.as_deref(), Some("/etc/hosts"));

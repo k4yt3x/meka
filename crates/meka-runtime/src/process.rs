@@ -2093,12 +2093,11 @@ impl Opening {
             store.clone(),
             self.runtime.clone(),
         ));
-        let files = Arc::clone(&asking);
         let sink = Sink::on(
             store.clone(),
             sender,
-            asking,
-            files,
+            Arc::clone(&asking) as Arc<dyn meka_base::frontend::Asks>,
+            Arc::clone(&asking) as Arc<dyn meka_base::frontend::Files>,
             Arc::clone(&shows_reasoning),
         );
         let write_order = sink.write_order();
@@ -2111,7 +2110,9 @@ impl Opening {
             session_id,
             permission: SharedPermission::new(level, self.assembly.config.enabled_permissions)
                 .with_approvals(approvals),
-            frontend: sink.clone(),
+            events: sink.clone(),
+            asks: Arc::clone(&asking) as Arc<dyn meka_base::frontend::Asks>,
+            files: asking,
             cwd: SharedCwd::new(directory),
             roots: SharedRoots::new(roots),
             read_only_roots: SharedRoots::new(readable_roots),

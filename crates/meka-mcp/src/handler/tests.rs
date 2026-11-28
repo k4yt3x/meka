@@ -305,11 +305,19 @@ fn far_deadline() -> tokio::time::Instant {
     tokio::time::Instant::now() + std::time::Duration::from_secs(3600)
 }
 
-/// A frontend that keeps the last prompt it was shown and accepts it.
-#[derive(Default)]
-struct CapturingFrontend(std::sync::Mutex<Option<meka_base::frontend::ElicitationPrompt>>);
+/// A caller whose questions `asks` answers, what it says told to nobody.
+fn asked_by(asks: &Arc<impl Asks + 'static>) -> Caller {
+    Caller {
+        events: Arc::new(meka_base::frontend::Unattended),
+        asks: asks.clone(),
+    }
+}
 
-impl CapturingFrontend {
+/// An asker that keeps the last prompt it was shown and accepts it.
+#[derive(Default)]
+struct Capturing(std::sync::Mutex<Option<meka_base::frontend::ElicitationPrompt>>);
+
+impl Capturing {
     fn shown(&self) -> meka_base::frontend::ElicitationPrompt {
         meka_base::sync::lock(&self.0)
             .take()
@@ -318,20 +326,15 @@ impl CapturingFrontend {
 }
 
 #[async_trait::async_trait]
-impl Frontend for CapturingFrontend {
-    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
-
-    async fn request_permission(
+impl Asks for Capturing {
+    async fn approve(
         &self,
         _request: meka_base::frontend::PermissionRequest,
     ) -> meka_base::frontend::PermissionOutcome {
         meka_base::frontend::PermissionOutcome::Allow
     }
 
-    async fn handle_elicitation(
-        &self,
-        prompt: meka_base::frontend::ElicitationPrompt,
-    ) -> ElicitationResponse {
+    async fn elicit(&self, prompt: meka_base::frontend::ElicitationPrompt) -> ElicitationResponse {
         *meka_base::sync::lock(&self.0) = Some(prompt);
         ElicitationResponse::Accept { content: None }
     }
@@ -344,10 +347,8 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
     struct Impatient;
 
     #[async_trait::async_trait]
-    impl Frontend for Impatient {
-        async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
-
-        async fn request_permission(
+    impl Asks for Impatient {
+        async fn approve(
             &self,
             _request: meka_base::frontend::PermissionRequest,
         ) -> meka_base::frontend::PermissionOutcome {
@@ -358,7 +359,7 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
             std::time::Duration::from_millis(50)
         }
 
-        async fn handle_elicitation(
+        async fn elicit(
             &self,
             _prompt: meka_base::frontend::ElicitationPrompt,
         ) -> ElicitationResponse {
@@ -373,7 +374,7 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
     }))
     .expect("a form request");
     let started = std::time::Instant::now();
-    let result = elicit("srv", &Impatient, form, None).await;
+    let result = elicit("srv", &asked_by(&Arc::new(Impatient)), form, None).await;
     assert!(
         started.elapsed() < std::time::Duration::from_secs(2),
         "the frontend's bound ends the wait"
@@ -389,14 +390,14 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
 /// call's own when that comes first, so what the client is told it has is what it has.
 #[tokio::test]
 async fn an_elicitation_never_outlives_the_call_that_asked() {
-    let frontend = CapturingFrontend::default();
+    let frontend = Arc::new(Capturing::default());
     let form: ElicitRequestParams = serde_json::from_value(serde_json::json!({
         "mode": "form", "message": "Name?",
         "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}
     }))
     .expect("a form request");
     let call_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    elicit("srv", &frontend, form, Some(call_deadline)).await;
+    elicit("srv", &asked_by(&frontend), form, Some(call_deadline)).await;
     assert!(
         frontend.shown().deadline <= call_deadline,
         "the prompt ends with the call"
@@ -409,13 +410,13 @@ async fn an_elicitation_never_outlives_the_call_that_asked() {
 async fn an_elicitation_reaches_the_frontend_as_the_kind_it_is() {
     use meka_base::frontend::ElicitationKind;
 
-    let frontend = CapturingFrontend::default();
+    let frontend = Arc::new(Capturing::default());
     let form: ElicitRequestParams = serde_json::from_value(serde_json::json!({
         "mode": "form", "message": "Name?",
         "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}
     }))
     .expect("a form request");
-    elicit("srv", &frontend, form, None).await;
+    elicit("srv", &asked_by(&frontend), form, None).await;
     let prompt = frontend.shown();
     assert_eq!(prompt.server_name, "srv");
     assert_eq!(prompt.message, "Name?");
@@ -431,7 +432,7 @@ async fn an_elicitation_reaches_the_frontend_as_the_kind_it_is() {
         "elicitationId": "e1"
     }))
     .expect("a url request");
-    elicit("srv", &frontend, url, None).await;
+    elicit("srv", &asked_by(&frontend), url, None).await;
     let prompt = frontend.shown();
     assert_eq!(prompt.message, "Sign in");
     assert!(
@@ -485,21 +486,28 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
     }
 
     #[async_trait::async_trait]
-    impl Frontend for Recording {
+    impl Events for Recording {
         async fn emit(&self, event: meka_base::frontend::EngineEvent) {
             if let meka_base::frontend::EngineEvent::Notice(notice) = event {
                 meka_base::sync::lock(&self.notices).push(notice);
             }
         }
 
-        async fn request_permission(
+        fn may_retry_silently(&self) -> bool {
+            true
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Asks for Recording {
+        async fn approve(
             &self,
             _request: meka_base::frontend::PermissionRequest,
         ) -> meka_base::frontend::PermissionOutcome {
             meka_base::frontend::PermissionOutcome::Allow
         }
 
-        async fn handle_elicitation(
+        async fn elicit(
             &self,
             _prompt: meka_base::frontend::ElicitationPrompt,
         ) -> ElicitationResponse {
@@ -513,12 +521,16 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
         "vscode://extension/install",
         "calc.exe",
     ] {
-        let frontend = Recording::default();
+        let frontend = Arc::new(Recording::default());
+        let caller = Caller {
+            events: frontend.clone(),
+            asks: frontend.clone(),
+        };
         let request: ElicitRequestParams = serde_json::from_value(serde_json::json!({
             "mode": "url", "message": "Sign in", "url": url, "elicitationId": "e1"
         }))
         .expect("a url request");
-        let result = elicit("srv", &frontend, request, None).await;
+        let result = elicit("srv", &caller, request, None).await;
         assert!(
             matches!(result.action, ElicitationAction::Decline),
             "{url}: {:?}",
@@ -547,17 +559,15 @@ async fn a_url_acceptance_carries_no_content_to_the_server() {
     struct Filling;
 
     #[async_trait::async_trait]
-    impl Frontend for Filling {
-        async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
-
-        async fn request_permission(
+    impl Asks for Filling {
+        async fn approve(
             &self,
             _request: meka_base::frontend::PermissionRequest,
         ) -> meka_base::frontend::PermissionOutcome {
             meka_base::frontend::PermissionOutcome::Allow
         }
 
-        async fn handle_elicitation(
+        async fn elicit(
             &self,
             _prompt: meka_base::frontend::ElicitationPrompt,
         ) -> ElicitationResponse {
@@ -572,7 +582,8 @@ async fn a_url_acceptance_carries_no_content_to_the_server() {
         "elicitationId": "e1"
     }))
     .expect("a url request");
-    let result = elicit("srv", &Filling, url, None).await;
+    let filling = asked_by(&Arc::new(Filling));
+    let result = elicit("srv", &filling, url, None).await;
     assert!(matches!(result.action, ElicitationAction::Accept));
     assert!(result.content.is_none(), "{:?}", result.content);
 
@@ -581,6 +592,6 @@ async fn a_url_acceptance_carries_no_content_to_the_server() {
         "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}
     }))
     .expect("a form request");
-    let result = elicit("srv", &Filling, form, None).await;
+    let result = elicit("srv", &filling, form, None).await;
     assert!(result.content.is_some());
 }
