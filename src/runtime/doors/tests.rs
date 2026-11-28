@@ -801,6 +801,28 @@ async fn a_command_s_process_refuses_settings_that_did_not_load_as_they_refuse_t
     }
 }
 
+/// A command's process answers the retry ceiling a `meka serve` on its settings retries by: the
+/// key as `[serve]` states it, the hour when it is unset.
+#[tokio::test]
+async fn the_inbox_retry_ceiling_is_the_serve_key_or_the_hour() {
+    for (text, ceiling) in [
+        (
+            "[serve]\ninbox_retry_ceiling = \"10m\"\n",
+            std::time::Duration::from_secs(600),
+        ),
+        ("[serve]\n", std::time::Duration::from_secs(3600)),
+        ("", std::time::Duration::from_secs(3600)),
+    ] {
+        let directory = tempfile::tempdir().expect("a directory");
+        let runtime = commands_over(directory.path(), text).await;
+        assert_eq!(
+            runtime.installation().inbox_retry_ceiling(),
+            ceiling,
+            "{text:?}"
+        );
+    }
+}
+
 /// What HTTP lacked: the door reads and writes skills whatever `[skills].enabled` says, which is
 /// the agent's switch.
 #[tokio::test(start_paused = true)]

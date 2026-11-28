@@ -322,6 +322,8 @@ impl ResolvedServeConfig {
         // and `meka serve` cannot come to disagree about what a deployment configured to withhold
         // withholds.
         let relay_provider_errors = crate::host::relay_provider_errors(Some(&raw));
+        // Through the reading `meka inbox list` shares, so the deadline it prints is this server's.
+        let inbox_retry_ceiling = crate::runtime::process::inbox_retry_ceiling(Some(&raw));
         // A zero `max_*` is refused at config time: it would 429 every turn or 413 every request,
         // and "unbounded" is spelled by omitting the field.
         if let Some(0) = raw.max_concurrent_turns {
@@ -370,9 +372,7 @@ impl ResolvedServeConfig {
             stream_reattach_grace: raw
                 .stream_reattach_grace
                 .unwrap_or(DEFAULT_STREAM_REATTACH_GRACE),
-            inbox_retry_ceiling: raw
-                .inbox_retry_ceiling
-                .unwrap_or(crate::runtime::process::DEFAULT_INBOX_RETRY_CEILING),
+            inbox_retry_ceiling,
             tokens,
             webhooks,
         })

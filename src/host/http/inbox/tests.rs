@@ -1,3 +1,5 @@
+use meka_base::inbox::InboxOrigin;
+
 use super::*;
 
 /// A fire is shown by its schedule and the occurrences it stands for, and names no sender; a

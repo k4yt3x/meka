@@ -435,7 +435,7 @@ fn cli_session_list_subcommand() {
 /// has, defaulting to plain, and refuses a spelling it does not have.
 #[test]
 fn every_listing_and_show_command_takes_the_same_format_flag() {
-    let commands: [&[&str]; 22] = [
+    let commands: [&[&str]; 23] = [
         &["session", "list"],
         &["session", "show", "0e5f"],
         &["account", "list"],
@@ -450,6 +450,7 @@ fn every_listing_and_show_command_takes_the_same_format_flag() {
         &["schedule", "show", "7f3a"],
         &["task", "list"],
         &["task", "show", "7f3a"],
+        &["inbox", "list", "0e5f"],
         &["memory", "list"],
         &["memory", "get", "m"],
         &["memory", "show", "m"],
@@ -488,15 +489,19 @@ fn every_listing_and_show_command_takes_the_same_format_flag() {
     }
 }
 
-/// `meka task`'s `-h` pages fit 120 columns as written, unwrapped, with the status list and the
-/// format list each on its flag's line.
+/// `meka task`'s and `meka inbox`'s `-h` pages fit 120 columns as written, unwrapped, with the
+/// status list and the format list each on its flag's line.
 #[test]
-fn every_task_help_page_fits_120_columns() {
+fn every_task_and_inbox_help_page_fits_120_columns() {
     use clap::CommandFactory;
     for page in [
         &["meka", "task", "-h"][..],
         &["meka", "task", "list", "-h"],
         &["meka", "task", "show", "-h"],
+        &["meka", "inbox", "-h"],
+        &["meka", "inbox", "list", "-h"],
+        &["meka", "inbox", "add", "-h"],
+        &["meka", "inbox", "withdraw", "-h"],
     ] {
         let help = Cli::command()
             .term_width(0)

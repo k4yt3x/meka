@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/remove <session>` removes a stored session from the screen.
 - `meka acp` serves `session/delete`, so an editor can delete a session it lists.
 - `meka task list` and `meka task show` read background tasks from the shell.
+- `meka inbox list`, `add` and `withdraw` read and write a session's inbox from the shell.
 
 ### Changed
 

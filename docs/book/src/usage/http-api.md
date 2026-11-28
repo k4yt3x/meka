@@ -516,6 +516,11 @@ GET    /v1/sessions/{id}/inbox              Items the model has not been shown
 DELETE /v1/sessions/{id}/inbox/{item_id}    Withdraw an item still waiting
 ```
 
+From a terminal, [`meka inbox`](../configuration/cli-options.md#inbox) lists, adds and withdraws the
+same items, without a server. No turn opens in its process: an item it adds waits for the session's
+next opening, or for a running `meka serve`, which finds it within `[schedule].poll_interval` and
+opens a turn on it.
+
 The body is `{"message": "...", "class": "steer" | "followup" | "interrupt", "source": "..."}`. `class` is required and is the whole contract:
 
 - **`steer`** reaches a turn that is already running. The loop reads the inbox at every round boundary, after a round's tool results and before the next request, and appends what it finds to that same message, so the model sees it as soon as it next asks the provider anything. The end of a reply is a boundary too: a steer that lands while the model writes the answer that would end the turn follows that answer, and the turn goes on to answer it. This is what lets you correct or redirect the agent ten seconds into a ten-minute task, the way a person glances at a message mid-task.

@@ -356,6 +356,16 @@ fn run_on_runtime(
                     )
                     .await
                 }
+                cli::Command::Inbox { action } => {
+                    with_commands_runtime(
+                        &store,
+                        cli_ref,
+                        environment,
+                        directories,
+                        async |runtime| cli::inbox::run(runtime, action).await,
+                    )
+                    .await
+                }
                 #[cfg(target_os = "linux")]
                 cli::Command::Confine { .. } => {
                     anyhow::bail!("`confine` is handled before startup")

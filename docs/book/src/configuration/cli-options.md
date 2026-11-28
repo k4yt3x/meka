@@ -201,6 +201,27 @@ meka task show <ID> [--format <FORMAT>]   # one task in full, its whole result i
 
 See [Background tasks](../usage/background.md#from-the-shell) for details.
 
+### `inbox`
+
+Read and write a session's inbox, a session another Meka process has open included, though `add`
+refuses one. Every `<SESSION>` is a full id or any unique prefix of one; `withdraw` takes an item's
+whole id, which `list` prints.
+
+```bash
+meka inbox list <SESSION> [--format <FORMAT>]           # the items waiting, oldest first
+meka inbox add <SESSION> <MESSAGE> [--source <NAME>]   # prints the item's id
+meka inbox withdraw <SESSION> <ITEM_ID>
+```
+
+`add` leaves the message as a `followup`, from `--source` when given. No turn opens in the shell's
+process: the item waits for the session's next opening, or for a running `meka serve`, which finds
+it within [`[schedule].poll_interval`](./config-file.md#schedule) and opens a turn on it. Under
+`--format json`, `list` prints what `GET /v1/sessions/{id}/inbox` answers, and an item's
+`retry_until` is its enqueue plus [`[serve].inbox_retry_ceiling`](./config-file.md#serveinbox_retry_ceiling)
+of the installation the command reads, the deadline of a `meka serve` running on it; the screen and
+an editor retry by their own hour, the key's default. See [the inbox](../usage/http-api.md#the-inbox)
+for what the classes and states mean.
+
 ### `acp`
 
 Run Meka as an [ACP](../usage/acp.md) agent over stdio. Takes no flags of its own; `-c`, `-r` and

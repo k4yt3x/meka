@@ -498,6 +498,13 @@ impl Installation {
         self.config.require_readable_config()
     }
 
+    /// `[serve].inbox_retry_ceiling` as the settings have it, the default when it is unset: how
+    /// long a `meka serve` on these settings retries an item, from when it was enqueued. Not what
+    /// this process retries by, which for a command's process is nothing, since it opens no turn.
+    pub(crate) fn inbox_retry_ceiling(&self) -> std::time::Duration {
+        super::process::inbox_retry_ceiling(self.config.serve.as_ref())
+    }
+
     /// The accounts as served, each with whether a credential is stored for it, and the credentials
     /// no account claims. Claimed by the file as well as by the catalog: an account added in a
     /// shell and not served yet is a configured account, not a stray secret.

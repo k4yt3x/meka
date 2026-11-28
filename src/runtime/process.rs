@@ -161,6 +161,14 @@ pub(crate) const DEFAULT_IDLE_TIMEOUT: std::time::Duration =
 pub(crate) const DEFAULT_INBOX_RETRY_CEILING: std::time::Duration =
     std::time::Duration::from_secs(60 * 60);
 
+/// `[serve].inbox_retry_ceiling` as `serve` states it, [`DEFAULT_INBOX_RETRY_CEILING`] when it is
+/// unset: how long a `meka serve` on these settings retries an item, from when it was enqueued.
+pub(crate) fn inbox_retry_ceiling(serve: Option<&meka_base::config::ServeConfig>) -> Duration {
+    serve
+        .and_then(|serve| serve.inbox_retry_ceiling)
+        .unwrap_or(DEFAULT_INBOX_RETRY_CEILING)
+}
+
 /// A session to create.
 #[derive(Debug, Clone)]
 pub(crate) struct NewSession {

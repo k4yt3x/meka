@@ -6317,8 +6317,9 @@ fn run_scripted_in_work_dir(install: &Install, args: &[&str]) -> std::process::O
 }
 
 /// A configured MCP server is started by a run and by no listing: `session list`, `project list`,
-/// `recall list`, `task list`, `schedule list`, `memory list`, `skill list`, and `tool list` and
-/// `tool show` in both formats start nothing, and say what they say without the server.
+/// `recall list`, `task list`, `schedule list`, `memory list`, `skill list`, `inbox list`, and
+/// `tool list` and `tool show` in both formats start nothing, and say what they say without the
+/// server.
 #[cfg(unix)]
 #[test]
 fn the_listings_start_no_configured_mcp_server() {
@@ -6357,16 +6358,16 @@ fn the_listings_start_no_configured_mcp_server() {
         .chain(STORE_LISTINGS)
         .map(|(command, _)| vec![command, "list"])
         .chain(tool_forms.into_iter().map(<[&str]>::to_vec));
-    for args in forms {
+    let starts_nothing = |args: &[&str]| {
         let command = args.join(" ");
-        let listed = run_isolated(&install, &args);
+        let listed = run_isolated(&install, args);
         assert!(
             listed.status.success(),
             "{}",
             String::from_utf8_lossy(&listed.stderr)
         );
         assert!(!marker.exists(), "`{command}` started the server");
-        let plain = run_isolated(&without, &args);
+        let plain = run_isolated(&without, args);
         assert_eq!(
             (
                 String::from_utf8_lossy(&listed.stdout),
@@ -6378,7 +6379,21 @@ fn the_listings_start_no_configured_mcp_server() {
             ),
             "`{command}` says what it says without the server"
         );
+    };
+    for args in forms {
+        starts_nothing(&args);
     }
+    // `inbox list` takes a session: one planted in both stores, which the listings above made.
+    let session = "0e5f6a7b-0000-4000-8000-000000000000";
+    for planted in [&install, &without] {
+        store(planted)
+            .execute(
+                "INSERT INTO sessions (id, created_at, updated_at) VALUES (?1, ?2, ?2)",
+                rusqlite::params![session, "2026-01-01T00:00:00+00:00"],
+            )
+            .expect("plant a session");
+    }
+    starts_nothing(&["inbox", "list", session]);
 }
 
 /// `[tools]` and `[subagents]` entries that match nothing are warned of by a run, which builds a
@@ -6749,7 +6764,8 @@ fn plant_schedule(install: &Install, session: &str, schedule: &str) {
 /// shown and found, takes a title and a pin, which move neither its `updated_at` nor, pinned
 /// again, its pin's time; a fork and an export are refused as a copy of a conversation being
 /// written, a rewind and a removal as the holder's; the sweeps leave it and say so; its tasks are
-/// listed and shown; and its schedule is canceled. Nothing of its conversation changes.
+/// listed and shown; its inbox is listed and has an item withdrawn, and is refused one left; and
+/// its schedule is canceled. Nothing of its conversation changes.
 #[test]
 fn a_held_session_is_read_labeled_and_its_schedule_canceled_and_refuses_a_copy_rewind_or_removal() {
     let install = Install::new();
@@ -6765,6 +6781,7 @@ fn a_held_session_is_read_labeled_and_its_schedule_canceled_and_refuses_a_copy_r
     plant_schedule(&install, &id, schedule);
     let task = "4e5f6a7b-0000-4000-8000-000000000000";
     plant_task(&install, task, &id, "running", "cargo build");
+    let item = add_to_inbox(&install, &id, &["left before the hold"]);
     let messages = || -> i64 {
         store(&install)
             .query_row(
@@ -6819,6 +6836,25 @@ fn a_held_session_is_read_labeled_and_its_schedule_canceled_and_refuses_a_copy_r
         (shown["session_id"].as_str(), shown["status"].as_str()),
         (Some(id.as_str()), Some("running")),
         "and shown, still running: a reader takes the session from nobody"
+    );
+    assert_eq!(
+        listed_ids(&install, &["inbox", "list", &id], "items"),
+        [item.as_str()],
+        "its inbox is listed"
+    );
+    let withdrawn = run_isolated(&install, &["inbox", "withdraw", &id, &item]);
+    assert!(
+        withdrawn.status.success() && withdrawn.stderr.is_empty(),
+        "and an item withdrawn: {}",
+        String::from_utf8_lossy(&withdrawn.stderr)
+    );
+    let left = run_isolated(&install, &["inbox", "add", &id, "while held"]);
+    assert_eq!(left.status.code(), Some(1));
+    assert!(left.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&left.stderr),
+        format!("Error: session already attached by another process: {id}\n"),
+        "an item left is the holder's to take"
     );
 
     let titled = run_isolated(&install, &["session", "set", &id, "title", "Held"]);
@@ -7655,6 +7691,297 @@ fn task_show_refuses_an_unknown_id_and_an_ambiguous_prefix_and_an_empty_list_say
             assert!(refused.stdout.is_empty(), "{id} {format}");
             assert_eq!(stderr.trim_end(), sentence, "{id} {format}");
         }
+    }
+}
+
+/// `meka inbox add` on `session`, answered with the id it printed alone on stdout.
+fn add_to_inbox(install: &Install, session: &str, words: &[&str]) -> String {
+    let mut arguments = vec!["inbox", "add", session];
+    arguments.extend(words);
+    let added = run_isolated(install, &arguments);
+    assert!(
+        added.status.success() && added.stderr.is_empty(),
+        "{arguments:?}: {}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let printed = String::from_utf8_lossy(&added.stdout);
+    let id = printed.strip_suffix('\n').unwrap_or_default();
+    assert!(
+        uuid::Uuid::parse_str(id).is_ok(),
+        "the item's id and nothing else: {printed:?}"
+    );
+    id.to_string()
+}
+
+/// `inbox add` leaves a followup and prints its id; `inbox list` shows it in the table and, under
+/// json, as `GET /v1/sessions/{id}/inbox` does, the deadline read out of `[serve]`; `inbox
+/// withdraw` takes it back without a word, and the inbox says it is empty. A blank `--source`
+/// names nobody.
+#[test]
+fn inbox_add_list_and_withdraw_an_item_in_both_formats() {
+    let install = Install::new();
+    install.write_config(&format!(
+        "{LISTING_CONFIG}\n[serve]\ninbox_retry_ceiling = \"10m\"\n"
+    ));
+    let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let session = only_session(&install);
+    let item = add_to_inbox(&install, &session[..8], &[
+        "look at the build",
+        "--source",
+        "ci",
+    ]);
+    let (class, source, body, created_at): (String, String, String, String) = store(&install)
+        .query_row(
+            "SELECT class, source, body, created_at FROM inbox_items WHERE id = ?1",
+            [&item],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("the item's row");
+    assert_eq!(
+        (class.as_str(), source.as_str(), body.as_str()),
+        ("followup", "ci", "look at the build")
+    );
+
+    let listed = json_stdout(run_isolated(&install, &[
+        "inbox", "list", &session, "--format", "json",
+    ]));
+    assert_eq!(listed["session_id"], session.as_str(), "{listed}");
+    assert_eq!(
+        listed["items"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
+    let object = &listed["items"][0];
+    assert_eq!(object["id"], item.as_str(), "{object}");
+    assert_eq!(object["session_id"], session.as_str(), "{object}");
+    assert_eq!(object["class"], class.as_str(), "{object}");
+    assert_eq!(object["source"], source.as_str(), "{object}");
+    assert_eq!(object["state"], "pending", "{object}");
+    let at = |field: &str| {
+        chrono::DateTime::parse_from_rfc3339(object[field].as_str().unwrap_or_default())
+            .unwrap_or_else(|error| panic!("{field}: {error}: {object}"))
+    };
+    let stored = chrono::DateTime::parse_from_rfc3339(&created_at).expect("the stored stamp");
+    assert_eq!(at("created_at"), stored, "{object}");
+    assert_eq!(
+        (at("retry_until") - stored).num_seconds(),
+        600,
+        "the enqueue plus `[serve].inbox_retry_ceiling`: {object}"
+    );
+
+    let plain = run_isolated(&install, &["inbox", "list", &session]);
+    assert!(
+        plain.status.success() && plain.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    let table = String::from_utf8_lossy(&plain.stdout);
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 2, "a header and the item's row: {table}");
+    assert_eq!(
+        lines[0].split_whitespace().collect::<Vec<_>>(),
+        ["ID", "Class", "State", "From", "Message"],
+        "{table}"
+    );
+    assert_eq!(
+        lines[1].split_whitespace().take(4).collect::<Vec<_>>(),
+        [item.as_str(), "followup", "pending", "ci"],
+        "{table}"
+    );
+    assert!(lines[1].ends_with("  look at the build"), "{table}");
+
+    let withdrawn = run_isolated(&install, &["inbox", "withdraw", &session[..8], &item]);
+    assert_eq!(withdrawn.status.code(), Some(0), "{withdrawn:?}");
+    assert!(
+        withdrawn.stdout.is_empty() && withdrawn.stderr.is_empty(),
+        "{withdrawn:?}"
+    );
+    let empty = run_isolated(&install, &["inbox", "list", &session]);
+    assert_eq!(empty.status.code(), Some(0));
+    assert!(empty.stdout.is_empty(), "{empty:?}");
+    assert_eq!(String::from_utf8_lossy(&empty.stderr), "No inbox items.\n");
+    let listed = json_stdout(run_isolated(&install, &[
+        "inbox", "list", &session, "--format", "json",
+    ]));
+    assert_eq!(listed["items"], serde_json::json!([]), "{listed}");
+
+    add_to_inbox(&install, &session, &["again", "--source", "  "]);
+    let listed = json_stdout(run_isolated(&install, &[
+        "inbox", "list", &session, "--format", "json",
+    ]));
+    assert!(
+        listed["items"][0].get("source").is_none(),
+        "a blank source names nobody: {listed}"
+    );
+}
+
+/// What the runtime refuses, `meka inbox` refuses in its words with exit code 1: a session no
+/// row has, a blank message, a sub-agent's session, an item not open on the session, and one
+/// already in the conversation.
+#[test]
+fn inbox_refuses_what_the_runtime_refuses_in_its_words() {
+    let install = Install::new();
+    write_capable_config(&install);
+    let work = install.work_dir();
+    let delegated = run_scripted_from(
+        &install,
+        &work,
+        r#"[
+          [{"type":"tool_use_start","id":"call-1","name":"agent_spawn"},
+           {"type":"tool_use_end","input":{"prompt":"say hello"}},
+           {"type":"message_end","stop_reason":"tool_use"}],
+          [{"type":"text","text":"hello from the worker"},{"type":"message_end","stop_reason":"end_turn"}],
+          [{"type":"text","text":"dispatched"},{"type":"message_end","stop_reason":"end_turn"}]
+        ]"#,
+        &["--oneshot", "-p", "delegate a hello"],
+    );
+    assert!(
+        delegated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&delegated.stderr)
+    );
+    let parent = root_sessions(&install).remove(0);
+    let worker: String = store(&install)
+        .query_row(
+            "SELECT id FROM sessions WHERE parent_session_id IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the worker's row");
+    let appended = add_to_inbox(&install, &parent, &["read this"]);
+    store(&install)
+        .execute(
+            "UPDATE inbox_items SET appended_at = ?2 WHERE id = ?1",
+            rusqlite::params![appended, chrono::Utc::now().to_rfc3339()],
+        )
+        .expect("put the item in the conversation");
+    let missing = "00000000-0000-4000-8000-000000000000";
+    let stranger = uuid::Uuid::new_v4().to_string();
+    let not_found = format!("Error: session '{missing}' not found");
+
+    for (arguments, sentence) in [
+        (vec!["inbox", "list", missing], not_found.clone()),
+        (vec!["inbox", "add", missing, "hello"], not_found.clone()),
+        (vec!["inbox", "withdraw", missing, &stranger], not_found),
+        (
+            vec!["inbox", "add", &parent, "  "],
+            "Error: the prompt must contain non-empty text, or at least one image".to_string(),
+        ),
+        (
+            vec!["inbox", "add", &worker, "hello"],
+            format!(
+                "Error: session '{worker}' is a sub-agent of '{parent}'; continue it with \
+                 `agent_followup` there"
+            ),
+        ),
+        (
+            vec!["inbox", "withdraw", &parent, &stranger],
+            format!("Error: no inbox item {stranger} is open on this session"),
+        ),
+        (
+            vec!["inbox", "withdraw", &parent, &appended],
+            format!(
+                "Error: inbox item {appended} is already in the conversation; only a turn can \
+                 answer it now"
+            ),
+        ),
+    ] {
+        let refused = run_isolated(&install, &arguments);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{arguments:?}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{arguments:?}");
+        assert_eq!(stderr.trim_end(), sentence, "{arguments:?}");
+    }
+}
+
+/// A schedule's fire is listed from its schedule, the id cut as `meka schedule list` cuts one,
+/// and under json by its schedule and the occurrences it stands for, with no sender.
+#[test]
+fn inbox_list_shows_a_schedule_s_fire_from_its_schedule() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let session = only_session(&install);
+    let schedule = "7f3a1b2c-0000-4000-8000-000000000000";
+    plant_schedule(&install, &session, schedule);
+    let fire = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    store(&install)
+        .execute(
+            "INSERT INTO inbox_items (id, session_id, class, source, body, created_at, \
+             schedule_id, occurrences, due_at, fired_at) \
+             VALUES (?1, ?2, 'steer', '', 'watch the thing', ?3, ?4, 2, ?3, ?3)",
+            rusqlite::params![fire, session, now, schedule],
+        )
+        .expect("plant a fire");
+
+    let plain = run_isolated(&install, &["inbox", "list", &session]);
+    assert!(plain.status.success(), "{plain:?}");
+    let table = String::from_utf8_lossy(&plain.stdout);
+    let row = table
+        .lines()
+        .find(|line| line.starts_with(&fire))
+        .unwrap_or_else(|| panic!("a row for the fire: {table}"));
+    assert_eq!(
+        row.split_whitespace().take(5).collect::<Vec<_>>(),
+        [
+            fire.as_str(),
+            "steer",
+            "pending",
+            "schedule",
+            &schedule[..8]
+        ],
+        "{table}"
+    );
+    let listed = json_stdout(run_isolated(&install, &[
+        "inbox", "list", &session, "--format", "json",
+    ]));
+    let object = &listed["items"][0];
+    assert_eq!(
+        (
+            &object["schedule_id"],
+            &object["occurrences"],
+            object.get("source")
+        ),
+        (&serde_json::json!(schedule), &serde_json::json!(2), None),
+        "{object}"
+    );
+}
+
+/// `inbox list` is refused over a `config.toml` that does not load, in both formats: the deadline
+/// it prints is read out of `[serve]`, and one read out of a file that did not load is none.
+#[test]
+fn inbox_list_over_a_config_that_does_not_load_is_refused() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let session = only_session(&install);
+    install.write_config(&format!("stray_unknown_key = 1\n{LISTING_CONFIG}"));
+    for format in ["plain", "json"] {
+        let refused = run_isolated(&install, &["inbox", "list", &session, "--format", format]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{format}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{format}");
+        assert!(
+            stderr.contains("Error: configuration error: failed to parse"),
+            "{format} is refused for the file: {stderr}"
+        );
+        assert!(!stderr.contains("No inbox items."), "{format}: {stderr}");
     }
 }
 

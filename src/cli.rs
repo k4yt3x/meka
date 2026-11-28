@@ -6,6 +6,7 @@ use meka_base::permission::Permission;
 
 pub(crate) mod account;
 pub(crate) mod background;
+pub(crate) mod inbox;
 pub(crate) mod instructions;
 pub(crate) mod mcp;
 pub(crate) mod memory;
@@ -82,6 +83,11 @@ pub(crate) enum Command {
     Task {
         #[command(subcommand)]
         action: TaskAction,
+    },
+    /// Read and write a session's inbox
+    Inbox {
+        #[command(subcommand)]
+        action: InboxAction,
     },
     /// Run as an ACP agent over stdio
     ///
@@ -729,6 +735,40 @@ pub(crate) enum TaskAction {
         id: String,
         #[arg(long, default_value = "plain", help = output_format_help())]
         format: OutputFormat,
+    },
+}
+
+/// A session's inbox, read and written from the shell. Nothing here opens a turn: an item left
+/// here waits for a process that opens the session.
+#[derive(clap::Subcommand, Debug)]
+pub(crate) enum InboxAction {
+    /// List the items waiting in a session's inbox
+    ///
+    /// Under `--format json`, an item's `retry_until` is its enqueue plus
+    /// `[serve].inbox_retry_ceiling` of the installation read, the deadline of a `meka serve`
+    /// running on it; the screen and an editor retry by their own hour, the key's default.
+    List {
+        /// Session id or unique prefix
+        session: String,
+        #[arg(long, default_value = "plain", help = output_format_help())]
+        format: OutputFormat,
+    },
+    /// Leave a message in a session's inbox
+    Add {
+        /// Session id or unique prefix
+        session: String,
+        /// What the model reads
+        message: String,
+        /// Who the message is from
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Take back an inbox item
+    Withdraw {
+        /// Session id or unique prefix
+        session: String,
+        /// Inbox item id
+        item_id: uuid::Uuid,
     },
 }
 
