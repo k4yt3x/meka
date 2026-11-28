@@ -1,36 +1,13 @@
-//! The layer between a host and the agent.
-//!
-//! What every host shares: the process-wide [`SharedDeps`], agent assembly, the doors that decide
-//! whether a session may be driven at all, session resume and repin, and the sweeps a host runs
-//! on the way in and out. The hosts themselves are the children: the interactive screen, the
-//! one-shot run, and the ACP and HTTP servers.
+//! The hosts, and what two or more of them share: the `--skill` block a run opens on, the wait
+//! for a signal that ends a server, the slash commands, and whether an upstream's own words may
+//! reach a caller. The hosts themselves are the children: the interactive screen, the one-shot
+//! run, and the ACP and HTTP servers.
 pub(crate) mod acp;
-mod assembly;
 #[cfg(feature = "serve")]
 pub(crate) mod http;
 pub(crate) mod oneshot;
-pub(crate) mod scheduler;
-mod session;
 pub(crate) mod terminal;
 pub(crate) mod tui;
-
-use std::sync::Arc;
-
-pub(crate) use assembly::*;
-use meka_agent::Agent;
-#[allow(
-    unused_imports,
-    reason = "no host names `AlreadyReported` or `SharedPermission` through this module; step 5.1 \
-              removes them with the old path"
-)]
-use meka_base::{config::ResolvedConfig, error::AlreadyReported, permission::SharedPermission};
-#[allow(
-    unused_imports,
-    reason = "no host names `TokenStore` through this module; step 5.1 removes it with the old path"
-)]
-use meka_store::{Store, TokenStore};
-use meka_tools::{ToolRegistry, session::SessionCells};
-pub(crate) use session::*;
 
 /// Render a `--skill <name>` invocation into the block that opens the first turn, `--prompt` as its
 /// directive, through [`meka_base::skills::invocation`]. Returns `Ok(None)` when `--skill` is not
@@ -59,6 +36,20 @@ pub(crate) async fn build_skill_invocation(
         prompt.unwrap_or_default().to_string(),
         body,
     )))
+}
+
+/// Whether a host may repeat an upstream's own response text to its caller: `[serve]
+/// relay_provider_errors`, on unless the operator turned it off.
+///
+/// One reading of the key for both hosts that answer a caller over a wire. `meka serve` resolves it
+/// once into [`crate::host::http::config::ResolvedServeConfig`] and `meka acp` asks per failure, so
+/// stating the default in each of them is how the two came to be able to disagree about what a
+/// deployment configured to withhold actually withholds. The screen and `--oneshot` never consult
+/// it: their reader is the operator.
+pub(crate) fn relay_provider_errors(serve: Option<&meka_base::config::ServeConfig>) -> bool {
+    serve
+        .and_then(|serve| serve.relay_provider_errors)
+        .unwrap_or(true)
 }
 
 /// Wait for Windows to end the process through its console, and name what did: Ctrl+Break, the
@@ -277,62 +268,6 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     },
 ];
 
-/// The session status every host shows, from the agent's own profile rather than the process
-/// default: reading config here reported the default profile's model and backend beside a window
-/// and an effort that came from the session's, so `/status` and `/profile` contradicted each
-/// other on any resume onto a non-default profile.
-#[allow(
-    dead_code,
-    reason = "no host on the old path calls it; step 5.1 removes it with the old path"
-)]
-pub(crate) async fn format_status(
-    agent: &Agent,
-    providers: &meka_provider::ProviderRegistry,
-    message_count: usize,
-) -> String {
-    let snap = agent.session_stats_snapshot();
-    let (context_tokens, context_window, compactions) = match agent.session_id() {
-        Some(session_id) => {
-            let budget = agent.context_budget(session_id).await;
-            (budget.used, budget.window, budget.generation)
-        }
-        // The screen's first turn has no row yet, so nothing could have been compacted.
-        None => {
-            let (context_tokens, context_window) = agent.context_usage();
-            (context_tokens, context_window, 0)
-        }
-    };
-    let effort = agent.resolved_effort();
-    let profile = agent.profile();
-    let project = agent.project();
-    let settings = providers.settings(&profile);
-    crate::render::format_session_status(
-        &snap,
-        &crate::render::ModelStatus {
-            model: settings
-                .as_ref()
-                .ok()
-                .and_then(|settings| settings.model.as_deref()),
-            profile: Some(profile.as_str()),
-            project: project.as_deref(),
-            account: settings
-                .as_ref()
-                .ok()
-                .map(|settings| settings.account.as_str()),
-            backend: settings.as_ref().ok().map(|settings| settings.backend),
-            effort: effort.as_deref(),
-            thinking: settings
-                .as_ref()
-                .map(|settings| settings.thinking)
-                .unwrap_or_default(),
-        },
-        message_count,
-        context_tokens,
-        context_window,
-        compactions,
-    )
-}
-
 /// How a reader shows a running command's output, which decides what one update carries.
 ///
 /// The two modes are not cosmetic variants of each other. In [`Self::Terminal`] the reader owns a
@@ -362,13 +297,7 @@ pub(crate) struct LiveOutput {
     /// re-sent every tick. In [`LiveOutputMode::Terminal`] it is only the bytes not yet appended,
     /// and it is drained on each send, because the client keeps the scrollback.
     pub(crate) text: String,
-    /// `None` until the first update goes out, so the first chunk is never delayed.
-    pub(crate) last_sent: Option<std::time::Instant>,
 }
-/// Shortest gap between two `tool_call_update`s for the same tool call. A chatty build writes
-/// thousands of small chunks a second, and one notification per read syscall would spend more time
-/// on the wire than on the build. Coalescing is why both modes need a buffer at all.
-pub(crate) const LIVE_OUTPUT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
 /// How much of the tail to keep visible while a command runs, in [`LiveOutputMode::Text`] only.
 /// That mode re-sends its whole buffer on every tick, so an uncapped buffer would make a chatty
 /// command cost quadratic in its own output. The terminal mode appends and needs no cap.
@@ -378,24 +307,7 @@ impl LiveOutput {
         Self {
             mode,
             text: String::new(),
-            last_sent: None,
         }
-    }
-
-    /// Append a delta and return what to send now, or `None` while throttled.
-    #[allow(
-        dead_code,
-        reason = "no host on the old path calls it; step 5.1 removes it with the old path"
-    )]
-    pub(crate) fn push(&mut self, chunk: &str, now: std::time::Instant) -> Option<String> {
-        if let Some(last) = self.last_sent
-            && now.duration_since(last) < LIVE_OUTPUT_INTERVAL
-        {
-            self.keep(chunk);
-            return None;
-        }
-        self.last_sent = Some(now);
-        self.append(chunk)
     }
 
     /// Append a delta and return what to send now, unthrottled: for a reader whose deltas arrive

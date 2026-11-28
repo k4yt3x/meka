@@ -76,8 +76,8 @@ pub enum MekaError {
     /// stored credential names the login that fixes it. This one names paths and endpoints out of
     /// `config.toml`, which are for the operator's terminal and not for a remote caller, so HTTP
     /// answers a sanitized 500, ACP an `InternalError` without the text, and the screen and CLI
-    /// print it. `host::build_shared_deps` raises the web client's at startup, before any
-    /// session exists.
+    /// print it. `runtime::assembly::Assembly::build` raises the web client's at startup, before
+    /// any session exists.
     #[error("{0}")]
     Installation(String),
 

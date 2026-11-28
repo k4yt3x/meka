@@ -390,7 +390,7 @@ pub struct McpClientManager {
 /// Both halves in one value because they are one fact about one listing, and a registry given only
 /// the first half is wrong in a way nothing reports: the tools arrive and every one of them looks
 /// eager. Marks fanned out at discovery time reach only the registries attached then, which on
-/// `meka serve` and `meka acp` is none of them (`start_connector` runs in `build_shared_deps`,
+/// `meka serve` and `meka acp` is none of them (`start_connector` runs in `Assembly::build`,
 /// before any session exists), so every `mcp__*` schema would ship on every request.
 ///
 /// The classification happens here, where [`tool_exposure`] still has the raw name and the server

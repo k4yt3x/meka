@@ -2459,9 +2459,9 @@ fn resuming_a_session_whose_profile_is_gone_exits_nonzero() {
 /// `--profile` on a resume rewrites the row, which is the whole point of it being a repin rather
 /// than a per-run override.
 ///
-/// `apply_session_repin` could be replaced with `Ok(())` and every test stayed green: the resume
-/// succeeded, the run used the new profile for its one turn, and the row silently kept the old one,
-/// so the *next* resume went back. The row is the fact; this asserts the row.
+/// A repin that ran the turn on the new profile and left the row on the old one passes every other
+/// test: the resume succeeds, the run uses the new profile for its one turn, and the *next* resume
+/// goes back. The row is the fact; this asserts the row.
 #[test]
 fn a_resume_with_provider_rewrites_the_row() {
     let install = Install::new();
@@ -2945,8 +2945,8 @@ fn a_sub_agent_placed_in_a_directory_writes_only_there() {
 /// `meka -r <worker-id>` refuses, on the CLI door the HTTP test cannot reach.
 ///
 /// The sibling of `tests/serve.rs`'s `a_worker_session_refuses_a_turn_posted_straight_at_it`, and
-/// not redundant with it: that one covers `build_session_agent`, while the screen and `--oneshot`
-/// go through `create_agent_from_config`. Two call sites, and deleting the guard from *this* one
+/// not redundant with it: that one covers a turn posted at a session, this one the opening `-r`
+/// makes for the screen and `--oneshot`. Two call sites, and deleting the guard from *this* one
 /// left the whole suite green -- which is the untested-wiring shape the sub-agent refusal was added
 /// to close in the first place.
 ///
@@ -3004,8 +3004,8 @@ fn a_worker_session_refuses_a_resume_from_the_command_line() {
     // The interactive host too, since the two order their startup independently.
     //
     // The `meka profile add` assertion below states an outcome, not a mechanism:
-    // `resolve_session_resume` refuses before `run_interactive` reaches the builder at all, so the
-    // hint is unreachable rather than suppressed. It is kept because the outcome is still what a
+    // the opening refuses a sub-agent's session before anything is built, so the hint is
+    // unreachable rather than suppressed. It is kept because the outcome is still what a
     // user must get (a refusal naming `agent_followup` and no advice to configure a profile), but
     // it guards no suppression of its own.
     let interactive = run_scripted(&install, &["-r", &worker]);
@@ -3020,18 +3020,17 @@ fn a_worker_session_refuses_a_resume_from_the_command_line() {
          problem: {stderr}"
     );
 
-    // And the refusal comes before `--profile` repins the row, which is the whole reason it sits
-    // ahead of `apply_session_repin` in both hosts rather than merely inside the builders. A run
+    // And the refusal comes before `--profile` repins the row: the opening refuses a sub-agent's
+    // session before it takes the lock or writes the row, not merely inside the builder. A run
     // that refuses to touch a session must not have already rewritten it on the way to saying so.
     let config = install.config_dir().join("config.toml");
     let mut toml = std::fs::read_to_string(&config).expect("read config.toml");
     toml.push_str("\n[profiles.second]\naccount = \"alpha\"\nmodel = \"other-model\"\n");
     std::fs::write(&config, toml).expect("write config.toml");
 
-    // Both columns a resume can rewrite, not just the provider: `--profile` is computed in
-    // `resolve_session_resume` and committed by `apply_session_repin` afterwards, while
-    // `--permission` is committed by `resolve_session_resume` itself, so a refusal placed between
-    // them covered one and missed the other. Reading only `provider` was how that stayed green.
+    // Both columns a resume can rewrite, not just the provider: the opening writes `--profile`
+    // before it builds the engine and `--permission` last, so a refusal placed between them would
+    // cover one and miss the other.
     let row = |id: &str| -> (Option<String>, Option<String>) {
         store(&install)
             .query_row(

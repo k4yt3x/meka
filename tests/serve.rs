@@ -3143,7 +3143,7 @@ fn a_fire_due_while_a_tool_call_holds_the_turn_is_read_behind_its_results() {
 }
 
 /// Process-wide `max_concurrent_turns = 1` rejects the second concurrent turn (across distinct
-/// sessions) with 429 + concurrency-limit. Validates the `TurnGuard` admission check.
+/// sessions) with 429 + concurrency-limit. Validates the runtime's admission against the cap.
 #[test]
 fn max_concurrent_turns_returns_429_across_sessions() {
     let script = serde_json::json!([
@@ -7736,8 +7736,8 @@ fn option_fields_are_absent_not_null_when_unset() {
     );
 }
 
-/// A scheduled turn is still a turn. It holds the runtime mutex without going through `TurnGuard`,
-/// so unless it marks the session busy every guard built on `in_flight` is blind to it: `DELETE`
+/// A scheduled turn is still a turn. Unless the session counts it busy as it counts a client's,
+/// every guard built on that state is blind to it: `DELETE`
 /// would cascade the row away mid-turn, `PATCH` would slip a permission change into a turn nobody
 /// is watching, and `turn_in_flight` would answer `false` while the agent is mid-tool.
 #[test]
@@ -11539,7 +11539,7 @@ fn the_tool_listing_shows_execute_command_at_the_level_a_session_here_needs() {
     );
 }
 
-/// The tool names a live session's registry ends up holding, which is what `assemble_agent`
+/// The tool names a live session's registry ends up holding, which is what `assemble_agent_with`
 /// actually built rather than what a test assembled by hand.
 fn session_tool_names(harness: &ServeTestHarness, id: &str) -> Vec<String> {
     let response = harness
@@ -11563,11 +11563,11 @@ const AGENT_FAMILY: [&str; 4] = [
     "agent_delete",
 ];
 
-/// `assemble_agent` gates the family on `agent_tools_registered`, and every other test of that rule
-/// calls `register_subagent_tools` directly on a registry it built itself. This is the only door
-/// that walks the live path, so a predicate that answered wrongly for a real session would show up
-/// nowhere else -- including in `meka tool list`, which reproduces the rule rather than observing
-/// it.
+/// `assemble_agent_with` gates the family on `agent_tools_registered`, and every other test of that
+/// rule calls `register_subagent_tools` directly on a registry it built itself. This is the only
+/// door that walks the live path, so a predicate that answered wrongly for a real session would
+/// show up nowhere else -- including in `meka tool list`, which reproduces the rule rather than
+/// observing it.
 #[test]
 fn a_session_registers_the_whole_agent_family_by_default() {
     let harness = ServeTestHarness::spawn("", mock_simple_turn());
@@ -17020,7 +17020,7 @@ fn instructions_require_sessions_read_not_merely_any_read_scope() {
     assert_eq!(palette.status(), 200);
 }
 
-/// The counters `GET /context` reports are hoisted `Arc`s handed to `build_session_agent`, and
+/// The counters `GET /context` reports are hoisted `Arc`s handed to `build_session_agent_with`, and
 /// the agent writes them through differently-named handles. Nothing type-checks that the two ends
 /// are the same allocation: pass a fresh `Arc` at either site and this endpoint reports an
 /// unmeasured window forever, which `used: null` renders as a plausible answer rather than a bug.
@@ -18340,8 +18340,8 @@ fn a_compaction_during_a_streaming_turn_emits_context_compacted() {
 
 /// A malformed body is answered as malformed, even while the session is busy.
 ///
-/// If `TurnGuard::acquire` ran before the body was validated, a request Meka was going to refuse
-/// anyway would be admitted first; on a session already running a turn `acquire` fails, so the
+/// If the turn were admitted before the body was validated, a request Meka was going to refuse
+/// anyway would be admitted first; on a session already running a turn the admission fails, so the
 /// caller would be told 409 `turn-in-flight` about a request whose real problem is that it has no
 /// message in it. Retrying that (which is what a 409 invites) reproduces it forever.
 ///
@@ -18464,15 +18464,12 @@ fn two_requests_for_an_evicted_session_are_both_served() {
 
 /// A canceled turn is not cached against its `Idempotency-Key`, and the cancel actually lands.
 ///
-/// Two properties in one run, because they were entangled. The key exists so a client whose
-/// connection died can retry; cancellation is the case that most invites a retry, and caching it
-/// answered every retry "canceled" for the full 24h TTL. But an earlier version of this test was
-/// flaky at about one run in four, and the cause was a second defect rather than the test: the
-/// turn's cancellation token is published *after* `TurnGuard::acquire`, so a `POST /cancel` landing
-/// in that window canceled the previous turn's token, answered 204, and left this turn running to
-/// completion. Poll `turn_in_flight` then cancel -- what this test does, and what the HTTP docs
-/// describe -- walked straight into it. `SessionEntry::cancel_epoch` closes the window, and this is
-/// the test that exercises the wiring rather than the helper.
+/// Two properties in one run, because they are entangled. The key exists so a client whose
+/// connection died can retry; cancellation is the case that most invites a retry, and a cached
+/// cancellation would answer every retry "canceled" for the full 24h TTL. And a `POST /cancel` sent
+/// as soon as `turn_in_flight` reads true, which is what this test does and what the HTTP docs
+/// describe, has to stop this turn: the session serves a stop in the order it was sent, against the
+/// turn it has admitted, so none lands on the turn before it or between the two.
 #[test]
 fn a_canceled_turn_is_not_cached_against_its_idempotency_key() {
     let script = serde_json::json!([
@@ -19287,11 +19284,11 @@ fn rewinding_a_sub_agent_at_work_is_refused_as_held() {
 
 /// A worker whose lock is held answers 422, not 409.
 ///
-/// The ordering test for the re-attach door, and the reason `ensure_session_loaded` refuses before
-/// `lock_session` rather than leaving it to `build_session_agent` at the end. Without the guard the
-/// lock is taken first, so a worker its parent is currently running answers `409 session-locked` --
-/// "another process has it, try again" -- for a condition no retry ever resolves. The 422 is the
-/// true answer and this pins that it is the one that arrives.
+/// The ordering test for the opening of a stored session, and the reason it refuses a sub-agent's
+/// session before it takes the session's lock rather than leaving the refusal to the builder at the
+/// end. With the lock taken first, a worker its parent is currently running would answer `409
+/// session-locked` -- "another process has it, try again" -- for a condition no retry ever
+/// resolves. The 422 is the true answer and this pins that it is the one that arrives.
 ///
 /// Contention is created by flocking the worker's lock file from the test process, which is a
 /// different open file description from the server's, so the conflict is real rather than
@@ -19373,12 +19370,11 @@ fn a_locked_worker_is_refused_as_undrivable_rather_than_as_busy() {
 
 /// A worker session cannot be driven through the HTTP turn door.
 ///
-/// The wiring, not the predicate: `refuse_a_spawned_session` has its own unit test, but that one
-/// passes with the call deleted from both builders, which is exactly how this shipped open. A
-/// worker's `[subagents]` denials, memory and instruction grants and permission ceiling live in
-/// `subagent_spec_json`, which `build_session_agent` never reads, so before the refusal a
-/// `sessions:w` holder could POST a turn at a worker id and drive that conversation with the full
-/// built-in set at the host's level.
+/// The wiring, not the predicate: `refuse_a_spawned_session` has its own unit test, which passes
+/// with every call of it deleted. A worker's `[subagents]` denials, memory and instruction grants
+/// and permission ceiling live in `subagent_spec_json`, which `build_session_agent_with` never
+/// reads, so without the refusal a `sessions:w` holder could POST a turn at a worker id and drive
+/// that conversation with the full built-in set at the host's level.
 ///
 /// The worker is spawned for real rather than fabricated, because the id has to come from the same
 /// place an attacker's would: `GET /v1/sessions?include_children=true`, which hands sub-agent ids
@@ -19507,11 +19503,10 @@ fn a_worker_session_refuses_a_turn_posted_straight_at_it() {
         "the copy is listed under the parent: {listing}"
     );
 
-    // And neither is the metadata door. A provider-only `PATCH` takes `repin_dormant_session`,
-    // the one branch of that handler which writes `sessions.profile` without building an agent --
-    // so the refusal in the builders could not answer for it, and a worker is exactly the session
-    // that branch always gets, since `build_subagent` runs one under its parent's runtime rather
-    // than registering it with the server. It answered 200 and moved the row.
+    // And neither is the metadata door. A `PATCH` of a session that is not resident writes its row
+    // without building an agent, so the refusal in the builder cannot answer for it, and a worker
+    // is exactly the session that path always gets, since a sub-agent runs under its parent's call
+    // and the server is never handed it.
     let patched = harness
         .request(reqwest::Method::PATCH, &format!("/v1/sessions/{worker}"))
         .json(&serde_json::json!({"profile": "mock"}))
@@ -19536,7 +19531,7 @@ fn a_worker_session_refuses_a_turn_posted_straight_at_it() {
 /// The registry built one per session, so a `ca_cert_file` that is not there surfaced on the first
 /// turn of every session, per host, as whatever that host reports a registry failure as -- which on
 /// `serve` was a 422 handing the operator's filesystem path to whoever holds a token. Building it
-/// once in `build_shared_deps` is what makes the operator the one who reads it, before a session
+/// once in `Assembly::build` is what makes the operator the one who reads it, before a session
 /// exists to be answered at all.
 ///
 /// The bind address is real and free: the point is that the server never reaches it.

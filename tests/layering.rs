@@ -1415,68 +1415,67 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
     (
         "src/host/oneshot.rs",
         "meka_tools",
-        "the background report's wording, `render_outcomes`, printed at exit, until step 5.1 or 7.1 \
+        "the background report's wording, `render_outcomes`, printed at exit, until step 7.1 \
          moves it to the runtime",
     ),
     (
         "src/host/acp/cards.rs",
         "meka_tools",
         "a background report's label and direction and a checkpoint call's title, read as the \
-         screen reads them; until step 5.1 or 7.1 gives it a home a host may name",
+         screen reads them; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/acp/params.rs",
         "meka_store",
         "`session/list`'s row of a stored session and a sub-agent's spawn terms, which a \
-         refusal names; until step 5.1 or 7.1 gives it a home a host may name",
+         refusal names; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/acp/prompt.rs",
         "meka_mcp",
-        "`/mcp`'s list of each server's state; until step 5.1 or 7.1 gives it a home a host may \
+        "`/mcp`'s list of each server's state; until step 7.1 gives it a home a host may \
          name",
     ),
     (
         "src/host/acp/updates.rs",
         "meka_tools",
-        "a stored call's title, read off the call alone, as the live card's is; until step 5.1 \
-         or 7.1 gives it a home a host may name",
+        "a stored call's title, read off the call alone, as the live card's is; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/http/feed.rs",
         "meka_store",
         "`SpawnTerms`, whose `describe` words the refusal of a sub-agent's feed nothing here \
-         runs; until step 5.1 or 7.1 gives it a home a host may name",
+         runs; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/http/info.rs",
         "meka_mcp",
         "the MCP door answers a server's state as the client's `ServerState`, which the readiness \
-         probe reads; until step 5.1 or 7.1 gives it a home a host may name",
+         probe reads; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/http/installation.rs",
         "meka_mcp",
         "the MCP door answers a server's state as the client's `ServerState`, which a server's \
-         status words through `label`; until step 5.1 or 7.1 gives it a home a host may name",
+         status words through `label`; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/http/installation.rs",
         "meka_store",
         "`AuthCredential` and `McpCredentialKind`, the credentials a request's body hands the \
-         installation's door; until step 5.1 or 7.1 gives it a home a host may name",
+         installation's door; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/http/messages.rs",
         "meka_store",
         "`content_hash`, a pure function naming an image by the hash its blob is served under; \
-         until step 5.1 or 7.1 gives it a home a host may name",
+         until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/http/responses.rs",
         "meka_store",
         "`SpawnTerms`, whose `describe` words the refusal of an answer on a sub-agent's session; \
-         until step 5.1 or 7.1 gives it a home a host may name",
+         until step 7.1 gives it a home a host may name",
     ),
     (
         "src/host/tui/commands.rs",
@@ -1494,7 +1493,7 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
     (
         "src/host/tui/model/rows.rs",
         "meka_tools",
-        "a replayed report's stage direction, worded beside the report, until step 5.1 or 7.1 \
+        "a replayed report's stage direction, worded beside the report, until step 7.1 \
          moves it to the runtime",
     ),
     (
@@ -1521,7 +1520,7 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
         "src/cli/background.rs",
         "meka_tools",
         "`format_elapsed`, a pure function wording how long a task ran, which `/task show` prints \
-         and no door answers; until step 5.1 or 7.1 gives it a home a host may name",
+         and no door answers; until step 7.1 gives it a home a host may name",
     ),
     (
         "src/cli/mcp.rs",

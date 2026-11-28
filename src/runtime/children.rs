@@ -1,10 +1,9 @@
-//! Child sessions as agents their parent's call builds and runs: a worker is created, built
-//! and run inside the `agent_spawn` or `agent_followup` call that asked for it.
+//! What making a worker takes, which `tree.rs` runs as a session of its own: its turn, its row
+//! written and locked, its profile, its recorded conversation, its follow-up recorded, and the
+//! worker itself built under its spawn's terms (`build_worker`).
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use futures::future::BoxFuture;
 use meka_agent::Agent;
 use meka_base::{
     config::InstructionAccess,
@@ -15,162 +14,11 @@ use meka_tools::{
     ToolRegistry,
     session::AgentOptions,
     subagent::{
-        AgentSpawnTool, ChildEnding, ChildSessions, ChildTerms, SUBAGENT_ABSOLUTE_MAX_DEPTH,
-        StartedChild, SubagentSpec, ToolBuilderParams, WorkerWorkspace, register_subagent_tools,
-        worker_binding,
+        AgentSpawnTool, ChildSessions, ChildTerms, SUBAGENT_ABSOLUTE_MAX_DEPTH, SubagentSpec,
+        ToolBuilderParams, WorkerWorkspace, register_subagent_tools,
     },
 };
 use uuid::Uuid;
-
-/// [`ChildSessions`] as workers built by [`build_subagent`] and run inside the call that asked for
-/// them.
-pub(crate) struct ChildAgents;
-
-#[async_trait]
-impl ChildSessions for ChildAgents {
-    async fn start(
-        &self,
-        parent: &ToolBuilderParams,
-        parent_session: Uuid,
-        terms: ChildTerms,
-        task: meka_base::conversation::ContentBlock,
-        call: &meka_tools::ToolContext,
-    ) -> Result<StartedChild> {
-        let turn = spawn_turn(task)?;
-
-        // Resolved before the row is written, so a name this installation does not configure, or a
-        // profile whose provider cannot be built, refuses the spawn and leaves nothing behind.
-        let binding = worker_binding(parent, terms.spec.profile.as_deref(), "agent_spawn").await?;
-        let spec_json = encoded_spec(&terms.spec)?;
-
-        let (sub_session_id, sub_session_lock) =
-            create_worker_session(parent, parent_session, &terms, spec_json, &binding).await?;
-        let built = build_subagent(
-            parent,
-            &terms.spec,
-            WorkerPlacement {
-                workspace: terms.workspace,
-                binding,
-            },
-            parent_session,
-            sub_session_id,
-            "agent_spawn",
-            call,
-        )
-        .await;
-        let sub_agent = unless_built(&parent.materials.store, sub_session_id, built).await?;
-        // Registered for the whole of the run, lock or no lock: a sub-agent is never a resident
-        // session of any host, so this is what a session record answers `turn_in_flight` from.
-        // Taken after the build, which installs the worker's feed, so a record that says the
-        // worker is running never names a feed that is not yet there to read, and here rather
-        // than in the run, so a listing made the moment a detached call returns says so too.
-        let running = parent.materials.core.running_subagents.run(
-            sub_session_id,
-            meka_tools::session::SubagentRun::Spawned,
-            &sub_agent.cells().profile,
-        );
-        Ok(StartedChild {
-            id: sub_session_id,
-            run: Box::new(
-                move |context: meka_tools::ToolContext| -> BoxFuture<'static, ChildEnding> {
-                    Box::pin(async move {
-                        // Bound rather than discarded, so they last the whole of the worker's turn.
-                        let _sub_session_lock = sub_session_lock;
-                        let _running = running;
-                        // Run the sub-agent's single turn via the shared `Agent::run_turn` path.
-                        // Conversation persistence (user message, assistant messages, tool results)
-                        // happens inside `run_turn` against the sub-session, so the audit trail is
-                        // identical to the root agent's. Silent rendering and the omitted MCP gate
-                        // are baked into the options via `new_subagent`. Every request the
-                        // sub-agent makes is attributed as one (`Attribution::subagent`, from its
-                        // role), which the Claude OAuth billing header reports as
-                        // `cc_is_subagent=true;`.
-                        let mut messages = Conversation::new();
-                        let outcome = sub_agent
-                            .run_turn(
-                                &mut messages,
-                                turn,
-                                meka_agent::TurnCancellation::child_of(
-                                    &context.cancellation,
-                                    meka_base::turn::CancelReason::Parent,
-                                ),
-                            )
-                            .await;
-                        ChildEnding {
-                            outcome: outcome.map(|outcome| outcome.stop_reason),
-                            last_text: messages.last_assistant_text(),
-                        }
-                    })
-                },
-            ),
-        })
-    }
-
-    async fn follow_up(
-        &self,
-        parent: &ToolBuilderParams,
-        parent_session: Uuid,
-        child: Uuid,
-        terms: ChildTerms,
-        prompt: String,
-        call: &meka_tools::ToolContext,
-    ) -> Result<StartedChild> {
-        let turn = follow_up_turn(prompt)?;
-
-        let pinned = pinned_profile(parent, child, &terms.spec).await?;
-        let worker_lock = lock_worker(parent, child)?;
-        let binding = worker_binding(parent, pinned.as_deref(), "agent_followup").await?;
-        let sub_agent = build_subagent(
-            parent,
-            &terms.spec,
-            WorkerPlacement {
-                workspace: terms.workspace,
-                binding,
-            },
-            parent_session,
-            child,
-            "agent_followup",
-            call,
-        )
-        .await?;
-        // After the build, for the reason `agent_spawn` registers after its own.
-        let running = parent.materials.core.running_subagents.run(
-            child,
-            meka_tools::session::SubagentRun::Resumed,
-            &sub_agent.cells().profile,
-        );
-
-        let mut messages = worker_conversation(parent, child).await?;
-        record_follow_up(parent, child, &sub_agent, terms.permission).await?;
-
-        Ok(StartedChild {
-            id: child,
-            run: Box::new(
-                move |context: meka_tools::ToolContext| -> BoxFuture<'static, ChildEnding> {
-                    Box::pin(async move {
-                        // Bound rather than discarded, so they last the whole of the worker's turn.
-                        let _worker_lock = worker_lock;
-                        let _running = running;
-                        let outcome = sub_agent
-                            .run_turn(
-                                &mut messages,
-                                turn,
-                                meka_agent::TurnCancellation::child_of(
-                                    &context.cancellation,
-                                    meka_base::turn::CancelReason::Parent,
-                                ),
-                            )
-                            .await;
-                        ChildEnding {
-                            outcome: outcome.map(|outcome| outcome.stop_reason),
-                            last_text: messages.last_assistant_text(),
-                        }
-                    })
-                },
-            ),
-        })
-    }
-}
 
 // The steps of a spawn and a follow-up, one function each.
 
@@ -225,7 +73,7 @@ pub(super) async fn create_worker_session(
             // The level the worker runs at, on the row like every other session's, so the row
             // answers for it wherever a row is read.
             terms.permission.to_string(),
-            // The same binding `build_subagent` is handed a moment later, so the row this
+            // The same binding `build_worker` is handed a moment later, so the row this
             // writes and the provider the worker is built on cannot come apart.
             binding.profile.clone(),
             // The parent's live project, which the worker's own cell is seeded from.
@@ -399,13 +247,12 @@ pub(super) async fn record_follow_up(
     // would have moved the row onto a profile the worker never ran on.
     //
     // Read off the built agent rather than the live cell a second time. The cell is what
-    // `build_subagent` consulted, but a repin landing in the gap (`/profile`, `PATCH
+    // `worker_binding` consulted, but a repin landing in the gap (`/profile`, `PATCH
     // /v1/sessions/{id}`, ACP's `session/set_config_option`) would make the second read a
     // different answer, and the row would name a profile this turn is not running on.
     //
-    // The row is the billing record, so a write that fails fails the call: the policy every
-    // host applies to a profile through `record_session_change`, which nothing below the hosts
-    // can reach.
+    // The row is the billing record, so a write that fails fails the call, as a session's own
+    // change of its profile fails when its row's write does.
     //
     // The level rides along for the reason `agent_spawn` writes it: the row answers for the
     // worker wherever a row is read, and `effective_permission` reads the spec, not the row, so
@@ -432,49 +279,11 @@ pub(super) async fn record_follow_up(
 }
 
 /// Where a worker runs: the workspace its door resolved and the profile it is bound to, from
-/// [`worker_binding`]. One value because the door decides both before the build, and they describe
-/// the same worker.
+/// [`worker_binding`](meka_tools::subagent::worker_binding). One value because the door decides
+/// both before the build, and they describe the same worker.
 pub(super) struct WorkerPlacement {
     pub(super) workspace: WorkerWorkspace,
     pub(super) binding: meka_provider::ResolvedProfile,
-}
-
-/// [`build_worker`] under what a worker its parent's call runs is given: the parent's frontend
-/// wrapped for a sub-agent, and the parent's own port for the workers it spawns in turn.
-async fn build_subagent(
-    params: &ToolBuilderParams,
-    spec: &SubagentSpec,
-    placement: WorkerPlacement,
-    parent_session_id: Uuid,
-    sub_session_id: Uuid,
-    tool_name: &'static str,
-    // The call that spawns the worker: its tool-use id, so the worker's own tool calls roll up
-    // into that call's display, and the prompt it answers, so the worker's requests bill to it.
-    call: &meka_tools::ToolContext,
-) -> Result<Agent> {
-    // Wrap so approval prompts surface in the parent's UI while emits stay silent (the sub-agent's
-    // output flows back as the result of the call that asked for it, not as live notifications).
-    // The one exception is the sub-agent's tool calls, which are rolled up into that call's own
-    // display so a long run is not an opaque spinner, hence the tool-call id, while that display is
-    // live.
-    let sub_frontend: Arc<dyn meka_base::frontend::Frontend> = params.cells.frontend.for_subagent(
-        Arc::clone(&params.cells.frontend),
-        sub_session_id,
-        call.tool_call_id.clone(),
-        call.live_call_id().is_some(),
-    );
-    build_worker(
-        params,
-        spec,
-        placement,
-        parent_session_id,
-        sub_session_id,
-        tool_name,
-        call,
-        sub_frontend,
-        params.children.clone(),
-    )
-    .await
 }
 
 /// Build the worker described by `spec`: its tool registry, its inherited MCP toolset, its own
@@ -493,7 +302,7 @@ async fn build_subagent(
 /// spec's copy is authoritative, because config may have changed since the spawn.
 #[allow(
     clippy::too_many_arguments,
-    reason = "`build_subagent`'s seven, and the two it decides for a worker of its own"
+    reason = "a spawn's seven, and the two its builder decides for a worker of its own"
 )]
 pub(super) async fn build_worker(
     params: &ToolBuilderParams,

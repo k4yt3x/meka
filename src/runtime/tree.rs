@@ -912,9 +912,9 @@ fn release_child(handle: &SessionHandle, closed: ClosedBecause) {
     drop(handle.release_for(leave, Undelivered::Stay));
 }
 
-/// [`ChildSessions`] as the runtime's sessions have them: each child a session of its own, built
-/// as `ChildAgents` builds a worker and run by its own task, which its parent's call sends its one
-/// turn and waits on.
+/// [`ChildSessions`] as the runtime's sessions have them: each child a session of its own, its
+/// worker built by `build_worker` under its spawn's terms and run by its own task, which its
+/// parent's call sends its one turn and waits on.
 pub(crate) struct SessionChildren {
     runtime: WeakRuntime,
     /// The asker of the session these are the children of: each child asks through its own,
@@ -1169,7 +1169,7 @@ impl ChildSessions for SessionChildren {
         )
         .await;
         let agent = unless_built(store, child, built).await?;
-        // What `agent_list` reads to say the child is running, as it reads the old hosts' children.
+        // What `agent_list` reads to say the child is running.
         let running = parent.materials.core.running_subagents.run(
             child,
             SubagentRun::Spawned,

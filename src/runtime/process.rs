@@ -150,6 +150,17 @@ pub(crate) struct RuntimeSettings {
     pub(crate) default_directory: Option<PathBuf>,
 }
 
+/// How long a resident session may sit idle before the host releases it, when
+/// `[serve].idle_timeout` is unset; `meka acp` lets a session go after the same silence.
+pub(crate) const DEFAULT_IDLE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
+
+/// `[serve].inbox_retry_ceiling` when unset: how long an item is retried for before it is given
+/// up on, from when it was enqueued. Long enough to ride out a provider blip; short enough that an
+/// outage is reported to whoever is waiting rather than left to look like silence.
+pub(crate) const DEFAULT_INBOX_RETRY_CEILING: std::time::Duration =
+    std::time::Duration::from_secs(60 * 60);
+
 /// A session to create.
 #[derive(Debug, Clone)]
 pub(crate) struct NewSession {

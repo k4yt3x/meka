@@ -423,13 +423,16 @@ pub(crate) struct ServeSection {
     pub(crate) auth: AuthRegistry,
 }
 
-impl crate::host::HostServing for ServeSection {
-    fn check(&self, resolved: &ResolvedConfig) -> std::result::Result<(), crate::host::Unservable> {
+impl crate::runtime::assembly::HostServing for ServeSection {
+    fn check(
+        &self,
+        resolved: &ResolvedConfig,
+    ) -> std::result::Result<(), crate::runtime::assembly::Unservable> {
         resolve_serve(resolved.serve.clone())
             .map(drop)
             .map_err(|refusal| {
                 tracing::warn!("config.toml's `[serve]` cannot be started on: {refusal}");
-                crate::host::Unservable::Startup(meka_base::error::MekaError::Config(
+                crate::runtime::assembly::Unservable::Startup(meka_base::error::MekaError::Config(
                     "the `[serve]` settings cannot be started on; the server log says why"
                         .to_string(),
                 ))

@@ -1,7 +1,7 @@
 //! What the screen and the one-shot host share: where each hears Ctrl+C and a signal, what it asks
 //! of the runtime on each, and how it leaves.
 
-use super::*;
+use meka_base::config::ResolvedConfig;
 
 /// Grace given to background tasks on the press that leaves. Long enough for a child to die and its
 /// row to be written, short enough that a user who has pressed Ctrl+C three times is not made to

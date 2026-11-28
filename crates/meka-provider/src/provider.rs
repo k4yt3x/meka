@@ -30,7 +30,7 @@ mod budget;
 pub(crate) mod credential;
 /// Scripted provider used by the integration tests. Compiled in debug builds and under the
 /// `mock-provider` feature, so a release build does not carry it. Activated by `MEKA_MOCK_PROVIDER`
-/// inside `host::build_shared_deps`, which every host builds through.
+/// inside `runtime::assembly::Assembly::build`, which every host builds through.
 #[cfg(any(debug_assertions, feature = "mock-provider"))]
 pub mod mock;
 pub mod openai;

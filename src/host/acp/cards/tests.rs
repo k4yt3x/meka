@@ -389,8 +389,8 @@ fn empty_live_output() -> LiveOutput {
 fn live_output_update_carries_no_status() {
     let mut live = empty_live_output();
     let text = live
-        .push("building...\n", std::time::Instant::now())
-        .expect("first push always emits");
+        .append("building...\n")
+        .expect("the first chunk always emits");
     let fields = ToolCallUpdateFields::new().content(vec![console_content_block(&text)]);
     let update = ToolCallUpdate::new("call_1", fields);
     let wire = serde_json::to_value(&update).expect("serialize");

@@ -560,8 +560,8 @@ impl Agent {
     /// Move this agent's session onto another project, or off one, mid-conversation.
     ///
     /// Every surface that offers the move lands here: `/project`, `PATCH /v1/sessions/{id}` and
-    /// ACP's `session/set_config_option`. The row is the caller's to write, through
-    /// `host::assembly::record_project_switch`; the next turn's context restates the memory
+    /// ACP's `session/set_config_option`. The row is the caller's to write, through the session's
+    /// own change of its settings; the next turn's context restates the memory
     /// section for the new view.
     pub fn set_project(&self, project: Option<String>) {
         self.cells.project.set(project);

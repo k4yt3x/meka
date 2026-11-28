@@ -245,7 +245,7 @@ async fn discovery_defers_every_tool_the_eager_allowlist_does_not_name() {
     context.set_manager(Arc::downgrade(&manager));
     let entry = manager.entry("notion").expect("the configured entry");
 
-    // No registry attached yet: `build_shared_deps` starts the connector before any session
+    // No registry attached yet: `Assembly::build` starts the connector before any session
     // exists, so this is the ordering that made the marks vanish.
     meka_mcp::testing::connect_one(
         Arc::clone(&entry),
@@ -758,7 +758,7 @@ fn fixture_tool(name: &str) -> Arc<McpTool> {
 }
 
 /// Discovery happens before any session exists on `meka serve` and `meka acp` --
-/// `start_connector` runs in `build_shared_deps`, `attach_registry` at `session/new` -- so a
+/// `start_connector` runs in `Assembly::build`, `attach_registry` at `session/new` -- so a
 /// deferred mark that is only pushed to the registries attached *at discovery time* reaches
 /// nothing on either host. Lazy MCP loading was silently inert there: every `mcp__*` schema
 /// shipped on every request, and `tool_catalog` called them enabled.

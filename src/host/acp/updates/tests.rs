@@ -423,8 +423,8 @@ fn a_stop_before_the_start_is_the_turn_s_and_one_that_stopped_nothing_is_none_s(
 }
 
 /// The items an opening the session refused put off are said once the reader has read what was
-/// published: the failure, then each give-up, then one notice for every item put off, as
-/// `run_inbox_turns` says them.
+/// published: the failure, then each give-up, then one notice for every item put off, as the
+/// session's own opening says them.
 #[test]
 fn a_refused_opening_s_put_offs_are_said_once_drained_after_its_failure() {
     let mut updates = translator();

@@ -830,7 +830,7 @@ impl crate::Detachable for AgentSpawnTool {
             None => MemoryAccess::None,
         };
         // The clamp for instructions is the text itself: a worker spawned without them has `None`
-        // here (see `build_subagent`), so asking to pass them on is silently a no-op rather than a
+        // here (see `build_worker`), so asking to pass them on is silently a no-op rather than a
         // hole. An installation with no instructions file behaves the same way.
         let parent_has_instructions = self
             .tool_builder_params
@@ -1129,10 +1129,10 @@ pub fn register_subagent_tools(registry: &ToolRegistry, spawn: AgentSpawnTool) -
 
 /// Whether a session assembled with these settings gets the `agent_*` family at all.
 ///
-/// The two all-or-nothing conditions [`register_subagent_tools`] and `assemble_agent` between them
-/// impose, named once so `meka tool list` can answer the question without assembling a session.
-/// Per-tool `[tools]` entries are *not* here: denying `agent_list` alone removes only that one, and
-/// the caller applies [`BuiltinToolFilter::admits`] per name on top of this.
+/// The two all-or-nothing conditions [`register_subagent_tools`] and `assemble_agent_with` between
+/// them impose, named once so `meka tool list` can answer the question without assembling a
+/// session. Per-tool `[tools]` entries are *not* here: denying `agent_list` alone removes only that
+/// one, and the caller applies [`BuiltinToolFilter::admits`] per name on top of this.
 ///
 /// Takes the filter rather than a [`ToolRegistry`] because the listing builds its reference
 /// registry unfiltered on purpose, to read every tool's hardcoded permission level; asking that
@@ -2384,9 +2384,9 @@ pub mod testing {
     }
 
     impl ToolBuilderParams {
-        /// Point these params at one provider, the way `assemble_agent` points the real ones at the
-        /// session's. A method rather than a field write so a test reads as "the parent is running
-        /// on this", which is what the cells' profile means.
+        /// Point these params at one provider, the way `assemble_agent_with` points the real ones
+        /// at the session's. A method rather than a field write so a test reads as "the parent is
+        /// running on this", which is what the cells' profile means.
         pub fn on_provider(mut self, provider: Arc<dyn Provider>) -> Self {
             self.cells.profile = binding_on(provider);
             self

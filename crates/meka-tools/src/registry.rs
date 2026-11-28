@@ -1631,7 +1631,7 @@ impl ToolRegistry {
     }
 
     /// [`Self::build_default_with`], the agent's `task_cancel` and `schedule_cancel` reaching the
-    /// store for the session's own cells: the ports of every agent the old hosts build.
+    /// store for the session's own cells, for an agent built over the store alone.
     pub fn build_default(
         materials: &SessionMaterials,
         cells: &SessionCells,
@@ -1760,7 +1760,7 @@ impl ToolRegistry {
     /// adds it afterwards when the recursion budget allows (`AgentSpawnTool::execute`), because
     /// the child's depth counters aren't known until the parent's `max_depth` override has been
     /// resolved. Registering it outside this builder mirrors the root's own registration in
-    /// `assemble_agent`.
+    /// `assemble_agent_with`.
     ///
     /// `scope` is what makes a sub-agent's registry narrower than its parent's rather than a copy
     /// of it. Its tool scope and memory level are already narrowed and resolved by the caller:

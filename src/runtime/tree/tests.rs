@@ -6520,6 +6520,43 @@ async fn an_unrestricted_parent_may_place_a_worker_outside_its_own_directory() {
     assert_eq!(row.permission, Some(Permission::Workspace));
 }
 
+/// A relative `working_directory` names a directory under the root's working directory, not the
+/// process's.
+#[tokio::test(start_paused = true)]
+async fn a_relative_working_directory_resolves_against_the_parents_directory() {
+    let install = Install::new();
+    let places = places(&install);
+    assert_ne!(
+        std::env::current_dir().expect("the process's directory"),
+        places.work,
+        "the root's directory is not the process's, or this proves nothing"
+    );
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, root_id, _) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({"prompt": "look", "working_directory": "sub"}),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    scripts.give_child(vec![text_round("done")]);
+
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+
+    let row = row_in_tree(&store, root_id, child).await;
+    assert_eq!(row.cwd.as_deref(), Some(places.sub.as_path()));
+}
+
 /// A follow-up builds a shaped sub-agent from its recorded scope, not from its root's workspace: it
 /// still writes under its directory, and is still refused beside it and under a directory the root
 /// holds.

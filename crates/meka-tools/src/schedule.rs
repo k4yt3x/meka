@@ -55,7 +55,7 @@ pub trait Schedules: Send + Sync {
     ) -> Result<Option<meka_store::schedule::CanceledSchedule>>;
 }
 
-/// [`Schedules`] over the store, for every agent the old hosts build.
+/// [`Schedules`] over the store, for an agent built over the store alone.
 pub struct StoreSchedules {
     store: Store,
 }

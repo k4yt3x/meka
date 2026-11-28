@@ -133,66 +133,6 @@ async fn spawn_terms_without_a_parent_are_still_a_sub_agent() {
     );
 }
 
-/// `/cd` reaches the row, which is what makes the recorded directory mean "where the session
-/// is" rather than "where it was created". Nothing else covers this: the screen loop that sends
-/// the event needs a terminal, so a test cannot drive `/cd` itself.
-#[tokio::test]
-async fn a_cd_records_the_directory_on_the_session_row() {
-    let manager = meka_store::Store::for_test().await;
-    let temp = tempfile::tempdir().expect("tempdir");
-    let moved = meka_base::workspace::canonical_for_test(temp.path());
-    let id = manager
-        .create_session(
-            Some(std::path::PathBuf::from("/somewhere/else")),
-            "p".to_string(),
-        )
-        .await
-        .expect("create");
-
-    record_session_cwd(&manager, Some(id), &moved).await;
-
-    let recorded = manager
-        .session_info(id)
-        .await
-        .expect("read the row")
-        .and_then(|info| info.cwd);
-    assert_eq!(
-        recorded,
-        Some(moved),
-        "the row must say where `/cd` moved the session",
-    );
-}
-
-/// Before the first turn there is no row to correct: the directory the creation snapshot reads
-/// is the cell `/cd` has already written. So this is a no-op, and in particular it must not
-/// reach for some other session's row -- a screen sharing a store with a `meka serve` has
-/// plenty to choose from.
-#[tokio::test]
-async fn a_cd_before_the_first_turn_writes_nobody_elses_row() {
-    let manager = meka_store::Store::for_test().await;
-    let temp = tempfile::tempdir().expect("tempdir");
-    let bystander = manager
-        .create_session(
-            Some(std::path::PathBuf::from("/its/own/place")),
-            "p".to_string(),
-        )
-        .await
-        .expect("create");
-
-    record_session_cwd(&manager, None, temp.path()).await;
-
-    let untouched = manager
-        .session_info(bystander)
-        .await
-        .expect("read the row")
-        .and_then(|info| info.cwd);
-    assert_eq!(
-        untouched,
-        Some(std::path::PathBuf::from("/its/own/place")),
-        "a `/cd` with no session of its own must leave every other row alone",
-    );
-}
-
 /// A resumed session opens where it was recorded. At `workspace` that directory is also the
 /// writable boundary, so adopting the shell's would widen it behind the user's back.
 #[test]

@@ -2244,8 +2244,8 @@ fn builtin_tool_names_covers_canonical_set() {
     }
 }
 
-/// The registry the old hosts build hands `task_cancel` the store-backed port over the session's
-/// own handles, so a cancel signals the work this process started for the session.
+/// The registry built over the store alone hands `task_cancel` the store-backed port over the
+/// session's own handles, so a cancel signals the work this process started for the session.
 #[tokio::test]
 async fn the_store_backed_ports_reach_their_tools_over_the_session_s_own_cells() {
     let store = Store::for_test().await;

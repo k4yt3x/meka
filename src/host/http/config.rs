@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use meka_base::config::{ServeConfig, ServeTokenConfig, WebhookConfig, substitute_env};
 
-pub(crate) use crate::host::session::DEFAULT_IDLE_TIMEOUT;
+pub(crate) use crate::runtime::process::DEFAULT_IDLE_TIMEOUT;
 /// `[serve].shutdown_drain_timeout` when unset.
 const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// `[serve].stream_reattach_grace` when unset.
@@ -372,7 +372,7 @@ impl ResolvedServeConfig {
                 .unwrap_or(DEFAULT_STREAM_REATTACH_GRACE),
             inbox_retry_ceiling: raw
                 .inbox_retry_ceiling
-                .unwrap_or(crate::host::scheduler::DEFAULT_INBOX_RETRY_CEILING),
+                .unwrap_or(crate::runtime::process::DEFAULT_INBOX_RETRY_CEILING),
             tokens,
             webhooks,
         })

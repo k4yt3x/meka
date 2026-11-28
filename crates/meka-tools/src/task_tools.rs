@@ -55,9 +55,9 @@ pub trait Tasks: Send + Sync {
     async fn cancel_every(&self, session: Uuid) -> Result<usize>;
 }
 
-/// [`Tasks`] over the store and the handles of the tasks this process started, for every agent the
-/// old hosts build. Recorded before signaling: the record writes only over a `running` row, so a
-/// task that finishes in the same instant keeps its outcome and is not signaled, and the work
+/// [`Tasks`] over the store and the handles of the tasks this process started, for an agent built
+/// over the store alone. Recorded before signaling: the record writes only over a `running` row, so
+/// a task that finishes in the same instant keeps its outcome and is not signaled, and the work
 /// reacting to its token reports an interruption, which would otherwise land as `failed`.
 pub struct StoreTasks {
     store: Store,
